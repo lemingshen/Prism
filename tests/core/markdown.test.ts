@@ -1,0 +1,286 @@
+import { describe, expect, it } from "vitest";
+import { parseLatexToMathMl } from "../../src/core/markdown/latexMath";
+import { parseMermaidDiagram, sanitizeInlineSvg } from "../../src/core/markdown/mermaidSvg";
+import {
+  hasRichMarkdownPreviewContent,
+  parseMarkdownBlocks,
+  parseMarkdownInline,
+} from "../../src/core/markdown/parser";
+import { tokenizeCodeLine } from "../../src/core/markdown/syntaxHighlight";
+import {
+  detectBlockPrefixTrigger,
+  detectInlineTrigger,
+  domNodeToMarkdown,
+  markdownToTyporaHtml,
+  type MinimalDomNode,
+} from "../../src/core/markdown/typoraCodec";
+
+describe("LaTeX-to-MathML compiler", () => {
+  it("compiles fractions, square roots, subscripts, superscripts, and Greek symbols", () => {
+    const nodes = parseLatexToMathMl("\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.tag).toBe("mfrac");
+    if (nodes[0]?.tag === "mfrac") {
+      expect(nodes[0].num.tag).toBe("mrow");
+      expect(nodes[0].den.tag).toBe("mrow");
+    }
+  });
+
+  it("compiles big operators with under/over limits and blackboard/calligraphic fonts", () => {
+    const sumNodes = parseLatexToMathMl("\\sum_{i=1}^{N} \\mathcal{L}(x_i) \\in \\mathbb{R}");
+    expect(sumNodes[0]?.tag).toBe("munderover");
+    const serialized = JSON.stringify(sumNodes);
+    expect(serialized).toContain("∑");
+    expect(serialized).toContain("ℒ");
+    expect(serialized).toContain("ℝ");
+  });
+
+  it("compiles matrix environments with stretchy brackets", () => {
+    const nodes = parseLatexToMathMl("\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.tag).toBe("mrow");
+    if (nodes[0]?.tag === "mrow") {
+      expect(nodes[0].children.map((c) => c.tag)).toEqual(["mo", "mtable", "mo"]);
+    }
+  });
+});
+
+describe("GFM + LaTeX Markdown parser", () => {
+  it("parses inline math, display math, safe links, images, and rejects currency false positives", () => {
+    const inline = parseMarkdownInline(
+      "Loss $\\mathcal{L}_2$ costs $10 and $20, see [paper](https://arxiv.org/abs/2401.00001) and ![plot](https://example.com/fig.png)",
+    );
+    expect(inline.some((n) => n.type === "math_inline" && n.latex === "\\mathcal{L}_2")).toBe(true);
+    expect(inline.filter((n) => n.type === "math_inline")).toHaveLength(1);
+    expect(inline.some((n) => n.type === "link" && n.href === "https://arxiv.org/abs/2401.00001")).toBe(
+      true,
+    );
+    expect(inline.some((n) => n.type === "image" && n.src === "https://example.com/fig.png")).toBe(
+      true,
+    );
+  });
+
+  it("rejects unsafe javascript: URLs", () => {
+    const inline = parseMarkdownInline("[click](javascript:alert(1))");
+    expect(inline.every((n) => n.type !== "link")).toBe(true);
+  });
+
+  it("parses GFM tables with alignments and tolerates blank lines between table rows", () => {
+    const md = [
+      "| Model | Accuracy | Params |",
+      "",
+      "|:------|:--------:|-------:|",
+      "",
+      "| **FedConv** | $92.4\\%$ | `1.2M` |",
+      "",
+      "| HeteroFL | 89.1% | 1.5M |",
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(md);
+    expect(blocks).toHaveLength(1);
+    const tbl = blocks[0];
+    expect(tbl?.type).toBe("table");
+    if (tbl?.type === "table") {
+      expect(tbl.alignments).toEqual(["left", "center", "right"]);
+      expect(tbl.headers).toHaveLength(3);
+      expect(tbl.rows).toHaveLength(2);
+    }
+  });
+
+  it("parses task lists, display math blocks, nested blockquotes, and single-newline breaks", () => {
+    const md = [
+      "# Summary",
+      "- [x] Verify **convergence**",
+      "- [ ] Compare baselines",
+      "",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "",
+      "Line one",
+      "Line two",
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(["heading", "list", "math_block", "paragraph"]);
+    const list = blocks[1];
+    if (list?.type === "list") {
+      expect(list.items[0]?.checked).toBe(true);
+      expect(list.items[1]?.checked).toBe(false);
+    }
+    const para = blocks[3];
+    if (para?.type === "paragraph") {
+      expect(para.children.some((n) => n.type === "br")).toBe(true);
+    }
+  });
+
+  it("detects when live preview card should appear in the composer", () => {
+    expect(hasRichMarkdownPreviewContent("Just a plain question about the abstract")).toBe(false);
+    expect(hasRichMarkdownPreviewContent("Explain $E = mc^2$ in section 3")).toBe(true);
+    expect(hasRichMarkdownPreviewContent("Compare **FedConv** vs *HeteroFL*")).toBe(true);
+    expect(hasRichMarkdownPreviewContent("- item 1\n- item 2")).toBe(true);
+  });
+});
+
+describe("Syntax highlighter & Mermaid/SVG rendering", () => {
+  it("tokenizes Python and TypeScript keywords, types, functions, strings, numbers, and comments", () => {
+    const pyTokens = tokenizeCodeLine("def train(lr: float = 0.01): # optimizer", "python");
+    expect(pyTokens.some((t) => t.kind === "keyword" && t.value === "def")).toBe(true);
+    expect(pyTokens.some((t) => t.kind === "fn" && t.value === "train")).toBe(true);
+    expect(pyTokens.some((t) => t.kind === "type" && t.value === "float")).toBe(true);
+    expect(pyTokens.some((t) => t.kind === "number" && t.value === "0.01")).toBe(true);
+    expect(pyTokens.some((t) => t.kind === "comment" && t.value.includes("optimizer"))).toBe(true);
+  });
+
+  it("parses Mermaid flowcharts and sequence diagrams cleanly", () => {
+    const flow = parseMermaidDiagram("flowchart TD\nA[Server] -->|weights| B(Client)\nB -.-> C{Converged?}");
+    expect(flow?.kind).toBe("flowchart");
+    expect(flow?.nodes).toHaveLength(3);
+    expect(flow?.edges).toHaveLength(2);
+
+    const seq = parseMermaidDiagram("sequenceDiagram\nClient->>Server: Upload gradients\nServer-->>Client: Global model");
+    expect(seq?.kind).toBe("sequence");
+    expect(seq?.participants).toHaveLength(2);
+    expect(seq?.messages).toHaveLength(2);
+    expect(seq?.messages?.[0]?.dashed).toBe(false);
+    expect(seq?.messages?.[1]?.dashed).toBe(true);
+  });
+
+  it("sanitizes inline SVG against XSS scripts, event handlers, and javascript URLs", () => {
+    const dirty =
+      '<svg width="100" height="40" onload="alert(1)"><script>evil()</script><a href="javascript:alert(2)"><rect width="10" height="10" onclick="x()"/></a></svg>';
+    const clean = sanitizeInlineSvg(dirty);
+    expect(clean).not.toBeNull();
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("onload");
+    expect(clean).not.toContain("onclick");
+    expect(clean).not.toContain("javascript:");
+  });
+});
+
+describe("Typora-style live WYSIWYG Markdown codec", () => {
+  it("detects Typora block prefix triggers cleanly", () => {
+    expect(detectBlockPrefixTrigger("# ", "space")).toEqual({ kind: "heading", level: 1 });
+    expect(detectBlockPrefixTrigger("### ", "space")).toEqual({ kind: "heading", level: 3 });
+    expect(detectBlockPrefixTrigger("> ", "space")).toEqual({ kind: "blockquote" });
+    expect(detectBlockPrefixTrigger("- ", "space")).toEqual({ kind: "ul" });
+    expect(detectBlockPrefixTrigger("1. ", "space")).toEqual({ kind: "ol" });
+    expect(detectBlockPrefixTrigger("- [x] ", "space")).toEqual({ kind: "task", checked: true });
+    expect(detectBlockPrefixTrigger("- [ ] ", "space")).toEqual({ kind: "task", checked: false });
+    expect(detectBlockPrefixTrigger("```python", "enter")).toEqual({ kind: "code", language: "python" });
+    expect(detectBlockPrefixTrigger("$$", "enter")).toEqual({ kind: "math_block" });
+    expect(detectBlockPrefixTrigger("---", "enter")).toEqual({ kind: "hr" });
+  });
+
+  it("detects Typora inline triggers without false-firing on partial bold or currency", () => {
+    // Must NOT prematurely convert `**bold*` into italic before the second `*`
+    expect(detectInlineTrigger("hello **bold*")).toBeNull();
+    expect(detectInlineTrigger("hello **bold**")).toEqual({
+      kind: "strong",
+      matchStart: 6,
+      matchEnd: 14,
+      text: "bold",
+    });
+    expect(detectInlineTrigger("hello *world*")).toEqual({
+      kind: "em",
+      matchStart: 6,
+      matchEnd: 13,
+      text: "world",
+    });
+    expect(detectInlineTrigger("run `pytest`")).toEqual({
+      kind: "code",
+      matchStart: 4,
+      matchEnd: 12,
+      text: "pytest",
+    });
+    expect(detectInlineTrigger("old ~~wrong~~")).toEqual({
+      kind: "del",
+      matchStart: 4,
+      matchEnd: 13,
+      text: "wrong",
+    });
+    // Must NOT prematurely convert `$$x^2$` into inline math
+    expect(detectInlineTrigger("$$x^2$")).toBeNull();
+    expect(detectInlineTrigger("$$x^2$$")).toEqual({
+      kind: "math_block_inline",
+      matchStart: 0,
+      matchEnd: 7,
+      latex: "x^2",
+    });
+    expect(detectInlineTrigger("let $E=mc^2$")).toEqual({
+      kind: "math_inline",
+      matchStart: 4,
+      matchEnd: 12,
+      latex: "E=mc^2",
+    });
+    // Currency rejection
+    expect(detectInlineTrigger("costs $10 and $20")).toBeNull();
+    expect(detectInlineTrigger("see [paper](https://arxiv.org/abs/1)")).toEqual({
+      kind: "link",
+      matchStart: 4,
+      matchEnd: 36,
+      label: "paper",
+      href: "https://arxiv.org/abs/1",
+    });
+  });
+
+  it("renders Typora HTML with native MathML and serializes DOM cleanly back to Markdown", () => {
+    const html = markdownToTyporaHtml("# Title\n\nExplain **FedConv** with $E=mc^2$.");
+    expect(html).toContain("<h1>Title</h1>");
+    expect(html).toContain("<strong>FedConv</strong>");
+    expect(html).toContain('data-typora-math="inline"');
+    expect(html).toContain("<math ");
+
+    const el = (
+      tagName: string,
+      attrs: Record<string, string>,
+      children: MinimalDomNode[],
+      extras?: Partial<MinimalDomNode>,
+    ): MinimalDomNode => ({
+      nodeType: 1,
+      tagName,
+      textContent: children.map((c) => c.textContent ?? "").join(""),
+      childNodes: children,
+      getAttribute: (name) => attrs[name] ?? null,
+      ...extras,
+    });
+    const txt = (text: string): MinimalDomNode => ({
+      nodeType: 3,
+      textContent: text,
+      childNodes: [],
+    });
+
+    const mockRoot = el("DIV", {}, [
+      el("H2", {}, [txt("Key Findings")]),
+      el("P", {}, [
+        txt("Compare "),
+        el("STRONG", {}, [txt("FedConv")]),
+        txt("\u200B with "),
+        el("SPAN", { "data-typora-math": "inline", "data-latex": "\\alpha + \\beta" }, [txt("α+β")]),
+      ]),
+      el("UL", {}, [
+        el("LI", { "data-task": "true", "data-checked": "true" }, [
+          el("INPUT", { type: "checkbox" }, [], { checked: true }),
+          el("SPAN", {}, [txt("Done item")]),
+        ]),
+      ]),
+      el("DIV", { "data-typora-code": "true", "data-lang": "python" }, [
+        el("PRE", {}, [el("CODE", {}, [txt("print(42)")])]),
+      ]),
+    ]);
+
+    expect(domNodeToMarkdown(mockRoot)).toBe(
+      [
+        "## Key Findings",
+        "",
+        "Compare **FedConv** with $\\alpha + \\beta$",
+        "",
+        "- [x] Done item",
+        "",
+        "```python",
+        "print(42)",
+        "```",
+      ].join("\n"),
+    );
+  });
+});

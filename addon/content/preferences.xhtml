@@ -1,0 +1,64 @@
+<vbox id="prism-prefpane" onload="Zotero.Prism?.hooks.onPrefsEvent('load', { window })">
+  <groupbox>
+    <label>
+      <html:h2 data-l10n-id="prism-prefs-title"></html:h2>
+    </label>
+    <description data-l10n-id="prism-prefs-intro"></description>
+
+    <hbox align="center" style="margin-top: 12px; gap: 8px;">
+      <label
+        control="prism-pref-storage-mode"
+        data-l10n-id="prism-prefs-storage-mode"
+      ></label>
+      <menulist
+        id="prism-pref-storage-mode"
+        preference="extensions.zotero.prism.storageMode"
+      >
+        <menupopup>
+          <menuitem
+            value="attachment"
+            data-l10n-id="prism-prefs-storage-attachment"
+          ></menuitem>
+          <menuitem
+            value="note"
+            data-l10n-id="prism-prefs-storage-note"
+          ></menuitem>
+        </menupopup>
+      </menulist>
+    </hbox>
+
+    <hbox align="center" style="margin-top: 10px; gap: 8px;">
+      <label
+        control="prism-pref-font-size"
+        data-l10n-id="prism-prefs-font-size"
+      ></label>
+      <menulist
+        id="prism-pref-font-size"
+        preference="extensions.zotero.prism.fontSize"
+      >
+        <menupopup>
+          <menuitem value="11" label="11px"></menuitem>
+          <menuitem value="12" label="12px"></menuitem>
+          <menuitem value="13" label="13px (Default)"></menuitem>
+          <menuitem value="14" label="14px"></menuitem>
+          <menuitem value="15" label="15px"></menuitem>
+          <menuitem value="16" label="16px"></menuitem>
+          <menuitem value="18" label="18px"></menuitem>
+          <menuitem value="20" label="20px"></menuitem>
+        </menupopup>
+      </menulist>
+    </hbox>
+
+    <hbox align="center" style="margin-top: 14px; gap: 8px;">
+      <button
+        id="prism-open-settings-window"
+        label="Open Prism Settings Window…"
+        oncommand="Zotero.Prism?.hooks.openSettingsWindow()"
+      ></button>
+    </hbox>
+
+    <description style="margin-top: 10px; opacity: 0.8;">
+      Configure OpenAI Series, Claude Series, Google Series, and Others (OpenAI-style or Claude-style with custom Base URL), Task-Based Model Routing, Font Size, and Agent Guardrails in Prism's dedicated Settings window. Tool calling is enabled across all LLMs, and API keys are stored locally in Zotero's encrypted Login Manager (Services.logins) and never synced.
+    </description>
+  </groupbox>
+</vbox>

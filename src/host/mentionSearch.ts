@@ -1,0 +1,391 @@
+/**
+ * Zotero host provider for `@` mention fuzzy autocomplete and prompt context hydration (FR-3.3).
+ * Searches library items, PDF attachments, HTML snapshots, notes, tags, and collections.
+ */
+
+import { scoreAndFilterMentions } from "../core/mentions";
+import type { AttachedMentionContext, MentionCandidate } from "../core/types";
+import { estimateTokens } from "../core/uiHelpers";
+import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { logger } from "./logger";
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function summarizeItemMeta(item: Zotero.Item): string {
+  const parts: string[] = [];
+  try {
+    const creators = item.getCreators?.() ?? [];
+    if (creators.length > 0) {
+      const first = creators[0]?.lastName || creators[0]?.firstName || "";
+      if (first) {
+        parts.push(creators.length > 1 ? `${first} et al.` : first);
+      }
+    }
+    const date = String(item.getField?.("date") ?? "");
+    const year = date.match(/\b(19|20)\d{2}\b/)?.[0];
+    if (year) parts.push(year);
+  } catch {
+    // Ignore metadata read errors
+  }
+  return parts.join(" · ");
+}
+
+function isPrismInternalItem(item: Zotero.Item): boolean {
+  try {
+    if (item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG)) {
+      return true;
+    }
+    if (item.isNote?.()) {
+      const html = String(item.getNote?.() ?? "");
+      if (html.includes('data-prism-chat-store="1"')) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return false;
+}
+
+export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandidate | null {
+  if (!item || item.deleted || isPrismInternalItem(item)) {
+    return null;
+  }
+
+  try {
+    if (item.isRegularItem?.()) {
+      const title = String(item.getField?.("title") ?? "").trim() || "Untitled item";
+      const abstractText = String(item.getField?.("abstractNote") ?? "");
+      return {
+        id: `item:${item.key}`,
+        kind: "item",
+        key: item.key,
+        label: title,
+        subtitle: summarizeItemMeta(item) || String(item.itemType ?? "Paper"),
+        estimatedTokens: Math.max(180, estimateTokens(title + " " + abstractText)),
+      };
+    }
+
+    if (item.isAttachment?.()) {
+      const mime = String(item.attachmentContentType ?? "").toLowerCase();
+      const isPdf = item.isPDFAttachment?.() || mime === "application/pdf";
+      const isHtml = mime.includes("text/html") || mime.includes("application/xhtml");
+      if (!isPdf && !isHtml) {
+        return null;
+      }
+      const title =
+        String(item.getField?.("title") ?? item.attachmentFilename ?? "").trim() ||
+        (isPdf ? "PDF Attachment" : "HTML Snapshot");
+      const parentTitle = item.parentItem
+        ? String(item.parentItem.getField?.("title") ?? "").trim()
+        : "";
+      return {
+        id: `${isPdf ? "pdf" : "snapshot"}:${item.key}`,
+        kind: isPdf ? "pdf" : "snapshot",
+        key: item.key,
+        label: title,
+        subtitle: parentTitle || (isPdf ? "PDF attachment" : "HTML web snapshot"),
+        estimatedTokens: isPdf ? 1200 : 900,
+      };
+    }
+
+    if (item.isNote?.()) {
+      const text = stripHtml(String(item.getNote?.() ?? ""));
+      const firstLine = text.slice(0, 72).trim() || "Untitled note";
+      const parentTitle = item.parentItem
+        ? String(item.parentItem.getField?.("title") ?? "").trim()
+        : "Standalone note";
+      return {
+        id: `note:${item.key}`,
+        kind: "note",
+        key: item.key,
+        label: firstLine,
+        subtitle: parentTitle,
+        estimatedTokens: Math.max(60, Math.min(1800, estimateTokens(text))),
+      };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+export function buildMentionCandidateFromCollection(col: Zotero.Collection): MentionCandidate {
+  const pathParts: string[] = [col.name || "Collection"];
+  try {
+    let parentId = col.parentID;
+    let guard = 0;
+    while (parentId && guard < 5) {
+      const parent = Zotero.Collections.get(parentId);
+      if (!parent) break;
+      pathParts.unshift(parent.name);
+      parentId = parent.parentID;
+      guard += 1;
+    }
+  } catch {
+    // Ignore parent resolution failure
+  }
+  const childCount = typeof col.getChildItems === "function" ? col.getChildItems(true).length : 0;
+  return {
+    id: `collection:${col.key}`,
+    kind: "collection",
+    key: col.key,
+    label: col.name || "Collection",
+    subtitle:
+      pathParts.length > 1
+        ? `${pathParts.slice(0, -1).join(" / ")}${childCount > 0 ? ` · ${childCount} items` : ""}`
+        : childCount > 0
+          ? `${childCount} items`
+          : "Collection filter",
+    estimatedTokens: Math.min(600, Math.max(80, childCount * 22)),
+  };
+}
+
+/**
+ * Queries the active Zotero library for `@` mention candidates across items, PDFs,
+ * HTML snapshots, notes, collections, and tags.
+ */
+export async function searchLibraryMentions(query: string): Promise<MentionCandidate[]> {
+  if (typeof Zotero === "undefined") {
+    return [];
+  }
+
+  const libraryID = Zotero.Libraries.userLibraryID;
+  const candidates: MentionCandidate[] = [];
+
+  // 1. Collections
+  try {
+    const collections = Zotero.Collections.getByLibrary(libraryID, true) ?? [];
+    for (const col of collections) {
+      if (col && !col.deleted) {
+        candidates.push(buildMentionCandidateFromCollection(col));
+      }
+    }
+  } catch (err) {
+    logger.debug(`Mention search collections skipped: ${String(err)}`);
+  }
+
+  // 2. Tags (exclude internal `_ai_*` tags)
+  try {
+    const tagsApi = Zotero.Tags as unknown as {
+      getAll?: (libId: number) => Promise<Array<{ tag?: string } | string>>;
+    };
+    const rawTags = typeof tagsApi?.getAll === "function" ? await tagsApi.getAll(libraryID) : [];
+    const seenTags = new Set<string>();
+    for (const entry of rawTags) {
+      const tagName = typeof entry === "string" ? entry : String(entry?.tag ?? "");
+      if (!tagName || tagName.startsWith("_ai_") || seenTags.has(tagName)) {
+        continue;
+      }
+      seenTags.add(tagName);
+      candidates.push({
+        id: `tag:${tagName}`,
+        kind: "tag",
+        key: tagName,
+        label: `#${tagName}`,
+        subtitle: "Tag filter",
+        estimatedTokens: 120,
+      });
+      if (seenTags.size >= 250) break;
+    }
+  } catch (err) {
+    logger.debug(`Mention search tags skipped: ${String(err)}`);
+  }
+
+  // 3. Regular items, PDF attachments, HTML snapshots, and notes
+  try {
+    const itemsApi = Zotero.Items as unknown as {
+      getAll?: (
+        libId: number,
+        onlyTopLevel?: boolean,
+        includeDeleted?: boolean,
+        excludeAnnotations?: boolean,
+      ) => Promise<Zotero.Item[]>;
+    };
+    const allItems =
+      typeof itemsApi?.getAll === "function"
+        ? await itemsApi.getAll(libraryID, false, false, true)
+        : [];
+
+    // Cap raw scan so large libraries stay responsive (<20ms)
+    const maxScan = 900;
+    const recentFirst =
+      allItems.length > maxScan ? allItems.slice(allItems.length - maxScan) : allItems;
+    for (let i = recentFirst.length - 1; i >= 0; i -= 1) {
+      const item = recentFirst[i];
+      if (!item) continue;
+      const cand = buildMentionCandidateFromItem(item);
+      if (cand) {
+        candidates.push(cand);
+      }
+    }
+  } catch (err) {
+    logger.debug(`Mention search items skipped: ${String(err)}`);
+  }
+
+  return scoreAndFilterMentions(candidates, query, { limit: 24 });
+}
+
+async function readAttachmentTextExcerpt(att: Zotero.Item, maxChars = 4200): Promise<string> {
+  try {
+    const fulltextApi = (
+      Zotero as unknown as {
+        Fulltext?: {
+          getItemCacheFile?: (item: Zotero.Item) => { path?: string } | null;
+        };
+      }
+    ).Fulltext;
+    const io = (globalThis as unknown as { IOUtils?: { readUTF8: (p: string) => Promise<string>; exists: (p: string) => Promise<boolean> } }).IOUtils;
+
+    const cacheFile = fulltextApi?.getItemCacheFile?.(att);
+    if (cacheFile?.path && io && (await io.exists(cacheFile.path))) {
+      const raw = await io.readUTF8(cacheFile.path);
+      const cleaned = raw.replace(/\s+/g, " ").trim();
+      if (cleaned) return cleaned.slice(0, maxChars);
+    }
+
+    // Fallback for HTML snapshots: read the HTML file directly and strip markup
+    const mime = String(att.attachmentContentType ?? "").toLowerCase();
+    if (mime.includes("html") && typeof att.getFilePathAsync === "function" && io) {
+      const filePath = await att.getFilePathAsync();
+      if (filePath && (await io.exists(filePath))) {
+        const html = await io.readUTF8(filePath);
+        const cleaned = stripHtml(html);
+        if (cleaned) return cleaned.slice(0, maxChars);
+      }
+    }
+  } catch {
+    // Non-fatal text read fallback
+  }
+  return "";
+}
+
+/**
+ * Hydrates attached `@` mention pills (papers, PDFs, HTML snapshots, notes, collections, tags)
+ * into concise structured context blocks for the LLM system prompt (`FR-3.3`).
+ */
+export async function hydrateMentionsForSystemPrompt(
+  mentions: AttachedMentionContext[] | undefined,
+): Promise<string> {
+  if (!mentions || mentions.length === 0 || typeof Zotero === "undefined") {
+    return "";
+  }
+
+  const libraryID = Zotero.Libraries.userLibraryID;
+  const sections: string[] = [];
+
+  for (const mention of mentions) {
+    try {
+      if (mention.kind === "item") {
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
+        if (!item) continue;
+        const lines: string[] = [
+          `### @Paper: ${String(item.getField?.("title") ?? mention.label)} (itemKey: ${item.key})`,
+        ];
+        const meta = summarizeItemMeta(item);
+        if (meta) lines.push(`- Metadata: ${meta}`);
+        const venue = String(item.getField?.("publicationTitle") ?? "").trim();
+        if (venue) lines.push(`- Venue: ${venue}`);
+        const doi = String(item.getField?.("DOI") ?? "").trim();
+        if (doi) lines.push(`- DOI: ${doi}`);
+        const abs = String(item.getField?.("abstractNote") ?? "").trim();
+        if (abs) lines.push(`- Abstract: ${abs.slice(0, 2200)}`);
+
+        const attIds = item.getAttachments?.() ?? [];
+        for (const attId of attIds) {
+          const att = Zotero.Items.get(attId);
+          if (att && (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")) {
+            const excerpt = await readAttachmentTextExcerpt(att, 2600);
+            if (excerpt) {
+              lines.push(`- Full-text excerpt: ${excerpt}`);
+            }
+            break;
+          }
+        }
+        sections.push(lines.join("\n"));
+        continue;
+      }
+
+      if (mention.kind === "pdf" || mention.kind === "snapshot") {
+        const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
+        if (!att) continue;
+        const excerpt = await readAttachmentTextExcerpt(att, 4200);
+        const kindLabel = mention.kind === "pdf" ? "PDF" : "HTML Snapshot";
+        sections.push(
+          [
+            `### @${kindLabel}: ${mention.label} (attachmentKey: ${att.key})`,
+            excerpt
+              ? excerpt
+              : "(No cached full text available yet; inspect parent paper metadata or ask user to index attachment.)",
+          ].join("\n"),
+        );
+        continue;
+      }
+
+      if (mention.kind === "note") {
+        const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
+        if (!note) continue;
+        const text = stripHtml(String(note.getNote?.() ?? "")).slice(0, 4200);
+        sections.push(`### @Note: ${mention.label} (key: ${note.key})\n${text || "(Empty note)"}`);
+        continue;
+      }
+
+      if (mention.kind === "collection") {
+        const rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, mention.key);
+        const childItems: Zotero.Item[] =
+          rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
+        const listLines = childItems
+          .filter((it: Zotero.Item) => it && !it.deleted && it.isRegularItem?.() && !isPrismInternalItem(it))
+          .slice(0, 25)
+          .map((it: Zotero.Item) => {
+            const meta = summarizeItemMeta(it);
+            return `- [${it.key}] ${String(it.getField?.("title") ?? "Untitled")}${meta ? ` (${meta})` : ""}`;
+          });
+        sections.push(
+          [
+            `### @Collection Scope Filter: "${mention.label}" (${listLines.length} papers listed)`,
+            ...listLines,
+          ].join("\n"),
+        );
+        continue;
+      }
+
+      if (mention.kind === "tag") {
+        const search = new Zotero.Search({ libraryID });
+        search.addCondition("tag", "is", mention.key);
+        search.addCondition("deleted", "false");
+        const ids = await search.search();
+        const listLines: string[] = [];
+        for (const id of ids.slice(0, 25)) {
+          const it = Zotero.Items.get(id);
+          if (!it || !it.isRegularItem?.() || isPrismInternalItem(it)) continue;
+          const meta = summarizeItemMeta(it);
+          listLines.push(
+            `- [${it.key}] ${String(it.getField?.("title") ?? "Untitled")}${meta ? ` (${meta})` : ""}`,
+          );
+        }
+        sections.push(
+          [
+            `### @Tag Scope Filter: #${mention.key} (${listLines.length} matching papers listed)`,
+            ...listLines,
+          ].join("\n"),
+        );
+      }
+    } catch (err) {
+      logger.debug(`Failed hydrating @mention ${mention.id}: ${String(err)}`);
+    }
+  }
+
+  if (sections.length === 0) {
+    return "";
+  }
+  return `\n\n## User-Attached @Mention Context\n${sections.join("\n\n")}`;
+}

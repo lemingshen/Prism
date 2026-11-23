@@ -1,0 +1,95 @@
+import { defineConfig } from "zotero-plugin-scaffold";
+import pkg from "./package.json";
+
+const nodeEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  ?.env?.NODE_ENV;
+const isProd = nodeEnv === "production";
+
+export default defineConfig({
+  source: ["src", "addon"],
+  dist: ".scaffold/build",
+  name: pkg.config.addonName,
+  id: pkg.config.addonID,
+  namespace: pkg.config.addonRef,
+  xpiName: `${pkg.name}-${pkg.version}`,
+  updateURL: `https://github.com/{{owner}}/{{repo}}/releases/download/release/${
+    pkg.version.includes("-") ? "update-beta.json" : "update.json"
+  }`,
+  xpiDownloadLink:
+    "https://github.com/{{owner}}/{{repo}}/releases/download/v{{version}}/{{xpiName}}.xpi",
+
+  build: {
+    assets: ["addon/**/*.*"],
+    define: {
+      ...pkg.config,
+      author: pkg.author.name,
+      homepage: pkg.homepage,
+      description: pkg.description,
+      buildVersion: pkg.version,
+      buildTime: "{{buildTime}}",
+    },
+    fluent: {
+      prefixLocaleFiles: false,
+      prefixFluentMessages: false,
+      dts: "typings/i10n.d.ts",
+    },
+    prefs: {
+      prefix: pkg.config.prefsPrefix,
+      prefixPrefKeys: true,
+      dts: "typings/prefs.d.ts",
+    },
+    esbuildOptions: [
+      {
+        entryPoints: ["src/index.ts"],
+        bundle: true,
+        format: "iife",
+        platform: "browser",
+        target: "firefox115",
+        sourcemap: !isProd,
+        minify: isProd,
+        outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}.js`,
+        define: {
+          __env__: JSON.stringify(isProd ? "production" : "development"),
+        },
+      },
+      {
+        entryPoints: ["src/ui/index.tsx"],
+        bundle: true,
+        format: "iife",
+        platform: "browser",
+        target: "firefox115",
+        jsx: "automatic",
+        jsxImportSource: "preact",
+        sourcemap: !isProd,
+        minify: isProd,
+        outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-sidebar.js`,
+        define: {
+          __env__: JSON.stringify(isProd ? "production" : "development"),
+        },
+      },
+      {
+        entryPoints: ["src/ui/settings.tsx"],
+        bundle: true,
+        format: "iife",
+        platform: "browser",
+        target: "firefox115",
+        jsx: "automatic",
+        jsxImportSource: "preact",
+        sourcemap: !isProd,
+        minify: isProd,
+        outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-settings.js`,
+        define: {
+          __env__: JSON.stringify(isProd ? "production" : "development"),
+        },
+      },
+    ],
+  },
+
+  server: {
+    asProxy: false,
+    devtools: true,
+    debugOutputFile: true,
+    debugOutputWindow: false,
+    createProfileIfMissing: true,
+  },
+});

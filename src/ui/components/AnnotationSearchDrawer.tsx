@@ -1,0 +1,424 @@
+import type { JSX } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ZOTERO_ANNOTATION_COLORS } from "../../core/annotations";
+import type {
+  AnnotationKind,
+  AnnotationSearchQuery,
+  AnnotationSearchResult,
+} from "../../core/types";
+import {
+  CloseIcon,
+  EyeIcon,
+  FilterIcon,
+  HighlighterIcon,
+  QuoteIcon,
+  SearchIcon,
+  TagIcon,
+} from "./Icons";
+
+interface AnnotationSearchDrawerProps {
+  results: AnnotationSearchResult[];
+  collections: Array<{ key: string; name: string }>;
+  tags: string[];
+  loading: boolean;
+  activeItemKey: string | null;
+  activePaperTitle: string | null;
+  onSearch: (query: AnnotationSearchQuery) => void;
+  onJump: (ann: AnnotationSearchResult) => void;
+  onAttachQuote: (ann: AnnotationSearchResult) => void;
+  onClose: () => void;
+}
+
+const ANNOTATION_TYPE_OPTIONS: Array<{ value: "all" | AnnotationKind; label: string }> = [
+  { value: "all", label: "All" },
+  { value: "highlight", label: "Highlight" },
+  { value: "underline", label: "Underline" },
+  { value: "image", label: "Image" },
+  { value: "note", label: "Note" },
+];
+
+function formatShortDate(iso: string): string {
+  if (!iso) return "";
+  const match = iso.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match?.[1] ?? iso.slice(0, 10);
+}
+
+export function AnnotationSearchDrawer({
+  results,
+  collections,
+  tags,
+  loading,
+  activeItemKey,
+  activePaperTitle,
+  onSearch,
+  onJump,
+  onAttachQuote,
+  onClose,
+}: AnnotationSearchDrawerProps): JSX.Element {
+  const [text, setText] = useState("");
+  const [comment, setComment] = useState("");
+  const [tag, setTag] = useState("");
+  const [color, setColor] = useState("");
+  const [annotationType, setAnnotationType] = useState<"all" | AnnotationKind>("all");
+  const [author, setAuthor] = useState("");
+  const [collectionKey, setCollectionKey] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [onlyCurrentPaper, setOnlyCurrentPaper] = useState(false);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const query = useMemo<AnnotationSearchQuery>(
+    () => ({
+      text: text.trim() || undefined,
+      comment: comment.trim() || undefined,
+      tag: tag.trim() || undefined,
+      color: color || undefined,
+      annotationType,
+      author: author.trim() || undefined,
+      collectionKey: collectionKey || undefined,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
+      itemKey: onlyCurrentPaper && activeItemKey ? activeItemKey : undefined,
+      limit: 60,
+    }),
+    [
+      text,
+      comment,
+      tag,
+      color,
+      annotationType,
+      author,
+      collectionKey,
+      dateFrom,
+      dateTo,
+      onlyCurrentPaper,
+      activeItemKey,
+    ],
+  );
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (comment.trim()) count += 1;
+    if (tag.trim()) count += 1;
+    if (author.trim()) count += 1;
+    if (collectionKey) count += 1;
+    if (dateFrom || dateTo) count += 1;
+    if (onlyCurrentPaper && activeItemKey) count += 1;
+    return count;
+  }, [comment, tag, author, collectionKey, dateFrom, dateTo, onlyCurrentPaper, activeItemKey]);
+
+  const hasAnyFilter =
+    Boolean(text.trim() || color || annotationType !== "all") || activeFilterCount > 0;
+
+  useEffect(() => {
+    searchInputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      onSearch(query);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [query, onSearch]);
+
+  const handleResetFilters = () => {
+    setText("");
+    setComment("");
+    setTag("");
+    setColor("");
+    setAnnotationType("all");
+    setAuthor("");
+    setCollectionKey("");
+    setDateFrom("");
+    setDateTo("");
+    setOnlyCurrentPaper(false);
+  };
+
+  return (
+    <section class="prism-ann-drawer" aria-label="Library annotation search">
+      <div class="prism-ann-head">
+        <span class="prism-ann-head-title">
+          <HighlighterIcon size={13} />
+          <span>Annotations Search</span>
+          <span class="prism-ann-count">
+            {loading ? "…" : `${results.length}`}
+          </span>
+        </span>
+        <div class="prism-ann-head-actions">
+          {hasAnyFilter && (
+            <button type="button" class="prism-link-btn" onClick={handleResetFilters}>
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            class="prism-icon-btn prism-ann-close"
+            title="Close annotation search"
+            onClick={onClose}
+          >
+            <CloseIcon size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div class="prism-ann-search-row">
+        <div class="prism-ann-search-box">
+          <SearchIcon size={13} class="prism-ann-search-icon" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            class="prism-ann-search-input"
+            placeholder="Search highlights, comments, titles…"
+            value={text}
+            onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                onClose();
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                onSearch(query);
+              }
+            }}
+          />
+          {text && (
+            <button
+              type="button"
+              class="prism-ann-clear-btn"
+              title="Clear search text"
+              onClick={() => setText("")}
+            >
+              <CloseIcon size={11} />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          class={`prism-ann-filter-toggle ${showMoreFilters || activeFilterCount > 0 ? "is-active" : ""}`}
+          title="Filter by comment, tag, author, collection, or date"
+          onClick={() => setShowMoreFilters((v) => !v)}
+        >
+          <FilterIcon size={12} />
+          <span>Filters</span>
+          {activeFilterCount > 0 && (
+            <span class="prism-ann-filter-badge">{activeFilterCount}</span>
+          )}
+        </button>
+      </div>
+
+      <div class="prism-ann-quick-filters">
+        <div class="prism-ann-color-row" role="group" aria-label="Filter by highlight color">
+          <button
+            type="button"
+            class={`prism-ann-color-all ${color === "" ? "is-active" : ""}`}
+            title="All colors"
+            onClick={() => setColor("")}
+          >
+            All
+          </button>
+          {ZOTERO_ANNOTATION_COLORS.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              class={`prism-ann-color-dot ${color === c.hex ? "is-active" : ""}`}
+              style={{ backgroundColor: c.hex }}
+              title={c.name}
+              aria-label={`Filter by ${c.name}`}
+              aria-pressed={color === c.hex}
+              onClick={() => setColor((prev) => (prev === c.hex ? "" : c.hex))}
+            />
+          ))}
+        </div>
+
+        <div class="prism-ann-type-row" role="group" aria-label="Filter by annotation type">
+          {ANNOTATION_TYPE_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              class={`prism-ann-type-chip ${annotationType === opt.value ? "is-active" : ""}`}
+              onClick={() => setAnnotationType(opt.value)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {showMoreFilters && (
+        <div class="prism-ann-more-filters">
+          <div class="prism-ann-filters-grid">
+            <label class="prism-ann-field">
+              <span>Comment</span>
+              <input
+                type="text"
+                class="prism-ann-input"
+                placeholder="Note text…"
+                value={comment}
+                onInput={(e) => setComment((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="prism-ann-field">
+              <span>Tag</span>
+              <input
+                type="text"
+                class="prism-ann-input"
+                list="prism-ann-tag-list"
+                placeholder="#method, todo…"
+                value={tag}
+                onInput={(e) => setTag((e.currentTarget as HTMLInputElement).value)}
+              />
+              <datalist id="prism-ann-tag-list">
+                {tags.map((t) => (
+                  <option key={t} value={t} />
+                ))}
+              </datalist>
+            </label>
+            <label class="prism-ann-field">
+              <span>Author</span>
+              <input
+                type="text"
+                class="prism-ann-input"
+                placeholder="Last name…"
+                value={author}
+                onInput={(e) => setAuthor((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="prism-ann-field">
+              <span>Collection</span>
+              <select
+                class="prism-ann-input"
+                value={collectionKey}
+                onChange={(e) => setCollectionKey((e.currentTarget as HTMLSelectElement).value)}
+              >
+                <option value="">All collections</option>
+                {collections.map((col) => (
+                  <option key={col.key} value={col.key}>
+                    {col.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="prism-ann-field">
+              <span>From date</span>
+              <input
+                type="date"
+                class="prism-ann-input"
+                value={dateFrom}
+                onInput={(e) => setDateFrom((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="prism-ann-field">
+              <span>To date</span>
+              <input
+                type="date"
+                class="prism-ann-input"
+                value={dateTo}
+                onInput={(e) => setDateTo((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+          </div>
+
+          {activeItemKey && (
+            <label class="prism-ann-scope-check">
+              <input
+                type="checkbox"
+                checked={onlyCurrentPaper}
+                onChange={(e) =>
+                  setOnlyCurrentPaper((e.currentTarget as HTMLInputElement).checked)
+                }
+              />
+              <span>
+                Only in current paper
+                {activePaperTitle ? ` (“${activePaperTitle.slice(0, 30)}${activePaperTitle.length > 30 ? "…" : ""}”)` : ""}
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+
+      <div class="prism-ann-results">
+        {loading && results.length === 0 ? (
+          <div class="prism-ann-empty">Searching library annotations…</div>
+        ) : results.length === 0 ? (
+          <div class="prism-ann-empty">
+            No matching annotations found. Try broadening your filters or highlight text in any PDF.
+          </div>
+        ) : (
+          results.map((ann) => (
+            <article
+              key={ann.annotationKey}
+              class="prism-ann-card"
+              style={{ borderLeftColor: ann.color }}
+            >
+              <div class="prism-ann-card-head">
+                <span class="prism-ann-card-title" title={ann.paperTitle}>
+                  {ann.paperTitle}
+                </span>
+                <span class="prism-ann-card-page">p. {ann.pageNumber}</span>
+              </div>
+
+              <div class="prism-ann-card-meta">
+                <span
+                  class="prism-color-swatch"
+                  style={{ backgroundColor: ann.color }}
+                  title={ann.colorName}
+                />
+                <span>{ann.annotationType}</span>
+                {ann.authorsSummary && (
+                  <span class="prism-ann-card-author" title={ann.authorsSummary}>
+                    · {ann.authorsSummary}
+                  </span>
+                )}
+                {ann.dateModified && (
+                  <span class="prism-ann-card-date">· {formatShortDate(ann.dateModified)}</span>
+                )}
+              </div>
+
+              {ann.text && <div class="prism-ann-card-quote">“{ann.text}”</div>}
+
+              {ann.comment && (
+                <div class="prism-ann-card-comment">
+                  <span class="prism-approval-comment-label">Note:</span> {ann.comment}
+                </div>
+              )}
+
+              {ann.tags.length > 0 && (
+                <div class="prism-approval-tags">
+                  {ann.tags.map((t) => (
+                    <span key={t} class="prism-approval-tag">
+                      <TagIcon size={9} />
+                      <span>{t}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div class="prism-ann-card-actions">
+                <button
+                  type="button"
+                  class="prism-ann-action-btn"
+                  title={`Open PDF & highlight p. ${ann.pageNumber}`}
+                  onClick={() => onJump(ann)}
+                >
+                  <EyeIcon size={11} />
+                  <span>Jump to PDF</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-ann-action-btn"
+                  title="Attach this annotation quote to the chat composer"
+                  onClick={() => onAttachQuote(ann)}
+                >
+                  <QuoteIcon size={11} />
+                  <span>Add to Chat</span>
+                </button>
+              </div>
+            </article>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}

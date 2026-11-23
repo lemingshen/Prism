@@ -1,0 +1,331 @@
+import type { ChatExportScope, ChatNode, ChatSession, PaperChatStore } from "../types";
+import {
+  getActivePath,
+  getNodeMarkdownText,
+  parsePaperChatStore,
+  sanitizeStoreForPersistence,
+} from "./tree";
+
+/**
+ * Zotero enforces a hard 250,000-character per-note sync limit.
+ * Roll over into chained part notes well below that threshold (FR-2.4).
+ */
+export const NOTE_CHAR_LIMIT = 180_000;
+const NOTE_HEADER_RESERVE = 2_400;
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function unescapeHtml(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&gt;/g, ">")
+    .replace(/&lt;/g, "<")
+    .replace(/&amp;/g, "&");
+}
+
+export interface EncodedNotePart {
+  partIndex: number;
+  totalParts: number;
+  html: string;
+}
+
+/**
+ * Encodes a `PaperChatStore` into one or more chained Zotero child note HTML payloads
+ * guaranteed to stay under `NOTE_CHAR_LIMIT` (180,000 chars) each (FR-2.1 & FR-2.4).
+ */
+export function encodeStoreToNoteHtmlParts(
+  store: PaperChatStore,
+  options?: { paperTitle?: string; maxNoteChars?: number },
+): EncodedNotePart[] {
+  const cleanStore = sanitizeStoreForPersistence(store, { stripMediaBinaryMeta: true });
+  const rawJson = JSON.stringify(cleanStore);
+  const escapedPayload = escapeHtml(rawJson);
+
+  const maxChars = Math.max(4_000, options?.maxNoteChars ?? NOTE_CHAR_LIMIT);
+  const maxChunkLen = Math.max(1_000, maxChars - NOTE_HEADER_RESERVE);
+
+  const chunks: string[] = [];
+  if (escapedPayload.length <= maxChunkLen) {
+    chunks.push(escapedPayload);
+  } else {
+    let cursor = 0;
+    while (cursor < escapedPayload.length) {
+      let end = Math.min(escapedPayload.length, cursor + maxChunkLen);
+      // Avoid splitting mid HTML entity (e.g. &quot;)
+      if (end < escapedPayload.length) {
+        const lastAmp = escapedPayload.lastIndexOf("&", end - 1);
+        if (lastAmp >= end - 7 && escapedPayload.indexOf(";", lastAmp) >= end) {
+          end = lastAmp;
+        }
+      }
+      chunks.push(escapedPayload.slice(cursor, end));
+      cursor = end;
+    }
+  }
+
+  const sessionCount = Object.keys(cleanStore.sessions).length;
+  const totalNodes = Object.values(cleanStore.sessions).reduce(
+    (sum, s) => sum + Object.keys(s.nodes).length,
+    0,
+  );
+  const titleLine = options?.paperTitle
+    ? `Prism Chat Store — ${options.paperTitle}`
+    : `Prism Chat Store (${cleanStore.paperItemKey})`;
+
+  return chunks.map((chunk, idx) => {
+    const partIndex = idx + 1;
+    const totalParts = chunks.length;
+    const partSuffix = totalParts > 1 ? ` (Part ${partIndex}/${totalParts})` : "";
+    const sessionSummary =
+      partIndex === 1
+        ? `<p>Sessions: ${sessionCount} · Messages: ${totalNodes} · Updated: ${new Date(cleanStore.updatedAt).toISOString()}</p>`
+        : `<p>Continuation chunk ${partIndex} of ${totalParts}.</p>`;
+
+    const html = [
+      `<div data-prism-chat-store="1" data-prism-schema="1" data-prism-part="${partIndex}" data-prism-total="${totalParts}" data-prism-item="${escapeHtml(cleanStore.paperItemKey)}">`,
+      `<h3>${escapeHtml(titleLine + partSuffix)}</h3>`,
+      sessionSummary,
+      `<pre data-prism-payload="1" style="display:none;white-space:pre-wrap;">${chunk}</pre>`,
+      `</div>`,
+    ].join("\n");
+
+    return { partIndex, totalParts, html };
+  });
+}
+
+/**
+ * Decodes single or chained Zotero child note HTML documents back into a `PaperChatStore` (FR-2.1 & FR-2.4).
+ */
+export function decodeStoreFromNoteHtmlParts(
+  htmlParts: string[],
+  fallbackPaperItemKey: string,
+): PaperChatStore | null {
+  const parsedChunks: Array<{ part: number; total: number; payload: string }> = [];
+
+  for (const html of htmlParts) {
+    if (!html || !html.includes("data-prism-payload")) {
+      continue;
+    }
+    const partMatch = html.match(/data-prism-part="(\d+)"/);
+    const totalMatch = html.match(/data-prism-total="(\d+)"/);
+    const payloadMatch = html.match(/<pre[^>]*data-prism-payload="1"[^>]*>([\s\S]*?)<\/pre>/i);
+    if (!payloadMatch || typeof payloadMatch[1] !== "string") {
+      continue;
+    }
+    parsedChunks.push({
+      part: partMatch ? Number(partMatch[1]) : 1,
+      total: totalMatch ? Number(totalMatch[1]) : 1,
+      payload: payloadMatch[1],
+    });
+  }
+
+  if (parsedChunks.length === 0) {
+    return null;
+  }
+
+  parsedChunks.sort((a, b) => a.part - b.part);
+  const combinedEscaped = parsedChunks.map((c) => c.payload).join("");
+  const rawJson = unescapeHtml(combinedEscaped);
+
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    return parsePaperChatStore(parsed, fallbackPaperItemKey);
+  } catch {
+    return null;
+  }
+}
+
+function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
+  const lines: string[] = [];
+  const text = getNodeMarkdownText(node).trim();
+
+  if (node.kind === "compaction") {
+    lines.push(`### Context Compaction Checkpoint${branchTag ? ` ${branchTag}` : ""}`);
+    lines.push("");
+    lines.push(text);
+    return lines.join("\n");
+  }
+
+  const roleHeading = node.role === "user" ? "User" : "Prism";
+  const meta: string[] = [];
+  if (node.model) meta.push(node.model);
+  if (node.reasoningEffort && node.reasoningEffort !== "off") {
+    meta.push(`reasoning: ${node.reasoningEffort}`);
+  }
+  const metaSuffix = meta.length > 0 ? ` (${meta.join(" · ")})` : "";
+  const branchSuffix = branchTag ? ` ${branchTag}` : "";
+
+  lines.push(`### ${roleHeading}${metaSuffix}${branchSuffix}`);
+  lines.push("");
+
+  if (node.attachedQuotes && node.attachedQuotes.length > 0) {
+    for (const q of node.attachedQuotes) {
+      const pageTag = q.pageNumber ? ` *(p. ${q.pageNumber})*` : "";
+      lines.push(`> ${q.text.replace(/\n/g, "\n> ")}${pageTag}`);
+    }
+    lines.push("");
+  }
+
+  if (node.reasoning) {
+    lines.push("<details>");
+    lines.push("<summary>Thought process</summary>");
+    lines.push("");
+    lines.push(node.reasoning.trim());
+    lines.push("");
+    lines.push("</details>");
+    lines.push("");
+  }
+
+  if (text) {
+    lines.push(text);
+  }
+
+  const mediaParts = node.parts.filter((p) => p.type === "media_ref" || p.type === "pdf_crop_ref");
+  for (const mp of mediaParts) {
+    if (mp.type === "media_ref") {
+      lines.push("", `*[Attached media: ${mp.caption ?? mp.assetId} (${mp.mimeType})]*`);
+    } else if (mp.type === "pdf_crop_ref") {
+      lines.push("", `*[PDF figure crop: p. ${mp.pageIndex + 1}${mp.caption ? ` — ${mp.caption}` : ""}]*`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Exports either the active branch or the full branching session tree to clean Markdown (FR-2.7).
+ */
+export function exportSessionToMarkdown(
+  session: ChatSession,
+  options: { exportScope: ChatExportScope; paperTitle?: string },
+): string {
+  const lines: string[] = [];
+  lines.push(`# ${session.title}`);
+  lines.push("");
+  if (options.paperTitle) {
+    lines.push(`- **Paper:** ${options.paperTitle}`);
+  }
+  lines.push(`- **Scope:** ${session.scope}`);
+  lines.push(
+    `- **Exported:** ${new Date().toISOString()} (${options.exportScope === "active-branch" ? "Active branch" : "Full conversation tree"})`,
+  );
+  lines.push("");
+  lines.push("---");
+  lines.push("");
+
+  if (options.exportScope === "active-branch") {
+    const path = getActivePath(session);
+    for (const node of path) {
+      lines.push(formatNodeMarkdown(node));
+      lines.push("");
+    }
+    return lines.join("\n").trim() + "\n";
+  }
+
+  // Full tree DFS traversal with clear branch numbering
+  const visited = new Set<string>();
+  const walk = (nodeId: string, branchLabel: string) => {
+    if (visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const node = session.nodes[nodeId];
+    if (!node) return;
+    lines.push(formatNodeMarkdown(node, branchLabel ? `[Branch ${branchLabel}]` : undefined));
+    lines.push("");
+    if (node.childrenIds.length === 1) {
+      walk(node.childrenIds[0]!, branchLabel);
+    } else {
+      node.childrenIds.forEach((childId, idx) => {
+        const nextLabel = branchLabel ? `${branchLabel}.${idx + 1}` : `${idx + 1}`;
+        walk(childId, nextLabel);
+      });
+    }
+  };
+
+  if (session.rootNodeIds.length === 1) {
+    walk(session.rootNodeIds[0]!, "");
+  } else {
+    session.rootNodeIds.forEach((rootId, idx) => {
+      walk(rootId, `${idx + 1}`);
+    });
+  }
+
+  return lines.join("\n").trim() + "\n";
+}
+
+function markdownToSimpleNoteHtml(md: string): string {
+  const blocks: string[] = [];
+  const lines = md.split("\n");
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (line.trim().startsWith("```")) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
+        codeLines.push(lines[i] ?? "");
+        i += 1;
+      }
+      i += 1;
+      blocks.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+    if (line.trim() === "---") {
+      blocks.push("<hr/>");
+      i += 1;
+      continue;
+    }
+    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1]!.length;
+      blocks.push(`<h${level}>${escapeHtml(hMatch[2]!)}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && (lines[i] ?? "").startsWith("> ")) {
+        quoteLines.push((lines[i] ?? "").slice(2));
+        i += 1;
+      }
+      blocks.push(`<blockquote><p>${escapeHtml(quoteLines.join(" "))}</p></blockquote>`);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? "")) {
+        items.push((lines[i] ?? "").replace(/^\s*[-*]\s+/, ""));
+        i += 1;
+      }
+      blocks.push(
+        `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`,
+      );
+      continue;
+    }
+    blocks.push(`<p>${escapeHtml(line)}</p>`);
+    i += 1;
+  }
+
+  return blocks.join("\n");
+}
+
+/**
+ * Exports a session into a clean, readable Zotero Note HTML body (FR-2.7).
+ */
+export function exportSessionToZoteroNoteHtml(
+  session: ChatSession,
+  options: { exportScope: ChatExportScope; paperTitle?: string },
+): string {
+  const markdown = exportSessionToMarkdown(session, options);
+  return `<div data-prism-export="1">\n${markdownToSimpleNoteHtml(markdown)}\n</div>`;
+}

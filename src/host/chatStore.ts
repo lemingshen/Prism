@@ -1,0 +1,844 @@
+import {
+  decodeStoreFromNoteHtmlParts,
+  encodeStoreToNoteHtmlParts,
+  exportSessionToMarkdown,
+  exportSessionToZoteroNoteHtml,
+} from "../core/chat/serialization";
+import {
+  createEmptyStore,
+  mergePaperChatStores,
+  parsePaperChatStore,
+  sanitizeStoreForPersistence,
+} from "../core/chat/tree";
+import {
+  WORKSPACE_STORE_KEY,
+  type ChatExportRequest,
+  type ChatExportResult,
+  type ChatScope,
+  type ChatSyncStatus,
+  type PaperChatStore,
+  type StorageMode,
+} from "../core/types";
+import { logger } from "./logger";
+
+export const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
+export const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
+export const PRISM_CHAT_FILENAME = "prism-chat-history.json";
+const PRISM_WORKSPACE_TITLE = "[Prism AI Research Workspace]";
+const DEFAULT_FLUSH_DEBOUNCE_MS = 1_200;
+
+interface PendingMediaBlob {
+  assetId: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+interface PendingFlushEntry {
+  store: PaperChatStore;
+  storageMode: StorageMode;
+  pendingMedia: PendingMediaBlob[];
+  timer: ReturnType<typeof setTimeout> | null;
+  onStatus?: (status: ChatSyncStatus) => void;
+}
+
+interface GlobalIoUtils {
+  readUTF8: (path: string) => Promise<string>;
+  writeUTF8: (path: string, data: string) => Promise<number>;
+  read: (path: string) => Promise<Uint8Array>;
+  write: (path: string, data: Uint8Array) => Promise<number>;
+  exists: (path: string) => Promise<boolean>;
+  makeDirectory: (path: string, options?: { ignoreExisting?: boolean; createAncestors?: boolean }) => Promise<void>;
+  remove: (path: string, options?: { ignoreAbsent?: boolean; recursive?: boolean }) => Promise<void>;
+}
+
+interface GlobalPathUtils {
+  join: (...parts: string[]) => string;
+}
+
+function getIoUtils(): GlobalIoUtils | null {
+  const g = globalThis as unknown as { IOUtils?: GlobalIoUtils };
+  return g.IOUtils ?? null;
+}
+
+function getPathUtils(): GlobalPathUtils | null {
+  const g = globalThis as unknown as { PathUtils?: GlobalPathUtils };
+  return g.PathUtils ?? null;
+}
+
+function mimeToExt(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("png")) return "png";
+  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("svg")) return "svg";
+  if (lower.includes("audio/mpeg")) return "mp3";
+  if (lower.includes("audio/wav")) return "wav";
+  return "bin";
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function sanitizeFileSlug(raw: string): string {
+  return (
+    raw
+      .replace(/[^a-zA-Z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64) || "prism-chat"
+  );
+}
+
+function hasStoreMeaningfulContent(store: PaperChatStore): boolean {
+  for (const session of Object.values(store.sessions)) {
+    if (Object.keys(session.nodes).length > 0) {
+      return true;
+    }
+  }
+  return Object.keys(store.sessions).length > 1;
+}
+
+function areStoresEquivalent(a: PaperChatStore, b: PaperChatStore): boolean {
+  try {
+    return (
+      JSON.stringify(sanitizeStoreForPersistence(a)) ===
+      JSON.stringify(sanitizeStoreForPersistence(b))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export class ChatStoreManager {
+  private readonly pendingFlushes = new Map<string, PendingFlushEntry>();
+  private readonly inFlightWrites = new Map<string, Promise<void>>();
+
+  private getLocalCacheFilePath(storeKey: string): string | null {
+    const pathUtils = getPathUtils();
+    if (!pathUtils || typeof Zotero === "undefined") {
+      return null;
+    }
+    const profileDir =
+      (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
+      (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
+    if (!profileDir) {
+      return null;
+    }
+    const safeKey = storeKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return pathUtils.join(profileDir, "prism-cache", "stores", `${safeKey}.json`);
+  }
+
+  private async readLocalCache(storeKey: string): Promise<PaperChatStore | null> {
+    const io = getIoUtils();
+    const cachePath = this.getLocalCacheFilePath(storeKey);
+    if (!io || !cachePath) {
+      return null;
+    }
+    try {
+      if (!(await io.exists(cachePath))) {
+        return null;
+      }
+      const raw = await io.readUTF8(cachePath);
+      const parsed = JSON.parse(raw) as unknown;
+      return parsePaperChatStore(parsed, storeKey);
+    } catch (err) {
+      logger.debug(`Failed to read local Prism cache for ${storeKey}: ${String(err)}`);
+      return null;
+    }
+  }
+
+  private async writeLocalCache(store: PaperChatStore): Promise<void> {
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    const cachePath = this.getLocalCacheFilePath(store.paperItemKey);
+    if (!io || !pathUtils || !cachePath) {
+      return;
+    }
+    try {
+      const profileDir =
+        (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
+        (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
+      if (profileDir) {
+        const dirPath = pathUtils.join(profileDir, "prism-cache", "stores");
+        await io.makeDirectory(dirPath, { ignoreExisting: true, createAncestors: true });
+      }
+      const clean = sanitizeStoreForPersistence(store);
+      await io.writeUTF8(cachePath, JSON.stringify(clean));
+    } catch (err) {
+      logger.debug(`Failed to update local Prism cache for ${store.paperItemKey}: ${String(err)}`);
+    }
+  }
+
+  /**
+   * Resolves the Zotero parent item for a given storeKey:
+   * - Regular paper key: returns the corresponding Zotero paper item.
+   * - `WORKSPACE_STORE_KEY`: finds or (when `createIfMissing` is true) creates the dedicated
+   *   synced standalone `[Prism AI Research Workspace]` item (FR-2.5).
+   */
+  private async resolveHostItem(
+    storeKey: string,
+    createIfMissing: boolean,
+  ): Promise<Zotero.Item | null> {
+    if (typeof Zotero === "undefined") {
+      return null;
+    }
+    const libraryID = Zotero.Libraries.userLibraryID;
+
+    if (storeKey !== WORKSPACE_STORE_KEY) {
+      try {
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, storeKey);
+        if (!item || item.deleted) {
+          return null;
+        }
+        if (item.isAttachment?.() && item.parentItem) {
+          return item.parentItem;
+        }
+        return item;
+      } catch (err) {
+        logger.error(err, `Failed to resolve paper item ${storeKey}`);
+        return null;
+      }
+    }
+
+    // Search for existing standalone Workspace item tagged `_ai_research_workspace`
+    try {
+      const search = new Zotero.Search({ libraryID });
+      search.addCondition("tag", "is", PRISM_WORKSPACE_TAG);
+      search.addCondition("deleted", "false");
+      const ids = await search.search();
+      for (const id of ids) {
+        const candidate = Zotero.Items.get(id);
+        if (candidate && candidate.isRegularItem?.() && !candidate.deleted) {
+          return candidate;
+        }
+      }
+    } catch (err) {
+      logger.error(err, "Failed searching for Prism Research Workspace item");
+    }
+
+    if (!createIfMissing) {
+      return null;
+    }
+
+    try {
+      const workspaceItem = new Zotero.Item("document");
+      workspaceItem.libraryID = libraryID;
+      workspaceItem.setField("title", PRISM_WORKSPACE_TITLE);
+      workspaceItem.setField(
+        "abstractNote",
+        "Dedicated Zotero item managed by Prism to sync Collection and Library-wide AI research conversations across your devices.",
+      );
+      workspaceItem.addTag(PRISM_WORKSPACE_TAG);
+      await workspaceItem.saveTx();
+      return workspaceItem;
+    } catch (err) {
+      logger.error(err, "Failed creating Prism Research Workspace item");
+      return null;
+    }
+  }
+
+  private findChatStoreAttachment(parentItem: Zotero.Item): Zotero.Item | null {
+    const attachmentIds = parentItem.getAttachments?.() ?? [];
+    for (const id of attachmentIds) {
+      const att = Zotero.Items.get(id);
+      if (!att || att.deleted) continue;
+      const isStored =
+        att.attachmentLinkMode === Zotero.Attachments.LINK_MODE_IMPORTED_FILE;
+      if (!isStored) continue;
+      const hasTag = att.hasTag?.(PRISM_CHAT_STORE_TAG);
+      const filename = String(att.attachmentFilename ?? "");
+      if (hasTag || filename === PRISM_CHAT_FILENAME) {
+        return att;
+      }
+    }
+    return null;
+  }
+
+  private findChatStoreNotes(parentItem: Zotero.Item): Zotero.Item[] {
+    const noteIds = parentItem.getNotes?.() ?? [];
+    const notes: Zotero.Item[] = [];
+    for (const id of noteIds) {
+      const note = Zotero.Items.get(id);
+      if (!note || note.deleted) continue;
+      const hasTag = note.hasTag?.(PRISM_CHAT_STORE_TAG);
+      const html = String(note.getNote?.() ?? "");
+      if (hasTag || html.includes('data-prism-chat-store="1"')) {
+        notes.push(note);
+      }
+    }
+    notes.sort((a, b) => {
+      const partA = Number(String(a.getNote?.() ?? "").match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
+      const partB = Number(String(b.getNote?.() ?? "").match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
+      return partA - partB;
+    });
+    return notes;
+  }
+
+  private async readFromAttachmentAdapter(
+    parentItem: Zotero.Item,
+    storeKey: string,
+  ): Promise<{ store: PaperChatStore; mediaDataUrls: Record<string, string> } | null> {
+    const att = this.findChatStoreAttachment(parentItem);
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    if (!att || !io || !pathUtils) {
+      return null;
+    }
+
+    try {
+      const storageDir = Zotero.Attachments.getStorageDirectory(att);
+      const jsonPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
+      if (!(await io.exists(jsonPath))) {
+        const fallbackPath = await att.getFilePathAsync?.();
+        if (!fallbackPath || !(await io.exists(fallbackPath))) {
+          return null;
+        }
+        const raw = await io.readUTF8(fallbackPath);
+        const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
+        return parsed ? { store: parsed, mediaDataUrls: {} } : null;
+      }
+
+      const raw = await io.readUTF8(jsonPath);
+      const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
+      if (!parsed) {
+        return null;
+      }
+
+      const mediaDataUrls = await this.hydrateMediaAssets(storageDir.path, parsed);
+      return { store: parsed, mediaDataUrls };
+    } catch (err) {
+      logger.error(err, `Failed reading Prism attachment chat store for ${storeKey}`);
+      return null;
+    }
+  }
+
+  private async hydrateMediaAssets(
+    storageDirPath: string,
+    store: PaperChatStore,
+  ): Promise<Record<string, string>> {
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    const result: Record<string, string> = {};
+    if (!io || !pathUtils) {
+      return result;
+    }
+
+    const mediaRefs = new Map<string, string>();
+    for (const session of Object.values(store.sessions)) {
+      for (const node of Object.values(session.nodes)) {
+        for (const part of node.parts) {
+          if (part.type === "media_ref") {
+            mediaRefs.set(part.assetId, part.mimeType);
+          }
+        }
+      }
+    }
+
+    for (const [assetId, mimeType] of mediaRefs.entries()) {
+      try {
+        const ext = mimeToExt(mimeType);
+        const filePath = pathUtils.join(storageDirPath, "media", `${assetId}.${ext}`);
+        if (await io.exists(filePath)) {
+          const bytes = await io.read(filePath);
+          result[assetId] = `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+        }
+      } catch {
+        // Non-fatal: missing media asset degrades gracefully
+      }
+    }
+    return result;
+  }
+
+  private readFromNoteAdapter(parentItem: Zotero.Item, storeKey: string): PaperChatStore | null {
+    const notes = this.findChatStoreNotes(parentItem);
+    if (notes.length === 0) {
+      return null;
+    }
+    const htmlParts = notes.map((n) => String(n.getNote?.() ?? ""));
+    return decodeStoreFromNoteHtmlParts(htmlParts, storeKey);
+  }
+
+  /**
+   * Loads the chat store for a paper (or workspace), merging synced Zotero storage
+   * with local cache deterministically if offline changes diverged across devices (FR-2.5 & FR-2.6).
+   */
+  public async loadStore(
+    storeKey: string,
+    defaultScope: ChatScope,
+    storageMode: StorageMode,
+  ): Promise<{
+    store: PaperChatStore;
+    mergedConflict: boolean;
+    mediaDataUrls: Record<string, string>;
+  }> {
+    // If there is an unsaved pending flush for this key, use its latest in-memory store immediately
+    const pending = this.pendingFlushes.get(storeKey);
+    const localCache = pending?.store ?? (await this.readLocalCache(storeKey));
+
+    const parentItem = await this.resolveHostItem(storeKey, false);
+    let syncedStore: PaperChatStore | null = null;
+    let mediaDataUrls: Record<string, string> = {};
+
+    if (parentItem) {
+      const fromAttachment = await this.readFromAttachmentAdapter(parentItem, storeKey);
+      const fromNote = this.readFromNoteAdapter(parentItem, storeKey);
+
+      if (fromAttachment) {
+        mediaDataUrls = fromAttachment.mediaDataUrls;
+      }
+
+      if (fromAttachment && fromNote) {
+        syncedStore = mergePaperChatStores(fromAttachment.store, fromNote);
+      } else if (storageMode === "attachment") {
+        syncedStore = fromAttachment?.store ?? fromNote ?? null;
+      } else {
+        syncedStore = fromNote ?? fromAttachment?.store ?? null;
+      }
+    }
+
+    let finalStore: PaperChatStore;
+    let mergedConflict = false;
+
+    if (localCache && syncedStore) {
+      if (areStoresEquivalent(localCache, syncedStore)) {
+        finalStore = syncedStore;
+      } else {
+        finalStore = mergePaperChatStores(localCache, syncedStore);
+        mergedConflict = true;
+        // Persist merged result back to both cache and synced Zotero item so conflict resolves everywhere
+        await this.writeLocalCache(finalStore);
+        this.scheduleSave(finalStore, storageMode, [], false);
+      }
+    } else if (syncedStore) {
+      finalStore = syncedStore;
+      await this.writeLocalCache(finalStore);
+    } else if (localCache) {
+      finalStore = localCache;
+    } else {
+      finalStore = createEmptyStore(storeKey, defaultScope);
+    }
+
+    // Guarantee at least one active session exists
+    if (Object.keys(finalStore.sessions).length === 0) {
+      finalStore = createEmptyStore(storeKey, defaultScope);
+    } else if (!finalStore.activeSessionId || !finalStore.sessions[finalStore.activeSessionId]) {
+      const newest = Object.values(finalStore.sessions).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      finalStore = { ...finalStore, activeSessionId: newest?.id ?? null };
+    }
+
+    return { store: finalStore, mergedConflict, mediaDataUrls };
+  }
+
+  /**
+   * Writes local cache immediately for instant responsiveness, then debounces writing to
+   * Zotero's synced stored attachment or child note to protect WebDAV quotas (FR-2.4).
+   */
+  public scheduleSave(
+    store: PaperChatStore,
+    storageMode: StorageMode,
+    pendingMedia: PendingMediaBlob[] = [],
+    immediate = false,
+    onStatus?: (status: ChatSyncStatus) => void,
+  ): void {
+    const cleanStore = sanitizeStoreForPersistence(store);
+    const storeKey = cleanStore.paperItemKey;
+
+    // Fast non-synced local cache updates right away
+    void this.writeLocalCache(cleanStore);
+
+    const existing = this.pendingFlushes.get(storeKey);
+    if (existing?.timer) {
+      clearTimeout(existing.timer);
+    }
+
+    const combinedMedia = [...(existing?.pendingMedia ?? []), ...pendingMedia];
+    const entry: PendingFlushEntry = {
+      store: cleanStore,
+      storageMode,
+      pendingMedia: combinedMedia,
+      timer: null,
+      onStatus: onStatus ?? existing?.onStatus,
+    };
+
+    if (immediate) {
+      this.pendingFlushes.set(storeKey, entry);
+      void this.executeFlush(storeKey);
+      return;
+    }
+
+    entry.onStatus?.({
+      storeKey,
+      state: "saving",
+      storageMode,
+      detail: "Queued for Zotero sync…",
+    });
+
+    entry.timer = setTimeout(() => {
+      void this.executeFlush(storeKey);
+    }, DEFAULT_FLUSH_DEBOUNCE_MS);
+
+    this.pendingFlushes.set(storeKey, entry);
+  }
+
+  private async executeFlush(storeKey: string): Promise<void> {
+    const entry = this.pendingFlushes.get(storeKey);
+    if (!entry) {
+      return;
+    }
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    this.pendingFlushes.delete(storeKey);
+
+    // Avoid creating empty Zotero attachment/note clutter for untouched blank sessions
+    if (!hasStoreMeaningfulContent(entry.store) && entry.pendingMedia.length === 0) {
+      entry.onStatus?.({
+        storeKey,
+        state: "idle",
+        storageMode: entry.storageMode,
+      });
+      return;
+    }
+
+    const previousWrite = this.inFlightWrites.get(storeKey) ?? Promise.resolve();
+    const nextWrite = previousWrite
+      .catch(() => {})
+      .then(async () => {
+        entry.onStatus?.({
+          storeKey,
+          state: "saving",
+          storageMode: entry.storageMode,
+        });
+
+        try {
+          if (entry.storageMode === "attachment") {
+            await this.writeToAttachmentAdapter(entry.store, entry.pendingMedia);
+          } else {
+            await this.writeToNoteAdapter(entry.store);
+          }
+
+          entry.onStatus?.({
+            storeKey,
+            state: "saved",
+            storageMode: entry.storageMode,
+            lastSavedAt: Date.now(),
+          });
+        } catch (err) {
+          logger.error(err, `Failed persisting Prism chat store for ${storeKey}`);
+          entry.onStatus?.({
+            storeKey,
+            state: "error",
+            storageMode: entry.storageMode,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+
+    this.inFlightWrites.set(storeKey, nextWrite);
+    await nextWrite;
+  }
+
+  /**
+   * Mode A — Dedicated Stored Child Attachment (`storage/<ATT_KEY>/prism-chat-history.json`
+   * + `media/<assetId>.<ext>`), explicitly marked modified for Zotero File Sync / WebDAV (FR-2.1).
+   */
+  private async writeToAttachmentAdapter(
+    store: PaperChatStore,
+    pendingMedia: PendingMediaBlob[],
+  ): Promise<void> {
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    if (!io || !pathUtils || typeof Zotero === "undefined") {
+      return;
+    }
+
+    const parentItem = await this.resolveHostItem(store.paperItemKey, true);
+    if (!parentItem) {
+      return;
+    }
+
+    const jsonText = JSON.stringify(sanitizeStoreForPersistence(store), null, 2);
+    let att = this.findChatStoreAttachment(parentItem);
+
+    if (!att) {
+      // Import via temporary file using Zotero.Attachments.importFromFile so Zotero creates a
+      // genuine STORED child attachment (`LINK_MODE_IMPORTED_FILE`), never a linked file.
+      const tempDir = Zotero.getTempDirectory();
+      const tempPath = pathUtils.join(
+        tempDir.path,
+        `prism-chat-${store.paperItemKey}-${Date.now()}.json`,
+      );
+      await io.writeUTF8(tempPath, jsonText);
+      try {
+        att = await Zotero.Attachments.importFromFile({
+          file: tempPath,
+          parentItemID: parentItem.id,
+          title: "Prism Chat History",
+          contentType: "application/json",
+          fileBaseName: "prism-chat-history",
+        });
+      } finally {
+        await io.remove(tempPath, { ignoreAbsent: true }).catch(() => {});
+      }
+    } else {
+      const storageDir = Zotero.Attachments.getStorageDirectory(att);
+      await io.makeDirectory(storageDir.path, { ignoreExisting: true, createAncestors: true });
+      const targetPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
+      await io.writeUTF8(targetPath, jsonText);
+    }
+
+    // Write any newly created multimodal media assets into storage/<ATT_KEY>/media/
+    if (att && pendingMedia.length > 0) {
+      const storageDir = Zotero.Attachments.getStorageDirectory(att);
+      const mediaDir = pathUtils.join(storageDir.path, "media");
+      await io.makeDirectory(mediaDir, { ignoreExisting: true, createAncestors: true });
+      for (const blob of pendingMedia) {
+        const ext = mimeToExt(blob.mimeType);
+        const mediaPath = pathUtils.join(mediaDir, `${blob.assetId}.${ext}`);
+        await io.write(mediaPath, base64ToUint8Array(blob.dataBase64));
+      }
+    }
+
+    if (att) {
+      if (!att.hasTag?.(PRISM_CHAT_STORE_TAG)) {
+        att.addTag(PRISM_CHAT_STORE_TAG);
+      }
+      // Explicitly notify Zotero File Sync / WebDAV that the stored attachment folder changed (FR-2.1)
+      try {
+        const storageLocal = (
+          Zotero as unknown as {
+            Sync?: {
+              Storage?: {
+                Local?: {
+                  SYNC_STATE_TO_UPLOAD?: number;
+                  checkForUpdatedFiles?: (libraryID: number, itemIDs: number[]) => Promise<boolean>;
+                  updateSyncStates?: (
+                    libraryID: number,
+                    itemIDs: number[],
+                    state: number,
+                  ) => Promise<void>;
+                };
+              };
+            };
+          }
+        ).Sync?.Storage?.Local;
+
+        if (storageLocal?.checkForUpdatedFiles) {
+          await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]);
+        }
+        if (storageLocal?.updateSyncStates && typeof storageLocal.SYNC_STATE_TO_UPLOAD === "number") {
+          await storageLocal.updateSyncStates(
+            att.libraryID,
+            [att.id],
+            storageLocal.SYNC_STATE_TO_UPLOAD,
+          );
+        }
+      } catch (err) {
+        logger.debug(`Non-fatal sync-state refresh warning: ${String(err)}`);
+      }
+      await att.saveTx();
+    }
+  }
+
+  /**
+   * Mode B — Tagged Child Note Adapter with automatic <180K char part rollover (FR-2.1 & FR-2.4).
+   */
+  private async writeToNoteAdapter(store: PaperChatStore): Promise<void> {
+    if (typeof Zotero === "undefined") {
+      return;
+    }
+
+    const parentItem = await this.resolveHostItem(store.paperItemKey, true);
+    if (!parentItem) {
+      return;
+    }
+
+    const paperTitle = String(parentItem.getField?.("title") ?? "").trim() || undefined;
+    const parts = encodeStoreToNoteHtmlParts(store, { paperTitle });
+    const existingNotes = this.findChatStoreNotes(parentItem);
+
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!;
+      const existing = existingNotes[i];
+      if (existing) {
+        existing.setNote(part.html);
+        if (!existing.hasTag?.(PRISM_CHAT_STORE_TAG)) {
+          existing.addTag(PRISM_CHAT_STORE_TAG);
+        }
+        await existing.saveTx();
+      } else {
+        const note = new Zotero.Item("note");
+        note.libraryID = parentItem.libraryID;
+        note.parentKey = parentItem.key;
+        note.setNote(part.html);
+        note.addTag(PRISM_CHAT_STORE_TAG);
+        await note.saveTx();
+      }
+    }
+
+    // Remove obsolete trailing part notes if the chat history shrank
+    for (let i = parts.length; i < existingNotes.length; i += 1) {
+      const obsolete = existingNotes[i];
+      if (obsolete) {
+        await obsolete.eraseTx?.();
+      }
+    }
+  }
+
+  /**
+   * Flushes all pending debounced writes immediately (called on paper switch or window shutdown).
+   */
+  public async flushAll(): Promise<void> {
+    const keys = Array.from(this.pendingFlushes.keys());
+    await Promise.all(keys.map((key) => this.executeFlush(key)));
+    await Promise.all(Array.from(this.inFlightWrites.values()).map((p) => p.catch(() => {})));
+  }
+
+  /**
+   * Exports a session (active branch or full tree) to a Markdown file or clean Zotero Note (FR-2.7).
+   */
+  public async exportSession(
+    win: Window,
+    request: ChatExportRequest,
+    storageMode: StorageMode,
+  ): Promise<ChatExportResult> {
+    const { store } = await this.loadStore(request.storeKey, "paper", storageMode);
+    const session = store.sessions[request.sessionId];
+    if (!session) {
+      return {
+        ok: false,
+        format: request.format,
+        message: "Session not found for export.",
+      };
+    }
+
+    if (request.format === "zotero-note") {
+      try {
+        const parentItem = await this.resolveHostItem(request.storeKey, false);
+        const note = new Zotero.Item("note");
+        note.libraryID = parentItem?.libraryID ?? Zotero.Libraries.userLibraryID;
+        if (parentItem && request.storeKey !== WORKSPACE_STORE_KEY) {
+          note.parentKey = parentItem.key;
+        }
+        const html = exportSessionToZoteroNoteHtml(session, {
+          exportScope: request.exportScope,
+          paperTitle: request.paperTitle,
+        });
+        note.setNote(html);
+        note.addTag("Prism Export");
+        await note.saveTx();
+        return {
+          ok: true,
+          format: "zotero-note",
+          message:
+            parentItem && request.storeKey !== WORKSPACE_STORE_KEY
+              ? `Saved "${session.title}" as a child Zotero note.`
+              : `Saved "${session.title}" as a Zotero note.`,
+        };
+      } catch (err) {
+        logger.error(err, "Failed exporting session to Zotero Note");
+        return {
+          ok: false,
+          format: "zotero-note",
+          message: err instanceof Error ? err.message : "Failed to save Zotero note.",
+        };
+      }
+    }
+
+    // Export to Markdown (.md) file via Zotero FilePicker
+    try {
+      const markdown = exportSessionToMarkdown(session, {
+        exportScope: request.exportScope,
+        paperTitle: request.paperTitle,
+      });
+      const io = getIoUtils();
+      if (!io) {
+        return {
+          ok: false,
+          format: "markdown-file",
+          message: "Filesystem API unavailable in this environment.",
+        };
+      }
+
+      const fp = (
+        Components.classes as unknown as Record<
+          string,
+          {
+            createInstance: (iface: unknown) => {
+              init: (w: Window, title: string, mode: number) => void;
+              appendFilter: (title: string, filter: string) => void;
+              defaultExtension: string;
+              defaultString: string;
+              file?: { path: string };
+              open: (cb: (result: number) => void) => void;
+            };
+          }
+        >
+      )["@mozilla.org/filepicker;1"]?.createInstance(Components.interfaces.nsIFilePicker);
+
+      const nsIFilePicker = Components.interfaces.nsIFilePicker as unknown as {
+        modeSave: number;
+        returnOK: number;
+        returnReplace: number;
+      };
+
+      if (!fp) {
+        return {
+          ok: false,
+          format: "markdown-file",
+          message: "Could not open file save dialog.",
+        };
+      }
+
+      fp.init(win, "Export Prism Chat as Markdown", nsIFilePicker.modeSave);
+      fp.appendFilter("Markdown Files", "*.md");
+      fp.defaultExtension = "md";
+      fp.defaultString = `${sanitizeFileSlug(session.title)}.md`;
+
+      const result = await new Promise<number>((resolve) => fp.open(resolve));
+      if (
+        (result !== nsIFilePicker.returnOK && result !== nsIFilePicker.returnReplace) ||
+        !fp.file?.path
+      ) {
+        return {
+          ok: false,
+          format: "markdown-file",
+          message: "Export cancelled.",
+        };
+      }
+
+      await io.writeUTF8(fp.file.path, markdown);
+      return {
+        ok: true,
+        format: "markdown-file",
+        message: `Exported "${session.title}" to ${fp.file.path.split(/[\\/]/).pop() ?? "Markdown file"}.`,
+      };
+    } catch (err) {
+      logger.error(err, "Failed exporting session to Markdown file");
+      return {
+        ok: false,
+        format: "markdown-file",
+        message: err instanceof Error ? err.message : "Failed to export Markdown file.",
+      };
+    }
+  }
+}
+
+export const chatStoreManager = new ChatStoreManager();
