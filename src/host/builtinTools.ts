@@ -10,10 +10,21 @@ import { annotationManager, type ProposeAnnotationSpec } from "./annotationManag
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import {
+  fetchWebUrlContent,
+  getOpenAlexCitationNetwork,
+  runByokWebSearch,
+  searchOpenAlexWorks,
+} from "./externalDiscovery";
+import { libraryMutationManager } from "./libraryMutationManager";
+import { searchStructuredLibrary } from "./librarySearch";
+import { mcpClientManager } from "./mcpClientManager";
+import {
   extractPaperBundle,
   formatAuthorYear,
   selectRelevantPagesFromBundle,
 } from "./pdfTextIndex";
+import { semanticIndexManager } from "./semanticIndexManager";
+import { skillsManager } from "./skillsManager";
 
 /**
  * Built-in read-only Zotero tools enabled for all LLMs via FR-1.7 & Epic 4 (FR-4.1 / FR-4.4).
@@ -225,6 +236,508 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
           description: "Maximum number of annotations to return (default 25, max 80).",
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_library_metadata",
+    description:
+      "Structured metadata search over the user's Zotero library via Zotero.Search (filter by title, creators/authors, year range, venue/journal, DOI, tag, collection, or keywords). Combine with `semantic_search_library` and `read_paper_pages` in multi-step hybrid retrieval.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "General keywords to match across title, abstract, authors, venue, and tags.",
+        },
+        title: {
+          type: "string",
+          description: "Substring to match in the paper title.",
+        },
+        creator: {
+          type: "string",
+          description: "Author/creator surname or name.",
+        },
+        yearFrom: {
+          type: "integer",
+          description: "Minimum publication year (inclusive, e.g. 2022).",
+        },
+        yearTo: {
+          type: "integer",
+          description: "Maximum publication year (inclusive, e.g. 2026).",
+        },
+        venue: {
+          type: "string",
+          description: "Journal, conference, or proceedings venue name.",
+        },
+        doi: {
+          type: "string",
+          description: "Exact or partial DOI.",
+        },
+        tag: {
+          type: "string",
+          description: "Filter by Zotero item tag.",
+        },
+        collectionKey: {
+          type: "string",
+          description: "Optional Zotero collectionKey to restrict search.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of matching papers (default 12, max 30).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_library_fulltext",
+    description:
+      "Search Zotero's built-in full-text PDF index (`Zotero.Fulltext` / `attachmentContent`) across the entire library or a collection for exact phrases, metrics, equations, or methods, returning page-numbered excerpts ready for citation.",
+    parameters: {
+      type: "object",
+      properties: {
+        fulltextQuery: {
+          type: "string",
+          description: "Exact phrase or terms to search inside indexed PDF full texts.",
+        },
+        creator: {
+          type: "string",
+          description: "Optional author surname filter.",
+        },
+        yearFrom: {
+          type: "integer",
+          description: "Optional minimum publication year.",
+        },
+        yearTo: {
+          type: "integer",
+          description: "Optional maximum publication year.",
+        },
+        tag: {
+          type: "string",
+          description: "Optional tag filter.",
+        },
+        collectionKey: {
+          type: "string",
+          description: "Optional Zotero collectionKey filter.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of matching papers (default 10, max 20).",
+        },
+      },
+      required: ["fulltextQuery"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "semantic_search_library",
+    description:
+      "Hybrid local semantic vector + lexical search over the user's Zotero library (Tier 1: titles, abstracts, notes, annotations; Tier 2: indexed full-text PDF chunks). Ideal for conceptual discovery, finding supporting/contradicting papers, and cross-paper synthesis.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Natural-language concept, research claim, or question to retrieve semantically similar passages.",
+        },
+        tier: {
+          type: "string",
+          enum: ["all", "tier1", "tier2"],
+          description: "Search across all tiers (default), only Tier 1 summaries, or only Tier 2 PDF chunks.",
+        },
+        collectionKey: {
+          type: "string",
+          description: "Optional Zotero collectionKey filter.",
+        },
+        tag: {
+          type: "string",
+          description: "Optional tag filter.",
+        },
+        yearFrom: {
+          type: "integer",
+          description: "Optional minimum publication year.",
+        },
+        yearTo: {
+          type: "integer",
+          description: "Optional maximum publication year.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum number of semantic hits (default 10, max 25).",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_library_taxonomy",
+    description:
+      "List existing Zotero collections (keys, names, counts) and existing library tags (names, counts) so you can auto-tag papers using the user's taxonomy or assign papers to existing collections.",
+    parameters: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "inspect_library_metadata_issues",
+    description:
+      "Audit one or more papers (or a collection) for missing DOIs, missing abstracts, missing dates/venues, or inconsistent venue formatting, optionally querying Crossref and OpenAlex for authoritative repair candidates.",
+    parameters: {
+      type: "object",
+      properties: {
+        itemKeys: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional Zotero itemKeys to inspect (defaults to active paper if neither itemKeys nor collectionKey is given).",
+        },
+        collectionKey: {
+          type: "string",
+          description: "Optional Zotero collectionKey to audit.",
+        },
+        lookupExternal: {
+          type: "boolean",
+          description: "When true, queries Crossref and OpenAlex to fetch missing DOIs, abstracts, and formatted venues.",
+        },
+        limit: {
+          type: "integer",
+          description: "Maximum papers to audit (default 10, max 20).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_metadata",
+    description:
+      "Propose metadata repairs or edits (venue normalization, missing DOIs/abstracts/dates/pages via Crossref/OpenAlex or explicit field values). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description: "Short human-readable summary of the metadata repairs.",
+        },
+        updates: {
+          type: "array",
+          description: "List of items and metadata fields to update.",
+          items: {
+            type: "object",
+            properties: {
+              itemKey: {
+                type: "string",
+                description: "Zotero itemKey (defaults to active paper if omitted).",
+              },
+              autoLookupExternal: {
+                type: "boolean",
+                description: "Automatically fetch missing DOI/abstract/venue/date from Crossref & OpenAlex and normalize venue formatting.",
+              },
+              overwriteExisting: {
+                type: "boolean",
+                description: "Allow overwriting already-populated fields (default false for external lookup, true for explicit fields).",
+              },
+              fields: {
+                type: "object",
+                description: "Explicit Zotero field map (e.g. title, date, publicationTitle, DOI, abstractNote, volume, issue, pages, publisher).",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["updates"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_tags",
+    description:
+      "Propose adding or removing tags on one or more Zotero papers based on the user's taxonomy or existing library tags. Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description: "Brief explanation of this tagging batch.",
+        },
+        changes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              itemKey: {
+                type: "string",
+                description: "Zotero itemKey (defaults to active paper if omitted).",
+              },
+              addTags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Tags to add.",
+              },
+              removeTags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Existing tags to remove.",
+              },
+              reason: {
+                type: "string",
+                description: "Optional rationale shown on the approval card.",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["changes"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "assign_collections",
+    description:
+      "Propose adding or removing papers in existing Zotero collections (by collectionKey or exact collection name from `list_library_taxonomy`). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: {
+          type: "string",
+          description: "Brief explanation of the collection assignments.",
+        },
+        assignments: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              itemKey: {
+                type: "string",
+                description: "Zotero itemKey (defaults to active paper if omitted).",
+              },
+              addCollections: {
+                type: "array",
+                items: { type: "string" },
+                description: "Collection keys or exact collection names to add the paper to.",
+              },
+              removeCollections: {
+                type: "array",
+                items: { type: "string" },
+                description: "Collection keys or exact collection names to remove the paper from.",
+              },
+              reason: {
+                type: "string",
+                description: "Optional rationale shown on the approval card.",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["assignments"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_note",
+    description:
+      "Propose creating a rich Zotero child note or standalone note from Markdown (preserves tables, LaTeX math, and zotero:// links). Preview-First: renders an inline Approval Card and writes NOTHING until user approves.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Note title.",
+        },
+        markdown: {
+          type: "string",
+          description: "Rich Markdown note body (supports headings, lists, tables, $LaTeX$, and citations).",
+        },
+        parentItemKey: {
+          type: "string",
+          description: "Optional parent paper itemKey for a child note (defaults to active paper unless standalone=true).",
+        },
+        standalone: {
+          type: "boolean",
+          description: "Set true to create a standalone top-level Zotero note instead of a child note.",
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional tags for the new note.",
+        },
+        summary: {
+          type: "string",
+          description: "Short summary shown on the Approval Card.",
+        },
+      },
+      required: ["title", "markdown"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_note_content",
+    description:
+      "Read the exact text and HTML of an existing Zotero note by its `noteKey` (discover keys via `get_paper_notes`) before proposing a surgical `edit_note` patch.",
+    parameters: {
+      type: "object",
+      properties: {
+        noteKey: {
+          type: "string",
+          description: "Zotero key of the note item to read.",
+        },
+      },
+      required: ["noteKey"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "edit_note",
+    description:
+      "Propose a surgical find-and-replace edit on an existing Zotero note with an inline diff preview and disambiguation UI if `findText` matches multiple locations. Preview-First: writes NOTHING until user approves.",
+    parameters: {
+      type: "object",
+      properties: {
+        noteKey: {
+          type: "string",
+          description: "Zotero key of the existing note to patch.",
+        },
+        findText: {
+          type: "string",
+          description: "Exact verbatim substring from the note (obtained via `read_note_content`) to replace.",
+        },
+        replaceText: {
+          type: "string",
+          description: "Replacement text or HTML snippet.",
+        },
+        occurrenceIndex: {
+          description: "Optional 0-based match index when `findText` appears multiple times, or 'all'.",
+        },
+        summary: {
+          type: "string",
+          description: "Short description of this edit shown on the Approval Card.",
+        },
+      },
+      required: ["noteKey", "findText", "replaceText"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_openalex",
+    description:
+      "Search OpenAlex's free 240M+ scholarly literature catalog outside the local Zotero library (no account needed). Always check the user's local library first unless external search is explicitly requested or local coverage is insufficient.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Scholarly topic, title, or keywords to search on OpenAlex.",
+        },
+        yearFrom: { type: "integer", description: "Optional minimum publication year." },
+        yearTo: { type: "integer", description: "Optional maximum publication year." },
+        openAccessOnly: { type: "boolean", description: "Restrict to Open Access works." },
+        sort: {
+          type: "string",
+          enum: ["relevance", "cited_by_count", "publication_date"],
+          description: "Sort order (default relevance).",
+        },
+        limit: { type: "integer", description: "Max results (default 8, max 20)." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_openalex_citations",
+    description:
+      "Inspect OpenAlex citation or reference networks (`cited_by` papers citing a work, or `references` cited by a work) from a DOI or OpenAlex Work ID.",
+    parameters: {
+      type: "object",
+      properties: {
+        doi: { type: "string", description: "DOI of the seed paper." },
+        openAlexId: { type: "string", description: "OpenAlex work ID (e.g. W2741809807)." },
+        direction: {
+          type: "string",
+          enum: ["cited_by", "references"],
+          description: "'cited_by' for newer papers citing this work, or 'references' for works it cites.",
+        },
+        limit: { type: "integer", description: "Max results (default 8, max 20)." },
+      },
+      required: ["direction"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "propose_import_paper",
+    description:
+      "Propose importing one or more externally discovered scholarly works (from OpenAlex / DOI) into the user's Zotero library. Preview-First: renders an Approval Card and writes NOTHING until the user clicks Approve.",
+    parameters: {
+      type: "object",
+      properties: {
+        summary: { type: "string", description: "Short summary of papers to import." },
+        papers: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              doi: { type: "string", description: "DOI of the paper." },
+              openAlexId: { type: "string", description: "Optional OpenAlex work ID." },
+              title: { type: "string", description: "Paper title." },
+              authors: { type: "array", items: { type: "string" } },
+              year: { type: "integer" },
+              venue: { type: "string" },
+              abstractText: { type: "string" },
+              url: { type: "string" },
+              openAccessPdfUrl: { type: "string" },
+              collectionKey: {
+                type: "string",
+                description: "Optional existing Zotero collectionKey to place imported paper into.",
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["papers"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "fetch_web_url",
+    description:
+      "Fetch a public http(s) web URL pasted or requested by the user and extract its clean readable article text.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public http:// or https:// URL to fetch." },
+      },
+      required: ["url"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_search",
+    description:
+      "Run a live web query using the user's configured BYOK web search provider (Tavily, Brave Search, or Serper) when up-to-date web information is needed.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Web search query." },
+        limit: { type: "integer", description: "Maximum search results (default 5, max 12)." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "load_skill",
+    description:
+      "Load the full instructions of an enabled Prism research skill by its slug or name when a user request matches a specialized workflow.",
+    parameters: {
+      type: "object",
+      properties: {
+        slugOrName: { type: "string", description: "Skill slug (e.g. 'lit-review') or name." },
+      },
+      required: ["slugOrName"],
       additionalProperties: false,
     },
   },
@@ -654,6 +1167,649 @@ export async function executeBuiltinZoteroTool(
           dateModified: r.dateModified,
         })),
       }),
+    };
+  }
+
+  if (call.name === "search_library_metadata") {
+    const hits = await searchStructuredLibrary(win, {
+      query: typeof call.parsedArguments.query === "string" ? call.parsedArguments.query : undefined,
+      title: typeof call.parsedArguments.title === "string" ? call.parsedArguments.title : undefined,
+      creator:
+        typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number"
+          ? call.parsedArguments.yearFrom
+          : undefined,
+      yearTo:
+        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+      venue: typeof call.parsedArguments.venue === "string" ? call.parsedArguments.venue : undefined,
+      doi: typeof call.parsedArguments.doi === "string" ? call.parsedArguments.doi : undefined,
+      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+      collectionKey:
+        typeof call.parsedArguments.collectionKey === "string"
+          ? call.parsedArguments.collectionKey
+          : undefined,
+      limit: Math.min(30, Math.max(1, Number(call.parsedArguments.limit) || 12)),
+    });
+
+    options?.onEvidenceDiscovered?.(
+      hits.slice(0, 10).map((h) => ({
+        itemKey: h.itemKey,
+        attachmentKey: h.attachmentKey,
+        paperTitle: h.title,
+        authorYear: h.authorYear,
+        pageNumber: 1,
+        pageIndex: 0,
+        excerpt: [
+          h.title,
+          h.venue ? `Venue: ${h.venue}` : "",
+          h.abstractSnippet,
+        ]
+          .filter(Boolean)
+          .join(" — "),
+      })),
+    );
+
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        count: hits.length,
+        papers: hits,
+      }),
+    };
+  }
+
+  if (call.name === "search_library_fulltext") {
+    const fulltextQuery = String(call.parsedArguments.fulltextQuery ?? "").trim();
+    if (!fulltextQuery) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: "Provide a non-empty `fulltextQuery`." }),
+        isError: true,
+      };
+    }
+
+    const hits = await searchStructuredLibrary(win, {
+      fulltextQuery,
+      creator:
+        typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number"
+          ? call.parsedArguments.yearFrom
+          : undefined,
+      yearTo:
+        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+      collectionKey:
+        typeof call.parsedArguments.collectionKey === "string"
+          ? call.parsedArguments.collectionKey
+          : undefined,
+      limit: Math.min(20, Math.max(1, Number(call.parsedArguments.limit) || 10)),
+    });
+
+    const discovered: Omit<EvidenceSource, "sourceId">[] = [];
+    for (const h of hits.slice(0, 10)) {
+      for (const snip of (h.fulltextSnippets ?? []).slice(0, 2)) {
+        discovered.push({
+          itemKey: h.itemKey,
+          attachmentKey: h.attachmentKey,
+          paperTitle: h.title,
+          authorYear: h.authorYear,
+          pageNumber: snip.pageNumber,
+          pageIndex: Math.max(0, snip.pageNumber - 1),
+          excerpt: snip.snippet,
+        });
+      }
+    }
+    if (discovered.length > 0) {
+      options?.onEvidenceDiscovered?.(discovered);
+    }
+
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        count: hits.length,
+        papers: hits,
+      }),
+    };
+  }
+
+  if (call.name === "semantic_search_library") {
+    const query = String(call.parsedArguments.query ?? "").trim();
+    if (!query) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: "Provide a non-empty `query` for semantic search." }),
+        isError: true,
+      };
+    }
+
+    const rawTier =
+      call.parsedArguments.tier === "tier1" || call.parsedArguments.tier === "tier2"
+        ? call.parsedArguments.tier
+        : "all";
+
+    const res = await semanticIndexManager.hybridSearch(query, {
+      tier: rawTier,
+      collectionKey:
+        typeof call.parsedArguments.collectionKey === "string"
+          ? call.parsedArguments.collectionKey
+          : undefined,
+      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number"
+          ? call.parsedArguments.yearFrom
+          : undefined,
+      yearTo:
+        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+      limit: Math.min(25, Math.max(1, Number(call.parsedArguments.limit) || 10)),
+    });
+
+    if (res.hits.length > 0) {
+      options?.onEvidenceDiscovered?.(
+        res.hits.slice(0, 12).map((h) => ({
+          itemKey: h.itemKey,
+          attachmentKey: h.attachmentKey,
+          paperTitle: h.paperTitle,
+          authorYear: h.authorsSummary
+            ? `${h.authorsSummary.split(",")[0]?.split(" ").pop() ?? ""}${h.year ? ` ${h.year}` : ""}`.trim()
+            : h.year,
+          pageNumber: h.pageNumber ?? 1,
+          pageIndex: Math.max(0, (h.pageNumber ?? 1) - 1),
+          excerpt: h.snippet,
+        })),
+      );
+    }
+
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        mode: res.mode,
+        embeddingModel: res.embeddingModel,
+        indexedPapers: res.indexedPapers,
+        note: res.note,
+        count: res.hits.length,
+        hits: res.hits,
+      }),
+    };
+  }
+
+  if (call.name === "list_library_taxonomy") {
+    const taxonomy = await libraryMutationManager.getLibraryTaxonomy();
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify(taxonomy),
+    };
+  }
+
+  if (call.name === "inspect_library_metadata_issues") {
+    const rawKeys = Array.isArray(call.parsedArguments.itemKeys)
+      ? call.parsedArguments.itemKeys.map(String).filter(Boolean)
+      : undefined;
+    const collectionKey =
+      typeof call.parsedArguments.collectionKey === "string" &&
+      call.parsedArguments.collectionKey.trim()
+        ? call.parsedArguments.collectionKey.trim()
+        : undefined;
+    const itemKeys = rawKeys?.length
+      ? rawKeys
+      : !collectionKey && context.itemKey
+        ? [context.itemKey]
+        : undefined;
+
+    const report = await libraryMutationManager.inspectMetadataIssues({
+      itemKeys,
+      collectionKey,
+      lookupExternal: Boolean(call.parsedArguments.lookupExternal),
+      limit: Number(call.parsedArguments.limit) || 10,
+    });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({ count: report.length, items: report }),
+    };
+  }
+
+  if (call.name === "update_metadata") {
+    const rawUpdates = Array.isArray(call.parsedArguments.updates)
+      ? (call.parsedArguments.updates as Array<{
+          itemKey?: string;
+          fields?: Record<string, string>;
+          autoLookupExternal?: boolean;
+          overwriteExisting?: boolean;
+        }>)
+      : [];
+    const normalizedUpdates = rawUpdates
+      .map((u) => ({
+        itemKey: (typeof u.itemKey === "string" && u.itemKey.trim()) || context.itemKey || "",
+        fields: u.fields,
+        autoLookupExternal: u.autoLookupExternal,
+        overwriteExisting: u.overwriteExisting,
+      }))
+      .filter((u) => Boolean(u.itemKey));
+
+    const proposed = await libraryMutationManager.proposeUpdateMetadata({
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      updates: normalizedUpdates,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: proposed.error ?? "Failed to create metadata proposal." }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        affectedItems: proposed.proposal.metadataDiffs?.length ?? 0,
+        note: "An inline Metadata Diff Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "manage_tags") {
+    const rawChanges = Array.isArray(call.parsedArguments.changes)
+      ? (call.parsedArguments.changes as Array<{
+          itemKey?: string;
+          addTags?: string[];
+          removeTags?: string[];
+          reason?: string;
+        }>)
+      : [];
+    const normalized = rawChanges
+      .map((c) => ({
+        itemKey: (typeof c.itemKey === "string" && c.itemKey.trim()) || context.itemKey || "",
+        addTags: Array.isArray(c.addTags) ? c.addTags.map(String) : undefined,
+        removeTags: Array.isArray(c.removeTags) ? c.removeTags.map(String) : undefined,
+        reason: typeof c.reason === "string" ? c.reason : undefined,
+      }))
+      .filter((c) => Boolean(c.itemKey));
+
+    const proposed = await libraryMutationManager.proposeManageTags({
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      changes: normalized,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: proposed.error ?? "Failed to create tag proposal." }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        affectedItems: proposed.proposal.tagDiffs?.length ?? 0,
+        note: "An inline Tag Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "assign_collections") {
+    const rawAssignments = Array.isArray(call.parsedArguments.assignments)
+      ? (call.parsedArguments.assignments as Array<{
+          itemKey?: string;
+          addCollections?: string[];
+          removeCollections?: string[];
+          reason?: string;
+        }>)
+      : [];
+    const normalized = rawAssignments
+      .map((a) => ({
+        itemKey: (typeof a.itemKey === "string" && a.itemKey.trim()) || context.itemKey || "",
+        addCollections: Array.isArray(a.addCollections) ? a.addCollections.map(String) : undefined,
+        removeCollections: Array.isArray(a.removeCollections)
+          ? a.removeCollections.map(String)
+          : undefined,
+        reason: typeof a.reason === "string" ? a.reason : undefined,
+      }))
+      .filter((a) => Boolean(a.itemKey));
+
+    const proposed = await libraryMutationManager.proposeAssignCollections({
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      assignments: normalized,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          error: proposed.error ?? "Failed to create collection assignment proposal.",
+        }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        affectedItems: proposed.proposal.collectionDiffs?.length ?? 0,
+        note: "An inline Collection Assignment Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "create_note") {
+    const standalone = Boolean(call.parsedArguments.standalone);
+    const parentItemKey = standalone
+      ? undefined
+      : (typeof call.parsedArguments.parentItemKey === "string" &&
+          call.parsedArguments.parentItemKey.trim()) ||
+        context.itemKey ||
+        undefined;
+    const proposed = await libraryMutationManager.proposeCreateNote({
+      title: String(call.parsedArguments.title ?? "Prism Note"),
+      markdown: String(call.parsedArguments.markdown ?? ""),
+      parentItemKey,
+      standalone,
+      tags: Array.isArray(call.parsedArguments.tags)
+        ? call.parsedArguments.tags.map(String)
+        : undefined,
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: proposed.error ?? "Failed to create note proposal." }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        standalone: proposed.proposal.noteCreate?.standalone,
+        note: "An inline Create Note Approval Card has been shown to the user. Nothing has been written yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "read_note_content") {
+    const noteKey = String(call.parsedArguments.noteKey ?? "").trim();
+    const note = noteKey ? await libraryMutationManager.readNoteByKey(noteKey) : null;
+    if (!note) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: `Note "${noteKey}" not found.` }),
+        isError: true,
+      };
+    }
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        noteKey: note.noteKey,
+        title: note.title,
+        parentItemKey: note.parentItemKey,
+        parentPaperTitle: note.parentPaperTitle,
+        tags: note.tags,
+        text: note.text.slice(0, 6000),
+      }),
+    };
+  }
+
+  if (call.name === "edit_note") {
+    const occurrenceArg = call.parsedArguments.occurrenceIndex;
+    const occurrenceIndex: number | "all" | undefined =
+      occurrenceArg === "all"
+        ? "all"
+        : typeof occurrenceArg === "number"
+          ? Math.floor(occurrenceArg)
+          : undefined;
+
+    const proposed = await libraryMutationManager.proposeEditNote({
+      noteKey: String(call.parsedArguments.noteKey ?? "").trim(),
+      findText: String(call.parsedArguments.findText ?? ""),
+      replaceText: String(call.parsedArguments.replaceText ?? ""),
+      occurrenceIndex,
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: proposed.error ?? "Failed to create note edit proposal." }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        matchCount: proposed.proposal.noteEdit?.occurrences.length ?? 0,
+        note: "An inline Surgical Note Edit Diff Card has been shown to the user (with occurrence disambiguation if multiple matches exist). Nothing has been modified yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "search_openalex") {
+    const res = await searchOpenAlexWorks({
+      query: String(call.parsedArguments.query ?? ""),
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number"
+          ? call.parsedArguments.yearFrom
+          : undefined,
+      yearTo:
+        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+      openAccessOnly: Boolean(call.parsedArguments.openAccessOnly),
+      sort:
+        call.parsedArguments.sort === "cited_by_count" ||
+        call.parsedArguments.sort === "publication_date"
+          ? call.parsedArguments.sort
+          : "relevance",
+      limit: Number(call.parsedArguments.limit) || 8,
+    });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        count: res.works.length,
+        error: res.error,
+        works: res.works,
+      }),
+      isError: Boolean(res.error && res.works.length === 0),
+    };
+  }
+
+  if (call.name === "get_openalex_citations") {
+    const direction =
+      call.parsedArguments.direction === "references" ? "references" : "cited_by";
+    const res = await getOpenAlexCitationNetwork({
+      doi: typeof call.parsedArguments.doi === "string" ? call.parsedArguments.doi : undefined,
+      openAlexId:
+        typeof call.parsedArguments.openAlexId === "string"
+          ? call.parsedArguments.openAlexId
+          : undefined,
+      direction,
+      limit: Number(call.parsedArguments.limit) || 8,
+    });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        direction,
+        seedWork: res.seedWork,
+        count: res.works.length,
+        error: res.error,
+        works: res.works,
+      }),
+      isError: Boolean(res.error && res.works.length === 0),
+    };
+  }
+
+  if (call.name === "propose_import_paper") {
+    const rawPapers = Array.isArray(call.parsedArguments.papers)
+      ? (call.parsedArguments.papers as Array<{
+          doi?: string;
+          openAlexId?: string;
+          title?: string;
+          authors?: string[];
+          year?: number;
+          venue?: string;
+          abstractText?: string;
+          url?: string;
+          openAccessPdfUrl?: string;
+          collectionKey?: string;
+        }>)
+      : [];
+    const proposed = await libraryMutationManager.proposeImportPapers({
+      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      papers: rawPapers,
+    });
+    if (proposed.error || !proposed.proposal) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: proposed.error ?? "Failed to create import proposal." }),
+        isError: true,
+      };
+    }
+    options?.onProposalCreated?.(proposed.proposal);
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        status: "pending_user_approval",
+        proposalId: proposed.proposal.id,
+        paperCount: proposed.proposal.paperImports?.length ?? 0,
+        note: "An inline Paper Import Approval Card has been shown to the user. Nothing has been added to Zotero yet until the user clicks Approve.",
+      }),
+    };
+  }
+
+  if (call.name === "fetch_web_url") {
+    const res = await fetchWebUrlContent(String(call.parsedArguments.url ?? ""));
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify(res),
+      isError: !res.ok,
+    };
+  }
+
+  if (call.name === "web_search") {
+    const res = await runByokWebSearch(
+      String(call.parsedArguments.query ?? ""),
+      typeof call.parsedArguments.limit === "number" ? call.parsedArguments.limit : undefined,
+    );
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        provider: res.provider,
+        count: res.hits.length,
+        error: res.error,
+        hits: res.hits,
+      }),
+      isError: Boolean(res.error && res.hits.length === 0),
+    };
+  }
+
+  if (call.name === "load_skill") {
+    const query = String(call.parsedArguments.slugOrName ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^\/+/, "");
+    const skills = await skillsManager.listSkills();
+    const matched = skills.find(
+      (s) =>
+        s.enabled &&
+        (s.slug.toLowerCase() === query ||
+          s.name.toLowerCase() === query ||
+          s.name.toLowerCase().includes(query)),
+    );
+    if (!matched) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          error: `Enabled skill "${query}" not found.`,
+          availableSkills: skills
+            .filter((s) => s.enabled)
+            .map((s) => ({ trigger: s.trigger, name: s.name })),
+        }),
+        isError: true,
+      };
+    }
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        name: matched.name,
+        trigger: matched.trigger,
+        description: matched.description,
+        allowedTools: matched.allowedTools,
+        instructions: matched.instructions,
+      }),
+    };
+  }
+
+  // Dynamic dispatch for user-added Outbound External MCP Server tools (FR-8.4)
+  const externalMcp = mcpClientManager.resolveQualifiedTool(call.name);
+  if (externalMcp) {
+    const { server, tool } = externalMcp;
+    if (mcpClientManager.requiresUserApproval(server, tool)) {
+      const proposal = libraryMutationManager.proposeMcpToolCall({
+        serverId: server.id,
+        serverName: server.name,
+        toolName: tool.name,
+        qualifiedName: tool.qualifiedName,
+        description: tool.description,
+        argumentsJson: call.argumentsJson,
+        parsedArguments: call.parsedArguments,
+      });
+      options?.onProposalCreated?.(proposal);
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          status: "pending_user_approval",
+          proposalId: proposal.id,
+          serverName: server.name,
+          toolName: tool.name,
+          note: `External MCP tool "${tool.name}" on "${server.name}" requires explicit user approval under its "${server.safetyPolicy}" policy. An inline Approval Card has been presented to the user.`,
+        }),
+      };
+    }
+
+    const exec = await mcpClientManager.executeToolDirect(
+      server.id,
+      tool.name,
+      call.parsedArguments,
+    );
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: exec.text,
+      isError: exec.isError,
     };
   }
 

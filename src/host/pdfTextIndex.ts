@@ -12,6 +12,7 @@ import type {
 } from "../core/types";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
+import { getReaderPdfDocument, type ZoteroReaderCompat } from "./readerAccess";
 
 export interface ExtractedPaperPage {
   pageNumber: number;
@@ -27,26 +28,19 @@ export interface ExtractedPaperBundle {
   pages: ExtractedPaperPage[];
 }
 
-interface PdfJsDocumentLike {
-  numPages?: number;
-  getPage?: (pageNum: number) => Promise<{
-    getTextContent: () => Promise<{ items?: Array<{ str?: string; hasEOL?: boolean }> }>;
-  }>;
-}
-
-interface ReaderInstanceLike {
-  itemID?: number;
-  _iframeWindow?: Window & {
-    PDFViewerApplication?: {
-      page?: number;
-      pagesCount?: number;
-      pdfDocument?: PdfJsDocumentLike;
-    };
-  };
-}
-
 const MAX_CACHE_ENTRIES = 24;
 const pageCache = new Map<string, { cachedAt: number; pages: ExtractedPaperPage[] }>();
+
+/**
+ * Releases cached extracted PDF page text during plugin shutdown (`NFR-2`).
+ */
+export function clearPaperTextCache(): void {
+  pageCache.clear();
+}
+
+function yieldFrame(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 function cachePages(key: string, pages: ExtractedPaperPage[]): void {
   if (pageCache.size >= MAX_CACHE_ENTRIES) {
@@ -117,11 +111,11 @@ function resolvePrimaryAttachment(item: Zotero.Item): {
 function findOpenReaderForAttachment(
   win: Window,
   attachmentId: number,
-): ReaderInstanceLike | null {
+): ZoteroReaderCompat | null {
   try {
     const readerApi = Zotero.Reader as unknown as {
-      _readers?: ReaderInstanceLike[];
-      getByTabID?: (tabId: string) => ReaderInstanceLike | undefined;
+      _readers?: ZoteroReaderCompat[];
+      getByTabID?: (tabId: string) => ZoteroReaderCompat | undefined;
     };
     const readers = readerApi?._readers ?? [];
     for (const r of readers) {
@@ -143,11 +137,11 @@ function findOpenReaderForAttachment(
 }
 
 async function readPagesFromOpenPdfJs(
-  reader: ReaderInstanceLike,
+  reader: ZoteroReaderCompat,
   focusPage?: number | null,
   maxPages = 28,
 ): Promise<ExtractedPaperPage[]> {
-  const pdfDoc = reader._iframeWindow?.PDFViewerApplication?.pdfDocument;
+  const pdfDoc = getReaderPdfDocument(reader);
   if (!pdfDoc || typeof pdfDoc.getPage !== "function") {
     return [];
   }
@@ -176,6 +170,7 @@ async function readPagesFromOpenPdfJs(
   const ordered = Array.from(pageNums).sort((a, b) => a - b);
   const pages: ExtractedPaperPage[] = [];
 
+  let extractedCount = 0;
   for (const pageNum of ordered) {
     try {
       const pageObj = await pdfDoc.getPage(pageNum);
@@ -191,6 +186,11 @@ async function readPagesFromOpenPdfJs(
       }
     } catch {
       // Skip individual unreadable page
+    }
+    extractedCount += 1;
+    // Yield periodically to keep Zotero PDF scrolling smooth (`NFR-1`)
+    if (extractedCount % 3 === 0) {
+      await yieldFrame();
     }
   }
 

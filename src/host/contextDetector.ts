@@ -1,5 +1,10 @@
 import type { ReadingContextSnapshot } from "../core/types";
 import { logger } from "./logger";
+import {
+  getReaderPageInfo,
+  getReaderPdfViewerWindow,
+  type ZoteroReaderCompat,
+} from "./readerAccess";
 
 interface ZoteroTabLike {
   id: string;
@@ -183,32 +188,15 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
     const activeTab = zWin.Zotero_Tabs?._tabs?.find((tab) => tab.id === selectedTabId);
 
     if (selectedTabId && activeTab?.type === "reader") {
-      const reader = Zotero.Reader.getByTabID(selectedTabId) as
-        | {
-            itemID?: number;
-            _primaryViewState?: { pageIndex?: number };
-            _iframeWindow?: Window & {
-              PDFViewerApplication?: { page?: number; pagesCount?: number };
-            };
-          }
-        | undefined;
+      const reader = Zotero.Reader.getByTabID(selectedTabId) as ZoteroReaderCompat | undefined;
 
       if (reader?.itemID) {
         const rawItem = Zotero.Items.get(reader.itemID);
         if (rawItem) {
           const { paper, attachment } = resolvePaperAndAttachment(rawItem);
-          const pdfApp = reader._iframeWindow?.PDFViewerApplication;
-          const pageFromState =
-            typeof reader._primaryViewState?.pageIndex === "number"
-              ? reader._primaryViewState.pageIndex + 1
-              : null;
-          const currentPage =
-            typeof pdfApp?.page === "number" && pdfApp.page > 0 ? pdfApp.page : pageFromState;
-          const totalPages =
-            typeof pdfApp?.pagesCount === "number" && pdfApp.pagesCount > 0
-              ? pdfApp.pagesCount
-              : null;
-          const viewportPassage = extractVisibleViewportPassage(reader._iframeWindow, currentPage);
+          const { currentPage, totalPages } = getReaderPageInfo(reader);
+          const viewerWin = getReaderPdfViewerWindow(reader);
+          const viewportPassage = extractVisibleViewportPassage(viewerWin ?? undefined, currentPage);
 
           return {
             source: "reader",

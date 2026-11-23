@@ -1,24 +1,24 @@
+import { Editor, InputRule } from "@tiptap/core";
+import TipTapImage from "@tiptap/extension-image";
+import { BlockMath, InlineMath } from "@tiptap/extension-mathematics";
+import Placeholder from "@tiptap/extension-placeholder";
+import { TableKit } from "@tiptap/extension-table";
+import TaskItem from "@tiptap/extension-task-item";
+import TaskList from "@tiptap/extension-task-list";
+import { Markdown } from "@tiptap/markdown";
+import StarterKit from "@tiptap/starter-kit";
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { renderLatexToMathMlHtml } from "../../core/markdown/latexMath";
+import { PRISM_KATEX_OPTIONS } from "../../core/markdown/katexRenderer";
 import { hasRichMarkdownPreviewContent } from "../../core/markdown/parser";
-import {
-  detectBlockPrefixTrigger,
-  detectInlineTrigger,
-  domNodeToMarkdown,
-  markdownToTyporaHtml,
-  renderTyporaBlockMathHtml,
-  renderTyporaCodeBlockHtml,
-  renderTyporaInlineMathHtml,
-  ZERO_WIDTH_SPACE,
-  type MinimalDomNode,
-} from "../../core/markdown/typoraCodec";
 import { extractAtMentionQuery } from "../../core/mentions";
-import type { CitationAnchor, MentionCandidate } from "../../core/types";
+import { extractSlashCommandQuery, scoreAndFilterSlashCommands } from "../../core/skills";
+import type { CitationAnchor, MentionCandidate, SlashCommandCandidate } from "../../core/types";
 import { createUuid } from "../../core/uiHelpers";
 import { CloseIcon } from "./Icons";
 import { MathFormula } from "./MarkdownRenderer";
 import { MentionPicker, type MentionFilterTab } from "./MentionPicker";
+import { SlashPicker, type SlashFilterTab } from "./SlashPicker";
 
 export interface DraftMediaAttachment {
   id: string;
@@ -69,22 +69,49 @@ export async function processImageFileToAttachment(
 
   if (file.size > 600_000 && finalMime !== "image/gif") {
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("Image decode failed"));
-        el.src = rawDataUrl;
-      });
-      const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.width || 1, img.height || 1));
-      const w = Math.max(1, Math.round(img.width * scale));
-      const h = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, w, h);
-        const compressedUrl = canvas.toDataURL("image/jpeg", 0.86);
+      let compressedUrl: string | null = null;
+      if (typeof createImageBitmap === "function" && typeof OffscreenCanvas === "function") {
+        const bitmap = await createImageBitmap(file);
+        try {
+          const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(bitmap.width || 1, bitmap.height || 1));
+          const w = Math.max(1, Math.round(bitmap.width * scale));
+          const h = Math.max(1, Math.round(bitmap.height * scale));
+          const offscreen = new OffscreenCanvas(w, h);
+          const ctx = offscreen.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(bitmap, 0, 0, w, h);
+            const blob = await offscreen.convertToBlob({ type: "image/jpeg", quality: 0.86 });
+            compressedUrl = await new Promise<string>((resolve, reject) => {
+              const r = new FileReader();
+              r.onload = () => resolve(String(r.result ?? ""));
+              r.onerror = () => reject(new Error("Failed encoding OffscreenCanvas blob"));
+              r.readAsDataURL(blob);
+            });
+          }
+        } finally {
+          bitmap.close();
+        }
+      } else {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new window.Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("Image decode failed"));
+          el.src = rawDataUrl;
+        });
+        const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          compressedUrl = canvas.toDataURL("image/jpeg", 0.86);
+        }
+      }
+
+      if (compressedUrl) {
         const cMatch = compressedUrl.match(/^data:([^;]+);base64,(.+)$/);
         if (cMatch && cMatch[2] && cMatch[2].length < finalBase64.length) {
           finalMime = cMatch[1]!;
@@ -112,107 +139,119 @@ export async function processImageFileToAttachment(
   };
 }
 
-function createElementFromHtml(html: string): HTMLElement | null {
-  const tpl = document.createElement("template");
-  tpl.innerHTML = html.trim();
-  return tpl.content.firstElementChild as HTMLElement | null;
-}
+/**
+ * Standard single-dollar (`$E=mc^2$`) and `\(...\)` inline LaTeX input rules for TipTap's
+ * KaTeX-powered `InlineMath` node, rejecting currency pairs like `$10 and $20`.
+ */
+const PrismInlineMath = InlineMath.extend({
+  addInputRules() {
+    return [
+      new InputRule({
+        find: (text: string) => {
+          // Standard single-dollar inline math: `$...$` (not `$$...$$`, no outer spaces, not currency)
+          const dollarRe = /(?:^|[^$\\])\$([^$\n]+?)\$(?!\$)/g;
+          let m: RegExpExecArray | null;
+          while ((m = dollarRe.exec(text)) !== null) {
+            const full = m[0];
+            const inner = m[1] ?? "";
+            const leadingOffset = full.startsWith("$") ? 0 : 1;
+            const matchText = full.slice(leadingOffset);
+            const matchIndex = m.index + leadingOffset;
+            if (!inner || /^\s|\s$/.test(inner)) continue;
+            if (/^\d[\d,.]*\s+[A-Za-z]/.test(inner)) continue;
+            return {
+              index: matchIndex,
+              text: matchText,
+              data: { latex: inner.trim() },
+            };
+          }
+          // Standard LaTeX inline paren syntax: `\(...\)`
+          const parenRe = /\\\(([^)\n]+?)\\\)/g;
+          const pm = parenRe.exec(text);
+          if (pm && pm[1]?.trim()) {
+            return {
+              index: pm.index,
+              text: pm[0],
+              data: { latex: pm[1].trim() },
+            };
+          }
+          return null;
+        },
+        handler: ({ state, range, match }) => {
+          const latex = (match.data as { latex?: string } | undefined)?.latex;
+          if (!latex) return null;
+          state.tr.replaceWith(range.from, range.to, this.type.create({ latex }));
+        },
+      }),
+    ];
+  },
+});
 
-function placeCaretAtStart(el: Node): void {
-  const sel = window.getSelection();
-  if (!sel) return;
-  const range = document.createRange();
-  if (el.nodeType === Node.TEXT_NODE) {
-    range.setStart(el, 0);
-  } else {
-    range.setStart(el, 0);
-  }
-  range.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(range);
-}
-
-function placeCaretAtEnd(el: Node): void {
-  const sel = window.getSelection();
-  if (!sel) return;
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
-}
-
-function placeCaretAfterNode(node: Node): void {
-  const sel = window.getSelection();
-  if (!sel || !node.parentNode) return;
-  const next = node.nextSibling;
-  const range = document.createRange();
-  if (next && next.nodeType === Node.TEXT_NODE) {
-    const text = next as Text;
-    const offset = text.data.startsWith(ZERO_WIDTH_SPACE) ? 1 : 0;
-    range.setStart(text, Math.min(offset, text.data.length));
-  } else {
-    const zw = document.createTextNode(ZERO_WIDTH_SPACE);
-    node.parentNode.insertBefore(zw, next);
-    range.setStart(zw, 1);
-  }
-  range.collapse(true);
-  sel.removeAllRanges();
-  sel.addRange(range);
-}
-
-function findAncestor(
-  start: Node | null,
-  root: HTMLElement,
-  predicate: (el: HTMLElement) => boolean,
-): HTMLElement | null {
-  let cur: Node | null = start;
-  while (cur && cur !== root) {
-    if (cur.nodeType === Node.ELEMENT_NODE && predicate(cur as HTMLElement)) {
-      return cur as HTMLElement;
-    }
-    cur = cur.parentNode;
-  }
-  return null;
-}
-
-function getCurrentBlockElement(node: Node | null, root: HTMLElement): HTMLElement | null {
-  let cur: Node | null = node;
-  let lastEl: HTMLElement | null = null;
-  while (cur && cur !== root) {
-    if (cur.nodeType === Node.ELEMENT_NODE) {
-      const el = cur as HTMLElement;
-      const tag = el.tagName.toUpperCase();
-      if (
-        tag === "P" ||
-        tag === "DIV" ||
-        tag === "LI" ||
-        /^H[1-6]$/.test(tag) ||
-        tag === "BLOCKQUOTE"
-      ) {
-        return el;
-      }
-      lastEl = el;
-    }
-    cur = cur.parentNode;
-  }
-  return lastEl;
-}
-
-function isCaretAtStartOfElement(range: Range, el: HTMLElement): boolean {
-  if (!range.collapsed) return false;
-  const preRange = document.createRange();
-  preRange.selectNodeContents(el);
-  preRange.setEnd(range.startContainer, range.startOffset);
-  const textBefore = preRange.toString().replace(/\u200B/g, "");
-  return textBefore.length === 0;
-}
+/**
+ * Standard double-dollar (`$$...$$`) and `\[...\]` display LaTeX input rules for TipTap's
+ * KaTeX-powered `BlockMath` node.
+ */
+const PrismBlockMath = BlockMath.extend({
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^\$\$([^$\n]+)\$\$$/,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          if (!latex) return null;
+          const { tr } = state;
+          const $from = state.doc.resolve(range.from);
+          const node = this.type.create({ latex });
+          if (
+            $from.depth > 0 &&
+            $from.parent.isTextblock &&
+            range.from === $from.start() &&
+            range.to === $from.end() &&
+            $from.node(-1).canReplaceWith($from.index(-1), $from.indexAfter(-1), this.type)
+          ) {
+            tr.replaceWith($from.before(), $from.after(), node);
+          } else {
+            tr.replaceWith(range.from, range.to, node);
+          }
+        },
+      }),
+      new InputRule({
+        find: /^\\\[([^\n]+)\\\]$/,
+        handler: ({ state, range, match }) => {
+          const latex = match[1]?.trim();
+          if (!latex) return null;
+          const { tr } = state;
+          const $from = state.doc.resolve(range.from);
+          const node = this.type.create({ latex });
+          if (
+            $from.depth > 0 &&
+            $from.parent.isTextblock &&
+            range.from === $from.start() &&
+            range.to === $from.end() &&
+            $from.node(-1).canReplaceWith($from.index(-1), $from.indexAfter(-1), this.type)
+          ) {
+            tr.replaceWith($from.before(), $from.after(), node);
+          } else {
+            tr.replaceWith(range.from, range.to, node);
+          }
+        },
+      }),
+    ];
+  },
+});
 
 interface ActiveMathEdit {
-  element: HTMLElement;
+  pos: number;
   display: "inline" | "block";
   latex: string;
   isNew: boolean;
+}
+
+interface TriggerPopupState {
+  query: string;
+  from: number;
+  to: number;
+  mode: "tiptap" | "source";
 }
 
 export interface MarkdownComposerProps {
@@ -240,9 +279,17 @@ export interface MarkdownComposerProps {
   onOpenUrl?: (url: string) => void;
   onCopy?: (text: string) => void;
   onJumpToCitation?: (citation: CitationAnchor) => void;
+  slashCommands?: SlashCommandCandidate[];
+  onSelectSlashCommand?: (cmd: SlashCommandCandidate) => void;
+  onDropTextContext?: (payload: {
+    text: string;
+    pageNumber?: number;
+    paperTitle?: string;
+  }) => void;
+  onDropZoteroData?: (rawData: string, mimeType?: string) => void;
 }
 
-const MIN_COMPOSER_HEIGHT_PX = 28;
+const MIN_COMPOSER_HEIGHT_PX = 36;
 const MAX_COMPOSER_HEIGHT_PX = 520;
 
 function readPersistedHeight(key?: string): number | null {
@@ -251,7 +298,11 @@ function readPersistedHeight(key?: string): number | null {
     const raw = window.localStorage?.getItem(key);
     if (!raw) return null;
     const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= MIN_COMPOSER_HEIGHT_PX && parsed <= MAX_COMPOSER_HEIGHT_PX) {
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= MIN_COMPOSER_HEIGHT_PX &&
+      parsed <= MAX_COMPOSER_HEIGHT_PX
+    ) {
       return Math.round(parsed);
     }
   } catch {
@@ -273,6 +324,18 @@ function writePersistedHeight(key: string | undefined, heightPx: number | null):
   }
 }
 
+function normalizeEditorMarkdown(raw: string): string {
+  // TipTap's Markdown serializer may emit `&nbsp;` or `\u00A0` for empty paragraphs; strip cleanly
+  const cleaned = raw.replace(/\r\n/g, "\n").replace(/^(&nbsp;|\u00A0)$/gm, "");
+  return cleaned.trim() === "" ? "" : cleaned.replace(/\n{3,}/g, "\n\n");
+}
+
+/**
+ * Off-the-shelf TipTap v3 (ProseMirror) + KaTeX real-time WYSIWYG Markdown input composer
+ * with full Markdown input rules (headings, bold, italic, strikethrough, inline/fenced code,
+ * lists, task checkboxes, tables, blockquotes, links, images, and inline/block LaTeX math),
+ * `@` object mentions, `/` tool/MCP/skill commands, Source Code toggle, and rich drag-and-drop.
+ */
 export function MarkdownComposer({
   value,
   placeholder,
@@ -295,26 +358,27 @@ export function MarkdownComposer({
   onAddImages,
   onRemoveImage,
   onOpenImage,
+  slashCommands = [],
+  onSelectSlashCommand,
+  onDropTextContext,
+  onDropZoteroData,
 }: MarkdownComposerProps): JSX.Element {
-  const editorRef = useRef<HTMLDivElement>(null);
+  const editorHostRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<Editor | null>(null);
   const sourceRef = useRef<HTMLTextAreaElement>(null);
   const mathInputRef = useRef<HTMLInputElement>(null);
 
-  const lastSyncedMdRef = useRef<string>("");
-  const isComposingRef = useRef<boolean>(false);
+  const lastSyncedMdRef = useRef<string>(value);
   const mentionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isDragOver, setIsDragOver] = useState(false);
   const [activeMathEdit, setActiveMathEdit] = useState<ActiveMathEdit | null>(null);
-  const [mentionState, setMentionState] = useState<{
-    query: string;
-    startOffset: number;
-    endOffset: number;
-    mode: "typora" | "source";
-    textNode?: Text;
-  } | null>(null);
+  const [mentionState, setMentionState] = useState<TriggerPopupState | null>(null);
   const [mentionFilter, setMentionFilter] = useState<MentionFilterTab>("all");
   const [mentionIndex, setMentionIndex] = useState<number>(0);
+  const [slashState, setSlashState] = useState<TriggerPopupState | null>(null);
+  const [slashFilter, setSlashFilter] = useState<SlashFilterTab>("all");
+  const [slashIndex, setSlashIndex] = useState<number>(0);
   const [customHeightPx, setCustomHeightPx] = useState<number | null>(() =>
     readPersistedHeight(persistHeightKey),
   );
@@ -328,9 +392,67 @@ export function MarkdownComposer({
     return mentionCandidates.filter((c) => c.kind === mentionFilter);
   }, [mentionCandidates, mentionFilter]);
 
+  const visibleSlashCandidates = useMemo(() => {
+    const filtered =
+      slashFilter === "all"
+        ? slashCommands
+        : slashCommands.filter((c) => c.kind === slashFilter);
+    return scoreAndFilterSlashCommands(filtered, slashState?.query ?? "", 16);
+  }, [slashCommands, slashFilter, slashState?.query]);
+
+  // Keep latest callbacks/state accessible inside stable ProseMirror event handlers
+  const latestRef = useRef({
+    onChange,
+    onSubmit,
+    onEscape,
+    onToggleLiveMode,
+    onAddImages,
+    onOpenImage,
+    onSearchMentions,
+    onSelectMention,
+    onSelectSlashCommand,
+    onDropTextContext,
+    onDropZoteroData,
+    mentionState,
+    slashState,
+    activeMathEdit,
+    visibleMentionCandidates,
+    visibleSlashCandidates,
+    mentionIndex,
+    slashIndex,
+    slashCommands,
+    value,
+  });
+  latestRef.current = {
+    onChange,
+    onSubmit,
+    onEscape,
+    onToggleLiveMode,
+    onAddImages,
+    onOpenImage,
+    onSearchMentions,
+    onSelectMention,
+    onSelectSlashCommand,
+    onDropTextContext,
+    onDropZoteroData,
+    mentionState,
+    slashState,
+    activeMathEdit,
+    visibleMentionCandidates,
+    visibleSlashCandidates,
+    mentionIndex,
+    slashIndex,
+    slashCommands,
+    value,
+  };
+
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionState?.query, mentionFilter, mentionCandidates.length]);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashState?.query, slashFilter, slashCommands.length]);
 
   useEffect(() => {
     return () => {
@@ -340,12 +462,679 @@ export function MarkdownComposer({
     };
   }, []);
 
+  const handleFiles = useCallback(async (files: FileList | File[]) => {
+    const addCb = latestRef.current.onAddImages;
+    if (!addCb) return;
+    const processed: DraftMediaAttachment[] = [];
+    for (const file of Array.from(files)) {
+      const att = await processImageFileToAttachment(file);
+      if (att) processed.push(att);
+    }
+    if (processed.length > 0) {
+      addCb(processed);
+    }
+  }, []);
+
+  /**
+   * Unified rich drop handler for both the TipTap editor and the outer composer wrapper:
+   * handles image files, Prism annotation/figure crops, Zotero annotations (`zotero/annotation`),
+   * Zotero items (`zotero/item` / `zotero://`), HTML inline data images, and plain selected text.
+   */
+  const handleDroppedDataTransfer = useCallback(
+    (dt: DataTransfer | null): boolean => {
+      if (!dt) return false;
+      const {
+        onAddImages: addImg,
+        onDropTextContext: dropText,
+        onDropZoteroData: dropZotero,
+      } = latestRef.current;
+
+      // 1. Dropped image files
+      if (dt.files?.length && addImg) {
+        void handleFiles(dt.files);
+        return true;
+      }
+
+      // 2. Dropped Prism annotation card or Reader selection/framed-crop chip
+      const prismAnn = dt.getData("application/x-prism-annotation");
+      if (prismAnn) {
+        try {
+          const parsed = JSON.parse(prismAnn) as {
+            kind?: "text" | "image_crop";
+            text?: string;
+            pageNumber?: number;
+            paperTitle?: string;
+            mimeType?: string;
+            dataBase64?: string;
+            name?: string;
+            annotationKey?: string;
+            itemKey?: string;
+            attachmentKey?: string;
+          };
+          if (parsed.kind === "image_crop") {
+            if (parsed.dataBase64 && parsed.mimeType && addImg) {
+              const approxBytes = Math.round((parsed.dataBase64.length * 3) / 4);
+              if (approxBytes <= MAX_IMAGE_BYTES) {
+                addImg([
+                  {
+                    id: `img-${createUuid().slice(0, 12)}`,
+                    mimeType: parsed.mimeType,
+                    dataBase64: parsed.dataBase64,
+                    dataUrl: `data:${parsed.mimeType};base64,${parsed.dataBase64}`,
+                    name: parsed.name || "Framed figure",
+                    byteSize: approxBytes,
+                  },
+                ]);
+                return true;
+              }
+            }
+            if (dropZotero) {
+              dropZotero(prismAnn, "application/x-prism-annotation");
+              return true;
+            }
+          }
+          if (parsed.text?.trim() && dropText) {
+            dropText({
+              text: parsed.text.trim(),
+              pageNumber: parsed.pageNumber,
+              paperTitle: parsed.paperTitle,
+            });
+            return true;
+          }
+        } catch {
+          // Fall through
+        }
+      }
+
+      // 3. Dropped Zotero Reader annotation (`zotero/annotation`) or Zotero item (`zotero/item` / `zotero://`)
+      const zoteroAnn = dt.getData("zotero/annotation");
+      if (zoteroAnn && dropZotero) {
+        dropZotero(zoteroAnn, "zotero/annotation");
+        return true;
+      }
+      const zoteroPayload =
+        dt.getData("zotero/item") ||
+        dt.getData("text/x-moz-url") ||
+        dt.getData("text/uri-list");
+      if (
+        zoteroPayload &&
+        dropZotero &&
+        (dt.types.includes("zotero/item") || /zotero:\/\//i.test(zoteroPayload))
+      ) {
+        dropZotero(
+          zoteroPayload,
+          dt.types.includes("zotero/item") ? "zotero/item" : "text/uri-list",
+        );
+        return true;
+      }
+
+      // 4. Dropped framed/cropped inline `data:image/...` HTML element
+      const htmlData = dt.getData("text/html");
+      if (htmlData && addImg) {
+        const imgMatch = htmlData.match(
+          /<img[^>]+src=["'](data:(image\/[^;]+);base64,([^"']+))["']/i,
+        );
+        if (imgMatch && imgMatch[1] && imgMatch[2] && imgMatch[3]) {
+          const approxBytes = Math.round((imgMatch[3].length * 3) / 4);
+          if (approxBytes <= MAX_IMAGE_BYTES) {
+            addImg([
+              {
+                id: `img-${createUuid().slice(0, 12)}`,
+                mimeType: imgMatch[2],
+                dataBase64: imgMatch[3],
+                dataUrl: imgMatch[1],
+                name: "Dropped figure",
+                byteSize: approxBytes,
+              },
+            ]);
+            return true;
+          }
+        }
+      }
+
+      // 5. Dropped selected / highlighted text from PDF reader, Zotero notes, or browser -> attach as context quote
+      const plainText = dt.getData("text/plain")?.trim();
+      if (plainText) {
+        if (/zotero:\/\//i.test(plainText) && dropZotero) {
+          dropZotero(plainText, "text/plain");
+          return true;
+        }
+        if (dropText) {
+          dropText({ text: plainText });
+          return true;
+        }
+      }
+      return false;
+    },
+    [handleFiles],
+  );
+
+  const scheduleMentionSearch = useCallback((query: string) => {
+    const searchCb = latestRef.current.onSearchMentions;
+    if (!searchCb) return;
+    if (mentionTimerRef.current !== null) {
+      clearTimeout(mentionTimerRef.current);
+    }
+    mentionTimerRef.current = setTimeout(() => {
+      mentionTimerRef.current = null;
+      searchCb(query);
+    }, 90);
+  }, []);
+
+  const updateTriggersFromTipTap = useCallback(
+    (editor: Editor) => {
+      const { selection } = editor.state;
+      if (!selection.empty) {
+        setMentionState(null);
+        setSlashState(null);
+        return;
+      }
+      const $from = selection.$from;
+      // Don't trigger `@` or `/` inside code blocks
+      if ($from.parent.type.name === "codeBlock") {
+        setMentionState(null);
+        setSlashState(null);
+        return;
+      }
+      const textBefore = $from.parent.textBetween(0, $from.parentOffset, "\n", "\ufffc");
+      const blockStart = $from.start();
+
+      if (latestRef.current.onSearchMentions) {
+        const mention = extractAtMentionQuery(textBefore);
+        if (mention) {
+          const matchLen = mention.endOffset - mention.startOffset;
+          setSlashState(null);
+          setMentionState({
+            query: mention.query,
+            from: Math.max(blockStart, selection.from - matchLen),
+            to: selection.from,
+            mode: "tiptap",
+          });
+          scheduleMentionSearch(mention.query);
+          return;
+        }
+      }
+      setMentionState(null);
+
+      if (latestRef.current.slashCommands.length > 0 && latestRef.current.onSelectSlashCommand) {
+        const slash = extractSlashCommandQuery(textBefore);
+        if (slash) {
+          const matchLen = slash.endOffset - slash.startOffset;
+          setSlashState({
+            query: slash.query,
+            from: Math.max(blockStart, selection.from - matchLen),
+            to: selection.from,
+            mode: "tiptap",
+          });
+          return;
+        }
+      }
+      setSlashState(null);
+    },
+    [scheduleMentionSearch],
+  );
+
+  const updateTriggersFromSource = useCallback(
+    (text: string, caret: number) => {
+      const beforeCaret = text.slice(0, caret);
+      if (latestRef.current.onSearchMentions) {
+        const mention = extractAtMentionQuery(beforeCaret);
+        if (mention) {
+          setSlashState(null);
+          setMentionState({
+            query: mention.query,
+            from: mention.startOffset,
+            to: caret,
+            mode: "source",
+          });
+          scheduleMentionSearch(mention.query);
+          return;
+        }
+      }
+      setMentionState(null);
+
+      if (latestRef.current.slashCommands.length > 0 && latestRef.current.onSelectSlashCommand) {
+        const slash = extractSlashCommandQuery(beforeCaret);
+        if (slash) {
+          setSlashState({
+            query: slash.query,
+            from: slash.startOffset,
+            to: caret,
+            mode: "source",
+          });
+          return;
+        }
+      }
+      setSlashState(null);
+    },
+    [scheduleMentionSearch],
+  );
+
+  const commitMentionSelection = useCallback((candidate: MentionCandidate) => {
+    const cur = latestRef.current.mentionState;
+    setMentionState(null);
+    setMentionFilter("all");
+    latestRef.current.onSelectMention?.(candidate);
+
+    if (!cur) return;
+    if (cur.mode === "tiptap") {
+      const editor = editorRef.current;
+      if (editor) {
+        editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
+      }
+    } else {
+      const ta = sourceRef.current;
+      const val = latestRef.current.value;
+      const nextVal = val.slice(0, cur.from) + val.slice(cur.to);
+      latestRef.current.onChange(nextVal);
+      if (ta) {
+        setTimeout(() => {
+          ta.focus();
+          ta.setSelectionRange(cur.from, cur.from);
+        }, 0);
+      }
+    }
+  }, []);
+
+  const commitSlashSelection = useCallback((cmd: SlashCommandCandidate) => {
+    const cur = latestRef.current.slashState;
+    setSlashState(null);
+    setSlashFilter("all");
+    latestRef.current.onSelectSlashCommand?.(cmd);
+
+    if (!cur) return;
+    if (cur.mode === "tiptap") {
+      const editor = editorRef.current;
+      if (editor) {
+        editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
+      }
+    } else {
+      const ta = sourceRef.current;
+      const val = latestRef.current.value;
+      const nextVal = val.slice(0, cur.from) + val.slice(cur.to);
+      latestRef.current.onChange(nextVal);
+      if (ta) {
+        setTimeout(() => {
+          ta.focus();
+          ta.setSelectionRange(cur.from, cur.from);
+        }, 0);
+      }
+    }
+  }, []);
+
+  const insertInlineMathAtCaret = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const { from, to } = editor.state.selection;
+    const selectedText = editor.state.doc.textBetween(from, to, " ").trim();
+    const initialLatex = selectedText || "E = mc^2";
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from, to })
+      .insertInlineMath({ latex: initialLatex })
+      .run();
+    // Open the live KaTeX editor popover targeting the inserted math node
+    setActiveMathEdit({
+      pos: from,
+      display: "inline",
+      latex: selectedText,
+      isNew: !selectedText,
+    });
+  }, []);
+
+  const commitMathEdit = useCallback((removeIfEmpty = true) => {
+    const cur = latestRef.current.activeMathEdit;
+    const editor = editorRef.current;
+    setActiveMathEdit(null);
+    if (!cur || !editor) return;
+    const trimmed = cur.latex.trim();
+    if (!trimmed && removeIfEmpty) {
+      if (cur.display === "block") {
+        editor.chain().focus().deleteBlockMath({ pos: cur.pos }).run();
+      } else {
+        editor.chain().focus().deleteInlineMath({ pos: cur.pos }).run();
+      }
+      return;
+    }
+    if (cur.display === "block") {
+      editor.chain().focus().updateBlockMath({ pos: cur.pos, latex: trimmed || "\\;" }).run();
+    } else {
+      editor.chain().focus().updateInlineMath({ pos: cur.pos, latex: trimmed || "\\;" }).run();
+    }
+  }, []);
+
+  const cancelMathEdit = useCallback(() => {
+    const cur = latestRef.current.activeMathEdit;
+    const editor = editorRef.current;
+    setActiveMathEdit(null);
+    if (cur?.isNew && !cur.latex.trim() && editor) {
+      if (cur.display === "block") {
+        editor.chain().focus().deleteBlockMath({ pos: cur.pos }).run();
+      } else {
+        editor.chain().focus().deleteInlineMath({ pos: cur.pos }).run();
+      }
+    } else {
+      editor?.commands.focus();
+    }
+  }, []);
+
+  const removeMathNode = useCallback(() => {
+    const cur = latestRef.current.activeMathEdit;
+    const editor = editorRef.current;
+    setActiveMathEdit(null);
+    if (!cur || !editor) return;
+    if (cur.display === "block") {
+      editor.chain().focus().deleteBlockMath({ pos: cur.pos }).run();
+    } else {
+      editor.chain().focus().deleteInlineMath({ pos: cur.pos }).run();
+    }
+  }, []);
+
+  // Mount & manage the off-the-shelf TipTap v3 (ProseMirror) editor when `liveMode` is active
+  useEffect(() => {
+    if (!liveMode) {
+      setActiveMathEdit(null);
+      if (editorRef.current) {
+        editorRef.current.destroy();
+        editorRef.current = null;
+      }
+      return;
+    }
+
+    const hostEl = editorHostRef.current;
+    if (!hostEl) return;
+
+    const editor = new Editor({
+      element: hostEl,
+      extensions: [
+        StarterKit.configure({
+          heading: { levels: [1, 2, 3, 4, 5, 6] },
+          link: {
+            openOnClick: false,
+            autolink: true,
+          },
+        }),
+        Markdown.configure({
+          markedOptions: {
+            gfm: true,
+            breaks: true,
+          },
+        }),
+        TaskList,
+        TaskItem.configure({ nested: true }),
+        TableKit.configure({
+          table: { resizable: false },
+        }),
+        TipTapImage.configure({
+          inline: true,
+          allowBase64: true,
+        }),
+        PrismInlineMath.configure({
+          katexOptions: { ...PRISM_KATEX_OPTIONS, displayMode: false },
+          onClick: (node, pos) => {
+            setActiveMathEdit({
+              pos,
+              display: "inline",
+              latex: String(node.attrs.latex ?? ""),
+              isNew: false,
+            });
+          },
+        }),
+        PrismBlockMath.configure({
+          katexOptions: { ...PRISM_KATEX_OPTIONS, displayMode: true },
+          onClick: (node, pos) => {
+            setActiveMathEdit({
+              pos,
+              display: "block",
+              latex: String(node.attrs.latex ?? ""),
+              isNew: false,
+            });
+          },
+        }),
+        Placeholder.configure({
+          placeholder,
+        }),
+      ],
+      content: latestRef.current.value || "",
+      contentType: "markdown",
+      editorProps: {
+        attributes: {
+          class: "prism-tiptap-prosemirror",
+          role: "textbox",
+          "aria-multiline": "true",
+          "aria-label": placeholder,
+          spellcheck: "true",
+        },
+        handleKeyDown: (_view, event) => {
+          const cur = latestRef.current;
+
+          // 1. Keyboard navigation in `@` mention autocomplete
+          if (cur.mentionState) {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setMentionState(null);
+              return true;
+            }
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              if (cur.visibleMentionCandidates.length > 0) {
+                setMentionIndex((i) => (i + 1) % cur.visibleMentionCandidates.length);
+              }
+              return true;
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              if (cur.visibleMentionCandidates.length > 0) {
+                setMentionIndex(
+                  (i) =>
+                    (i - 1 + cur.visibleMentionCandidates.length) %
+                    cur.visibleMentionCandidates.length,
+                );
+              }
+              return true;
+            }
+            if (
+              (event.key === "Enter" || event.key === "Tab") &&
+              cur.visibleMentionCandidates.length > 0
+            ) {
+              event.preventDefault();
+              const chosen =
+                cur.visibleMentionCandidates[cur.mentionIndex] ?? cur.visibleMentionCandidates[0];
+              if (chosen) commitMentionSelection(chosen);
+              return true;
+            }
+          }
+
+          // 2. Keyboard navigation in `/` slash command autocomplete
+          if (cur.slashState) {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setSlashState(null);
+              return true;
+            }
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              if (cur.visibleSlashCandidates.length > 0) {
+                setSlashIndex((i) => (i + 1) % cur.visibleSlashCandidates.length);
+              }
+              return true;
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              if (cur.visibleSlashCandidates.length > 0) {
+                setSlashIndex(
+                  (i) =>
+                    (i - 1 + cur.visibleSlashCandidates.length) % cur.visibleSlashCandidates.length,
+                );
+              }
+              return true;
+            }
+            if (
+              (event.key === "Enter" || event.key === "Tab") &&
+              cur.visibleSlashCandidates.length > 0
+            ) {
+              event.preventDefault();
+              const chosen =
+                cur.visibleSlashCandidates[cur.slashIndex] ?? cur.visibleSlashCandidates[0];
+              if (chosen) commitSlashSelection(chosen);
+              return true;
+            }
+          }
+
+          const mod = event.metaKey || event.ctrlKey;
+          if (event.key === "Escape") {
+            if (cur.activeMathEdit) {
+              event.preventDefault();
+              cancelMathEdit();
+              return true;
+            }
+            if (cur.onEscape) {
+              event.preventDefault();
+              cur.onEscape();
+              return true;
+            }
+          }
+
+          // Toggle WYSIWYG <-> Source Code Mode (`Cmd/Ctrl + /`)
+          if (mod && event.key === "/" && cur.onToggleLiveMode) {
+            event.preventDefault();
+            cur.onToggleLiveMode();
+            return true;
+          }
+
+          if (mod && !event.altKey) {
+            const lower = event.key.toLowerCase();
+            if (lower === "enter") {
+              event.preventDefault();
+              cur.onSubmit();
+              return true;
+            }
+            if (lower === "m" && event.shiftKey) {
+              event.preventDefault();
+              insertInlineMathAtCaret();
+              return true;
+            }
+          }
+
+          if (event.isComposing) {
+            return false;
+          }
+
+          // Enter submits chat (unless Shift+Enter or inside code block / bare `$$` math block trigger)
+          if (event.key === "Enter" && !event.shiftKey) {
+            const { selection } = editor.state;
+            const $from = selection.$from;
+            if ($from.parent.type.name === "codeBlock") {
+              return false;
+            }
+            // Bare `$$` + Enter inserts a live KaTeX BlockMath node & opens popover
+            const currentLineText = $from.parent.textContent.trim();
+            if (currentLineText === "$$") {
+              event.preventDefault();
+              const blockPos = $from.before();
+              editor
+                .chain()
+                .focus()
+                .deleteRange({ from: $from.start(), to: $from.end() })
+                .insertBlockMath({ latex: "\\;" })
+                .run();
+              setActiveMathEdit({
+                pos: blockPos,
+                display: "block",
+                latex: "",
+                isNew: true,
+              });
+              return true;
+            }
+            event.preventDefault();
+            cur.onSubmit();
+            return true;
+          }
+
+          return false;
+        },
+        handlePaste: (_view, event) => {
+          const dt = event.clipboardData;
+          if (!dt) return false;
+          const imageFiles: File[] = [];
+          for (const item of Array.from(dt.items ?? [])) {
+            if (item.kind === "file" && item.type.startsWith("image/")) {
+              const f = item.getAsFile();
+              if (f) imageFiles.push(f);
+            }
+          }
+          if (imageFiles.length > 0 && latestRef.current.onAddImages) {
+            event.preventDefault();
+            void handleFiles(imageFiles);
+            return true;
+          }
+
+          // When pasting raw Markdown / LaTeX plain text (without rich HTML), parse it via TipTap Markdown!
+          const html = dt.getData("text/html");
+          const plain = dt.getData("text/plain");
+          if (!html && plain && hasRichMarkdownPreviewContent(plain)) {
+            event.preventDefault();
+            editor.commands.insertContent(plain, { contentType: "markdown" });
+            return true;
+          }
+          return false;
+        },
+        handleDrop: (_view, event) => {
+          setIsDragOver(false);
+          if (handleDroppedDataTransfer(event.dataTransfer)) {
+            event.preventDefault();
+            return true;
+          }
+          return false;
+        },
+      },
+      onUpdate: ({ editor: ed }) => {
+        const md = normalizeEditorMarkdown(ed.getMarkdown());
+        lastSyncedMdRef.current = md;
+        latestRef.current.onChange(md);
+        updateTriggersFromTipTap(ed);
+      },
+      onSelectionUpdate: ({ editor: ed }) => {
+        updateTriggersFromTipTap(ed);
+      },
+    });
+
+    editorRef.current = editor;
+    lastSyncedMdRef.current = latestRef.current.value || "";
+
+    return () => {
+      editor.destroy();
+      if (editorRef.current === editor) {
+        editorRef.current = null;
+      }
+    };
+  }, [
+    liveMode,
+    placeholder,
+    cancelMathEdit,
+    commitMentionSelection,
+    commitSlashSelection,
+    handleDroppedDataTransfer,
+    handleFiles,
+    insertInlineMathAtCaret,
+    updateTriggersFromTipTap,
+  ]);
+
+  // Sync external `value` changes into TipTap without resetting the user's cursor on internal edits
+  useEffect(() => {
+    if (!liveMode) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (value !== lastSyncedMdRef.current) {
+      lastSyncedMdRef.current = value;
+      editor.commands.setContent(value || "", { contentType: "markdown", emitUpdate: false });
+    }
+  }, [value, liveMode]);
+
   const focusEditor = useCallback(() => {
     if (liveMode) {
-      const el = editorRef.current;
-      if (!el) return;
-      el.focus();
-      placeCaretAtEnd(el);
+      editorRef.current?.commands.focus("end");
     } else {
       sourceRef.current?.focus();
     }
@@ -364,23 +1153,18 @@ export function MarkdownComposer({
 
   useEffect(() => {
     if (autoFocus) {
-      setTimeout(() => focusEditor(), 20);
+      setTimeout(() => focusEditor(), 25);
     }
   }, [autoFocus, focusEditor]);
 
-  // Hydrate Typora WYSIWYG DOM ONLY when external `value` differs from our live DOM (zero cursor jump!)
   useEffect(() => {
-    if (!liveMode) {
-      setActiveMathEdit(null);
-      return;
+    if (activeMathEdit) {
+      setTimeout(() => {
+        mathInputRef.current?.focus();
+        mathInputRef.current?.select();
+      }, 15);
     }
-    const el = editorRef.current;
-    if (!el) return;
-    if (value !== lastSyncedMdRef.current || (value === "" && el.innerHTML !== "")) {
-      el.innerHTML = markdownToTyporaHtml(value);
-      lastSyncedMdRef.current = value;
-    }
-  }, [value, liveMode]);
+  }, [activeMathEdit?.pos, activeMathEdit?.display]);
 
   // Auto-size Source Mode textarea when user hasn't pinned a custom height
   useEffect(() => {
@@ -406,7 +1190,7 @@ export function MarkdownComposer({
       event.preventDefault();
       event.stopPropagation();
 
-      const activeSurface = liveMode ? editorRef.current : sourceRef.current;
+      const activeSurface = liveMode ? editorHostRef.current : sourceRef.current;
       const startHeight =
         customHeightPx ?? Math.round(activeSurface?.getBoundingClientRect().height ?? 44);
       const startY = event.clientY;
@@ -422,7 +1206,6 @@ export function MarkdownComposer({
       document.body.style.userSelect = "none";
 
       let latestHeight = startHeight;
-
       const onMove = (moveEvent: PointerEvent) => {
         const delta =
           resizeDirection === "top" ? startY - moveEvent.clientY : moveEvent.clientY - startY;
@@ -459,7 +1242,7 @@ export function MarkdownComposer({
         handleResetHeight();
         return;
       }
-      const activeSurface = liveMode ? editorRef.current : sourceRef.current;
+      const activeSurface = liveMode ? editorHostRef.current : sourceRef.current;
       const base =
         customHeightPx ?? Math.round(activeSurface?.getBoundingClientRect().height ?? 44);
       const step = event.key === "ArrowUp" ? 24 : -24;
@@ -475,971 +1258,33 @@ export function MarkdownComposer({
     [customHeightPx, handleResetHeight, liveMode, persistHeightKey, resizeDirection],
   );
 
-  useEffect(() => {
-    if (activeMathEdit) {
-      setTimeout(() => {
-        mathInputRef.current?.focus();
-        mathInputRef.current?.select();
-      }, 10);
-    }
-  }, [activeMathEdit?.element]);
-
-  const syncDomToMarkdown = useCallback(() => {
-    const el = editorRef.current;
-    if (!el) return;
-    const md = domNodeToMarkdown(el as unknown as MinimalDomNode);
-    if (md === "" && el.innerHTML !== "") {
-      // Clear lingering Gecko sentinel `<br>` / `<p><br></p>` so `:empty` shows placeholder cleanly
-      const hasWidgets = Boolean(
-        el.querySelector("[data-typora-code], [data-typora-math], hr, img, table, ul, ol, h1, h2, h3, h4, h5, h6, blockquote"),
-      );
-      if (!hasWidgets) {
-        el.innerHTML = "";
-      }
-    }
-    lastSyncedMdRef.current = md;
-    onChange(md);
-  }, [onChange]);
-
-  const openMathPopoverFor = useCallback(
-    (element: HTMLElement, display: "inline" | "block", isNew = false) => {
-      const latex = element.getAttribute("data-latex") ?? "";
-      setActiveMathEdit({ element, display, latex, isNew });
-    },
-    [],
-  );
-
-  const commitMathEdit = useCallback(
-    (removeIfEmpty = true) => {
-      if (!activeMathEdit) return;
-      const { element, display, latex } = activeMathEdit;
-      const trimmed = latex.trim();
-      setActiveMathEdit(null);
-
-      if (!trimmed && removeIfEmpty) {
-        const parent = element.parentNode;
-        const prev = element.previousSibling;
-        element.remove();
-        syncDomToMarkdown();
-        const editor = editorRef.current;
-        if (editor) {
-          editor.focus();
-          if (prev) placeCaretAfterNode(prev);
-          else if (parent) placeCaretAtStart(parent);
-        }
-        return;
-      }
-
-      element.setAttribute("data-latex", trimmed);
-      element.setAttribute(
-        "title",
-        display === "inline" ? `Click to edit LaTeX: ${trimmed}` : "Click to edit LaTeX equation",
-      );
-      element.innerHTML = renderLatexToMathMlHtml(trimmed, display);
-      syncDomToMarkdown();
-
-      const editor = editorRef.current;
-      if (editor) {
-        editor.focus();
-        if (display === "block") {
-          let nextBlock = element.nextElementSibling as HTMLElement | null;
-          if (!nextBlock) {
-            nextBlock = document.createElement("p");
-            nextBlock.innerHTML = "<br />";
-            element.parentNode?.insertBefore(nextBlock, element.nextSibling);
-          }
-          placeCaretAtStart(nextBlock);
-        } else {
-          placeCaretAfterNode(element);
-        }
-      }
-    },
-    [activeMathEdit, syncDomToMarkdown],
-  );
-
-  const cancelMathEdit = useCallback(() => {
-    if (!activeMathEdit) return;
-    const { element, isNew, latex } = activeMathEdit;
-    setActiveMathEdit(null);
-    if (isNew && !latex.trim()) {
-      element.remove();
-      syncDomToMarkdown();
-    }
-    editorRef.current?.focus();
-  }, [activeMathEdit, syncDomToMarkdown]);
-
-  const removeMathNode = useCallback(() => {
-    if (!activeMathEdit) return;
-    activeMathEdit.element.remove();
-    setActiveMathEdit(null);
-    syncDomToMarkdown();
-    editorRef.current?.focus();
-  }, [activeMathEdit, syncDomToMarkdown]);
-
-  const insertInlineMathAtCaret = useCallback(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.focus();
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) {
-      placeCaretAtEnd(editor);
-    }
-    const activeSel = window.getSelection();
-    if (!activeSel || activeSel.rangeCount === 0) return;
-    const range = activeSel.getRangeAt(0);
-    const selectedText = range.toString().trim();
-    range.deleteContents();
-
-    const mathEl = createElementFromHtml(renderTyporaInlineMathHtml(selectedText || "x"));
-    if (!mathEl) return;
-    if (!selectedText) {
-      mathEl.setAttribute("data-latex", "");
-    }
-    range.insertNode(mathEl);
-    placeCaretAfterNode(mathEl);
-    syncDomToMarkdown();
-    openMathPopoverFor(mathEl, "inline", !selectedText);
-  }, [openMathPopoverFor, syncDomToMarkdown]);
-
-  const replaceBlockWithNode = (
-    editor: HTMLElement,
-    targetBlock: HTMLElement | null,
-    replacement: HTMLElement,
-    appendTrailingPara = false,
-  ): HTMLElement | null => {
-    let trailing: HTMLElement | null = null;
-    if (targetBlock && targetBlock !== editor && targetBlock.parentNode) {
-      targetBlock.parentNode.replaceChild(replacement, targetBlock);
-    } else {
-      // Text sat directly inside root editor — clear current line text nodes
-      const sel = window.getSelection();
-      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-      if (range && range.startContainer.nodeType === Node.TEXT_NODE && range.startContainer.parentNode === editor) {
-        editor.replaceChild(replacement, range.startContainer);
-      } else {
-        editor.appendChild(replacement);
-      }
-    }
-
-    if (appendTrailingPara && !replacement.nextElementSibling) {
-      trailing = document.createElement("p");
-      trailing.innerHTML = "<br />";
-      replacement.parentNode?.insertBefore(trailing, replacement.nextSibling);
-    }
-    return trailing;
-  };
-
-  /**
-   * Attempts Typora block-level auto-conversion (`# `, `> `, `- `, `1. `, `- [ ] `, ```` ```lang ````, `$$`, `---`).
-   */
-  const tryTransformBlockPrefix = useCallback(
-    (triggerKey: "space" | "enter"): boolean => {
-      const editor = editorRef.current;
-      const sel = window.getSelection();
-      if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) {
-        return false;
-      }
-      const range = sel.getRangeAt(0);
-      if (!editor.contains(range.startContainer)) return false;
-
-      // Never trigger inside code blocks or tables
-      if (
-        findAncestor(
-          range.startContainer,
-          editor,
-          (el) =>
-            el.getAttribute("data-typora-code") === "true" ||
-            el.tagName === "TD" ||
-            el.tagName === "TH",
-        )
-      ) {
-        return false;
-      }
-
-      const block = getCurrentBlockElement(range.startContainer, editor);
-      if (block) {
-        const tag = block.tagName.toUpperCase();
-        // Already converted block types shouldn't re-trigger except `<li>` turning into task list or plain `<p>`/`<div>`
-        if (/^H[1-6]$/.test(tag) || tag === "BLOCKQUOTE") {
-          return false;
-        }
-        if (tag === "LI") {
-          // Support turning `- [ ] ` inside an existing bullet list item into a task checkbox!
-          if (triggerKey === "space" && block.getAttribute("data-task") !== "true") {
-            const raw = (block.textContent ?? "").replace(/\u200B/g, "").replace(/\u00A0/g, " ");
-            const taskInLi = raw.match(/^\[([ xX])\]\s$/);
-            if (taskInLi) {
-              const checked = taskInLi[1]!.toLowerCase() === "x";
-              block.className = "prism-typora-task-li";
-              block.setAttribute("data-task", "true");
-              block.setAttribute("data-checked", checked ? "true" : "false");
-              block.innerHTML = `<input type="checkbox" class="prism-typora-task-cb" contenteditable="false"${checked ? ' checked="checked"' : ""} /><span class="prism-typora-task-text">${ZERO_WIDTH_SPACE}</span>`;
-              const textSpan = block.querySelector(".prism-typora-task-text");
-              if (textSpan) placeCaretAtEnd(textSpan);
-              syncDomToMarkdown();
-              return true;
-            }
-          }
-          return false;
-        }
-      }
-
-      let rawLine: string;
-      if (block) {
-        rawLine = block.textContent ?? "";
-      } else if (range.startContainer.nodeType === Node.TEXT_NODE) {
-        rawLine = (range.startContainer as Text).data;
-      } else {
-        return false;
-      }
-
-      const trigger = detectBlockPrefixTrigger(rawLine, triggerKey);
-      if (!trigger) return false;
-
-      switch (trigger.kind) {
-        case "heading": {
-          const h = document.createElement(`h${trigger.level}`);
-          h.innerHTML = "<br />";
-          replaceBlockWithNode(editor, block, h);
-          placeCaretAtStart(h);
-          syncDomToMarkdown();
-          return true;
-        }
-        case "blockquote": {
-          const bq = document.createElement("blockquote");
-          const p = document.createElement("p");
-          p.innerHTML = "<br />";
-          bq.appendChild(p);
-          replaceBlockWithNode(editor, block, bq);
-          placeCaretAtStart(p);
-          syncDomToMarkdown();
-          return true;
-        }
-        case "ul":
-        case "ol": {
-          const list = document.createElement(trigger.kind);
-          const li = document.createElement("li");
-          li.innerHTML = "<br />";
-          list.appendChild(li);
-          replaceBlockWithNode(editor, block, list);
-          placeCaretAtStart(li);
-          syncDomToMarkdown();
-          return true;
-        }
-        case "task": {
-          const ul = document.createElement("ul");
-          const li = document.createElement("li");
-          li.className = "prism-typora-task-li";
-          li.setAttribute("data-task", "true");
-          li.setAttribute("data-checked", trigger.checked ? "true" : "false");
-          li.innerHTML = `<input type="checkbox" class="prism-typora-task-cb" contenteditable="false"${trigger.checked ? ' checked="checked"' : ""} /><span class="prism-typora-task-text">${ZERO_WIDTH_SPACE}</span>`;
-          ul.appendChild(li);
-          replaceBlockWithNode(editor, block, ul);
-          const textSpan = li.querySelector(".prism-typora-task-text");
-          if (textSpan) placeCaretAtEnd(textSpan);
-          syncDomToMarkdown();
-          return true;
-        }
-        case "code": {
-          const codeBlock = createElementFromHtml(renderTyporaCodeBlockHtml(trigger.language, ""));
-          if (!codeBlock) return false;
-          replaceBlockWithNode(editor, block, codeBlock, true);
-          const codeBody = codeBlock.querySelector(".prism-typora-code-body");
-          if (codeBody) {
-            codeBody.innerHTML = "";
-            placeCaretAtStart(codeBody);
-          }
-          syncDomToMarkdown();
-          return true;
-        }
-        case "math_block": {
-          const mathBlock = createElementFromHtml(renderTyporaBlockMathHtml(""));
-          if (!mathBlock) return false;
-          replaceBlockWithNode(editor, block, mathBlock, true);
-          syncDomToMarkdown();
-          openMathPopoverFor(mathBlock, "block", true);
-          return true;
-        }
-        case "hr": {
-          const hr = document.createElement("hr");
-          hr.className = "prism-typora-hr";
-          const trailing = replaceBlockWithNode(editor, block, hr, true);
-          const nextEl = trailing ?? (hr.nextElementSibling as HTMLElement | null);
-          if (nextEl) {
-            placeCaretAtStart(nextEl);
-          }
-          syncDomToMarkdown();
-          return true;
-        }
-      }
-    },
-    [openMathPopoverFor, syncDomToMarkdown],
-  );
-
-  /**
-   * Attempts Typora live inline conversion (`**bold**`, `*italic*`, `~~del~~`, `` `code` ``,
-   * `$math$`, `$$math$$`, `[link](url)`, `![img](url)`) right as the closing delimiter is typed.
-   */
-  const tryTransformInlineAtCaret = useCallback((): boolean => {
-    const editor = editorRef.current;
-    const sel = window.getSelection();
-    if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) {
-      return false;
-    }
-    const range = sel.getRangeAt(0);
-    if (range.startContainer.nodeType !== Node.TEXT_NODE) return false;
-    if (!editor.contains(range.startContainer)) return false;
-
-    // Never auto-convert inside code blocks or inline `<code>`
-    if (
-      findAncestor(
-        range.startContainer,
-        editor,
-        (el) => el.getAttribute("data-typora-code") === "true" || el.tagName === "CODE",
-      )
-    ) {
-      return false;
-    }
-
-    const textNode = range.startContainer as Text;
-    const rawBefore = textNode.data.slice(0, range.startOffset);
-    // Keep offset mapping clean when stripping zero-width spacers
-    const strippedBefore = rawBefore.replace(/\u200B/g, "");
-    const trigger = detectInlineTrigger(strippedBefore);
-    if (!trigger) return false;
-
-    // Map `trigger.matchStart` back to `rawBefore` index
-    let strippedIdx = 0;
-    let rawStart = 0;
-    for (let i = 0; i < rawBefore.length; i += 1) {
-      if (strippedIdx === trigger.matchStart) {
-        rawStart = i;
-        break;
-      }
-      if (rawBefore[i] !== ZERO_WIDTH_SPACE) {
-        strippedIdx += 1;
-      }
-    }
-
-    const beforeText = rawBefore.slice(0, rawStart);
-    const afterText = textNode.data.slice(range.startOffset);
-
-    if (trigger.kind === "math_block_inline") {
-      const mathBlock = createElementFromHtml(renderTyporaBlockMathHtml(trigger.latex));
-      if (!mathBlock) return false;
-      const parentBlock = getCurrentBlockElement(textNode, editor);
-      if (beforeText.trim() === "" && afterText.trim() === "" && parentBlock) {
-        const trailing = replaceBlockWithNode(editor, parentBlock, mathBlock, true);
-        if (trailing) placeCaretAtStart(trailing);
-      } else {
-        textNode.data = beforeText;
-        const containerBlock = parentBlock ?? editor;
-        if (containerBlock === editor) {
-          editor.appendChild(mathBlock);
-        } else {
-          containerBlock.parentNode?.insertBefore(mathBlock, containerBlock.nextSibling);
-        }
-        const trailing = document.createElement("p");
-        trailing.textContent = afterText || "";
-        if (!afterText) trailing.innerHTML = "<br />";
-        mathBlock.parentNode?.insertBefore(trailing, mathBlock.nextSibling);
-        placeCaretAtStart(trailing);
-      }
-      syncDomToMarkdown();
-      return true;
-    }
-
-    let renderedEl: HTMLElement | null = null;
-    switch (trigger.kind) {
-      case "strong": {
-        const el = document.createElement("strong");
-        el.textContent = trigger.text;
-        renderedEl = el;
-        break;
-      }
-      case "em": {
-        const el = document.createElement("em");
-        el.textContent = trigger.text;
-        renderedEl = el;
-        break;
-      }
-      case "del": {
-        const el = document.createElement("del");
-        el.textContent = trigger.text;
-        renderedEl = el;
-        break;
-      }
-      case "code": {
-        const el = document.createElement("code");
-        el.className = "prism-inline-code";
-        el.textContent = trigger.text;
-        renderedEl = el;
-        break;
-      }
-      case "math_inline": {
-        renderedEl = createElementFromHtml(renderTyporaInlineMathHtml(trigger.latex));
-        break;
-      }
-      case "link": {
-        const a = document.createElement("a");
-        a.className = "prism-md-link";
-        a.href = trigger.href;
-        a.setAttribute("data-href", trigger.href);
-        a.textContent = trigger.label;
-        renderedEl = a;
-        break;
-      }
-      case "image": {
-        const img = document.createElement("img");
-        img.className = "prism-typora-inline-img";
-        img.src = trigger.src;
-        img.alt = trigger.alt;
-        renderedEl = img;
-        break;
-      }
-    }
-
-    if (!renderedEl || !textNode.parentNode) return false;
-
-    const parent = textNode.parentNode;
-    const afterNode = document.createTextNode(afterText ? afterText : ZERO_WIDTH_SPACE);
-    if (beforeText) {
-      textNode.data = beforeText;
-      parent.insertBefore(renderedEl, textNode.nextSibling);
-      parent.insertBefore(afterNode, renderedEl.nextSibling);
-    } else {
-      parent.replaceChild(renderedEl, textNode);
-      parent.insertBefore(afterNode, renderedEl.nextSibling);
-    }
-
-    const nextRange = document.createRange();
-    nextRange.setStart(afterNode, afterText ? 0 : 1);
-    nextRange.collapse(true);
-    sel.removeAllRanges();
-    sel.addRange(nextRange);
-
-    syncDomToMarkdown();
-    return true;
-  }, [syncDomToMarkdown]);
-
-  const triggerMentionSearch = useCallback(
-    (query: string) => {
-      if (!onSearchMentions) return;
-      if (mentionTimerRef.current !== null) {
-        clearTimeout(mentionTimerRef.current);
-      }
-      mentionTimerRef.current = setTimeout(() => {
-        mentionTimerRef.current = null;
-        onSearchMentions(query);
-      }, 70);
-    },
-    [onSearchMentions],
-  );
-
-  const updateTyporaMentionTrigger = useCallback(() => {
-    if (!onSearchMentions || !onSelectMention) return;
-    const editor = editorRef.current;
-    const sel = window.getSelection();
-    if (!editor || !sel || sel.rangeCount === 0 || !sel.isCollapsed) {
-      setMentionState(null);
-      return;
-    }
-    const range = sel.getRangeAt(0);
-    if (range.startContainer.nodeType !== Node.TEXT_NODE || !editor.contains(range.startContainer)) {
-      setMentionState(null);
-      return;
-    }
-    const inCode = findAncestor(
-      range.startContainer,
-      editor,
-      (el) => el.getAttribute("data-typora-code") === "true" || el.tagName === "CODE",
-    );
-    if (inCode) {
-      setMentionState(null);
-      return;
-    }
-    const textNode = range.startContainer as Text;
-    const before = textNode.data.slice(0, range.startOffset);
-    const match = extractAtMentionQuery(before);
-    if (!match) {
-      setMentionState(null);
-      return;
-    }
-    // Map normalized offset back to raw `textNode.data` index (accounting for zero-width spaces)
-    let normIdx = 0;
-    let rawStart = 0;
-    for (let i = 0; i < before.length; i += 1) {
-      if (normIdx === match.startOffset) {
-        rawStart = i;
-        break;
-      }
-      if (before[i] !== ZERO_WIDTH_SPACE) {
-        normIdx += 1;
-      }
-    }
-    setMentionState({
-      query: match.query,
-      startOffset: rawStart,
-      endOffset: range.startOffset,
-      mode: "typora",
-      textNode,
-    });
-    triggerMentionSearch(match.query);
-  }, [onSearchMentions, onSelectMention, triggerMentionSearch]);
-
-  const updateSourceMentionTrigger = useCallback(
-    (nextText: string, caretPos: number) => {
-      if (!onSearchMentions || !onSelectMention) return;
-      const match = extractAtMentionQuery(nextText.slice(0, caretPos));
-      if (!match) {
-        setMentionState(null);
-        return;
-      }
-      setMentionState({
-        query: match.query,
-        startOffset: match.startOffset,
-        endOffset: caretPos,
-        mode: "source",
-      });
-      triggerMentionSearch(match.query);
-    },
-    [onSearchMentions, onSelectMention, triggerMentionSearch],
-  );
-
-  const commitMentionSelection = useCallback(
-    (candidate: MentionCandidate) => {
-      const current = mentionState;
-      setMentionState(null);
-      setMentionFilter("all");
-      if (!current) {
-        onSelectMention?.(candidate);
-        return;
-      }
-
-      if (current.mode === "typora" && current.textNode && current.textNode.parentNode) {
-        const tn = current.textNode;
-        const before = tn.data.slice(0, current.startOffset);
-        const after = tn.data.slice(current.endOffset);
-        tn.data = `${before}${after}`;
-        const sel = window.getSelection();
-        if (sel) {
-          const r = document.createRange();
-          r.setStart(tn, before.length);
-          r.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(r);
-        }
-        syncDomToMarkdown();
-      } else if (current.mode === "source") {
-        const nextVal = `${value.slice(0, current.startOffset)}${value.slice(current.endOffset)}`;
-        onChange(nextVal);
-        setTimeout(() => {
-          const ta = sourceRef.current;
-          if (ta) {
-            ta.focus();
-            ta.setSelectionRange(current.startOffset, current.startOffset);
-          }
-        }, 0);
-      }
-
-      onSelectMention?.(candidate);
-    },
-    [mentionState, onChange, onSelectMention, syncDomToMarkdown, value],
-  );
-
-  const handleTyporaInput = () => {
-    if (isComposingRef.current) return;
-    if (tryTransformBlockPrefix("space")) {
-      setMentionState(null);
-      return;
-    }
-    if (tryTransformInlineAtCaret()) {
-      setMentionState(null);
-      return;
-    }
-    syncDomToMarkdown();
-    updateTyporaMentionTrigger();
-  };
-
-  const handleFiles = async (fileList: FileList | File[]) => {
-    if (!onAddImages) return;
-    const added: DraftMediaAttachment[] = [];
-    for (const file of Array.from(fileList)) {
-      if (file.type.startsWith("image/")) {
-        const att = await processImageFileToAttachment(file);
-        if (att) added.push(att);
-      }
-    }
-    if (added.length > 0) {
-      onAddImages(added);
-    }
-  };
-
-  const handlePaste = (e: ClipboardEvent) => {
-    const items = e.clipboardData?.items;
-    if (items && onAddImages) {
-      const imageFiles: File[] = [];
-      for (const item of Array.from(items)) {
-        if (item.kind === "file" && item.type.startsWith("image/")) {
-          const f = item.getAsFile();
-          if (f) imageFiles.push(f);
-        }
-      }
-      if (imageFiles.length > 0) {
-        e.preventDefault();
-        void handleFiles(imageFiles);
-        return;
-      }
-    }
-
-    if (!liveMode) return;
-    const plain = e.clipboardData?.getData("text/plain");
-    if (plain === undefined || plain === null) return;
-    e.preventDefault();
-
-    const editor = editorRef.current;
-    const sel = window.getSelection();
-    if (!editor || !sel || sel.rangeCount === 0) return;
-    const inCode = findAncestor(
-      sel.getRangeAt(0).startContainer,
-      editor,
-      (el) => el.getAttribute("data-typora-code") === "true",
-    );
-
-    if (!inCode && hasRichMarkdownPreviewContent(plain)) {
-      const html = markdownToTyporaHtml(plain);
-      const range = sel.getRangeAt(0);
-      range.deleteContents();
-      const tpl = document.createElement("template");
-      tpl.innerHTML = html;
-      const frag = tpl.content;
-      const lastInserted = frag.lastChild;
-      range.insertNode(frag);
-      if (lastInserted) {
-        placeCaretAfterNode(lastInserted);
-      }
-      syncDomToMarkdown();
-      return;
-    }
-
-    document.execCommand("insertText", false, plain);
-    syncDomToMarkdown();
-  };
-
   const wrapSelectionInSourceMode = (before: string, after: string) => {
-    const el = sourceRef.current;
-    if (!el) return;
-    const start = el.selectionStart ?? value.length;
-    const end = el.selectionEnd ?? value.length;
+    const ta = sourceRef.current;
+    if (!ta) return;
+    const start = ta.selectionStart ?? value.length;
+    const end = ta.selectionEnd ?? value.length;
     const selected = value.slice(start, end);
-    const next = `${value.slice(0, start)}${before}${selected}${after}${value.slice(end)}`;
+    const next = value.slice(0, start) + before + selected + after + value.slice(end);
     onChange(next);
     setTimeout(() => {
-      el.focus();
-      const cursorStart = start + before.length;
-      el.setSelectionRange(cursorStart, cursorStart + selected.length);
+      ta.focus();
+      ta.setSelectionRange(start + before.length, end + before.length);
     }, 0);
   };
 
-  const wrapSelectionWithInlineTag = (tag: "code" | "a") => {
-    const editor = editorRef.current;
-    const sel = window.getSelection();
-    if (!editor || !sel || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-    const selectedText = range.toString();
-    range.deleteContents();
-
-    if (tag === "code") {
-      const codeEl = document.createElement("code");
-      codeEl.className = "prism-inline-code";
-      codeEl.textContent = selectedText || "code";
-      range.insertNode(codeEl);
-      if (selectedText) {
-        placeCaretAfterNode(codeEl);
-      } else {
-        const innerRange = document.createRange();
-        innerRange.selectNodeContents(codeEl);
-        sel.removeAllRanges();
-        sel.addRange(innerRange);
-      }
-    } else {
-      const a = document.createElement("a");
-      a.className = "prism-md-link";
-      const href = /^https?:\/\//i.test(selectedText) ? selectedText : "https://";
-      a.href = href;
-      a.setAttribute("data-href", href);
-      a.textContent = selectedText || "link";
-      range.insertNode(a);
-      placeCaretAfterNode(a);
-    }
-    syncDomToMarkdown();
-  };
-
-  const handleTyporaKeyDown = (event: KeyboardEvent) => {
-    const editor = editorRef.current;
-    if (!editor) return;
-
-    // Ignore events originating from nested language `<input>` inside code block headers
-    if ((event.target as HTMLElement | null)?.tagName === "INPUT") {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        const codeBlock = (event.target as HTMLElement).closest("[data-typora-code]");
-        const codeBody = codeBlock?.querySelector(".prism-typora-code-body");
-        if (codeBody) placeCaretAtStart(codeBody);
-      }
-      return;
-    }
-
-    // Handle keyboard navigation inside `@` Mention autocomplete popup first
-    if (mentionState) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMentionState(null);
-        return;
-      }
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        if (visibleMentionCandidates.length > 0) {
-          setMentionIndex((i) => (i + 1) % visibleMentionCandidates.length);
-        }
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        if (visibleMentionCandidates.length > 0) {
-          setMentionIndex(
-            (i) => (i - 1 + visibleMentionCandidates.length) % visibleMentionCandidates.length,
-          );
-        }
-        return;
-      }
-      if ((event.key === "Enter" || event.key === "Tab") && visibleMentionCandidates.length > 0) {
-        event.preventDefault();
-        const chosen = visibleMentionCandidates[mentionIndex] ?? visibleMentionCandidates[0];
-        if (chosen) commitMentionSelection(chosen);
-        return;
+  const handleSourcePaste = (event: ClipboardEvent) => {
+    const dt = event.clipboardData;
+    if (!dt || !onAddImages) return;
+    const imageFiles: File[] = [];
+    for (const item of Array.from(dt.items ?? [])) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
       }
     }
-
-    const mod = event.metaKey || event.ctrlKey;
-
-    if (event.key === "Escape") {
-      if (activeMathEdit) {
-        event.preventDefault();
-        cancelMathEdit();
-        return;
-      }
-      if (onEscape) {
-        event.preventDefault();
-        onEscape();
-        return;
-      }
-    }
-
-    // Typora signature shortcut: Cmd/Ctrl+/ toggles WYSIWYG <-> Source Code Mode
-    if (mod && event.key === "/" && onToggleLiveMode) {
+    if (imageFiles.length > 0) {
       event.preventDefault();
-      onToggleLiveMode();
-      return;
-    }
-
-    if (mod && !event.altKey) {
-      const lower = event.key.toLowerCase();
-      if (lower === "enter") {
-        event.preventDefault();
-        onSubmit();
-        return;
-      }
-      if (lower === "b") {
-        event.preventDefault();
-        document.execCommand("bold");
-        syncDomToMarkdown();
-        return;
-      }
-      if (lower === "i") {
-        event.preventDefault();
-        document.execCommand("italic");
-        syncDomToMarkdown();
-        return;
-      }
-      if (lower === "e") {
-        event.preventDefault();
-        wrapSelectionWithInlineTag("code");
-        return;
-      }
-      if (lower === "k") {
-        event.preventDefault();
-        wrapSelectionWithInlineTag("a");
-        return;
-      }
-      if (lower === "m" && event.shiftKey) {
-        event.preventDefault();
-        insertInlineMathAtCaret();
-        return;
-      }
-    }
-
-    if (event.isComposing || isComposingRef.current) {
-      return;
-    }
-
-    const sel = window.getSelection();
-    const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-    const codeBlock = range
-      ? findAncestor(
-          range.startContainer,
-          editor,
-          (el) => el.getAttribute("data-typora-code") === "true",
-        )
-      : null;
-
-    if (event.key === "Tab" && codeBlock) {
-      event.preventDefault();
-      document.execCommand("insertText", false, "  ");
-      syncDomToMarkdown();
-      return;
-    }
-
-    if (event.key === "Enter") {
-      // Inside a fenced code block, Enter inserts a newline; Cmd/Ctrl+Enter sends
-      if (codeBlock) {
-        event.preventDefault();
-        document.execCommand("insertText", false, "\n");
-        syncDomToMarkdown();
-        return;
-      }
-
-      // Check Typora enter-triggered block syntax (`$$`, ```` ```lang ````, `---`) before sending
-      if (tryTransformBlockPrefix("enter")) {
-        event.preventDefault();
-        return;
-      }
-
-      if (!event.shiftKey) {
-        event.preventDefault();
-        onSubmit();
-        return;
-      }
-
-      // Shift+Enter inside a heading or empty list item exits cleanly into a normal paragraph
-      if (range) {
-        const block = getCurrentBlockElement(range.startContainer, editor);
-        if (block && /^H[1-6]$/.test(block.tagName)) {
-          event.preventDefault();
-          const p = document.createElement("p");
-          p.innerHTML = "<br />";
-          block.parentNode?.insertBefore(p, block.nextSibling);
-          placeCaretAtStart(p);
-          syncDomToMarkdown();
-          return;
-        }
-        if (block && block.tagName === "LI") {
-          const liText = (block.textContent ?? "").replace(/\u200B/g, "").trim();
-          if (!liText) {
-            event.preventDefault();
-            const list = block.parentElement;
-            const p = document.createElement("p");
-            p.innerHTML = "<br />";
-            if (list && list.parentNode) {
-              block.remove();
-              list.parentNode.insertBefore(p, list.nextSibling);
-              if (list.children.length === 0) list.remove();
-              placeCaretAtStart(p);
-              syncDomToMarkdown();
-              return;
-            }
-          }
-        }
-      }
-      return;
-    }
-
-    // Backspace at the very start of a heading / blockquote / list item unwraps it back to `<p>`
-    if (event.key === "Backspace" && range && range.collapsed && !codeBlock) {
-      const block = getCurrentBlockElement(range.startContainer, editor);
-      if (block && isCaretAtStartOfElement(range, block)) {
-        const tag = block.tagName.toUpperCase();
-        if (/^H[1-6]$/.test(tag)) {
-          event.preventDefault();
-          const p = document.createElement("p");
-          p.innerHTML = block.innerHTML || "<br />";
-          block.parentNode?.replaceChild(p, block);
-          placeCaretAtStart(p);
-          syncDomToMarkdown();
-          return;
-        }
-        if (tag === "LI") {
-          event.preventDefault();
-          const list = block.parentElement;
-          const p = document.createElement("p");
-          if (block.getAttribute("data-task") === "true") {
-            const textSpan = block.querySelector(".prism-typora-task-text");
-            p.innerHTML = textSpan?.innerHTML || "<br />";
-          } else {
-            p.innerHTML = block.innerHTML || "<br />";
-          }
-          if (list && list.parentNode) {
-            list.parentNode.insertBefore(p, list.nextSibling);
-            block.remove();
-            if (list.children.length === 0) list.remove();
-            placeCaretAtStart(p);
-            syncDomToMarkdown();
-            return;
-          }
-        }
-        const bq = findAncestor(block, editor, (el) => el.tagName === "BLOCKQUOTE");
-        if (bq && isCaretAtStartOfElement(range, bq)) {
-          event.preventDefault();
-          const p = document.createElement("p");
-          p.innerHTML = block.innerHTML || "<br />";
-          bq.parentNode?.replaceChild(p, bq);
-          placeCaretAtStart(p);
-          syncDomToMarkdown();
-          return;
-        }
-      }
-    }
-  };
-
-  const handleTyporaClick = (event: MouseEvent) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-
-    // Interactive task checkbox toggle directly inside the composer
-    if (target.classList.contains("prism-typora-task-cb") && target instanceof HTMLInputElement) {
-      const li = target.closest("li");
-      if (li) {
-        li.setAttribute("data-checked", target.checked ? "true" : "false");
-        syncDomToMarkdown();
-      }
-      return;
-    }
-
-    // Click any inline or block MathML formula to edit its LaTeX source (Typora UX!)
-    const mathEl = target.closest<HTMLElement>("[data-typora-math]");
-    if (mathEl) {
-      event.preventDefault();
-      event.stopPropagation();
-      const kind = mathEl.getAttribute("data-typora-math") === "block" ? "block" : "inline";
-      openMathPopoverFor(mathEl, kind, false);
-      return;
-    }
-
-    // Click inline Markdown image to zoom in lightbox
-    if (target.classList.contains("prism-typora-inline-img") && target instanceof HTMLImageElement) {
-      event.preventDefault();
-      onOpenImage?.(target.src, target.alt || "Embedded image");
-    }
-  };
-
-  const handleTyporaChangeOrInputCapture = (event: Event) => {
-    const target = event.target as HTMLElement | null;
-    if (target && target.classList.contains("prism-typora-lang-input") && target instanceof HTMLInputElement) {
-      const codeBlock = target.closest("[data-typora-code]");
-      if (codeBlock) {
-        codeBlock.setAttribute("data-lang", target.value.trim());
-        syncDomToMarkdown();
-      }
+      void handleFiles(imageFiles);
     }
   };
 
@@ -1478,18 +1323,22 @@ export function MarkdownComposer({
         isResizing ? "is-resizing" : ""
       }`}
       onDragOver={(e) => {
-        if (!onAddImages) return;
+        if (!onAddImages && !onDropTextContext && !onDropZoteroData) return;
         e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = "copy";
+        }
         setIsDragOver(true);
       }}
-      onDragLeave={() => setIsDragOver(false)}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        setIsDragOver(false);
+      }}
       onDrop={(e) => {
-        if (!onAddImages) return;
+        if (!onAddImages && !onDropTextContext && !onDropZoteroData) return;
         e.preventDefault();
         setIsDragOver(false);
-        if (e.dataTransfer?.files?.length) {
-          void handleFiles(e.dataTransfer.files);
-        }
+        handleDroppedDataTransfer(e.dataTransfer);
       }}
     >
       {resizeDirection === "top" && resizeHandleEl}
@@ -1505,6 +1354,19 @@ export function MarkdownComposer({
           onHoverIndex={setMentionIndex}
           onSelect={commitMentionSelection}
           onClose={() => setMentionState(null)}
+        />
+      )}
+
+      {slashState && !mentionState && (
+        <SlashPicker
+          query={slashState.query}
+          candidates={visibleSlashCandidates}
+          activeFilter={slashFilter}
+          selectedIndex={slashIndex}
+          onChangeFilter={setSlashFilter}
+          onHoverIndex={setSlashIndex}
+          onSelect={commitSlashSelection}
+          onClose={() => setSlashState(null)}
         />
       )}
 
@@ -1589,31 +1451,15 @@ export function MarkdownComposer({
 
       {liveMode ? (
         <div
-          ref={editorRef}
-          class="prism-typora-editor"
-          contentEditable
-          role="textbox"
-          aria-multiline="true"
-          aria-label={placeholder}
-          data-placeholder={placeholder}
-          spellcheck
+          ref={editorHostRef}
+          class="prism-typora-editor prism-tiptap-host"
           style={editorSurfaceStyle}
-          onInput={(e) => {
-            if ((e.target as HTMLElement | null)?.classList.contains("prism-typora-lang-input")) {
-              handleTyporaChangeOrInputCapture(e);
-              return;
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target instanceof HTMLImageElement && onOpenImage) {
+              e.preventDefault();
+              onOpenImage(target.src, target.alt || "Embedded image");
             }
-            handleTyporaInput();
-          }}
-          onKeyDown={handleTyporaKeyDown}
-          onPaste={handlePaste}
-          onClick={handleTyporaClick}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-            handleTyporaInput();
           }}
         />
       ) : (
@@ -1624,45 +1470,83 @@ export function MarkdownComposer({
           value={value}
           placeholder={placeholder}
           style={editorSurfaceStyle}
-          onPaste={handlePaste}
+          onPaste={handleSourcePaste}
           onInput={(event) => {
             const ta = event.currentTarget as HTMLTextAreaElement;
             onChange(ta.value);
-            updateSourceMentionTrigger(ta.value, ta.selectionStart ?? ta.value.length);
+            updateTriggersFromSource(ta.value, ta.selectionStart ?? ta.value.length);
           }}
           onKeyDown={(event) => {
-            // Handle keyboard navigation inside `@` Mention autocomplete popup first
-    if (mentionState) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMentionState(null);
-        return;
-      }
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        if (visibleMentionCandidates.length > 0) {
-          setMentionIndex((i) => (i + 1) % visibleMentionCandidates.length);
-        }
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        if (visibleMentionCandidates.length > 0) {
-          setMentionIndex(
-            (i) => (i - 1 + visibleMentionCandidates.length) % visibleMentionCandidates.length,
-          );
-        }
-        return;
-      }
-      if ((event.key === "Enter" || event.key === "Tab") && visibleMentionCandidates.length > 0) {
-        event.preventDefault();
-        const chosen = visibleMentionCandidates[mentionIndex] ?? visibleMentionCandidates[0];
-        if (chosen) commitMentionSelection(chosen);
-        return;
-      }
-    }
+            if (mentionState) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMentionState(null);
+                return;
+              }
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                if (visibleMentionCandidates.length > 0) {
+                  setMentionIndex((i) => (i + 1) % visibleMentionCandidates.length);
+                }
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                if (visibleMentionCandidates.length > 0) {
+                  setMentionIndex(
+                    (i) =>
+                      (i - 1 + visibleMentionCandidates.length) % visibleMentionCandidates.length,
+                  );
+                }
+                return;
+              }
+              if (
+                (event.key === "Enter" || event.key === "Tab") &&
+                visibleMentionCandidates.length > 0
+              ) {
+                event.preventDefault();
+                const chosen =
+                  visibleMentionCandidates[mentionIndex] ?? visibleMentionCandidates[0];
+                if (chosen) commitMentionSelection(chosen);
+                return;
+              }
+            }
 
-    const mod = event.metaKey || event.ctrlKey;
+            if (slashState) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setSlashState(null);
+                return;
+              }
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                if (visibleSlashCandidates.length > 0) {
+                  setSlashIndex((i) => (i + 1) % visibleSlashCandidates.length);
+                }
+                return;
+              }
+              if (event.key === "ArrowUp") {
+                event.preventDefault();
+                if (visibleSlashCandidates.length > 0) {
+                  setSlashIndex(
+                    (i) =>
+                      (i - 1 + visibleSlashCandidates.length) % visibleSlashCandidates.length,
+                  );
+                }
+                return;
+              }
+              if (
+                (event.key === "Enter" || event.key === "Tab") &&
+                visibleSlashCandidates.length > 0
+              ) {
+                event.preventDefault();
+                const chosen = visibleSlashCandidates[slashIndex] ?? visibleSlashCandidates[0];
+                if (chosen) commitSlashSelection(chosen);
+                return;
+              }
+            }
+
+            const mod = event.metaKey || event.ctrlKey;
             if (event.key === "Escape" && onEscape) {
               event.preventDefault();
               onEscape();
@@ -1700,7 +1584,11 @@ export function MarkdownComposer({
 
       {resizeDirection === "bottom" && resizeHandleEl}
 
-      {isDragOver && <div class="prism-drop-banner">Drop image to attach</div>}
+      {isDragOver && (
+        <div class="prism-drop-banner">
+          Drop image, highlighted/framed selection, or Zotero item to attach as context
+        </div>
+      )}
     </div>
   );
 }

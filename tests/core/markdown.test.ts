@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { renderLatexWithKatex } from "../../src/core/markdown/katexRenderer";
 import { parseLatexToMathMl } from "../../src/core/markdown/latexMath";
+import { renderMarkdownDocument } from "../../src/core/markdown/markdownItEngine";
 import { parseMermaidDiagram, sanitizeInlineSvg } from "../../src/core/markdown/mermaidSvg";
 import {
   hasRichMarkdownPreviewContent,
@@ -282,5 +284,111 @@ describe("Typora-style live WYSIWYG Markdown codec", () => {
         "```",
       ].join("\n"),
     );
+  });
+});
+
+describe("Off-the-shelf markdown-it + KaTeX + highlight.js engine", () => {
+  it("renders ALL basic GFM Markdown structures and full KaTeX LaTeX math (inline & display)", () => {
+    const md = [
+      "# Heading 1",
+      "### Heading 3",
+      "",
+      "Paragraph with **bold**, *italic*, ~~strike~~, `inline_code`, [ArXiv](https://arxiv.org/abs/1706.03762), and ![fig](https://example.com/fig.png).",
+      "",
+      "Inline math $E = mc^2$ and \\(\\alpha + \\beta = \\gamma\\) but currency $10 and $20 stays plain.",
+      "",
+      "$$",
+      "\\begin{aligned}",
+      "\\mathcal{L}(\\theta) &= \\sum_{i=1}^{N} \\frac{\\sqrt{x_i^2 + \\epsilon}}{2N}",
+      "\\end{aligned}",
+      "$$",
+      "",
+      "\\[",
+      "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}",
+      "\\]",
+      "",
+      "> Quoted insight with **emphasis**",
+      "",
+      "- [x] Done task",
+      "- [ ] Open task",
+      "",
+      "1. First ordered item",
+      "2. Second ordered item",
+      "",
+      "| Model | Score |",
+      "| :--- | ---: |",
+      "| **GPT** | $95.2\\%$ |",
+      "",
+      "---",
+      "",
+      "```python",
+      "def attention(q, k, v):",
+      "    return q @ k.T",
+      "```",
+    ].join("\n");
+
+    const rendered = renderMarkdownDocument(md, [
+      {
+        id: "c1",
+        itemKey: "ABCD1234",
+        pageNumber: 4,
+        pageIndex: 3,
+        quoteSnippet: "Scaled dot-product attention",
+        label: "p. 4",
+      },
+    ]);
+
+    expect(rendered.html).toContain("<h1>Heading 1</h1>");
+    expect(rendered.html).toContain("<h3>Heading 3</h3>");
+    expect(rendered.html).toContain("<strong>bold</strong>");
+    expect(rendered.html).toContain("<em>italic</em>");
+    expect(rendered.html).toContain("<s>strike</s>");
+    expect(rendered.html).toContain('<code class="prism-inline-code">inline_code</code>');
+    expect(rendered.html).toContain('class="prism-md-link"');
+    expect(rendered.html).toContain('class="prism-md-inline-image"');
+    expect(rendered.html).toContain('class="katex"');
+    expect(rendered.html).toContain('class="katex-display"');
+    expect(rendered.html).toContain("$10 and $20");
+    expect(rendered.html).toContain('class="prism-md-blockquote"');
+    expect(rendered.html).toContain('class="prism-task-check"');
+    expect(rendered.html).toContain("<ol>");
+    expect(rendered.html).toContain('<table class="prism-md-table">');
+    expect(rendered.html).toContain('<hr class="prism-md-hr" />');
+    expect(rendered.html).toContain('class="hljs-keyword"');
+    expect(rendered.codeBlocks).toHaveLength(1);
+    expect(rendered.codeBlocks[0]?.language).toBe("python");
+  });
+
+  it("blocks XSS HTML injection and unsafe javascript: links while rendering interactive citation chips & Mermaid slots", () => {
+    const md = [
+      "<script>alert(1)</script> [bad](javascript:alert(2)) [safe](https://www.zotero.org) See [p. 4] for details.",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "A[Input] --> B[Output]",
+      "```",
+    ].join("\n");
+
+    const rendered = renderMarkdownDocument(md, [
+      {
+        id: "c1",
+        itemKey: "ITEM1234",
+        pageNumber: 4,
+        pageIndex: 3,
+        quoteSnippet: "Details on page 4",
+        label: "p. 4",
+      },
+    ]);
+
+    expect(rendered.html).not.toContain("<script>");
+    expect(rendered.html).not.toContain('href="javascript:');
+    expect(rendered.html).toContain('href="https://www.zotero.org"');
+    expect(rendered.html).toContain('data-prism-citation-idx="0"');
+    expect(rendered.citations[0]?.citation?.pageNumber).toBe(4);
+    expect(rendered.html).toContain('class="prism-md-diagram-slot"');
+    expect(rendered.codeBlocks[0]?.mermaid?.kind).toBe("flowchart");
+
+    const katexOut = renderLatexWithKatex("\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}", "block");
+    expect(katexOut).toContain("katex-display");
   });
 });

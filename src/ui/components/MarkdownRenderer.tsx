@@ -1,17 +1,11 @@
 import type { JSX } from "preact";
 import { useMemo, useRef, useState } from "preact/hooks";
-import { renderLatexToMathMlHtml } from "../../core/markdown/latexMath";
+import { renderLatexWithKatex } from "../../core/markdown/katexRenderer";
 import {
-  parseMermaidDiagram,
-  sanitizeInlineSvg,
-  type MermaidDiagramSvg,
-} from "../../core/markdown/mermaidSvg";
-import {
-  parseMarkdownBlocks,
-  type MarkdownBlockNode,
-  type MarkdownInlineNode,
-} from "../../core/markdown/parser";
-import { tokenizeCodeLine } from "../../core/markdown/syntaxHighlight";
+  renderMarkdownDocument,
+  type RenderedCodeBlockEntry,
+} from "../../core/markdown/markdownItEngine";
+import type { MermaidDiagramSvg } from "../../core/markdown/mermaidSvg";
 import type { CitationAnchor } from "../../core/types";
 import { CheckIcon, CopyIcon } from "./Icons";
 
@@ -22,7 +16,7 @@ export function MathFormula({
   latex: string;
   display: "inline" | "block";
 }): JSX.Element {
-  const mathHtml = useMemo(() => renderLatexToMathMlHtml(latex, display), [latex, display]);
+  const mathHtml = useMemo(() => renderLatexWithKatex(latex, display), [latex, display]);
 
   if (display === "block") {
     return (
@@ -39,76 +33,6 @@ export function MathFormula({
       title={latex}
       dangerouslySetInnerHTML={{ __html: mathHtml }}
     />
-  );
-}
-
-function CitationChip({
-  label,
-  citation,
-  onJump,
-}: {
-  label: string;
-  citation?: CitationAnchor;
-  onJump: (citation: CitationAnchor) => void;
-}): JSX.Element {
-  const [popoverStyle, setPopoverStyle] = useState<{ left: number; top: number; below: boolean } | null>(
-    null,
-  );
-  const chipRef = useRef<HTMLButtonElement>(null);
-
-  const openPopover = () => {
-    if (!citation || !chipRef.current) return;
-    const rect = chipRef.current.getBoundingClientRect();
-    const popWidth = Math.min(256, Math.max(180, window.innerWidth - 20));
-    const centeredLeft = rect.left + rect.width / 2 - popWidth / 2;
-    const clampedLeft = Math.max(10, Math.min(window.innerWidth - popWidth - 10, centeredLeft));
-    const showBelow = rect.top < 140;
-    setPopoverStyle({
-      left: clampedLeft,
-      top: showBelow ? rect.bottom + 6 : rect.top - 6,
-      below: showBelow,
-    });
-  };
-
-  return (
-    <span
-      class="prism-citation-wrap"
-      onMouseEnter={openPopover}
-      onMouseLeave={() => setPopoverStyle(null)}
-    >
-      <button
-        ref={chipRef}
-        type="button"
-        class={`prism-citation-chip ${citation ? "is-grounded" : ""}`}
-        disabled={!citation}
-        onFocus={openPopover}
-        onBlur={() => setPopoverStyle(null)}
-        onClick={() => {
-          if (citation) onJump(citation);
-        }}
-      >
-        {label}
-      </button>
-      {popoverStyle && citation && (
-        <span
-          class={`prism-citation-popover is-fixed ${popoverStyle.below ? "is-below" : "is-above"}`}
-          role="tooltip"
-          style={{
-            left: `${popoverStyle.left}px`,
-            top: `${popoverStyle.top}px`,
-          }}
-        >
-          <span class="prism-popover-head">
-            <span class="prism-popover-title">{citation.paperTitle ?? "Cited Passage"}</span>
-            <span class="prism-popover-page">p. {citation.pageNumber}</span>
-          </span>
-          <span class="prism-popover-quote">“{citation.quoteSnippet}”</span>
-          <span class="prism-popover-hint">
-            Click to jump &amp; highlight sentence on p. {citation.pageNumber}
-          </span>
-        </span>
-      )}
-    </span>
   );
 }
 
@@ -276,75 +200,33 @@ function MermaidSvgView({ diagram }: { diagram: MermaidDiagramSvg }): JSX.Elemen
   );
 }
 
-function HighlightedCode({ language, code }: { language: string; code: string }): JSX.Element {
-  const lines = code.split("\n");
-  return (
-    <pre class="prism-code-block">
-      <code>
-        {lines.map((line, lIdx) => {
-          const tokens = tokenizeCodeLine(line, language);
-          return (
-            <span key={lIdx} class="prism-code-line">
-              {tokens.map((tok, tIdx) =>
-                tok.kind === "plain" ? (
-                  <span key={tIdx}>{tok.value}</span>
-                ) : (
-                  <span key={tIdx} class={`prism-tok-${tok.kind}`}>
-                    {tok.value}
-                  </span>
-                ),
-              )}
-              {lIdx < lines.length - 1 ? "\n" : ""}
-            </span>
-          );
-        })}
-      </code>
-    </pre>
-  );
-}
-
-function CodeOrDiagramBlock({
-  language,
-  code,
+function InteractiveDiagramBlock({
+  entry,
   onCopy,
 }: {
-  language: string;
-  code: string;
+  entry: RenderedCodeBlockEntry;
   onCopy: (text: string) => void;
 }): JSX.Element {
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
-  const lowerLang = language.trim().toLowerCase();
-
-  const mermaidDiagram = useMemo(
-    () => (lowerLang === "mermaid" ? parseMermaidDiagram(code) : null),
-    [lowerLang, code],
-  );
-  const sanitizedSvg = useMemo(
-    () => (lowerLang === "svg" ? sanitizeInlineSvg(code) : null),
-    [lowerLang, code],
-  );
-  const hasDiagramPreview = Boolean(mermaidDiagram || sanitizedSvg);
 
   return (
     <div class="prism-code-wrap">
       <div class="prism-code-head">
-        <span class="prism-code-lang">{language || "code"}</span>
+        <span class="prism-code-lang">{entry.language || "diagram"}</span>
         <div class="prism-code-head-actions">
-          {hasDiagramPreview && (
-            <button
-              type="button"
-              class="prism-code-copy"
-              onClick={() => setShowSource((v) => !v)}
-            >
-              <span>{showSource ? "Preview" : "Source"}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            class="prism-code-copy"
+            onClick={() => setShowSource((v) => !v)}
+          >
+            <span>{showSource ? "Preview" : "Source"}</span>
+          </button>
           <button
             type="button"
             class="prism-code-copy"
             onClick={() => {
-              onCopy(code);
+              onCopy(entry.code);
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
             }}
@@ -355,192 +237,48 @@ function CodeOrDiagramBlock({
         </div>
       </div>
 
-      {hasDiagramPreview && !showSource ? (
+      {!showSource ? (
         <div class="prism-diagram-stage">
-          {mermaidDiagram ? (
-            <MermaidSvgView diagram={mermaidDiagram} />
+          {entry.mermaid ? (
+            <MermaidSvgView diagram={entry.mermaid} />
           ) : (
             <div
               class="prism-inline-svg-host"
-              dangerouslySetInnerHTML={{ __html: sanitizedSvg! }}
+              dangerouslySetInnerHTML={{ __html: entry.sanitizedSvg ?? "" }}
             />
           )}
         </div>
       ) : (
-        <HighlightedCode language={language} code={code} />
+        <pre class="prism-code-block">
+          <code>{entry.code}</code>
+        </pre>
       )}
     </div>
   );
 }
 
-function renderInlineNodes(
-  nodes: MarkdownInlineNode[],
-  onJumpToCitation: (citation: CitationAnchor) => void,
-  onOpenUrl: (url: string) => void,
-  onOpenImage?: (src: string, alt: string) => void,
-): JSX.Element[] {
-  return nodes.map((node, idx) => {
-    switch (node.type) {
-      case "br":
-        return <br key={idx} />;
-      case "strong":
-        return (
-          <strong key={idx}>
-            {renderInlineNodes(node.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-          </strong>
-        );
-      case "em":
-        return (
-          <em key={idx}>
-            {renderInlineNodes(node.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-          </em>
-        );
-      case "del":
-        return (
-          <del key={idx}>
-            {renderInlineNodes(node.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-          </del>
-        );
-      case "code":
-        return (
-          <code key={idx} class="prism-inline-code">
-            {node.value}
-          </code>
-        );
-      case "math_inline":
-        return <MathFormula key={idx} latex={node.latex} display="inline" />;
-      case "link":
-        return (
-          <a
-            key={idx}
-            href={node.href}
-            class="prism-md-link"
-            title={node.href}
-            onClick={(e) => {
-              e.preventDefault();
-              onOpenUrl(node.href);
-            }}
-          >
-            {node.label}
-          </a>
-        );
-      case "image":
-        return (
-          <img
-            key={idx}
-            src={node.src}
-            alt={node.alt || "Embedded image"}
-            class="prism-md-inline-image"
-            onClick={() => onOpenImage?.(node.src, node.alt || "Image")}
-          />
-        );
-      case "citation":
-        return (
-          <CitationChip
-            key={idx}
-            label={node.label}
-            citation={node.citation}
-            onJump={onJumpToCitation}
-          />
-        );
-      default:
-        return <span key={idx}>{node.value}</span>;
-    }
-  });
-}
+type HtmlSegment =
+  | { kind: "html"; html: string }
+  | { kind: "diagram"; blockIdx: number };
 
-function renderBlocks(
-  blocks: MarkdownBlockNode[],
-  onJumpToCitation: (citation: CitationAnchor) => void,
-  onOpenUrl: (url: string) => void,
-  onCopy: (text: string) => void,
-  onOpenImage?: (src: string, alt: string) => void,
-): JSX.Element[] {
-  return blocks.map((block, idx) => {
-    switch (block.type) {
-      case "heading":
-        return (
-          <div key={idx} class={`prism-md-heading level-${block.level}`}>
-            {renderInlineNodes(block.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-          </div>
-        );
-      case "paragraph":
-        return (
-          <p key={idx} class="prism-md-para">
-            {renderInlineNodes(block.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-          </p>
-        );
-      case "code":
-        return (
-          <CodeOrDiagramBlock
-            key={idx}
-            language={block.language}
-            code={block.code}
-            onCopy={onCopy}
-          />
-        );
-      case "math_block":
-        return <MathFormula key={idx} latex={block.latex} display="block" />;
-      case "blockquote":
-        return (
-          <blockquote key={idx} class="prism-md-blockquote">
-            {renderBlocks(block.blocks, onJumpToCitation, onOpenUrl, onCopy, onOpenImage)}
-          </blockquote>
-        );
-      case "list": {
-        const ListTag = block.ordered ? "ol" : "ul";
-        return (
-          <ListTag key={idx} class="prism-md-list">
-            {block.items.map((item, liIdx) => (
-              <li key={liIdx} class={typeof item.checked === "boolean" ? "prism-task-li" : undefined}>
-                {typeof item.checked === "boolean" && (
-                  <input
-                    type="checkbox"
-                    class="prism-task-check"
-                    checked={item.checked}
-                    readOnly
-                    tabIndex={-1}
-                  />
-                )}
-                <span>
-                  {renderInlineNodes(item.children, onJumpToCitation, onOpenUrl, onOpenImage)}
-                </span>
-              </li>
-            ))}
-          </ListTag>
-        );
-      }
-      case "table":
-        return (
-          <div key={idx} class="prism-table-wrap">
-            <table class="prism-md-table">
-              <thead>
-                <tr>
-                  {block.headers.map((h, hIdx) => (
-                    <th key={hIdx} style={block.alignments[hIdx] ? { textAlign: block.alignments[hIdx]! } : undefined}>
-                      {renderInlineNodes(h, onJumpToCitation, onOpenUrl, onOpenImage)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr key={rIdx}>
-                    {row.map((cell, cIdx) => (
-                      <td key={cIdx} style={block.alignments[cIdx] ? { textAlign: block.alignments[cIdx]! } : undefined}>
-                        {renderInlineNodes(cell, onJumpToCitation, onOpenUrl, onOpenImage)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      case "hr":
-        return <hr key={idx} class="prism-md-hr" />;
+const DIAGRAM_SLOT_RE = /<div class="prism-md-diagram-slot" data-prism-code-idx="(\d+)"><\/div>\n?/g;
+
+function splitHtmlByDiagramSlots(html: string): HtmlSegment[] {
+  const segments: HtmlSegment[] = [];
+  let cursor = 0;
+  DIAGRAM_SLOT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = DIAGRAM_SLOT_RE.exec(html)) !== null) {
+    if (match.index > cursor) {
+      segments.push({ kind: "html", html: html.slice(cursor, match.index) });
     }
-  });
+    segments.push({ kind: "diagram", blockIdx: Number(match[1]) });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < html.length) {
+    segments.push({ kind: "html", html: html.slice(cursor) });
+  }
+  return segments;
 }
 
 export interface MarkdownRendererProps {
@@ -552,6 +290,11 @@ export interface MarkdownRendererProps {
   onOpenImage?: (src: string, alt: string) => void;
 }
 
+/**
+ * Off-the-shelf `markdown-it` + `KaTeX` + `highlight.js` real-time Markdown renderer
+ * for chat messages, preserving interactive Zotero citation chips, hover quote popovers,
+ * syntax-highlighted copyable code blocks, Mermaid/SVG diagrams, and lightbox images.
+ */
 export function MarkdownRenderer({
   content,
   citations,
@@ -560,13 +303,143 @@ export function MarkdownRenderer({
   onCopy,
   onOpenImage,
 }: MarkdownRendererProps): JSX.Element {
-  const blocks = useMemo(
-    () => parseMarkdownBlocks(content, citations),
+  const doc = useMemo(
+    () => renderMarkdownDocument(content, citations),
     [content, citations],
   );
+  const segments = useMemo(() => splitHtmlByDiagramSlots(doc.html), [doc.html]);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const [hoveredCitation, setHoveredCitation] = useState<{
+    citation: CitationAnchor;
+    left: number;
+    top: number;
+    below: boolean;
+  } | null>(null);
+
+  const showCitationPopover = (btn: HTMLElement) => {
+    const idxAttr = btn.getAttribute("data-prism-citation-idx");
+    if (idxAttr === null) return;
+    const entry = doc.citations[Number(idxAttr)];
+    if (!entry?.citation) return;
+    const rect = btn.getBoundingClientRect();
+    const popWidth = Math.min(256, Math.max(180, window.innerWidth - 20));
+    const centeredLeft = rect.left + rect.width / 2 - popWidth / 2;
+    const clampedLeft = Math.max(10, Math.min(window.innerWidth - popWidth - 10, centeredLeft));
+    const showBelow = rect.top < 140;
+    setHoveredCitation({
+      citation: entry.citation,
+      left: clampedLeft,
+      top: showBelow ? rect.bottom + 6 : rect.top - 6,
+      below: showBelow,
+    });
+  };
+
+  const handleClick = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+
+    const copyBtn = target.closest<HTMLButtonElement>("[data-prism-copy-idx]");
+    if (copyBtn) {
+      const idx = Number(copyBtn.getAttribute("data-prism-copy-idx"));
+      const block = doc.codeBlocks[idx];
+      if (block) {
+        event.preventDefault();
+        onCopy(block.code);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => {
+          copyBtn.textContent = orig || "Copy";
+        }, 1200);
+      }
+      return;
+    }
+
+    const citBtn = target.closest<HTMLButtonElement>("[data-prism-citation-idx]");
+    if (citBtn) {
+      const idx = Number(citBtn.getAttribute("data-prism-citation-idx"));
+      const entry = doc.citations[idx];
+      if (entry?.citation) {
+        event.preventDefault();
+        onJumpToCitation(entry.citation);
+      }
+      return;
+    }
+
+    const link = target.closest<HTMLAnchorElement>("a[data-prism-href]");
+    if (link) {
+      event.preventDefault();
+      const href = link.getAttribute("data-prism-href") || link.href;
+      if (href) {
+        onOpenUrl(href);
+      }
+      return;
+    }
+
+    const img = target.closest<HTMLImageElement>("img[data-prism-img-src]");
+    if (img && onOpenImage) {
+      event.preventDefault();
+      onOpenImage(
+        img.getAttribute("data-prism-img-src") || img.src,
+        img.getAttribute("data-prism-img-alt") || img.alt || "Image",
+      );
+    }
+  };
+
+  const handlePointerOver = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    const citBtn = target?.closest<HTMLElement>("[data-prism-citation-idx]");
+    if (citBtn) {
+      showCitationPopover(citBtn);
+    }
+  };
+
+  const handlePointerOut = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    const citBtn = target?.closest<HTMLElement>("[data-prism-citation-idx]");
+    if (citBtn) {
+      setHoveredCitation(null);
+    }
+  };
+
   return (
-    <div class="prism-md">
-      {renderBlocks(blocks, onJumpToCitation, onOpenUrl, onCopy, onOpenImage)}
+    <div
+      ref={rootRef}
+      class="prism-md"
+      onClick={handleClick}
+      onMouseOver={handlePointerOver}
+      onMouseOut={handlePointerOut}
+    >
+      {segments.map((seg, idx) => {
+        if (seg.kind === "diagram") {
+          const entry = doc.codeBlocks[seg.blockIdx];
+          if (!entry) return null;
+          return <InteractiveDiagramBlock key={`diag-${idx}`} entry={entry} onCopy={onCopy} />;
+        }
+        return <div key={`html-${idx}`} class="prism-md-segment" dangerouslySetInnerHTML={{ __html: seg.html }} />;
+      })}
+
+      {hoveredCitation && (
+        <span
+          class={`prism-citation-popover is-fixed ${hoveredCitation.below ? "is-below" : "is-above"}`}
+          role="tooltip"
+          style={{
+            left: `${hoveredCitation.left}px`,
+            top: `${hoveredCitation.top}px`,
+          }}
+        >
+          <span class="prism-popover-head">
+            <span class="prism-popover-title">
+              {hoveredCitation.citation.paperTitle ?? "Cited Passage"}
+            </span>
+            <span class="prism-popover-page">p. {hoveredCitation.citation.pageNumber}</span>
+          </span>
+          <span class="prism-popover-quote">“{hoveredCitation.citation.quoteSnippet}”</span>
+          <span class="prism-popover-hint">
+            Click to jump &amp; highlight sentence on p. {hoveredCitation.citation.pageNumber}
+          </span>
+        </span>
+      )}
     </div>
   );
 }

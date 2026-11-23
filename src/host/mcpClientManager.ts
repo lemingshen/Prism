@@ -1,0 +1,492 @@
+/**
+ * Outbound External MCP Client Manager (FR-8.4):
+ * - Manages user-added external MCP servers (Streamable HTTP / SSE + local stdio on desktop Gecko)
+ * - Stores bearer/auth tokens strictly in `Services.logins` via `credentialStore("mcp")`
+ * - Auto-discovers tools via `initialize` + `tools/list` and exposes them to `runChatWithTools`
+ * - Enforces per-server safety policies (`ask` default | `auto-read` | `trusted`)
+ */
+
+import {
+  buildMcpJsonRpcRequest,
+  extractMcpToolCallText,
+  MCP_PROTOCOL_VERSION,
+  normalizeDiscoveredMcpTools,
+  parseMcpHttpResponse,
+} from "../core/mcpProtocol";
+import type {
+  ExternalMcpSaveInput,
+  ExternalMcpServerConfig,
+  ExternalMcpServerSummary,
+  McpDiscoveredTool,
+  McpSafetyPolicy,
+  ToolDefinition,
+} from "../core/types";
+import { createUuid } from "../core/uiHelpers";
+import { getPref, setPref } from "../utils/prefs";
+import { credentialStore } from "./credentialStore";
+import { logger } from "./logger";
+
+const VALID_POLICIES = new Set<McpSafetyPolicy>(["ask", "auto-read", "trusted"]);
+
+interface RuntimeServerState {
+  health: "idle" | "connected" | "error";
+  lastError?: string;
+  sessionId?: string;
+  tools: McpDiscoveredTool[];
+}
+
+function sanitizeServerConfig(raw: Partial<ExternalMcpServerConfig>): ExternalMcpServerConfig | null {
+  if (!raw || typeof raw !== "object") return null;
+  const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : `mcp-${createUuid().slice(0, 10)}`;
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "External MCP Server";
+  const transport = raw.transport === "stdio" ? "stdio" : "http";
+  const safetyPolicy: McpSafetyPolicy = VALID_POLICIES.has(raw.safetyPolicy as McpSafetyPolicy)
+    ? (raw.safetyPolicy as McpSafetyPolicy)
+    : "ask";
+
+  const customHeaders: Record<string, string> = {};
+  if (raw.customHeaders && typeof raw.customHeaders === "object") {
+    for (const [k, v] of Object.entries(raw.customHeaders)) {
+      if (k.trim() && typeof v === "string" && v.trim()) {
+        customHeaders[k.trim()] = v.trim();
+      }
+    }
+  }
+
+  const env: Record<string, string> = {};
+  if (raw.env && typeof raw.env === "object") {
+    for (const [k, v] of Object.entries(raw.env)) {
+      if (k.trim() && typeof v === "string") {
+        env[k.trim()] = v;
+      }
+    }
+  }
+
+  return {
+    id,
+    name,
+    transport,
+    enabled: raw.enabled !== false,
+    safetyPolicy,
+    url: typeof raw.url === "string" ? raw.url.trim() : undefined,
+    customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+    command: typeof raw.command === "string" ? raw.command.trim() : undefined,
+    args: Array.isArray(raw.args) ? raw.args.map(String).filter(Boolean) : undefined,
+    env: Object.keys(env).length > 0 ? env : undefined,
+  };
+}
+
+function readConfigs(): ExternalMcpServerConfig[] {
+  const raw = getPref<string>("mcpServers", "[]");
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry) => sanitizeServerConfig(entry as Partial<ExternalMcpServerConfig>))
+      .filter((s): s is ExternalMcpServerConfig => s !== null);
+  } catch {
+    return [];
+  }
+}
+
+function writeConfigs(servers: ExternalMcpServerConfig[]): void {
+  setPref("mcpServers", JSON.stringify(servers));
+}
+
+async function sendHttpMcpRpc(
+  server: ExternalMcpServerConfig,
+  authToken: string,
+  payload: unknown,
+  sessionId?: string,
+): Promise<{ json: ReturnType<typeof parseMcpHttpResponse>; sessionId?: string; status: number }> {
+  const url = server.url?.trim();
+  if (!url || !/^https?:\/\//i.test(url)) {
+    throw new Error("Invalid MCP server URL (expected http:// or https://).");
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    ...(server.customHeaders ?? {}),
+  };
+  if (authToken) {
+    headers.Authorization = authToken.startsWith("Bearer ") ? authToken : `Bearer ${authToken}`;
+  }
+  if (sessionId) {
+    headers["Mcp-Session-Id"] = sessionId;
+  }
+
+  const zoteroHttp =
+    typeof Zotero !== "undefined"
+      ? (
+          Zotero as unknown as {
+            HTTP?: {
+              request?: (
+                m: string,
+                u: string,
+                opts: Record<string, unknown>,
+              ) => Promise<{
+                status: number;
+                responseText?: string;
+                getResponseHeader?: (name: string) => string | null;
+              }>;
+            };
+          }
+        ).HTTP
+      : undefined;
+
+  if (zoteroHttp && typeof zoteroHttp.request === "function") {
+    const xhr = await zoteroHttp.request("POST", url, {
+      headers,
+      body: JSON.stringify(payload),
+      timeout: 20_000,
+      noCache: true,
+      successCodes: false,
+    });
+    const status = Number(xhr?.status ?? 0);
+    if (status === 0) throw new Error(`Could not reach MCP endpoint ${url}.`);
+    const contentType = xhr.getResponseHeader?.("content-type") ?? "application/json";
+    const nextSession = xhr.getResponseHeader?.("mcp-session-id") ?? sessionId;
+    if (status < 200 || status >= 300) {
+      throw new Error(`MCP endpoint returned HTTP ${status}: ${(xhr.responseText ?? "").slice(0, 200)}`);
+    }
+    return {
+      json: parseMcpHttpResponse(xhr.responseText ?? "", contentType),
+      sessionId: nextSession || undefined,
+      status,
+    };
+  }
+
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  return {
+    json: parseMcpHttpResponse(text, resp.headers.get("content-type") ?? "application/json"),
+    sessionId: resp.headers.get("mcp-session-id") ?? sessionId,
+    status: resp.status,
+  };
+}
+
+/**
+ * Executes a one-shot local stdio MCP exchange using Gecko's `Subprocess.sys.mjs` when available (`FR-8.4`).
+ */
+const activeStdioProcs = new Set<{ kill: () => Promise<void> }>();
+
+async function sendStdioMcpRpcSequence(
+  server: ExternalMcpServerConfig,
+  requests: unknown[],
+): Promise<Array<ReturnType<typeof parseMcpHttpResponse>>> {
+  const cmd = server.command?.trim();
+  if (!cmd) throw new Error("Stdio MCP server requires an executable command.");
+
+  const chromeUtils = (
+    globalThis as unknown as {
+      ChromeUtils?: {
+        importESModule?: (uri: string) => {
+          Subprocess?: {
+            call: (opts: {
+              command: string;
+              arguments?: string[];
+              environment?: Record<string, string>;
+              environmentAppend?: boolean;
+              stdin?: string;
+              stdout?: string;
+              stderr?: string;
+            }) => Promise<{
+              stdin?: { write: (s: string) => Promise<void>; close: () => Promise<void> };
+              stdout?: { readString: () => Promise<string> };
+              stderr?: { readString: () => Promise<string> };
+              wait: () => Promise<{ exitCode: number }>;
+              kill: () => Promise<void>;
+            }>;
+          };
+        };
+      };
+    }
+  ).ChromeUtils;
+
+  const subprocess = chromeUtils?.importESModule?.("resource://gre/modules/Subprocess.sys.mjs")?.Subprocess;
+  if (!subprocess) {
+    throw new Error(
+      "Local stdio MCP execution requires Gecko Subprocess support (available on desktop Zotero 7–10). Alternatively, run the MCP server with Streamable HTTP transport.",
+    );
+  }
+
+  const proc = await subprocess.call({
+    command: cmd,
+    arguments: server.args ?? [],
+    environment: server.env,
+    environmentAppend: true,
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  activeStdioProcs.add(proc);
+
+  try {
+    const payload = requests.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    if (proc.stdin) {
+      await proc.stdin.write(payload);
+      await proc.stdin.close();
+    }
+
+    let output = "";
+    if (proc.stdout) {
+      let chunk = await proc.stdout.readString();
+      while (chunk) {
+        output += chunk;
+        chunk = await proc.stdout.readString();
+      }
+    }
+    await proc.wait().catch(() => {});
+
+    const lines = output
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("{"));
+    return lines.map((line) => parseMcpHttpResponse(line, "application/json"));
+  } finally {
+    activeStdioProcs.delete(proc);
+  }
+}
+
+class McpClientManager {
+  private readonly runtime = new Map<string, RuntimeServerState>();
+
+  public listServers(): ExternalMcpServerSummary[] {
+    return readConfigs().map((cfg) => {
+      const rt = this.runtime.get(cfg.id);
+      return {
+        ...cfg,
+        hasAuthToken: credentialStore.hasSecret("mcp", cfg.id),
+        health: rt?.health ?? "idle",
+        lastError: rt?.lastError,
+        tools: rt?.tools ?? [],
+      };
+    });
+  }
+
+  public getServer(serverId: string): ExternalMcpServerConfig | null {
+    return readConfigs().find((s) => s.id === serverId) ?? null;
+  }
+
+  public async saveServer(input: ExternalMcpSaveInput): Promise<ExternalMcpServerSummary> {
+    const clean = sanitizeServerConfig(input.server);
+    if (!clean) throw new Error("Invalid external MCP server configuration.");
+    const list = readConfigs();
+    const idx = list.findIndex((s) => s.id === clean.id);
+    if (idx >= 0) list[idx] = clean;
+    else list.push(clean);
+    writeConfigs(list);
+
+    if (typeof input.authToken === "string") {
+      await credentialStore.setSecret("mcp", clean.id, input.authToken);
+    }
+    return this.listServers().find((s) => s.id === clean.id)!;
+  }
+
+  public deleteServer(serverId: string): void {
+    const next = readConfigs().filter((s) => s.id !== serverId);
+    writeConfigs(next);
+    credentialStore.deleteSecret("mcp", serverId);
+    this.runtime.delete(serverId);
+  }
+
+  public toggleServer(serverId: string, enabled: boolean): ExternalMcpServerSummary[] {
+    const list = readConfigs().map((s) => (s.id === serverId ? { ...s, enabled } : s));
+    writeConfigs(list);
+    return this.listServers();
+  }
+
+  /**
+   * Connects to an external MCP server (`initialize` + `tools/list`), caches discovered tools,
+   * and returns live health status (`FR-8.4`).
+   */
+  public async testAndDiscoverServer(
+    serverId: string,
+  ): Promise<{ ok: boolean; message: string; toolCount: number; summary?: ExternalMcpServerSummary }> {
+    const server = this.getServer(serverId);
+    if (!server) {
+      return { ok: false, message: "MCP server not found.", toolCount: 0 };
+    }
+
+    const initReq = buildMcpJsonRpcRequest(1, "initialize", {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "zotero-prism", version: "0.1.0" },
+    });
+    const listReq = buildMcpJsonRpcRequest(2, "tools/list", {});
+
+    try {
+      let tools: McpDiscoveredTool[] = [];
+      let sessionId: string | undefined;
+
+      if (server.transport === "http") {
+        const token = credentialStore.getSecret("mcp", server.id);
+        const initRes = await sendHttpMcpRpc(server, token, initReq);
+        sessionId = initRes.sessionId;
+        if (initRes.json?.error) {
+          throw new Error(initRes.json.error.message || "MCP initialize failed.");
+        }
+        const listRes = await sendHttpMcpRpc(server, token, listReq, sessionId);
+        if (listRes.json?.error) {
+          throw new Error(listRes.json.error.message || "MCP tools/list failed.");
+        }
+        const resultObj = listRes.json?.result as { tools?: unknown } | undefined;
+        tools = normalizeDiscoveredMcpTools(server.id, resultObj?.tools);
+      } else {
+        const responses = await sendStdioMcpRpcSequence(server, [initReq, listReq]);
+        const listResp = responses.find((r) => r?.id === 2) ?? responses[responses.length - 1];
+        if (!listResp) throw new Error("Stdio MCP server returned no JSON-RPC response.");
+        if (listResp.error) throw new Error(listResp.error.message || "MCP tools/list error.");
+        const resultObj = listResp.result as { tools?: unknown } | undefined;
+        tools = normalizeDiscoveredMcpTools(server.id, resultObj?.tools);
+      }
+
+      this.runtime.set(server.id, {
+        health: "connected",
+        lastError: undefined,
+        sessionId,
+        tools,
+      });
+
+      const summary = this.listServers().find((s) => s.id === server.id);
+      return {
+        ok: true,
+        toolCount: tools.length,
+        message: `Connected to "${server.name}" (${tools.length} tool${tools.length === 1 ? "" : "s"} discovered).`,
+        summary,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error(err, `External MCP discovery failed for "${server.name}"`);
+      this.runtime.set(server.id, {
+        health: "error",
+        lastError: msg,
+        tools: this.runtime.get(server.id)?.tools ?? [],
+      });
+      return { ok: false, message: msg, toolCount: 0 };
+    }
+  }
+
+  /**
+   * Returns provider-ready `ToolDefinition[]` for every discovered tool on enabled MCP servers.
+   */
+  public getEnabledToolDefinitions(): ToolDefinition[] {
+    const out: ToolDefinition[] = [];
+    for (const srv of this.listServers()) {
+      if (!srv.enabled) continue;
+      for (const tool of srv.tools) {
+        out.push({
+          name: tool.qualifiedName,
+          description: `[MCP: ${srv.name}] ${tool.description}`,
+          parameters: tool.inputSchema,
+        });
+      }
+    }
+    return out;
+  }
+
+  public resolveQualifiedTool(qualifiedName: string): {
+    server: ExternalMcpServerSummary;
+    tool: McpDiscoveredTool;
+  } | null {
+    for (const srv of this.listServers()) {
+      if (!srv.enabled) continue;
+      const tool = srv.tools.find((t) => t.qualifiedName === qualifiedName);
+      if (tool) return { server: srv, tool };
+    }
+    return null;
+  }
+
+  /**
+   * Checks whether an external MCP tool call must be routed through an inline Approval Card (`FR-8.4`).
+   */
+  public requiresUserApproval(server: ExternalMcpServerSummary, tool: McpDiscoveredTool): boolean {
+    if (server.safetyPolicy === "trusted") return false;
+    if (server.safetyPolicy === "auto-read") return !tool.readOnlyHint;
+    return true; // "ask" default
+  }
+
+  /**
+   * Executes a single MCP `tools/call` request directly against the external server (`FR-8.4`).
+   */
+  public async executeToolDirect(
+    serverId: string,
+    rawToolName: string,
+    args: Record<string, unknown>,
+  ): Promise<{ text: string; isError: boolean }> {
+    const server = this.getServer(serverId);
+    if (!server) {
+      return { text: `External MCP server "${serverId}" is no longer configured.`, isError: true };
+    }
+
+    const callReq = buildMcpJsonRpcRequest(Date.now(), "tools/call", {
+      name: rawToolName,
+      arguments: args,
+    });
+
+    try {
+      if (server.transport === "http") {
+        const token = credentialStore.getSecret("mcp", server.id);
+        let rt = this.runtime.get(server.id);
+        if (!rt?.sessionId) {
+          const initRes = await sendHttpMcpRpc(
+            server,
+            token,
+            buildMcpJsonRpcRequest(1, "initialize", {
+              protocolVersion: MCP_PROTOCOL_VERSION,
+              capabilities: {},
+              clientInfo: { name: "zotero-prism", version: "0.1.0" },
+            }),
+          );
+          if (initRes.sessionId) {
+            rt = {
+              health: "connected",
+              tools: rt?.tools ?? [],
+              sessionId: initRes.sessionId,
+            };
+            this.runtime.set(server.id, rt);
+          }
+        }
+        const res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+        if (res.json?.error) {
+          return { text: res.json.error.message || "MCP tool call failed.", isError: true };
+        }
+        return extractMcpToolCallText(res.json?.result);
+      }
+
+      const initReq = buildMcpJsonRpcRequest(1, "initialize", {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: "zotero-prism", version: "0.1.0" },
+      });
+      const responses = await sendStdioMcpRpcSequence(server, [initReq, callReq]);
+      const callResp = responses[responses.length - 1];
+      if (!callResp) return { text: "Stdio MCP server returned no response.", isError: true };
+      if (callResp.error) return { text: callResp.error.message || "MCP error.", isError: true };
+      return extractMcpToolCallText(callResp.result);
+    } catch (err) {
+      return { text: err instanceof Error ? err.message : String(err), isError: true };
+    }
+  }
+
+  /**
+   * Terminates any in-flight stdio MCP child processes and clears cached state on shutdown (`NFR-2`).
+   */
+  public destroy(): void {
+    for (const proc of activeStdioProcs) {
+      void proc.kill().catch(() => {});
+    }
+    activeStdioProcs.clear();
+    this.runtime.clear();
+  }
+}
+
+export const mcpClientManager = new McpClientManager();

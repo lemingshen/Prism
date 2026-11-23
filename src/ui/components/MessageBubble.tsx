@@ -38,14 +38,30 @@ interface MessageBubbleProps {
   onEditUserMessage?: (newText: string, addedImages?: DraftMediaAttachment[]) => void;
   onRegenerate?: () => void;
   onOpenSettings?: () => void;
+  onCompactContext?: () => void;
+  onSwitchToLocalProvider?: () => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
   onApproveProposal?: (
     proposalId: string,
     selectedItemIds: string[],
     proposal: ApprovalProposal,
+    selectedOccurrenceIndex?: number | "all",
   ) => void;
   onRejectProposal?: (proposalId: string, proposal: ApprovalProposal) => void;
   onUndoProposal?: (proposalId: string, proposal: ApprovalProposal) => void;
+  hasActivePaper?: boolean;
+  onSaveReplyAsNote?: (input: {
+    title: string;
+    markdown: string;
+    standalone: boolean;
+    citations?: CitationAnchor[];
+    images?: Array<{ src: string; alt?: string }>;
+  }) => void;
+  onExportReplyDocx?: (input: {
+    title: string;
+    markdown: string;
+    citations?: CitationAnchor[];
+  }) => void;
 }
 
 function BranchSwitcher({
@@ -307,13 +323,19 @@ export function MessageBubble({
   onEditUserMessage,
   onRegenerate,
   onOpenSettings,
+  onCompactContext,
+  onSwitchToLocalProvider,
   onJumpToCitation,
   onApproveProposal,
   onRejectProposal,
   onUndoProposal,
+  hasActivePaper = false,
+  onSaveReplyAsNote,
+  onExportReplyDocx,
 }: MessageBubbleProps): JSX.Element {
   const content = getNodeMarkdownText(node);
   const [copied, setCopied] = useState(false);
+  const [showSaveNoteMenu, setShowSaveNoteMenu] = useState(false);
   const [compactionExpanded, setCompactionExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -335,6 +357,12 @@ export function MessageBubble({
   if (node.kind === "compaction") {
     const before = node.compactedTokensBefore ?? 0;
     const after = node.compactedTokensAfter ?? 0;
+    const methodTag =
+      node.compactionMethod === "native-openai"
+        ? "OpenAI Native"
+        : node.compactionMethod === "native-claude"
+          ? "Claude Native"
+          : null;
     const savingsLabel =
       before > 0 ? `~${formatTokenCount(before)} → ~${formatTokenCount(after)} tok` : "Checkpoint";
 
@@ -346,6 +374,7 @@ export function MessageBubble({
           onClick={() => setCompactionExpanded((v) => !v)}
         >
           <span class="prism-compaction-badge">Context Compacted</span>
+          {methodTag && <span class="prism-compaction-method">{methodTag}</span>}
           <span class="prism-compaction-meta">{savingsLabel}</span>
           <span class="prism-thinking-chevron">{compactionExpanded ? "▾" : "▸"}</span>
         </button>
@@ -670,8 +699,8 @@ export function MessageBubble({
                 key={proposal.id}
                 proposal={proposal}
                 disabled={isStreaming}
-                onApprove={(id, selectedIds, prop) =>
-                  onApproveProposal?.(id, selectedIds, prop)
+                onApprove={(id, selectedIds, prop, occIdx) =>
+                  onApproveProposal?.(id, selectedIds, prop, occIdx)
                 }
                 onReject={(id, prop) => onRejectProposal?.(id, prop)}
                 onUndo={(id, prop) => onUndoProposal?.(id, prop)}
@@ -747,45 +776,187 @@ export function MessageBubble({
         {node.error && (
           <div class="prism-error-banner">
             <span>{node.error}</span>
-            {onOpenSettings && (
-              <button type="button" class="prism-inline-link" onClick={onOpenSettings}>
-                Check Provider Settings
-              </button>
-            )}
+            <div class="prism-error-actions">
+              {(node.errorAction === "compact" || node.errorCode === "context_length") &&
+                onCompactContext && (
+                  <button type="button" class="prism-inline-link" onClick={onCompactContext}>
+                    Compact Context Now
+                  </button>
+                )}
+              {(node.errorAction === "switch-local" || node.errorCode === "offline") &&
+                onSwitchToLocalProvider && (
+                  <button
+                    type="button"
+                    class="prism-inline-link"
+                    onClick={onSwitchToLocalProvider}
+                  >
+                    Switch to Local LLM
+                  </button>
+                )}
+              {(node.errorAction === "retry" ||
+                node.errorCode === "rate_limit" ||
+                node.errorCode === "network") &&
+                onRegenerate && (
+                  <button type="button" class="prism-inline-link" onClick={onRegenerate}>
+                    Retry Request
+                  </button>
+                )}
+              {onOpenSettings && (
+                <button type="button" class="prism-inline-link" onClick={onOpenSettings}>
+                  Check Provider Settings
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
 
       {!isStreaming && (
         <div class="prism-msg-actions">
-          <BranchSwitcher
-            siblingInfo={siblingInfo}
-            disabled={disabledActions}
-            onSwitch={onSwitchBranch}
-          />
-          {content && (
-            <button
-              type="button"
-              class="prism-action-btn"
-              onClick={handleCopy}
-              title="Copy response"
-            >
-              {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-              <span>{copied ? "Copied" : "Copy"}</span>
-            </button>
-          )}
-          {onRegenerate && (
-            <button
-              type="button"
-              class="prism-action-btn"
+          <div class="prism-msg-actions-left">
+            <BranchSwitcher
+              siblingInfo={siblingInfo}
               disabled={disabledActions}
-              onClick={onRegenerate}
-              title="Regenerate into a new branch (keeps this answer)"
-            >
-              <RefreshIcon size={12} />
-              <span>Retry</span>
-            </button>
-          )}
+              onSwitch={onSwitchBranch}
+            />
+            {content && (
+              <button
+                type="button"
+                class="prism-action-btn"
+                onClick={handleCopy}
+                title="Copy response"
+              >
+                {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                <span>{copied ? "Copied" : "Copy"}</span>
+              </button>
+            )}
+            {content && onSaveReplyAsNote && (
+              <div class="prism-save-note-wrap">
+                <button
+                  type="button"
+                  class="prism-action-btn"
+                  disabled={disabledActions}
+                  title="Save reply as Zotero Note (preserves Markdown, tables, LaTeX, images & zotero:// links)"
+                  onClick={() => {
+                    const defaultTitle =
+                      content
+                        .replace(/^#+\s*/m, "")
+                        .split("\n")[0]
+                        ?.replace(/[*_`[\]]/g, "")
+                        .trim()
+                        .slice(0, 64) || "Prism Research Note";
+                    if (!hasActivePaper) {
+                      onSaveReplyAsNote({
+                        title: defaultTitle,
+                        markdown: content,
+                        standalone: true,
+                        citations: node.citations,
+                        images: displayImageUrls.filter((img) => img.src.startsWith("data:image/")),
+                      });
+                    } else {
+                      setShowSaveNoteMenu((v) => !v);
+                    }
+                  }}
+                >
+                  <NoteIcon size={12} />
+                  <span>Save Note</span>
+                </button>
+                {showSaveNoteMenu && (
+                  <div class="prism-save-note-popover" role="menu">
+                    <button
+                      type="button"
+                      class="prism-popover-option"
+                      onClick={() => {
+                        const defaultTitle =
+                          content
+                            .replace(/^#+\s*/m, "")
+                            .split("\n")[0]
+                            ?.replace(/[*_`[\]]/g, "")
+                            .trim()
+                            .slice(0, 64) || "Prism Paper Note";
+                        setShowSaveNoteMenu(false);
+                        onSaveReplyAsNote({
+                          title: defaultTitle,
+                          markdown: content,
+                          standalone: false,
+                          citations: node.citations,
+                          images: displayImageUrls.filter((img) =>
+                            img.src.startsWith("data:image/"),
+                          ),
+                        });
+                      }}
+                    >
+                      <span class="prism-popover-opt-name">Child Note</span>
+                      <span class="prism-popover-opt-model">Attach under active paper</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="prism-popover-option"
+                      onClick={() => {
+                        const defaultTitle =
+                          content
+                            .replace(/^#+\s*/m, "")
+                            .split("\n")[0]
+                            ?.replace(/[*_`[\]]/g, "")
+                            .trim()
+                            .slice(0, 64) || "Prism Synthesis Note";
+                        setShowSaveNoteMenu(false);
+                        onSaveReplyAsNote({
+                          title: defaultTitle,
+                          markdown: content,
+                          standalone: true,
+                          citations: node.citations,
+                          images: displayImageUrls.filter((img) =>
+                            img.src.startsWith("data:image/"),
+                          ),
+                        });
+                      }}
+                    >
+                      <span class="prism-popover-opt-name">Standalone Note</span>
+                      <span class="prism-popover-opt-model">Top-level Zotero library note</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {content && onExportReplyDocx && (
+              <button
+                type="button"
+                class="prism-action-btn"
+                disabled={disabledActions}
+                title="Export reply as citation-aware Word (.docx) with clickable zotero:// links"
+                onClick={() => {
+                  const defaultTitle =
+                    content
+                      .replace(/^#+\s*/m, "")
+                      .split("\n")[0]
+                      ?.replace(/[*_`[\]]/g, "")
+                      .trim()
+                      .slice(0, 64) || "Prism Literature Review";
+                  onExportReplyDocx({
+                    title: defaultTitle,
+                    markdown: content,
+                    citations: node.citations,
+                  });
+                }}
+              >
+                <DownloadIcon size={12} />
+                <span>DOCX</span>
+              </button>
+            )}
+            {onRegenerate && (
+              <button
+                type="button"
+                class="prism-action-btn"
+                disabled={disabledActions}
+                onClick={onRegenerate}
+                title="Regenerate into a new branch (keeps this answer)"
+              >
+                <RefreshIcon size={12} />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
           {showCostEstimates && node.usage && (
             <span
               class="prism-usage-pill"

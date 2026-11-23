@@ -351,6 +351,26 @@ export function AnnotationSearchDrawer({
               key={ann.annotationKey}
               class="prism-ann-card"
               style={{ borderLeftColor: ann.color }}
+              draggable
+              title="Drag into chat input to attach as context"
+              onDragStart={(e) => {
+                const quote = [ann.text, ann.comment ? `[Note: ${ann.comment}]` : ""]
+                  .filter(Boolean)
+                  .join(" ");
+                e.dataTransfer?.setData(
+                  "application/x-prism-annotation",
+                  JSON.stringify({
+                    text: quote,
+                    pageNumber: ann.pageNumber,
+                    paperTitle: ann.paperTitle,
+                    itemKey: ann.itemKey,
+                  }),
+                );
+                e.dataTransfer?.setData("text/plain", quote);
+                if (e.dataTransfer) {
+                  e.dataTransfer.effectAllowed = "copy";
+                }
+              }}
             >
               <div class="prism-ann-card-head">
                 <span class="prism-ann-card-title" title={ann.paperTitle}>

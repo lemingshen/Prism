@@ -14,6 +14,8 @@ declare namespace _ZoteroTypes {
       "fontSize": number;
       "maxToolSteps": number;
       "showCostEstimates": boolean;
+      "autoCompactEnabled": boolean;
+      "enableProviderNativeTools": boolean;
       "toggleShortcut": string;
       "activeProviderId": string;
       "providers": string;

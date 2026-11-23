@@ -75,24 +75,46 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
 
     if (item.isAttachment?.()) {
       const mime = String(item.attachmentContentType ?? "").toLowerCase();
-      const isPdf = item.isPDFAttachment?.() || mime === "application/pdf";
-      const isHtml = mime.includes("text/html") || mime.includes("application/xhtml");
-      if (!isPdf && !isHtml) {
+      const filename = String(item.attachmentFilename ?? "").toLowerCase();
+      const isPdf = item.isPDFAttachment?.() || mime === "application/pdf" || filename.endsWith(".pdf");
+      const isHtml =
+        mime.includes("text/html") ||
+        mime.includes("application/xhtml") ||
+        filename.endsWith(".html") ||
+        filename.endsWith(".htm");
+      const isTextOrDoc =
+        mime.startsWith("text/") ||
+        mime === "application/json" ||
+        mime === "application/epub+zip" ||
+        mime.includes("wordprocessingml") ||
+        /\.(?:md|markdown|txt|csv|tsv|json|yaml|yml|epub|docx|tex|bib|rtf|py|ts|js)$/i.test(
+          filename,
+        );
+      const isImageFile = mime.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(filename);
+      if (!isPdf && !isHtml && !isTextOrDoc && !isImageFile) {
         return null;
       }
       const title =
         String(item.getField?.("title") ?? item.attachmentFilename ?? "").trim() ||
-        (isPdf ? "PDF Attachment" : "HTML Snapshot");
+        (isPdf ? "PDF Attachment" : isHtml ? "HTML Snapshot" : "Attached File");
       const parentTitle = item.parentItem
         ? String(item.parentItem.getField?.("title") ?? "").trim()
         : "";
+      const kind: MentionCandidate["kind"] = isPdf ? "pdf" : "snapshot";
+      const fileTypeHint = isPdf
+        ? "PDF attachment"
+        : isHtml
+          ? "HTML web snapshot"
+          : isImageFile
+            ? "Image file"
+            : "File attachment";
       return {
-        id: `${isPdf ? "pdf" : "snapshot"}:${item.key}`,
-        kind: isPdf ? "pdf" : "snapshot",
+        id: `${kind}:${item.key}`,
+        kind,
         key: item.key,
         label: title,
-        subtitle: parentTitle || (isPdf ? "PDF attachment" : "HTML web snapshot"),
-        estimatedTokens: isPdf ? 1200 : 900,
+        subtitle: parentTitle ? `${parentTitle} · ${fileTypeHint}` : fileTypeHint,
+        estimatedTokens: isPdf ? 1200 : isImageFile ? 850 : 900,
       };
     }
 
@@ -252,13 +274,21 @@ async function readAttachmentTextExcerpt(att: Zotero.Item, maxChars = 4200): Pro
       if (cleaned) return cleaned.slice(0, maxChars);
     }
 
-    // Fallback for HTML snapshots: read the HTML file directly and strip markup
+    // Fallback for HTML snapshots and plain-text / Markdown / JSON / CSV / code file attachments
     const mime = String(att.attachmentContentType ?? "").toLowerCase();
-    if (mime.includes("html") && typeof att.getFilePathAsync === "function" && io) {
+    const filename = String(att.attachmentFilename ?? "").toLowerCase();
+    const isReadableTextFile =
+      mime.includes("html") ||
+      mime.startsWith("text/") ||
+      mime === "application/json" ||
+      /\.(?:md|markdown|txt|csv|tsv|json|yaml|yml|tex|bib|py|ts|js|html|htm)$/i.test(filename);
+    if (isReadableTextFile && typeof att.getFilePathAsync === "function" && io) {
       const filePath = await att.getFilePathAsync();
       if (filePath && (await io.exists(filePath))) {
-        const html = await io.readUTF8(filePath);
-        const cleaned = stripHtml(html);
+        const rawText = await io.readUTF8(filePath);
+        const cleaned = mime.includes("html") || /\.html?$/i.test(filename)
+          ? stripHtml(rawText)
+          : rawText.trim();
         if (cleaned) return cleaned.slice(0, maxChars);
       }
     }

@@ -4,6 +4,12 @@
  */
 
 import { logger } from "./logger";
+import {
+  getReaderPageInfo,
+  getReaderPdfViewerApp,
+  getReaderPdfViewerWindow,
+  type ZoteroReaderCompat,
+} from "./readerAccess";
 
 export interface CapturedPdfCrop {
   mimeType: string;
@@ -17,27 +23,7 @@ export interface CapturedPdfCrop {
   };
 }
 
-interface ReaderWindowLike extends Window {
-  PDFViewerApplication?: {
-    page?: number;
-    pdfViewer?: {
-      _pages?: Array<{
-        canvas?: HTMLCanvasElement;
-        viewport?: {
-          width: number;
-          height: number;
-          convertToViewportRectangle?: (rect: number[]) => number[];
-        };
-      }>;
-    };
-  };
-}
-
-export interface ZoteroReaderLike {
-  itemID?: number;
-  _primaryViewState?: { pageIndex?: number };
-  _iframeWindow?: ReaderWindowLike;
-}
+export type ZoteroReaderLike = ZoteroReaderCompat;
 
 export interface ReaderAnnotationLike {
   id?: number;
@@ -167,11 +153,12 @@ export async function captureAnnotationCropImage(
 
   // Path B: Crop directly from live PDF.js canvas using PDF viewport coordinate transform
   try {
-    const iframeWin = reader._iframeWindow;
+    const iframeWin = getReaderPdfViewerWindow(reader);
+    const pdfApp = getReaderPdfViewerApp(reader);
     const doc = iframeWin?.document;
     if (!iframeWin || !doc) return null;
 
-    const pdfPageView = iframeWin.PDFViewerApplication?.pdfViewer?._pages?.[pageIndex];
+    const pdfPageView = pdfApp?.pdfViewer?._pages?.[pageIndex];
     const pageEl = doc.querySelector<HTMLElement>(`.page[data-page-number="${pageNum}"]`);
     const canvas =
       pdfPageView?.canvas ?? pageEl?.querySelector<HTMLCanvasElement>("canvas") ?? null;
@@ -239,20 +226,18 @@ export function captureCurrentReaderPageImage(win: Window): CapturedPdfCrop | nu
     }
 
     const reader = Zotero.Reader.getByTabID(selectedTabId) as ZoteroReaderLike | undefined;
-    const iframeWin = reader?._iframeWindow;
+    const iframeWin = getReaderPdfViewerWindow(reader);
+    const pdfApp = getReaderPdfViewerApp(reader);
     const doc = iframeWin?.document;
     if (!reader || !iframeWin || !doc) {
       return null;
     }
 
-    const currentPage =
-      iframeWin.PDFViewerApplication?.page ??
-      (typeof reader._primaryViewState?.pageIndex === "number"
-        ? reader._primaryViewState.pageIndex + 1
-        : 1);
+    const { currentPage: resolvedPage } = getReaderPageInfo(reader);
+    const currentPage = resolvedPage ?? 1;
     const pageIndex = Math.max(0, currentPage - 1);
 
-    const pdfPageView = iframeWin.PDFViewerApplication?.pdfViewer?._pages?.[pageIndex];
+    const pdfPageView = pdfApp?.pdfViewer?._pages?.[pageIndex];
     const pageEl = doc.querySelector<HTMLElement>(`.page[data-page-number="${currentPage}"]`);
     const canvas =
       pdfPageView?.canvas ?? pageEl?.querySelector<HTMLCanvasElement>("canvas") ?? null;

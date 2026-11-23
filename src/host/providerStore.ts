@@ -301,6 +301,16 @@ export const providerStore = {
     setPref("effortByProvider", JSON.stringify(current));
   },
 
+  setModelForProvider(profileId: string, model: string): void {
+    const trimmed = model.trim();
+    if (!trimmed) return;
+    const profiles = readRawProfiles();
+    const idx = profiles.findIndex((p) => p.id === profileId);
+    if (idx === -1) return;
+    profiles[idx] = { ...profiles[idx]!, model: trimmed };
+    writeRawProfiles(profiles);
+  },
+
   async saveProfile(input: ProviderSaveInput, setActive = false): Promise<ProviderProfile> {
     const sanitized = sanitizeProfile(input.profile);
     if (!sanitized) {

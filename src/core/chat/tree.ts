@@ -469,6 +469,8 @@ export function appendCompactionCheckpoint(
     tokensBefore: number;
     tokensAfter: number;
     model?: string;
+    method?: import("../types").CompactionMethod;
+    opaqueCompactionPayload?: string;
     now?: number;
   },
 ): { session: ChatSession; checkpointNode: ChatNode } {
@@ -482,7 +484,70 @@ export function appendCompactionCheckpoint(
     model: meta.model,
     now: meta.now,
   });
+  if (meta.method || meta.opaqueCompactionPayload) {
+    const updatedNode: ChatNode = {
+      ...node,
+      ...(meta.method ? { compactionMethod: meta.method } : {}),
+      ...(meta.opaqueCompactionPayload
+        ? { opaqueCompactionPayload: meta.opaqueCompactionPayload }
+        : {}),
+    };
+    return {
+      session: {
+        ...nextSession,
+        nodes: {
+          ...nextSession.nodes,
+          [node.id]: updatedNode,
+        },
+      },
+      checkpointNode: updatedNode,
+    };
+  }
   return { session: nextSession, checkpointNode: node };
+}
+
+/**
+ * Determines whether the active conversation path has grown long enough to trigger
+ * automatic non-destructive context compaction.
+ */
+export function shouldAutoCompactBranch(
+  activePath: ChatNode[],
+  conversationTokens: number,
+  maxContextTokens: number,
+  thresholdRatio = 0.82,
+): boolean {
+  if (maxContextTokens <= 0 || conversationTokens < maxContextTokens * thresholdRatio) {
+    return false;
+  }
+  let lastCompactionIdx = -1;
+  for (let i = activePath.length - 1; i >= 0; i -= 1) {
+    if (activePath[i]?.kind === "compaction") {
+      lastCompactionIdx = i;
+      break;
+    }
+  }
+  const turnsSinceCompaction = activePath
+    .slice(lastCompactionIdx + 1)
+    .filter((n) => n.kind !== "compaction" && (n.role === "user" || n.role === "assistant"));
+  return turnsSinceCompaction.length >= 4;
+}
+
+/**
+ * Collects every `media_ref` asset ID still referenced across all remaining sessions in a store
+ * so orphaned media blobs in `storage/<ATT_KEY>/media/` can be pruned when a session is deleted.
+ */
+export function collectReferencedMediaAssetIds(store: PaperChatStore): Set<string> {
+  const referenced = new Set<string>();
+  for (const session of Object.values(store.sessions)) {
+    for (const node of Object.values(session.nodes)) {
+      for (const part of node.parts) {
+        if (part.type === "media_ref" && part.assetId) {
+          referenced.add(part.assetId);
+        }
+      }
+    }
+  }
+  return referenced;
 }
 
 /**
@@ -505,7 +570,15 @@ export function buildLlmHistoryFromPath(
   if (lastCompactionIdx >= 0) {
     const checkpoint = path[lastCompactionIdx]!;
     const summaryText = getNodeMarkdownText(checkpoint).trim();
-    if (summaryText) {
+    if (checkpoint.opaqueCompactionPayload) {
+      out.push({
+        role: "assistant",
+        parts: [
+          { type: "compaction", encryptedContent: checkpoint.opaqueCompactionPayload },
+          ...(summaryText ? [{ type: "text" as const, text: summaryText }] : []),
+        ],
+      });
+    } else if (summaryText) {
       out.push({
         role: "user",
         parts: [
@@ -866,6 +939,12 @@ export function parsePaperChatStore(
           typeof nObj.compactedTokensBefore === "number" ? nObj.compactedTokensBefore : undefined,
         compactedTokensAfter:
           typeof nObj.compactedTokensAfter === "number" ? nObj.compactedTokensAfter : undefined,
+        compactionMethod:
+          nObj.compactionMethod === "native-openai" ||
+          nObj.compactionMethod === "native-claude" ||
+          nObj.compactionMethod === "prompt-fallback"
+            ? nObj.compactionMethod
+            : undefined,
         reasoning: typeof nObj.reasoning === "string" ? nObj.reasoning : undefined,
         reasoningEffort:
           typeof nObj.reasoningEffort === "string"

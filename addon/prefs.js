@@ -6,6 +6,8 @@ pref("extensions.zotero.prism.sidebarWidth", 380);
 pref("extensions.zotero.prism.fontSize", 13);
 pref("extensions.zotero.prism.maxToolSteps", 6);
 pref("extensions.zotero.prism.showCostEstimates", true);
+pref("extensions.zotero.prism.autoCompactEnabled", true);
+pref("extensions.zotero.prism.enableProviderNativeTools", true);
 pref("extensions.zotero.prism.toggleShortcut", "Accel+J");
 pref("extensions.zotero.prism.activeProviderId", "");
 pref("extensions.zotero.prism.providers", "[]");

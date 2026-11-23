@@ -756,4 +756,416 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
     expect(gemModels.ok).toBe(true);
     expect(gemModels.models).toEqual(["gemini-4-argon", "gemini-3.8-flash"]);
   });
+
+  it("injects native provider server tools by default for official OpenAI, Claude, and Google models and deduplicates client web_search", () => {
+    const clientWebSearch: ToolDefinition = {
+      name: "web_search",
+      description: "BYOK web search",
+      parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+    };
+
+    // 1. Official Claude series: web_search_20250305, web_fetch_20250910, code_execution_20250825 + deduplicated client tools
+    const claudeReq = buildProviderRequest({
+      profile: {
+        id: "p-cl",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search latest papers" }] }],
+      stream: true,
+      tools: [SAMPLE_TOOL, clientWebSearch],
+      enableNativeTools: true,
+    });
+    expect(claudeReq.body.tools).toEqual([
+      { type: "web_search_20250305", name: "web_search", max_uses: 5 },
+      { type: "web_fetch_20250910", name: "web_fetch", max_uses: 5 },
+      { type: "code_execution_20250825", name: "code_execution" },
+      {
+        name: SAMPLE_TOOL.name,
+        description: SAMPLE_TOOL.description,
+        input_schema: SAMPLE_TOOL.parameters,
+      },
+    ]);
+
+    // 2. Official OpenAI Responses API: web_search, code_interpreter (auto container), image_generation + deduplicated client tools
+    const openaiReq = buildProviderRequest({
+      profile: {
+        id: "p-oa",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-6.2-sol",
+      },
+      apiKey: "sk-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Plot and draw" }] }],
+      stream: true,
+      tools: [SAMPLE_TOOL, clientWebSearch],
+      enableNativeTools: true,
+    });
+    expect(openaiReq.body.tools).toEqual([
+      { type: "web_search" },
+      { type: "code_interpreter", container: { type: "auto" } },
+      { type: "image_generation" },
+      {
+        type: "function",
+        name: SAMPLE_TOOL.name,
+        description: SAMPLE_TOOL.description,
+        parameters: SAMPLE_TOOL.parameters,
+      },
+    ]);
+
+    // 3. Official Google Gemini: merged into a SINGLE unified Tool object with googleSearch, urlContext, codeExecution & functionDeclarations
+    const geminiReq = buildProviderRequest({
+      profile: {
+        id: "p-gm",
+        name: "Google Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.8-flash",
+      },
+      apiKey: "AIzaTest",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Analyze" }] }],
+      stream: true,
+      tools: [SAMPLE_TOOL, clientWebSearch],
+      enableNativeTools: true,
+    });
+    expect(geminiReq.body.tools).toEqual([
+      {
+        googleSearch: {},
+        urlContext: {},
+        codeExecution: {},
+        functionDeclarations: [
+          {
+            name: SAMPLE_TOOL.name,
+            description: SAMPLE_TOOL.description,
+            parametersJsonSchema: SAMPLE_TOOL.parameters,
+          },
+        ],
+      },
+    ]);
+
+    // 4. Third-party "other" category (even Claude-style proxy) does NOT inject first-party server tools
+    const otherClaudeReq = buildProviderRequest({
+      profile: {
+        id: "p-proxy",
+        name: "Proxy",
+        category: "other",
+        apiStyle: "claude",
+        baseUrl: "https://proxy.example.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-proxy",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      stream: true,
+      tools: [SAMPLE_TOOL, clientWebSearch],
+      enableNativeTools: true,
+    });
+    expect((otherClaudeReq.body.tools as Array<Record<string, unknown>>)).toHaveLength(2);
+    expect((otherClaudeReq.body.tools as Array<{ type?: string }>).some((t) => Boolean(t.type))).toBe(false);
+  });
+
+  it("streams Claude, OpenAI, and Gemini native server tool activities, web sources, and generated images without leaking server_tool_use as client toolCalls", async () => {
+    // 1. Claude server_tool_use + input_json_delta MUST NOT become a client tool call
+    const claudeActivities: Array<{ id: string; name: string; status: string; summary?: string }> = [];
+    const claudeRes = await streamChatCompletion({
+      profile: {
+        id: "p-cl",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Latest fusion news?" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onServerToolActivity: (act) => claudeActivities.push(act),
+      },
+      fetchImpl: async () =>
+        sseResponse([
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 0,
+            content_block: {
+              type: "server_tool_use",
+              id: "srvtoolu_1",
+              name: "web_search",
+              input: { query: "fusion breakthrough 2026" },
+            },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '{"query":"fusion breakthrough 2026"}' },
+          })}\n\n`,
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 1,
+            content_block: {
+              type: "web_search_tool_result",
+              tool_use_id: "srvtoolu_1",
+              content: [
+                {
+                  type: "web_search_result",
+                  title: "Nature Fusion Report",
+                  url: "https://nature.com/fusion-2026",
+                },
+              ],
+            },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 2,
+            delta: { type: "text_delta", text: "Net energy gain improved." },
+          })}\n\n`,
+          `event: message_stop\ndata: {"type":"message_stop"}\n\n`,
+        ]),
+    });
+
+    expect(claudeRes.toolCalls).toEqual([]);
+    expect(claudeRes.text).toBe("Net energy gain improved.");
+    expect(claudeActivities).toEqual([
+      { id: "srvtoolu_1", name: "Web Search", status: "running", summary: "fusion breakthrough 2026" },
+      { id: "srvtoolu_1", name: "Web Search", status: "done", summary: "1 source" },
+    ]);
+    expect(claudeRes.webSources).toEqual([
+      { title: "Nature Fusion Report", url: "https://nature.com/fusion-2026" },
+    ]);
+
+    // 2. OpenAI Responses API web_search_call + image_generation_call (base64 image output) + url_citation
+    const oaiActivities: Array<{ id: string; name: string; status: string }> = [];
+    const oaiImages: Array<{ mimeType: string; dataBase64: string }> = [];
+    const oaiRes = await streamChatCompletion({
+      profile: {
+        id: "p-oa",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-6.2-sol",
+      },
+      apiKey: "sk-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search and draw diagram" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onServerToolActivity: (act) => oaiActivities.push(act),
+        onImageOutput: (img) => oaiImages.push(img),
+      },
+      fetchImpl: async () =>
+        sseResponse([
+          `event: response.output_item.added\ndata: ${JSON.stringify({
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { type: "web_search_call", id: "ws_1" },
+          })}\n\n`,
+          `event: response.output_item.done\ndata: ${JSON.stringify({
+            type: "response.output_item.done",
+            output_index: 0,
+            item: {
+              type: "web_search_call",
+              id: "ws_1",
+              status: "completed",
+              action: { query: "transformer diagram" },
+            },
+          })}\n\n`,
+          `event: response.output_item.added\ndata: ${JSON.stringify({
+            type: "response.output_item.added",
+            output_index: 1,
+            item: { type: "image_generation_call", id: "ig_1" },
+          })}\n\n`,
+          `event: response.output_item.done\ndata: ${JSON.stringify({
+            type: "response.output_item.done",
+            output_index: 1,
+            item: {
+              type: "image_generation_call",
+              id: "ig_1",
+              status: "completed",
+              output_format: "png",
+              result: "iVBORw0KGgo=",
+            },
+          })}\n\n`,
+          `event: response.output_text.delta\ndata: ${JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "Here is your diagram.",
+          })}\n\n`,
+          `event: response.output_text.annotation.added\ndata: ${JSON.stringify({
+            type: "response.output_text.annotation.added",
+            annotation: {
+              type: "url_citation",
+              title: "ArXiv Transformer Paper",
+              url: "https://arxiv.org/abs/1706.03762",
+            },
+          })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed" })}\n\n`,
+        ]),
+    });
+
+    expect(oaiRes.toolCalls).toEqual([]);
+    expect(oaiRes.images).toEqual([{ mimeType: "image/png", dataBase64: "iVBORw0KGgo=" }]);
+    expect(oaiImages).toEqual([{ mimeType: "image/png", dataBase64: "iVBORw0KGgo=" }]);
+    expect(oaiRes.webSources).toEqual([
+      { title: "ArXiv Transformer Paper", url: "https://arxiv.org/abs/1706.03762" },
+    ]);
+    expect(oaiActivities.map((a) => `${a.name}:${a.status}`)).toEqual([
+      "Web Search:running",
+      "Web Search:done",
+      "Image Generation:running",
+      "Image Generation:done",
+    ]);
+
+    // 3. Google Gemini executableCode + codeExecutionResult + groundingMetadata + urlContextMetadata
+    const gemActivities: Array<{ id: string; name: string; status: string }> = [];
+    const gemRes = await streamChatCompletion({
+      profile: {
+        id: "p-gm",
+        name: "Google Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.8-flash",
+      },
+      apiKey: "AIzaTest",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Compute and verify" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onServerToolActivity: (act) => gemActivities.push(act),
+      },
+      fetchImpl: async () =>
+        sseResponse([
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { executableCode: { id: "c1", language: "PYTHON", code: "print(2+2)" } },
+                    { codeExecutionResult: { id: "c1", outcome: "OUTCOME_OK", output: "4" } },
+                    { text: "The answer is 4." },
+                  ],
+                },
+                groundingMetadata: {
+                  webSearchQueries: ["verify arithmetic"],
+                  groundingChunks: [
+                    { web: { uri: "https://mathworld.wolfram.com/Addition.html", title: "MathWorld" } },
+                  ],
+                },
+                urlContextMetadata: {
+                  urlMetadata: [{ retrievedUrl: "https://example.org/spec" }],
+                },
+              },
+            ],
+          })}\n\n`,
+        ]),
+    });
+
+    expect(gemRes.text).toBe("The answer is 4.");
+    expect(gemActivities.map((a) => `${a.name}:${a.status}`)).toEqual([
+      "Code Execution:running",
+      "Code Execution:done",
+      "Google Search:done",
+      "URL Context:done",
+    ]);
+    expect(gemRes.webSources).toEqual([
+      { title: "MathWorld", url: "https://mathworld.wolfram.com/Addition.html" },
+      { title: "example.org", url: "https://example.org/spec" },
+    ]);
+  });
+
+  it("gracefully strips rejected native server tools on HTTP 400 while preserving remaining native tools and Zotero client tools", async () => {
+    // Case A: OpenAI rejects only `image_generation` -> retries with `web_search`, `code_interpreter`, and Zotero client tools intact
+    const oaiBodies: Array<Record<string, unknown>> = [];
+    const oaiRes = await runChatWithTools({
+      profile: {
+        id: "p-oa",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-6.2-sol",
+      },
+      apiKey: "sk-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
+      tools: [SAMPLE_TOOL],
+      executeTool: async (c) => ({ toolCallId: c.id, name: c.name, content: "{}" }),
+      fetchImpl: async (_url, init) => {
+        oaiBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (oaiBodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: "Tool type 'image_generation' is not supported for this organization." },
+            }),
+            { status: 400 },
+          );
+        }
+        return sseResponse([
+          `event: response.output_text.delta\ndata: ${JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "Recovered with search & code interpreter.",
+          })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed" })}\n\n`,
+        ]);
+      },
+    });
+
+    expect(oaiBodies).toHaveLength(2);
+    expect((oaiBodies[0]?.tools as Array<{ type: string }>).map((t) => t.type)).toEqual([
+      "web_search",
+      "code_interpreter",
+      "image_generation",
+      "function",
+    ]);
+    expect((oaiBodies[1]?.tools as Array<{ type: string }>).map((t) => t.type)).toEqual([
+      "web_search",
+      "code_interpreter",
+      "function",
+    ]);
+    expect(oaiRes.text).toBe("Recovered with search & code interpreter.");
+
+    // Case B: Gemini 2.5 rejects combining built-in tools with function calling -> strips native tools while keeping Zotero functionDeclarations
+    const gemBodies: Array<Record<string, unknown>> = [];
+    const gemRes = await runChatWithTools({
+      profile: {
+        id: "p-gm25",
+        name: "Gemini 2.5",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-2.5-flash",
+      },
+      apiKey: "AIzaTest",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Check my paper" }] }],
+      tools: [SAMPLE_TOOL],
+      executeTool: async (c) => ({ toolCallId: c.id, name: c.name, content: "{}" }),
+      fetchImpl: async (_url, init) => {
+        gemBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (gemBodies.length === 1) {
+          return new Response(
+            JSON.stringify({
+              error: { message: "Tool use with function calling is unsupported" },
+            }),
+            { status: 400 },
+          );
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Fallback preserved Zotero tools." }] } }],
+          })}\n\n`,
+        ]);
+      },
+    });
+
+    expect(gemBodies).toHaveLength(2);
+    expect((gemBodies[0]?.tools as Array<Record<string, unknown>>)[0]).toHaveProperty("googleSearch");
+    expect((gemBodies[1]?.tools as Array<Record<string, unknown>>)[0]).not.toHaveProperty("googleSearch");
+    expect((gemBodies[1]?.tools as Array<Record<string, unknown>>)[0]).toHaveProperty(
+      "functionDeclarations",
+    );
+    expect(gemRes.text).toBe("Fallback preserved Zotero tools.");
+  });
 });

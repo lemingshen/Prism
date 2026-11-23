@@ -2,10 +2,21 @@ import type {
   ApiWireStyle,
   ModelCapabilities,
   ModelCapabilityOverrides,
+  NativeServerToolKind,
   OtherApiStyle,
   ProviderCategory,
   ReasoningEffort,
 } from "../types";
+
+export const NATIVE_SERVER_TOOL_LABELS: Record<NativeServerToolKind, string> = {
+  web_search: "Web Search",
+  web_fetch: "Web Fetch",
+  code_execution: "Code Execution",
+  code_interpreter: "Code Interpreter",
+  image_generation: "Image Generation",
+  google_search: "Google Search",
+  url_context: "URL Context",
+};
 
 export interface ProviderCategoryPreset {
   category: ProviderCategory;
@@ -245,6 +256,7 @@ export function resolveModelCapabilities(
       supportsVision: false,
       supportsImageOutput: false,
       supportsTools: false,
+      nativeServerTools: [],
       isEmbeddingModel: true,
       thinkingStrategy: "none",
       reasoningEfforts: [],
@@ -271,12 +283,25 @@ export function resolveModelCapabilities(
     const isFable = m.includes("fable") || m.includes("mythos");
     const isHaiku = m.includes("haiku");
     const isAlwaysOnThinking = isGen5Plus && (isOpus || isFable);
+    const isOfficialClaude = category === "claude";
+    const supportsFullClaudeServerTools =
+      isOfficialClaude && (isGen5Plus || isAdaptive || isManualThinking);
+    const supportsBasicClaudeWebSearch =
+      isOfficialClaude &&
+      !supportsFullClaudeServerTools &&
+      /claude-3-5-(?:sonnet|haiku)/.test(m);
+    const claudeNativeTools: NativeServerToolKind[] = supportsFullClaudeServerTools
+      ? ["web_search", "web_fetch", "code_execution"]
+      : supportsBasicClaudeWebSearch
+        ? ["web_search"]
+        : [];
 
     caps = {
       contextWindow: isGen5Plus ? 1_000_000 : 200_000,
       supportsVision: true,
       supportsImageOutput: false,
       supportsTools: true,
+      nativeServerTools: claudeNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isAdaptive
         ? "anthropic-adaptive"
@@ -328,6 +353,7 @@ export function resolveModelCapabilities(
     const isGen4Plus = /gemini-[4-9]/.test(m);
     const isGen3 = /gemini-3/.test(m);
     const isGen25 = /gemini-2\.5/.test(m);
+    const isGen20 = /gemini-2\.0/.test(m);
     const isFlash = m.includes("flash");
     const isLite = m.includes("lite");
     const isGen3Minimal =
@@ -335,12 +361,21 @@ export function resolveModelCapabilities(
       (isLite || /gemini-3(?:\.0)?-flash/.test(m) || /gemini-3\.6-flash/.test(m));
     const isGen3ProOnlyLowHigh = /gemini-3(?:\.0)?-pro/.test(m);
     const isImageModel = m.includes("image") || m.includes("banana");
+    const googleNativeTools: NativeServerToolKind[] =
+      category === "google" && !isImageModel
+        ? isGen4Plus || isGen3 || isGen25
+          ? ["google_search", "url_context", "code_execution"]
+          : isGen20
+            ? ["google_search", "code_execution"]
+            : []
+        : [];
 
     caps = {
       contextWindow: 1_048_576,
       supportsVision: true,
       supportsImageOutput: isImageModel,
       supportsTools: !isImageModel,
+      nativeServerTools: googleNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGen4Plus || isGen3 ? "gemini-level" : isGen25 ? "gemini-budget" : "none",
       reasoningEfforts: isGen4Plus
@@ -394,12 +429,25 @@ export function resolveModelCapabilities(
     const isTerra = m.includes("terra");
     const isLuna = m.includes("luna");
     const isMini = m.includes("mini") || m.includes("nano");
+    const isSpecializedNonChat =
+      /(?:image|realtime|audio|transcribe|tts|whisper|moderation|babbage|davinci)/i.test(m);
+    const supportsOpenAiBuiltins =
+      !isSpecializedNonChat &&
+      (/^(?:gpt-[456789]|o[34](?:$|[-.])|chatgpt-)/.test(m));
+    const supportsOpenAiImageTool =
+      supportsOpenAiBuiltins && /^(?:gpt-(?:4\.1|4o|5|6|7|8|9)|o3(?:$|[-.]))/.test(m);
+    const openAiNativeTools: NativeServerToolKind[] = supportsOpenAiBuiltins
+      ? supportsOpenAiImageTool
+        ? ["web_search", "code_interpreter", "image_generation"]
+        : ["web_search", "code_interpreter"]
+      : [];
 
     caps = {
       contextWindow: isGpt6Plus ? 1_050_000 : isGpt54Plus ? 1_000_000 : isGpt5 ? 400_000 : 200_000,
       supportsVision: true,
       supportsImageOutput: m.includes("image"),
       supportsTools: true,
+      nativeServerTools: openAiNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGpt6Plus || isGpt5 || isOSeries ? "openai-effort" : "none",
       reasoningEfforts: isGpt6Plus || isGpt56Plus
@@ -461,6 +509,7 @@ export function resolveModelCapabilities(
       supportsVision: !isDeepSeek,
       supportsImageOutput: m.includes("image"),
       supportsTools: true,
+      nativeServerTools: [],
       isEmbeddingModel: false,
       thinkingStrategy: isDeepSeekReasoner
         ? "deepseek-reasoner"
@@ -545,4 +594,85 @@ export function normalizeBaseUrl(baseUrl: string, category: ProviderCategory): s
   }
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   return trimmed || PROVIDER_CATEGORY_PRESETS.other.defaultBaseUrl;
+}
+
+/**
+ * Returns true when an endpoint targets a local / LAN offline-capable server
+ * (e.g., Ollama, LM Studio, vLLM on localhost, 127.0.0.1, ::1, *.local, or RFC1918 LAN) (`NFR-3`).
+ */
+export function isLocalEndpointUrl(baseUrl: string): boolean {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      host.endsWith(".localhost")
+    ) {
+      return true;
+    }
+    if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
+    if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
+    if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)) return true;
+    return false;
+  } catch {
+    return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(trimmed);
+  }
+}
+
+/**
+ * Ranks live-fetched model IDs so flagship SOTA chat/reasoning models appear first,
+ * followed by current-gen models, embeddings, and legacy models.
+ */
+export function sortModelsBySotaPriority(
+  models: string[],
+  category?: ProviderCategory,
+): string[] {
+  const presetOrder = category ? PROVIDER_CATEGORY_PRESETS[category].suggestedModels : [];
+  const presetRank = new Map<string, number>();
+  presetOrder.forEach((m, idx) => presetRank.set(m.toLowerCase(), idx));
+
+  const scoreModel = (id: string): number => {
+    const lower = id.toLowerCase();
+    const exactPreset = presetRank.get(lower);
+    if (typeof exactPreset === "number") {
+      return 1000 - exactPreset * 10;
+    }
+
+    // Demote legacy / non-chat utility artifacts
+    if (/(whisper|tts|dall-e|moderation|babbage|davinci|ada-002|audio-preview|realtime)/i.test(lower)) {
+      return -200;
+    }
+    if (/(embed|embedding|bge-|nomic-embed)/i.test(lower)) {
+      return 50;
+    }
+
+    // Prioritize flagship frontier generations dynamically
+    let score = 200;
+    const versionMatch = lower.match(/(?:gpt|gemini|claude|deepseek|qwen|llama)[-_a-z]*?(\d+(?:\.\d+)?)/);
+    if (versionMatch?.[1]) {
+      score += Math.min(400, Math.round(parseFloat(versionMatch[1]) * 45));
+    }
+    if (/(opus|pro|astra|sol|argon|reasoner|o3|o4|sonnet-5|sonnet-4|r1)/i.test(lower)) {
+      score += 120;
+    } else if (/(flash|mini|haiku|chat|turbo)/i.test(lower)) {
+      score += 70;
+    }
+    // Prefer non-dated aliases over dated snapshots when scores tie
+    if (/-\d{4}-\d{2}-\d{2}$|-\d{8}$/.test(lower)) {
+      score -= 15;
+    }
+    return score;
+  };
+
+  return [...models].sort((a, b) => {
+    const diff = scoreModel(b) - scoreModel(a);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
 }

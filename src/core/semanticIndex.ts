@@ -559,7 +559,8 @@ export function filterAndRankStructuredItems(
     if (ftTerms.length > 0) {
       const snippetsJoined = (rec.fulltextSnippets ?? []).map((s) => s.snippet).join(" ");
       if (!snippetsJoined) continue;
-      const ftScore = lexicalRelevanceScore(snippetsJoined, rec.title, ftTerms, query.fulltextQuery);
+      const ftScore = lexicalRelevanceScore(snippetsJoined, "", ftTerms, query.fulltextQuery);
+      if (ftScore <= 0) continue;
       score += 3 + ftScore * 5;
       reasons.push("PDF full-text match");
     }
@@ -640,15 +641,13 @@ export function parseLocalSemanticIndex(raw: unknown): LocalSemanticIndexData {
     }
   }
 
-  const tier2Keys = Array.isArray(obj.tier2IndexedItemKeys)
-    ? Array.from(new Set(obj.tier2IndexedItemKeys.map(String)))
-    : Array.from(
-        new Set(
-          Object.values(cleanChunks)
-            .filter((c) => c.tier === "tier2")
-            .map((c) => c.itemKey),
-        ),
-      );
+  const derivedTier2Keys = Object.values(cleanChunks)
+    .filter((c) => c.tier === "tier2")
+    .map((c) => c.itemKey);
+  const storedTier2Keys = Array.isArray(obj.tier2IndexedItemKeys)
+    ? obj.tier2IndexedItemKeys.map(String)
+    : [];
+  const tier2Keys = Array.from(new Set([...storedTier2Keys, ...derivedTier2Keys]));
 
   return {
     schemaVersion: 1,

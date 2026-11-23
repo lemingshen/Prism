@@ -10,11 +10,28 @@ function formatArgs(args: unknown[]): string {
       if (arg instanceof Error) {
         return redactSecrets(arg.stack ?? arg.message);
       }
-      try {
-        return redactSecrets(JSON.stringify(arg));
-      } catch {
-        return redactSecrets(String(arg));
+      if (arg && typeof arg === "object") {
+        const obj = arg as { message?: unknown; errors?: Array<{ message?: unknown }> };
+        if (typeof obj.message === "string" && obj.message.trim()) {
+          return redactSecrets(obj.message);
+        }
+        if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+          const inner = obj.errors
+            .map((e) => (typeof e?.message === "string" ? e.message : ""))
+            .filter(Boolean)
+            .join("; ");
+          if (inner) return redactSecrets(inner);
+        }
       }
+      try {
+        const serialized = JSON.stringify(arg);
+        if (serialized && serialized !== "{}") {
+          return redactSecrets(serialized);
+        }
+      } catch {
+        // Fallback to String()
+      }
+      return redactSecrets(String(arg));
     })
     .join(" ");
 }

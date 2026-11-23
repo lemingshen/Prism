@@ -21,6 +21,12 @@ import type {
 import { createUuid } from "../core/uiHelpers";
 import { logger } from "./logger";
 import { formatAuthorYear } from "./pdfTextIndex";
+import {
+  getReaderPdfDocument,
+  type PdfJsDocumentProxyLike,
+  type ZoteroReaderCompat,
+} from "./readerAccess";
+import { formatZoteroError, runTransactionWithTagRetry } from "./zoteroDbHelpers";
 
 export interface ProposeAnnotationSpec {
   pageNumber: number;
@@ -31,34 +37,15 @@ export interface ProposeAnnotationSpec {
   tags?: string[];
 }
 
-interface PdfJsPageLike {
-  getViewport: (opts: { scale: number }) => { width: number; height: number };
-  getTextContent: () => Promise<{ items?: PdfTextItemLike[] }>;
-}
-
-interface PdfJsDocLike {
-  numPages?: number;
-  getPage?: (pageNum: number) => Promise<PdfJsPageLike>;
-}
-
-interface ReaderTabLike {
-  itemID?: number;
-  _iframeWindow?: Window & {
-    PDFViewerApplication?: {
-      pdfDocument?: PdfJsDocLike;
-    };
-  };
-}
-
 function sleep(win: Window, ms: number): Promise<void> {
   return new Promise((resolve) => {
     win.setTimeout(resolve, ms);
   });
 }
 
-function findReaderByAttachmentId(attachmentId: number): ReaderTabLike | null {
+function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | null {
   try {
-    const readerApi = Zotero.Reader as unknown as { _readers?: ReaderTabLike[] };
+    const readerApi = Zotero.Reader as unknown as { _readers?: ZoteroReaderCompat[] };
     for (const r of readerApi?._readers ?? []) {
       if (r?.itemID === attachmentId) return r;
     }
@@ -93,23 +80,30 @@ async function resolvePdfAttachment(
 async function ensurePdfDocumentLoaded(
   win: Window,
   attachment: Zotero.Item,
-): Promise<PdfJsDocLike | null> {
+): Promise<PdfJsDocumentProxyLike | null> {
   let reader = findReaderByAttachmentId(attachment.id);
-  if (!reader?._iframeWindow?.PDFViewerApplication?.pdfDocument) {
+  let pdfDoc = getReaderPdfDocument(reader);
+  if (!pdfDoc) {
     try {
-      await Zotero.Reader.open(attachment.id);
+      if (!reader) {
+        await Zotero.Reader.open(attachment.id);
+      }
     } catch {
       return null;
     }
-    for (let attempt = 0; attempt < 22; attempt += 1) {
+    for (let attempt = 0; attempt < 25; attempt += 1) {
       reader = findReaderByAttachmentId(attachment.id);
-      if (reader?._iframeWindow?.PDFViewerApplication?.pdfDocument) {
+      if (reader?._initPromise) {
+        await Promise.race([reader._initPromise.catch(() => {}), sleep(win, 180)]);
+      }
+      pdfDoc = getReaderPdfDocument(reader);
+      if (pdfDoc) {
         break;
       }
       await sleep(win, 120);
     }
   }
-  return reader?._iframeWindow?.PDFViewerApplication?.pdfDocument ?? null;
+  return pdfDoc;
 }
 
 function normalizeAnnotationKind(raw: string | undefined): AnnotationKind {
@@ -249,10 +243,16 @@ class AnnotationManager {
         ? spec.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8)
         : undefined;
 
-      // Try requested page first, then neighboring ±1 pages (handles printed vs PDF page offset!)
-      const candidatePages = [requestedPage];
+      // Try requested page first, then neighboring ±1 pages, then expand across the document (handles printed vs PDF page offset!)
+      const candidatePages: number[] = [requestedPage];
       if (requestedPage > 1) candidatePages.push(requestedPage - 1);
       if (requestedPage < numPages) candidatePages.push(requestedPage + 1);
+      const maxScanPages = Math.min(numPages, 40);
+      for (let p = 1; p <= maxScanPages; p += 1) {
+        if (!candidatePages.includes(p)) {
+          candidatePages.push(p);
+        }
+      }
 
       let matchedPageNum = requestedPage;
       let matchedRects: Array<[number, number, number, number]> | null = null;
@@ -362,26 +362,29 @@ class AnnotationManager {
     const createdKeys: string[] = [];
 
     try {
-      // Pre-resolve attachment IDs outside transaction
-      const attIdByKey = new Map<string, number>();
+      // Pre-resolve attachment items outside transaction
+      const attByKey = new Map<string, Zotero.Item>();
       for (const item of toCreate) {
-        if (!attIdByKey.has(item.attachmentKey)) {
+        if (!attByKey.has(item.attachmentKey)) {
           const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, item.attachmentKey);
           if (!att || att.deleted) {
             throw new Error(`PDF attachment "${item.attachmentKey}" not found in Zotero library.`);
           }
-          attIdByKey.set(item.attachmentKey, att.id);
+          attByKey.set(item.attachmentKey, att);
         }
       }
 
+      const allTags = toCreate.flatMap((it) => it.tags ?? []);
       const dbApi = Zotero.DB as unknown as {
         executeTransaction?: (fn: () => Promise<void>) => Promise<void>;
       };
 
       const writeBatch = async () => {
+        createdIds.length = 0;
+        createdKeys.length = 0;
         for (const item of toCreate) {
-          const parentID = attIdByKey.get(item.attachmentKey);
-          if (!parentID) continue;
+          const att = attByKey.get(item.attachmentKey);
+          if (!att) continue;
 
           const ann = new Zotero.Item("annotation") as Zotero.Item & {
             parentID?: number;
@@ -395,8 +398,8 @@ class AnnotationManager {
             save?: () => Promise<number>;
           };
 
-          ann.libraryID = libraryID;
-          ann.parentID = parentID;
+          ann.libraryID = att.libraryID || libraryID;
+          ann.parentID = att.id;
           ann.annotationType = item.annotationType;
           ann.annotationColor = item.color;
           ann.annotationText = item.text;
@@ -423,11 +426,7 @@ class AnnotationManager {
         }
       };
 
-      if (typeof dbApi?.executeTransaction === "function") {
-        await dbApi.executeTransaction(writeBatch);
-      } else {
-        await writeBatch();
-      }
+      await runTransactionWithTagRetry(allTags, writeBatch);
 
       const updated: ApprovalProposal = {
         ...existing,
@@ -449,7 +448,7 @@ class AnnotationManager {
       const failed: ApprovalProposal = {
         ...existing,
         status: "pending",
-        error: err instanceof Error ? err.message : String(err),
+        error: formatZoteroError(err),
         updatedAt: Date.now(),
       };
       this.proposals.set(failed.id, failed);
@@ -672,6 +671,10 @@ class AnnotationManager {
       collections,
       tags: Array.from(seenTags).sort((a, b) => a.localeCompare(b)),
     };
+  }
+
+  public destroy(): void {
+    this.proposals.clear();
   }
 }
 

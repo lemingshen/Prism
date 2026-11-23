@@ -579,3 +579,34 @@ export function FilterIcon({ size = 13, class: className }: IconProps): JSX.Elem
     </svg>
   );
 }
+
+export function DatabaseIcon({ size = 15, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <ellipse cx="8" cy="4.2" rx="5.2" ry="2.1" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M2.8 4.2V8C2.8 9.16 5.13 10.1 8 10.1C10.87 10.1 13.2 9.16 13.2 8V4.2"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+      <path
+        d="M2.8 8V11.8C2.8 12.96 5.13 13.9 8 13.9C10.87 13.9 13.2 12.96 13.2 11.8V8"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+    </svg>
+  );
+}
+
+export function TableIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="1.6" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M2.2 6.2H13.8M2.2 9.8H13.8M6.6 6.2V13.4"
+        stroke="currentColor"
+        stroke-width="1.25"
+      />
+    </svg>
+  );
+}

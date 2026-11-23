@@ -13,16 +13,11 @@ import {
 } from "../core/pdfHighlightMatch";
 import type { CitationAnchor } from "../core/types";
 import { logger } from "./logger";
-
-interface ReaderTabLike {
-  itemID?: number;
-  tabID?: string;
-  _iframeWindow?: Window & {
-    PDFViewerApplication?: {
-      page?: number;
-    };
-  };
-}
+import {
+  getReaderPdfViewerApp,
+  getReaderPdfViewerWindow,
+  type ZoteroReaderCompat,
+} from "./readerAccess";
 
 const FLASH_STYLE_ID = "prism-citation-flash-style";
 const FLASH_LAYER_CLASS = "prism-citation-flash-layer";
@@ -77,10 +72,10 @@ function ensureFlashHighlightStyles(doc: Document): void {
   (doc.head ?? doc.documentElement).appendChild(style);
 }
 
-function findReaderByAttachmentId(attachmentId: number): ReaderTabLike | null {
+function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | null {
   try {
     const readerApi = Zotero.Reader as unknown as {
-      _readers?: ReaderTabLike[];
+      _readers?: ZoteroReaderCompat[];
     };
     for (const r of readerApi?._readers ?? []) {
       if (r?.itemID === attachmentId) {
@@ -209,23 +204,25 @@ export async function jumpToCitationAndHighlight(
 
     await Zotero.Reader.open(attachment.id, { pageIndex: safePageIndex });
 
-    // Poll briefly (non-blocking) until the reader iframe & target page textLayer finish rendering
-    let reader: ReaderTabLike | null = null;
+    // Poll briefly (non-blocking) until the reader viewer iframe & target page textLayer finish rendering
+    let reader: ZoteroReaderCompat | null = null;
+    let viewerWin: Window | null = null;
     let pageEl: HTMLElement | null = null;
     let textLayer: HTMLElement | null = null;
 
-    for (let attempt = 0; attempt < 22; attempt += 1) {
+    for (let attempt = 0; attempt < 25; attempt += 1) {
       reader = findReaderByAttachmentId(attachment.id);
-      const iframeWin = reader?._iframeWindow;
-      const doc = iframeWin?.document;
-      if (iframeWin && doc) {
+      viewerWin = getReaderPdfViewerWindow(reader);
+      const pdfApp = getReaderPdfViewerApp(reader);
+      const doc = viewerWin?.document;
+      if (viewerWin && doc) {
         if (
-          iframeWin.PDFViewerApplication &&
-          typeof iframeWin.PDFViewerApplication.page === "number" &&
-          iframeWin.PDFViewerApplication.page !== pageNumber &&
+          pdfApp &&
+          typeof pdfApp.page === "number" &&
+          pdfApp.page !== pageNumber &&
           attempt === 0
         ) {
-          iframeWin.PDFViewerApplication.page = pageNumber;
+          pdfApp.page = pageNumber;
         }
 
         pageEl =
@@ -240,7 +237,7 @@ export async function jumpToCitationAndHighlight(
       await sleep(win, 120);
     }
 
-    const iframeWin = reader?._iframeWindow;
+    const iframeWin = viewerWin;
     if (!iframeWin || !pageEl) {
       return true; // Page open succeeded even if viewer is non-PDF (e.g. EPUB)
     }

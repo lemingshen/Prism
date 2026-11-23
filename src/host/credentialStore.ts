@@ -9,6 +9,10 @@ const LOGIN_CONFIG = {
     origin: "chrome://prism-mcp",
     realm: "Prism MCP Auth Token",
   },
+  websearch: {
+    origin: "chrome://prism-websearch",
+    realm: "Prism Web Search API Key",
+  },
 } as const;
 
 export type SecretNamespace = keyof typeof LOGIN_CONFIG;

@@ -34,11 +34,31 @@ export type TaskRole = "chat" | "fast" | "vision" | "embedding";
 
 export type TaskRoutingConfig = Partial<Record<TaskRole, string>>;
 
+/**
+ * Built-in server-side tools natively hosted and executed by official API providers
+ * (giving users parity with ChatGPT, Claude.ai, and Gemini web interfaces by default).
+ */
+export type NativeServerToolKind =
+  | "web_search"
+  | "web_fetch"
+  | "code_execution"
+  | "code_interpreter"
+  | "image_generation"
+  | "google_search"
+  | "url_context";
+
+export interface ProviderWebSource {
+  title: string;
+  url: string;
+}
+
 export interface ModelCapabilities {
   contextWindow: number;
   supportsVision: boolean;
   supportsImageOutput: boolean;
   supportsTools: boolean;
+  /** Built-in provider-hosted server tools supported by this model (enabled by default in chat) */
+  nativeServerTools?: NativeServerToolKind[];
   isEmbeddingModel?: boolean;
   thinkingStrategy: ThinkingStrategy;
   reasoningEfforts: ReasoningEffort[];
@@ -218,19 +238,321 @@ export interface ProposedPdfAnnotationItem {
 
 export type ApprovalProposalStatus = "pending" | "applying" | "committed" | "rejected" | "undone";
 
+export type ApprovalProposalKind =
+  | "create_annotations"
+  | "update_metadata"
+  | "manage_tags"
+  | "assign_collections"
+  | "create_note"
+  | "edit_note"
+  | "import_paper"
+  | "mcp_tool_call";
+
+export interface MetadataFieldChange {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface ProposedMetadataDiff {
+  id: string;
+  itemKey: string;
+  paperTitle: string;
+  source?: string;
+  changes: MetadataFieldChange[];
+  selected?: boolean;
+}
+
+export interface ProposedTagDiff {
+  id: string;
+  itemKey: string;
+  paperTitle: string;
+  existingTags: string[];
+  addTags: string[];
+  removeTags: string[];
+  reason?: string;
+  selected?: boolean;
+}
+
+export interface ProposedCollectionRef {
+  key: string;
+  name: string;
+}
+
+export interface ProposedCollectionDiff {
+  id: string;
+  itemKey: string;
+  paperTitle: string;
+  addCollections: ProposedCollectionRef[];
+  removeCollections: ProposedCollectionRef[];
+  reason?: string;
+  selected?: boolean;
+}
+
+export interface ProposedNoteCreate {
+  title: string;
+  parentItemKey?: string;
+  parentPaperTitle?: string;
+  standalone: boolean;
+  markdown: string;
+  htmlPreview: string;
+  tags?: string[];
+  citationCount?: number;
+  imageCount?: number;
+}
+
+export interface NotePatchOccurrence {
+  index: number;
+  beforeContext: string;
+  matchedText: string;
+  afterContext: string;
+}
+
+export interface DiffLine {
+  type: "ctx" | "del" | "add";
+  text: string;
+}
+
+export interface ProposedNoteEdit {
+  noteKey: string;
+  noteTitle: string;
+  parentItemKey?: string;
+  parentPaperTitle?: string;
+  findText: string;
+  replaceText: string;
+  occurrences: NotePatchOccurrence[];
+  selectedOccurrenceIndex: number | "all";
+  beforeHtml: string;
+  afterHtml: string;
+  diffLines: DiffLine[];
+}
+
+export interface ProposedPaperImport {
+  id: string;
+  doi?: string;
+  openAlexId?: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  abstractText?: string;
+  citedByCount?: number;
+  url?: string;
+  openAccessPdfUrl?: string;
+  collectionKey?: string;
+  selected?: boolean;
+}
+
+export interface ProposedMcpToolCall {
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  qualifiedName: string;
+  description?: string;
+  argumentsJson: string;
+  parsedArguments: Record<string, unknown>;
+  resultContent?: string;
+  isError?: boolean;
+}
+
+export type ProposalUndoSnapshot =
+  | {
+      kind: "update_metadata";
+      items: Array<{ itemKey: string; previousFields: Record<string, string> }>;
+    }
+  | {
+      kind: "manage_tags";
+      items: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }>;
+    }
+  | {
+      kind: "assign_collections";
+      items: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }>;
+    }
+  | {
+      kind: "create_note";
+      createdNoteId?: number;
+      createdNoteKey?: string;
+    }
+  | {
+      kind: "edit_note";
+      noteKey: string;
+      previousHtml: string;
+    }
+  | {
+      kind: "import_paper";
+      createdItemIds: number[];
+      createdItemKeys: string[];
+    };
+
 export interface ApprovalProposal {
   id: string;
-  kind: "create_annotations";
+  kind: ApprovalProposalKind;
   title: string;
   summary: string;
   status: ApprovalProposalStatus;
   items: ProposedPdfAnnotationItem[];
+  metadataDiffs?: ProposedMetadataDiff[];
+  tagDiffs?: ProposedTagDiff[];
+  collectionDiffs?: ProposedCollectionDiff[];
+  noteCreate?: ProposedNoteCreate;
+  noteEdit?: ProposedNoteEdit;
+  paperImports?: ProposedPaperImport[];
+  mcpToolCall?: ProposedMcpToolCall;
+  undoSnapshot?: ProposalUndoSnapshot;
   createdAnnotationKeys?: string[];
   createdAnnotationIds?: number[];
+  appliedCount?: number;
   error?: string;
   createdAt: number;
   updatedAt: number;
 }
+
+export type InboundMcpMode = "disabled" | "read-only" | "additive" | "ask-for-approval";
+
+export interface InboundMcpStatus {
+  mode: InboundMcpMode;
+  endpointUrl: string;
+  listening: boolean;
+  clientConfigSnippet: string;
+}
+
+export type McpTransportType = "http" | "stdio";
+export type McpSafetyPolicy = "ask" | "auto-read" | "trusted";
+
+export interface McpDiscoveredTool {
+  name: string;
+  qualifiedName: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnlyHint?: boolean;
+}
+
+export interface ExternalMcpServerConfig {
+  id: string;
+  name: string;
+  transport: McpTransportType;
+  enabled: boolean;
+  safetyPolicy: McpSafetyPolicy;
+  /** Streamable HTTP / SSE endpoint URL (when transport === "http") */
+  url?: string;
+  customHeaders?: Record<string, string>;
+  /** Local stdio executable & arguments (when transport === "stdio") */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+export interface ExternalMcpServerSummary extends ExternalMcpServerConfig {
+  hasAuthToken: boolean;
+  health: "idle" | "connected" | "error";
+  lastError?: string;
+  tools: McpDiscoveredTool[];
+}
+
+export interface ExternalMcpSaveInput {
+  server: ExternalMcpServerConfig;
+  /** Undefined = preserve saved token; "" = clear; non-empty = save in Services.logins */
+  authToken?: string;
+}
+
+export type WebSearchProviderKind = "none" | "tavily" | "brave" | "serper";
+
+export interface WebSearchConfigSummary {
+  provider: WebSearchProviderKind;
+  hasApiKey: boolean;
+  maxResults: number;
+}
+
+export interface WebSearchSaveInput {
+  provider: WebSearchProviderKind;
+  apiKey?: string;
+  maxResults?: number;
+}
+
+export interface PrismSkill {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  trigger: string;
+  instructions: string;
+  allowedTools?: string[];
+  enabled: boolean;
+  source: "builtin" | "user";
+  updatedAt: number;
+}
+
+export interface SlashCommandCandidate {
+  id: string;
+  kind: "skill" | "tool" | "mcp";
+  trigger: string;
+  label: string;
+  description: string;
+  badge: string;
+  skillId?: string;
+  toolName?: string;
+  serverName?: string;
+}
+
+export interface EcosystemStateSnapshot {
+  inboundMcp: InboundMcpStatus;
+  externalMcpServers: ExternalMcpServerSummary[];
+  webSearch: WebSearchConfigSummary;
+  skills: PrismSkill[];
+  slashCommands: SlashCommandCandidate[];
+}
+
+export interface ExtractionColumn {
+  id: string;
+  name: string;
+  instruction: string;
+}
+
+export interface ExtractionCell {
+  columnId: string;
+  value: string;
+  pageNumber?: number;
+  quoteSnippet?: string;
+  attachmentKey?: string;
+  itemKey: string;
+}
+
+export interface ExtractionRow {
+  itemKey: string;
+  attachmentKey?: string;
+  paperTitle: string;
+  authorsSummary: string;
+  year?: string;
+  venue?: string;
+  doi?: string;
+  status: "pending" | "extracting" | "done" | "error";
+  error?: string;
+  cells: Record<string, ExtractionCell>;
+}
+
+export interface ExtractionTableState {
+  id: string;
+  title: string;
+  sourceLabel: string;
+  columns: ExtractionColumn[];
+  rows: ExtractionRow[];
+  running: boolean;
+  completedCount: number;
+  totalCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExtractionSourceOption {
+  id: string;
+  kind: "collection" | "selected" | "active";
+  key?: string;
+  label: string;
+  paperCount: number;
+}
+
+export type ExtractionExportFormat = "csv" | "xlsx" | "markdown" | "docx";
 
 export interface AnnotationSearchQuery {
   text?: string;
@@ -375,6 +697,7 @@ export type LlmMessagePart =
   | { type: "text"; text: string }
   | { type: "image"; mimeType: string; dataBase64: string }
   | { type: "thinking"; thinking: string; signature: string }
+  | { type: "compaction"; encryptedContent: string }
   | { type: "tool_call"; toolCall: ToolCall }
   | { type: "tool_result"; toolResult: ToolResult };
 
@@ -423,6 +746,26 @@ export type ContentPart =
  * Arbitrary edits and regenerations create sibling nodes under the same `parentId`
  * without ever overwriting prior branches.
  */
+export type ProviderErrorCode =
+  | "auth"
+  | "rate_limit"
+  | "network"
+  | "offline"
+  | "not_found"
+  | "bad_request"
+  | "unsupported_modality"
+  | "unsupported_reasoning"
+  | "context_length"
+  | "unknown";
+
+export type ProviderErrorAction =
+  | "settings"
+  | "compact"
+  | "retry"
+  | "switch-local";
+
+export type CompactionMethod = "native-openai" | "native-claude" | "prompt-fallback";
+
 export interface ChatNode {
   id: string;
   parentId: string | null;
@@ -434,6 +777,9 @@ export interface ChatNode {
   parts: ContentPart[];
   compactedTokensBefore?: number;
   compactedTokensAfter?: number;
+  compactionMethod?: CompactionMethod;
+  /** Opaque encrypted compaction item returned by OpenAI `/responses/compact` for native continuation */
+  opaqueCompactionPayload?: string;
   reasoning?: string;
   reasoningEffort?: ReasoningEffort;
   /** Measured wall-clock milliseconds spent in the reasoning/thinking phase */
@@ -447,6 +793,8 @@ export interface ChatNode {
   proposals?: ApprovalProposal[];
   usage?: TokenUsage;
   error?: string;
+  errorCode?: ProviderErrorCode;
+  errorAction?: ProviderErrorAction;
   citations?: CitationAnchor[];
   attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
   model?: string;
@@ -532,6 +880,8 @@ export interface ChatStreamRequest {
   includeActivePaper: boolean;
   attachedQuotes: Array<{ text: string; pageNumber?: number }>;
   attachedMentions?: AttachedMentionContext[];
+  activeSkillIds?: string[];
+  preferredToolNames?: string[];
   messages: LlmChatMessage[];
 }
 
@@ -552,11 +902,14 @@ export type HostToUiMessage =
       maxContextTokens: number;
       maxToolSteps: number;
       showCostEstimates: boolean;
+      autoCompactEnabled?: boolean;
+      enableProviderNativeTools?: boolean;
       toggleShortcut?: string;
       providers: ProviderProfileSummary[];
       activeProviderId: string | null;
       taskRouting: TaskRoutingConfig;
       effortByProvider: Record<string, ReasoningEffort>;
+      modelsByProvider?: Record<string, string[]>;
       context: ReadingContextSnapshot;
       theme: ThemeSnapshot;
     }
@@ -567,10 +920,13 @@ export type HostToUiMessage =
       activeProviderId: string | null;
       taskRouting: TaskRoutingConfig;
       effortByProvider: Record<string, ReasoningEffort>;
+      modelsByProvider?: Record<string, string[]>;
       storageMode: StorageMode;
       fontSize: number;
       maxToolSteps: number;
       showCostEstimates: boolean;
+      autoCompactEnabled?: boolean;
+      enableProviderNativeTools?: boolean;
       toggleShortcut?: string;
     }
   | {
@@ -617,7 +973,8 @@ export type HostToUiMessage =
       type: "host:streamError";
       requestId: string;
       error: string;
-      code?: "auth" | "rate_limit" | "network" | "not_found" | "bad_request" | "unknown";
+      code?: ProviderErrorCode;
+      action?: ProviderErrorAction;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -625,8 +982,10 @@ export type HostToUiMessage =
       requestId: string;
       ok: boolean;
       summary?: string;
+      opaqueCompactionPayload?: string;
       error?: string;
       model?: string;
+      method?: CompactionMethod;
       aborted?: boolean;
     }
   | {
@@ -703,6 +1062,42 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:ecosystemState";
+      state: EcosystemStateSnapshot;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:mcpTestResult";
+      serverId: string;
+      ok: boolean;
+      message: string;
+      toolCount?: number;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:skillBackupResult";
+      ok: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionSources";
+      sources: ExtractionSourceOption[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionUpdated";
+      table: ExtractionTableState;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionExportResult";
+      ok: boolean;
+      format: ExtractionExportFormat;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:chatStoreLoaded";
       store: PaperChatStore;
       storageMode: StorageMode;
@@ -744,17 +1139,35 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setToggleShortcut"; shortcut: string }
     | { type: "ui:setMaxToolSteps"; maxToolSteps: number }
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
+    | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
+    | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
     | { type: "ui:searchMentions"; requestId: string; query: string }
+    | {
+        type: "ui:resolveDroppedItems";
+        rawData: string;
+        mimeType?: string;
+      }
     | { type: "ui:capturePdfViewport"; prompt?: string }
     | { type: "ui:saveImageToNote"; dataUrl: string; caption?: string; itemKey?: string | null }
     | {
         type: "ui:approveProposal";
         proposalId: string;
         selectedItemIds?: string[];
+        selectedOccurrenceIndex?: number | "all";
         proposal?: ApprovalProposal;
       }
     | { type: "ui:rejectProposal"; proposalId: string; proposal?: ApprovalProposal }
     | { type: "ui:undoProposal"; proposalId: string; proposal?: ApprovalProposal }
+    | {
+        type: "ui:saveReplyAsNote";
+        title: string;
+        markdown: string;
+        parentItemKey?: string | null;
+        standalone: boolean;
+        citations?: CitationAnchor[];
+        images?: Array<{ src: string; alt?: string }>;
+        tags?: string[];
+      }
     | { type: "ui:searchAnnotations"; requestId: string; query: AnnotationSearchQuery }
     | { type: "ui:getSemanticIndexStatus" }
     | { type: "ui:rebuildSemanticIndexTier1"; force?: boolean }
@@ -763,6 +1176,39 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:clearSemanticIndex" }
     | { type: "ui:cancelSemanticIndex" }
     | { type: "ui:setAutoIndexTier2OnOpen"; enabled: boolean }
+    | { type: "ui:getEcosystemState" }
+    | { type: "ui:setInboundMcpMode"; mode: InboundMcpMode }
+    | { type: "ui:saveMcpServer"; input: ExternalMcpSaveInput }
+    | { type: "ui:deleteMcpServer"; serverId: string }
+    | { type: "ui:toggleMcpServer"; serverId: string; enabled: boolean }
+    | { type: "ui:testMcpServer"; serverId: string }
+    | { type: "ui:saveWebSearchConfig"; input: WebSearchSaveInput }
+    | { type: "ui:saveSkill"; skill: PrismSkill }
+    | { type: "ui:deleteSkill"; skillId: string }
+    | { type: "ui:toggleSkill"; skillId: string; enabled: boolean }
+    | { type: "ui:importSkillMarkdown"; markdown: string }
+    | { type: "ui:backupSkillsToNote" }
+    | { type: "ui:getExtractionSources" }
+    | {
+        type: "ui:runExtraction";
+        targetKind: "collection" | "selected" | "active";
+        sourceKey?: string;
+        sourceLabel?: string;
+        columns: ExtractionColumn[];
+        providerId?: string;
+      }
+    | { type: "ui:cancelExtraction" }
+    | {
+        type: "ui:exportExtractionTable";
+        table: ExtractionTableState;
+        format: ExtractionExportFormat;
+      }
+    | {
+        type: "ui:exportReviewDocx";
+        title: string;
+        markdown: string;
+        citations?: CitationAnchor[];
+      }
     | { type: "ui:setTaskRouting"; taskRouting: TaskRoutingConfig }
     | {
         type: "ui:setReasoningEffort";
@@ -776,8 +1222,10 @@ export type UiToHostMessage = UiBridgeEnvelope &
       }
     | { type: "ui:deleteProvider"; profileId: string }
     | { type: "ui:setActiveProvider"; profileId: string }
+    | { type: "ui:setProviderModel"; profileId: string; model: string }
     | { type: "ui:testProvider"; input: ProviderSaveInput }
     | { type: "ui:listModels"; input: ProviderSaveInput }
+    | { type: "ui:refreshAllModels" }
     | { type: "ui:sendChat"; request: ChatStreamRequest }
     | { type: "ui:abortChat"; requestId: string }
     | { type: "ui:compactContext"; request: CompactContextRequest }
@@ -789,6 +1237,11 @@ export type UiToHostMessage = UiBridgeEnvelope &
         /** Optional newly generated/pasted binary media blobs to write to storage/<ATT_KEY>/media/ */
         pendingMedia?: Array<{ assetId: string; mimeType: string; dataBase64: string }>;
         immediate?: boolean;
+      }
+    | {
+        type: "ui:deleteChatHistory";
+        store: PaperChatStore;
+        deletedSessionId: string;
       }
     | { type: "ui:exportChat"; request: ChatExportRequest }
     | { type: "ui:jumpToCitation"; citation: CitationAnchor }

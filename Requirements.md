@@ -302,10 +302,11 @@ _Goal: Support systematic literature reviews and multi-paper structured extracti
 
 # Additional Requirements (optional)
 
+- If the API model by default has and supports some internal tools (e.g., server tools in Claude API), please involve them by default. As such, from the user's perspective, he has the same experience as chatting with ChatGPT/Claude/Gemini on their official websites.
 - Auto compact conversation tree when it gets too long (prioritize using API's inherent functions, not custom prompt unless unsupported)
 - Automatically fetch all SOTA models of different models on different LLM providers.
 - Introduce '@' to mention objects (e.g., files, notes, items).
 - Introduce '/' to mention tools, MCPs, or skills.
-- Make sure that both the input box and the message display area supports full Markdown with real-time style rendering.
+- Make sure that both the input box and the message display area supports full Markdown with real-time style rendering. You must select an off-the-shelf Markdown real-time editor/renderer to implement this. Make sure that ALL basic Markdown and LaTeX math expressions are supported.
 - Highlighted, framed, selected content should be draggable to the input box as context.
 - If a chat history is deleted, the corresponding json item should also be deleted. Pop up a confirmation dialog before deleting.

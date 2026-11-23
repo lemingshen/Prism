@@ -1,6 +1,13 @@
 import type { BootstrapInfo } from "./addon";
 import { PLUGIN_ID, PLUGIN_NAME } from "./core/config";
+import { annotationManager } from "./host/annotationManager";
+import { chatStoreManager } from "./host/chatStore";
+import { computeWorkerClient } from "./host/computeWorkerClient";
+import { extractionManager } from "./host/extractionManager";
+import { libraryMutationManager } from "./host/libraryMutationManager";
 import { logger } from "./host/logger";
+import { mcpClientManager } from "./host/mcpClientManager";
+import { inboundMcpServer } from "./host/mcpServer";
 import {
   buildMentionCandidateFromCollection,
   buildMentionCandidateFromItem,
@@ -11,6 +18,7 @@ import {
   type ReaderAnnotationLike,
   type ZoteroReaderLike,
 } from "./host/pdfCropCapture";
+import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 
@@ -56,6 +64,24 @@ function createReaderPopupButton(
       "background:transparent;color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;";
   btn.addEventListener("click", onClick);
   return btn;
+}
+
+function createReaderDragChip(
+  doc: Document,
+  label: string,
+  onDragStart: (e: DragEvent) => void,
+): HTMLSpanElement {
+  const chip = doc.createElement("span");
+  chip.textContent = label;
+  chip.draggable = true;
+  chip.title = "Drag into Prism chat input box to attach as context";
+  chip.style.cssText =
+    "display:inline-flex;align-items:center;padding:4px 8px;border-radius:6px;" +
+    "border:1px dashed var(--accent-blue30, rgba(64,114,229,0.45));" +
+    "background:var(--fill-quinary, rgba(128,128,128,0.08));" +
+    "color:inherit;font-size:11.5px;font-weight:500;cursor:grab;user-select:none;";
+  chip.addEventListener("dragstart", onDragStart);
+  return chip;
 }
 
 async function onStartup(info: BootstrapInfo): Promise<void> {
@@ -202,10 +228,14 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
 
       if (isArea && annotation) {
+        let cachedCrop: Awaited<ReturnType<typeof captureAnnotationCropImage>> = null;
+        void captureAnnotationCropImage(event.reader, annotation).then((crop) => {
+          cachedCrop = crop;
+        });
         row.appendChild(
           createReaderPopupButton(event.doc, "Explain figure/table", true, () => {
             void (async () => {
-              const crop = await captureAnnotationCropImage(event.reader, annotation);
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen({
                   ...crop,
@@ -219,11 +249,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         row.appendChild(
           createReaderPopupButton(event.doc, "Add to Chat", false, () => {
             void (async () => {
-              const crop = await captureAnnotationCropImage(event.reader, annotation);
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen(crop);
               }
             })();
+          }),
+        );
+        row.appendChild(
+          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
+            const dt = dragEvent.dataTransfer;
+            if (!dt) return;
+            dt.effectAllowed = "copy";
+            const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+            const attachment = rawAttachment || null;
+            const payload = cachedCrop
+              ? {
+                  kind: "image_crop",
+                  mimeType: cachedCrop.mimeType,
+                  dataBase64: cachedCrop.dataBase64,
+                  name: cachedCrop.caption || cachedCrop.name,
+                  attachmentKey: attachment?.key ?? null,
+                }
+              : {
+                  kind: "image_crop",
+                  annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
+                  attachmentKey: attachment?.key ?? null,
+                  pageIndex: annotation.position?.pageIndex,
+                  rects: annotation.position?.rects,
+                };
+            dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+            dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
           }),
         );
       } else if (selectedText) {
@@ -231,12 +287,16 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
           const attachment = rawAttachment || null;
           const parentKey = attachment?.parentItem?.key ?? attachment?.key ?? null;
+          const paperTitle = String(
+            attachment?.parentItem?.getField?.("title") ?? attachment?.getField?.("title") ?? "",
+          ).trim();
           const pageIdx = annotation?.position?.pageIndex;
           return {
             text: selectedText,
             pageNumber: typeof pageIdx === "number" ? pageIdx + 1 : null,
             itemKey: parentKey,
             attachmentKey: attachment?.key ?? null,
+            paperTitle: paperTitle || undefined,
             autoPrompt,
           };
         };
@@ -252,6 +312,25 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               ...makePayload(),
               focusInput: false,
             });
+          }),
+        );
+        row.appendChild(
+          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
+            const dt = dragEvent.dataTransfer;
+            if (!dt) return;
+            dt.effectAllowed = "copy";
+            const info = makePayload();
+            dt.setData(
+              "application/x-prism-annotation",
+              JSON.stringify({
+                kind: "text",
+                text: info.text,
+                pageNumber: info.pageNumber ?? undefined,
+                paperTitle: info.paperTitle,
+                itemKey: info.itemKey ?? undefined,
+              }),
+            );
+            dt.setData("text/plain", info.text);
           }),
         );
       }
@@ -280,10 +359,14 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
 
       if (isArea) {
+        let cachedCrop: Awaited<ReturnType<typeof captureAnnotationCropImage>> = null;
+        void captureAnnotationCropImage(event.reader, annotation).then((crop) => {
+          cachedCrop = crop;
+        });
         row.appendChild(
           createReaderPopupButton(event.doc, "Explain figure/table", true, () => {
             void (async () => {
-              const crop = await captureAnnotationCropImage(event.reader, annotation);
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen({
                   ...crop,
@@ -297,26 +380,78 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         row.appendChild(
           createReaderPopupButton(event.doc, "Add to Chat", false, () => {
             void (async () => {
-              const crop = await captureAnnotationCropImage(event.reader, annotation);
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen(crop);
               }
             })();
           }),
         );
-      } else {
         row.appendChild(
-          createReaderPopupButton(event.doc, "Ask Prism", true, () => {
+          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
+            const dt = dragEvent.dataTransfer;
+            if (!dt) return;
+            dt.effectAllowed = "copy";
             const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const attachment = rawAttachment || null;
-            const parentKey = attachment?.parentItem?.key ?? attachment?.key ?? null;
-            const pageIdx = annotation.position?.pageIndex;
-            getActiveSidebarHost()?.attachSelectionAndOpen({
-              text: annText,
-              pageNumber: typeof pageIdx === "number" ? pageIdx + 1 : null,
-              itemKey: parentKey,
-              attachmentKey: attachment?.key ?? null,
-            });
+            const payload = cachedCrop
+              ? {
+                  kind: "image_crop",
+                  mimeType: cachedCrop.mimeType,
+                  dataBase64: cachedCrop.dataBase64,
+                  name: cachedCrop.caption || cachedCrop.name,
+                  attachmentKey: attachment?.key ?? null,
+                }
+              : {
+                  kind: "image_crop",
+                  annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
+                  attachmentKey: attachment?.key ?? null,
+                  pageIndex: annotation.position?.pageIndex,
+                  rects: annotation.position?.rects,
+                };
+            dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+            dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
+          }),
+        );
+      } else {
+        const buildQuoteMeta = () => {
+          const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+          const attachment = rawAttachment || null;
+          const parentKey = attachment?.parentItem?.key ?? attachment?.key ?? null;
+          const paperTitle = String(
+            attachment?.parentItem?.getField?.("title") ?? attachment?.getField?.("title") ?? "",
+          ).trim();
+          const pageIdx = annotation.position?.pageIndex;
+          return {
+            text: annText,
+            pageNumber: typeof pageIdx === "number" ? pageIdx + 1 : null,
+            itemKey: parentKey,
+            attachmentKey: attachment?.key ?? null,
+            paperTitle: paperTitle || undefined,
+          };
+        };
+        row.appendChild(
+          createReaderPopupButton(event.doc, "Ask Prism", true, () => {
+            getActiveSidebarHost()?.attachSelectionAndOpen(buildQuoteMeta());
+          }),
+        );
+        row.appendChild(
+          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
+            const dt = dragEvent.dataTransfer;
+            if (!dt) return;
+            dt.effectAllowed = "copy";
+            const info = buildQuoteMeta();
+            dt.setData(
+              "application/x-prism-annotation",
+              JSON.stringify({
+                kind: "text",
+                text: info.text,
+                pageNumber: info.pageNumber ?? undefined,
+                paperTitle: info.paperTitle,
+                itemKey: info.itemKey ?? undefined,
+              }),
+            );
+            dt.setData("text/plain", info.text);
           }),
         );
       }
@@ -362,6 +497,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
   }
 
   semanticIndexManager.startNotifier();
+  inboundMcpServer.syncWithPrefs();
   addon.data.initialized = true;
 }
 
@@ -406,7 +542,15 @@ function onShutdown(): void {
   logger.debug(`Shutting down ${PLUGIN_NAME}`);
   addon.data.alive = false;
   addon.data.initialized = false;
+  extractionManager.cancelActiveRun();
   semanticIndexManager.destroy();
+  inboundMcpServer.destroy();
+  mcpClientManager.destroy();
+  computeWorkerClient.terminate();
+  chatStoreManager.destroy();
+  libraryMutationManager.destroy();
+  annotationManager.destroy();
+  clearPaperTextCache();
 
   for (const entry of addon.data.readerEventHandlers) {
     try {

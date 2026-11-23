@@ -1,0 +1,330 @@
+/**
+ * Extensible Custom User Skills Manager (FR-8.5 & `/` Slash Command Builder):
+ * - Persists user skills cleanly in `<Zotero.Profile.dir>/prism-cache/skills/` (device-local
+ *   JSON + individual `SKILL.md` files)
+ * - Supports creating, editing, importing `SKILL.md`, toggling, deleting, and optional
+ *   one-click backup to a synced Zotero Note
+ * - Builds unified `/` SlashCommandCandidate list across Skills, Built-in Tools, and MCP Tools
+ */
+
+import { NATIVE_SERVER_TOOL_LABELS } from "../core/providers/catalog";
+import {
+  BUILTIN_RESEARCH_SKILLS,
+  parseSkillMarkdown,
+  serializeSkillToMarkdown,
+  slugifySkillTrigger,
+} from "../core/skills";
+import type {
+  ExternalMcpServerSummary,
+  NativeServerToolKind,
+  PrismSkill,
+  SlashCommandCandidate,
+  ToolDefinition,
+} from "../core/types";
+import { createUuid } from "../core/uiHelpers";
+import { logger } from "./logger";
+
+const SKILLS_BACKUP_TAG = "_ai_prism_skills_backup";
+
+interface GlobalIoUtils {
+  readUTF8: (path: string) => Promise<string>;
+  writeUTF8: (path: string, data: string) => Promise<number>;
+  exists: (path: string) => Promise<boolean>;
+  makeDirectory: (
+    path: string,
+    options?: { ignoreExisting?: boolean; createAncestors?: boolean },
+  ) => Promise<void>;
+  remove: (path: string, options?: { ignoreAbsent?: boolean }) => Promise<void>;
+}
+
+interface GlobalPathUtils {
+  join: (...parts: string[]) => string;
+}
+
+function getIoUtils(): GlobalIoUtils | null {
+  return (globalThis as unknown as { IOUtils?: GlobalIoUtils }).IOUtils ?? null;
+}
+
+function getPathUtils(): GlobalPathUtils | null {
+  return (globalThis as unknown as { PathUtils?: GlobalPathUtils }).PathUtils ?? null;
+}
+
+class SkillsManager {
+  private skills: PrismSkill[] | null = null;
+  private loadPromise: Promise<PrismSkill[]> | null = null;
+
+  private getSkillsDirPath(): string | null {
+    const pathUtils = getPathUtils();
+    if (!pathUtils || typeof Zotero === "undefined") return null;
+    const profileDir =
+      (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
+      (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
+    if (!profileDir) return null;
+    return pathUtils.join(profileDir, "prism-cache", "skills");
+  }
+
+  public async ensureLoaded(): Promise<PrismSkill[]> {
+    if (this.skills) return this.skills;
+    if (this.loadPromise) return this.loadPromise;
+
+    this.loadPromise = (async () => {
+      const io = getIoUtils();
+      const pathUtils = getPathUtils();
+      const dir = this.getSkillsDirPath();
+      const defaults = BUILTIN_RESEARCH_SKILLS.map((s) => ({ ...s }));
+
+      if (!io || !pathUtils || !dir) {
+        this.skills = defaults;
+        return this.skills;
+      }
+
+      const indexFile = pathUtils.join(dir, "skills.json");
+      try {
+        if (await io.exists(indexFile)) {
+          const raw = await io.readUTF8(indexFile);
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) {
+            const loaded = parsed.filter(
+              (s): s is PrismSkill =>
+                Boolean(s && typeof s === "object" && typeof (s as PrismSkill).id === "string"),
+            );
+            // Ensure any new builtin starter skills are merged if absent
+            const byId = new Map(loaded.map((s) => [s.id, s]));
+            for (const b of defaults) {
+              if (!byId.has(b.id)) byId.set(b.id, b);
+            }
+            this.skills = Array.from(byId.values());
+            return this.skills;
+          }
+        }
+      } catch (err) {
+        logger.debug(`Failed loading Prism skills.json; using defaults: ${String(err)}`);
+      }
+
+      this.skills = defaults;
+      return this.skills;
+    })();
+
+    try {
+      return await this.loadPromise;
+    } finally {
+      this.loadPromise = null;
+    }
+  }
+
+  private async persistToDisk(): Promise<void> {
+    if (!this.skills) return;
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    const dir = this.getSkillsDirPath();
+    if (!io || !pathUtils || !dir) return;
+    try {
+      await io.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+      await io.writeUTF8(pathUtils.join(dir, "skills.json"), JSON.stringify(this.skills, null, 2));
+      // Also mirror each user skill as a readable `<slug>.SKILL.md` file in profile/prism-cache/skills/
+      for (const skill of this.skills) {
+        if (skill.source === "user") {
+          await io.writeUTF8(
+            pathUtils.join(dir, `${skill.slug}.SKILL.md`),
+            serializeSkillToMarkdown(skill),
+          );
+        }
+      }
+    } catch (err) {
+      logger.error(err, "Failed persisting Prism skills to local profile directory");
+    }
+  }
+
+  public async listSkills(): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    return [...list].sort((a, b) => {
+      if (a.source !== b.source) return a.source === "user" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  public async saveSkill(rawSkill: PrismSkill): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    const slug = slugifySkillTrigger(rawSkill.trigger || rawSkill.slug || rawSkill.name);
+    const clean: PrismSkill = {
+      id: rawSkill.id?.trim() || `skill-${slug}-${createUuid().slice(0, 6)}`,
+      name: rawSkill.name.trim() || "Custom Skill",
+      slug,
+      trigger: `/${slug}`,
+      description: rawSkill.description.trim() || "Custom research skill",
+      instructions: rawSkill.instructions.trim() || "Follow user instructions carefully.",
+      allowedTools:
+        rawSkill.allowedTools && rawSkill.allowedTools.length > 0
+          ? rawSkill.allowedTools.map((t) => t.trim()).filter(Boolean)
+          : undefined,
+      enabled: rawSkill.enabled !== false,
+      source: rawSkill.source === "builtin" ? "builtin" : "user",
+      updatedAt: Date.now(),
+    };
+
+    const idx = list.findIndex((s) => s.id === clean.id);
+    if (idx >= 0) list[idx] = clean;
+    else list.push(clean);
+    this.skills = [...list];
+    await this.persistToDisk();
+    return this.listSkills();
+  }
+
+  public async importSkillMarkdown(markdown: string): Promise<PrismSkill[]> {
+    const parsed = parseSkillMarkdown(markdown, { source: "user" });
+    return this.saveSkill(parsed);
+  }
+
+  public async toggleSkill(skillId: string, enabled: boolean): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    this.skills = list.map((s) =>
+      s.id === skillId ? { ...s, enabled, updatedAt: Date.now() } : s,
+    );
+    await this.persistToDisk();
+    return this.listSkills();
+  }
+
+  public async deleteSkill(skillId: string): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    const target = list.find((s) => s.id === skillId);
+    this.skills = list.filter((s) => s.id !== skillId);
+    await this.persistToDisk();
+
+    if (target && target.source === "user") {
+      const io = getIoUtils();
+      const pathUtils = getPathUtils();
+      const dir = this.getSkillsDirPath();
+      if (io && pathUtils && dir) {
+        await io
+          .remove(pathUtils.join(dir, `${target.slug}.SKILL.md`), { ignoreAbsent: true })
+          .catch(() => {});
+      }
+    }
+    return this.listSkills();
+  }
+
+  /**
+   * Optional Zotero-note sync backup for user skills so power users can back up / share across devices (`FR-8.5`).
+   */
+  public async backupSkillsToZoteroNote(): Promise<{ ok: boolean; message: string }> {
+    if (typeof Zotero === "undefined") {
+      return { ok: false, message: "Zotero host unavailable." };
+    }
+    const list = await this.listSkills();
+    const esc = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const blocks = list.map(
+      (s) =>
+        `<h3>${esc(s.name)} (<code>${esc(s.trigger)}</code>)</h3><pre>${esc(
+          serializeSkillToMarkdown(s),
+        )}</pre>`,
+    );
+    const html = `<div data-prism-skills-backup="1"><h2>Prism Skills Library Backup (${list.length} skills)</h2><p>Updated ${new Date().toISOString()}</p>${blocks.join("\n")}</div>`;
+
+    try {
+      const libraryID = Zotero.Libraries.userLibraryID;
+      const search = new Zotero.Search({ libraryID });
+      search.addCondition("tag", "is", SKILLS_BACKUP_TAG);
+      search.addCondition("deleted", "false");
+      const ids = await search.search();
+      let note: Zotero.Item | null = null;
+      for (const id of ids) {
+        const it = Zotero.Items.get(id);
+        if (it && !it.deleted && it.isNote?.()) {
+          note = it;
+          break;
+        }
+      }
+      if (!note) {
+        note = new Zotero.Item("note");
+        note.libraryID = libraryID;
+        note.addTag(SKILLS_BACKUP_TAG);
+        note.addTag("Prism Skills Backup");
+      }
+      note.setNote(html);
+      await note.saveTx();
+      return {
+        ok: true,
+        message: `Backed up ${list.length} skills to Zotero standalone note ("Prism Skills Backup").`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : "Failed to back up skills.",
+      };
+    }
+  }
+
+  /**
+   * Builds the unified `/` slash command list combining Enabled Skills, Built-in Zotero Tools,
+   * and Discovered External MCP Server Tools (`FR-8.5` + `/` slash picker).
+   */
+  public async buildSlashCommands(
+    builtinTools: ToolDefinition[],
+    mcpServers: ExternalMcpServerSummary[],
+    nativeServerTools: NativeServerToolKind[] = [],
+  ): Promise<SlashCommandCandidate[]> {
+    const skills = await this.listSkills();
+    const out: SlashCommandCandidate[] = [];
+
+    for (const s of skills) {
+      if (!s.enabled) continue;
+      out.push({
+        id: `skill:${s.id}`,
+        kind: "skill",
+        trigger: s.trigger,
+        label: s.name,
+        description: s.description,
+        badge: s.source === "builtin" ? "Skill" : "Custom Skill",
+        skillId: s.id,
+      });
+    }
+
+    for (const srv of mcpServers) {
+      if (!srv.enabled) continue;
+      for (const tool of srv.tools) {
+        out.push({
+          id: `mcp:${tool.qualifiedName}`,
+          kind: "mcp",
+          trigger: `/${tool.qualifiedName}`,
+          label: tool.name,
+          description: tool.description,
+          badge: `MCP · ${srv.name}`,
+          toolName: tool.qualifiedName,
+          serverName: srv.name,
+        });
+      }
+    }
+
+    const nativeToolNames = new Set<string>();
+    for (const nativeKind of nativeServerTools) {
+      nativeToolNames.add(nativeKind);
+      out.push({
+        id: `native:${nativeKind}`,
+        kind: "tool",
+        trigger: `/${nativeKind}`,
+        label: NATIVE_SERVER_TOOL_LABELS[nativeKind],
+        description: `Provider built-in server tool (${NATIVE_SERVER_TOOL_LABELS[nativeKind]})`,
+        badge: "Native Tool",
+        toolName: nativeKind,
+      });
+    }
+
+    for (const tool of builtinTools) {
+      if (nativeToolNames.has(tool.name)) continue;
+      out.push({
+        id: `tool:${tool.name}`,
+        kind: "tool",
+        trigger: `/${tool.name}`,
+        label: tool.name,
+        description: tool.description.slice(0, 120),
+        badge: "Tool",
+        toolName: tool.name,
+      });
+    }
+
+    return out;
+  }
+}
+
+export const skillsManager = new SkillsManager();

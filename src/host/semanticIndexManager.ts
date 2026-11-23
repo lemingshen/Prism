@@ -14,14 +14,13 @@ import { generateEmbeddings, type FetchLike, type ProviderRuntime } from "../cor
 import { resolveProviderForTask } from "../core/providers/routing";
 import {
   buildTier1DocumentText,
-  chunkPdfPagesForTier2,
   createEmptySemanticIndex,
   hashTextContent,
   normalizeVector,
   parseLocalSemanticIndex,
-  searchSemanticIndex,
   type SemanticSearchOptions,
 } from "../core/semanticIndex";
+import { computeWorkerClient } from "./computeWorkerClient";
 import type {
   LocalSemanticIndexData,
   ProviderProfile,
@@ -755,7 +754,7 @@ class SemanticIndexManager {
   ): Promise<void> {
     const meta = getPaperMetadataSnapshot(paper);
     const bundle = await extractPaperBundle(win, paper);
-    const candidates = chunkPdfPagesForTier2(bundle.pages);
+    const candidates = await computeWorkerClient.chunkPdfPages(bundle.pages);
     if (candidates.length === 0) return;
 
     // Remove stale Tier 2 chunks for this paper whose IDs won't survive
@@ -922,7 +921,7 @@ class SemanticIndexManager {
       }
     }
 
-    const hits = searchSemanticIndex(data, query, queryVector, options);
+    const hits = await computeWorkerClient.searchSemanticIndex(data, query, queryVector, options);
     return {
       hits,
       mode,

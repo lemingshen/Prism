@@ -1,8 +1,9 @@
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   clampFontSize,
   clampMaxToolSteps,
+  NATIVE_SERVER_TOOL_LABELS,
   OTHER_ENDPOINT_TEMPLATES,
   PROVIDER_CATEGORY_ORDER,
   PROVIDER_CATEGORY_PRESETS,
@@ -23,6 +24,7 @@ import type {
   ProviderProfileSummary,
   ProviderSaveInput,
   ReasoningEffort,
+  SemanticIndexStatus,
   StorageMode,
   TaskRoutingConfig,
 } from "../../core/types";
@@ -45,7 +47,7 @@ import {
   ZapIcon,
 } from "./Icons";
 
-export type SettingsSectionTab = "providers" | "routing" | "general";
+export type SettingsSectionTab = "providers" | "routing" | "index" | "mcp" | "skills" | "general";
 
 interface ProviderSettingsProps {
   activeTab: SettingsSectionTab;
@@ -58,11 +60,14 @@ interface ProviderSettingsProps {
   platform?: "mac" | "win" | "linux";
   maxToolSteps: number;
   showCostEstimates: boolean;
+  autoCompactEnabled?: boolean;
+  enableProviderNativeTools?: boolean;
   providerError: string | null;
   testResults: Record<string, ConnectionTestResult>;
   testingIds: Record<string, boolean>;
   modelsResults: Record<string, ModelsListResult>;
   fetchingModelsIds: Record<string, boolean>;
+  semanticIndexStatus?: SemanticIndexStatus | null;
   onSaveProvider: (input: ProviderSaveInput, setActive?: boolean) => void;
   onDeleteProvider: (profileId: string) => void;
   onSelectActive: (profileId: string) => void;
@@ -74,6 +79,15 @@ interface ProviderSettingsProps {
   onChangeToggleShortcut?: (shortcut: string) => void;
   onChangeMaxToolSteps: (steps: number) => void;
   onChangeShowCostEstimates: (show: boolean) => void;
+  onChangeAutoCompactEnabled?: (enabled: boolean) => void;
+  onChangeEnableProviderNativeTools?: (enabled: boolean) => void;
+  onOpenRoutingTab?: () => void;
+  onRebuildSemanticTier1?: (force?: boolean) => void;
+  onIndexCurrentPaperTier2?: (itemKey?: string) => void;
+  onIndexCollectionTier2?: (collectionKey: string) => void;
+  onClearSemanticIndex?: () => void;
+  onCancelSemanticIndex?: () => void;
+  onSetAutoIndexTier2OnOpen?: (enabled: boolean) => void;
 }
 
 const SHORTCUT_PRESETS = ["Accel+J", "Accel+Shift+P", "Accel+Shift+A", "Alt+P"];
@@ -301,10 +315,42 @@ export function ProviderSettings({
   onChangeToggleShortcut,
   onChangeMaxToolSteps,
   onChangeShowCostEstimates,
+  autoCompactEnabled = true,
+  onChangeAutoCompactEnabled,
+  enableProviderNativeTools = true,
+  onChangeEnableProviderNativeTools,
+  semanticIndexStatus,
+  onOpenRoutingTab,
+  onRebuildSemanticTier1,
+  onIndexCurrentPaperTier2,
+  onIndexCollectionTier2,
+  onClearSemanticIndex,
+  onCancelSemanticIndex,
+  onSetAutoIndexTier2OnOpen,
 }: ProviderSettingsProps): JSX.Element {
   const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [selectedIndexCollection, setSelectedIndexCollection] = useState("");
   const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [showKeyText, setShowKeyText] = useState(false);
+  const lastAutoFetchedKeyRef = useRef<string>("");
+
+  // Automatically fetch live SOTA models as soon as the user enters/pastes an API key in the editor
+  useEffect(() => {
+    if (!draft) {
+      lastAutoFetchedKeyRef.current = "";
+      return;
+    }
+    const key = draft.apiKeyInput.trim();
+    const canFetch = key.length >= 12 || (draft.category === "other" && !draft.apiKeyRequired);
+    if (!canFetch) return;
+    const signature = `${draft.id}:${draft.category}:${draft.baseUrl}:${key}`;
+    if (signature === lastAutoFetchedKeyRef.current) return;
+    const timer = setTimeout(() => {
+      lastAutoFetchedKeyRef.current = signature;
+      onFetchModels(draftToSaveInput(draft));
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [draft, onFetchModels]);
 
   const openNewDraft = (category: ProviderCategory) => {
     setShowKeyText(false);
@@ -313,7 +359,16 @@ export function ProviderSettings({
 
   const openEditDraft = (profile: ProviderProfileSummary) => {
     setShowKeyText(false);
-    setDraft(createDraftFromProfile(profile));
+    const nextDraft = createDraftFromProfile(profile);
+    setDraft(nextDraft);
+    // Automatically fetch live SOTA models for providers that already have credentials (or keyless local servers)
+    if (
+      (profile.hasApiKey || profile.apiKeyRequired === false) &&
+      !modelsResults[profile.id] &&
+      !fetchingModelsIds[profile.id]
+    ) {
+      onFetchModels(draftToSaveInput(nextDraft));
+    }
   };
 
   const handleCategoryChange = (category: ProviderCategory) => {
@@ -388,7 +443,7 @@ export function ProviderSettings({
             : preset.suggestedModels))
         : preset.suggestedModels;
     const liveModels = modelsResult?.ok ? modelsResult.models : [];
-    const suggestedModels = Array.from(new Set([...presetModels, ...liveModels]));
+    const suggestedModels = Array.from(new Set([...liveModels, ...presetModels]));
 
     return (
       <section class="prism-editor-surface">
@@ -643,6 +698,18 @@ export function ProviderSettings({
                     <span class={`prism-cap-pill ${resolvedCaps.supportsTools ? "is-on" : ""}`}>
                       {resolvedCaps.supportsTools ? "Tools: Enabled" : "Tools: Off"}
                     </span>
+                    {resolvedCaps.nativeServerTools &&
+                      resolvedCaps.nativeServerTools.length > 0 && (
+                        <span
+                          class={`prism-cap-pill ${enableProviderNativeTools ? "is-on" : ""}`}
+                          title="Provider built-in server tools automatically enabled in chat (configurable under Appearance & Sync)"
+                        >
+                          Built-in:{" "}
+                          {resolvedCaps.nativeServerTools
+                            .map((t) => NATIVE_SERVER_TOOL_LABELS[t])
+                            .join(" · ")}
+                        </span>
+                      )}
                     {resolvedCaps.supportsVision && <span class="prism-cap-pill">Vision</span>}
                     {resolvedCaps.supportsImageOutput && (
                       <span class="prism-cap-pill">Image Out</span>
@@ -1051,6 +1118,18 @@ export function ProviderSettings({
                             >
                               {p.capabilities.supportsTools ? "Tools" : "No Tools"}
                             </span>
+                            {p.capabilities.nativeServerTools &&
+                              p.capabilities.nativeServerTools.length > 0 && (
+                                <span
+                                  class={`prism-cap-pill ${enableProviderNativeTools ? "is-on" : ""}`}
+                                  title="Provider built-in server tools automatically enabled in chat"
+                                >
+                                  Built-in:{" "}
+                                  {p.capabilities.nativeServerTools
+                                    .map((t) => NATIVE_SERVER_TOOL_LABELS[t])
+                                    .join(" · ")}
+                                </span>
+                              )}
                             {p.capabilities.supportsVision && (
                               <span class="prism-cap-pill">Vision</span>
                             )}
@@ -1146,6 +1225,265 @@ export function ProviderSettings({
             </div>
           )}
         </div>
+      )}
+
+      {activeTab === "index" && (
+        <>
+          <div class="prism-settings-section">
+            <div class="prism-section-label">Local Vector Index Overview</div>
+            <div class="prism-appearance-card">
+              <div class="prism-index-status-head">
+                <div class="prism-index-model-meta">
+                  <span class="prism-appearance-label">
+                    {semanticIndexStatus?.embeddingModel
+                      ? `${semanticIndexStatus.embeddingProviderName ?? "Embedding"} · ${semanticIndexStatus.embeddingModel}`
+                      : "No Embedding Model Assigned"}
+                  </span>
+                  <span class="prism-field-hint">
+                    Stored exclusively in your local Zotero profile directory — never synced via
+                    WebDAV. Automatically kept fresh via Zotero Notifier on item edits.
+                  </span>
+                </div>
+                <span
+                  class={`prism-key-pill ${
+                    semanticIndexStatus?.state === "ready"
+                      ? "is-saved"
+                      : semanticIndexStatus?.state === "unconfigured" ||
+                          semanticIndexStatus?.state === "error"
+                        ? "is-missing"
+                        : ""
+                  }`}
+                >
+                  {semanticIndexStatus?.state === "indexing"
+                    ? "Indexing…"
+                    : semanticIndexStatus?.state === "ready"
+                      ? "Ready"
+                      : semanticIndexStatus?.state === "unconfigured"
+                        ? "Not configured"
+                        : semanticIndexStatus?.state === "error"
+                          ? "Error"
+                          : "Empty"}
+                </span>
+              </div>
+
+              <div class="prism-index-stats-grid">
+                <div class="prism-index-stat">
+                  <span class="prism-index-stat-val">
+                    {semanticIndexStatus?.tier1ItemCount ?? 0}
+                  </span>
+                  <span class="prism-index-stat-label">Tier 1 Papers</span>
+                </div>
+                <div class="prism-index-stat">
+                  <span class="prism-index-stat-val">
+                    {semanticIndexStatus?.tier2ItemCount ?? 0}
+                  </span>
+                  <span class="prism-index-stat-label">Tier 2 Full-Text PDFs</span>
+                </div>
+                <div class="prism-index-stat">
+                  <span class="prism-index-stat-val">
+                    {semanticIndexStatus?.totalChunks ?? 0}
+                  </span>
+                  <span class="prism-index-stat-label">Vector Chunks</span>
+                </div>
+                <div class="prism-index-stat">
+                  <span class="prism-index-stat-val">
+                    {semanticIndexStatus?.dimensions ? `${semanticIndexStatus.dimensions}d` : "—"}
+                  </span>
+                  <span class="prism-index-stat-label">Dimensions</span>
+                </div>
+              </div>
+
+              {semanticIndexStatus?.state === "unconfigured" && (
+                <div class="prism-test-banner is-err">
+                  <span>
+                    Configure an Ollama (e.g. <code>nomic-embed-text</code>) or BYOK embedding
+                    profile under <strong>Model Routing</strong> to enable dense vector search.
+                  </span>
+                  {onOpenRoutingTab && (
+                    <button type="button" class="prism-btn-mini" onClick={onOpenRoutingTab}>
+                      Open Routing
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {semanticIndexStatus?.lastError && semanticIndexStatus.state !== "unconfigured" && (
+                <div class="prism-test-banner is-err">
+                  <span>{semanticIndexStatus.lastError}</span>
+                </div>
+              )}
+
+              {semanticIndexStatus?.state === "indexing" && (
+                <div class="prism-index-progress-box">
+                  <div class="prism-index-progress-row">
+                    <span>{semanticIndexStatus.progressLabel || "Indexing library…"}</span>
+                    <span>
+                      {semanticIndexStatus.progressCurrent ?? 0} /{" "}
+                      {semanticIndexStatus.progressTotal ?? 0}
+                    </span>
+                  </div>
+                  <div class="prism-index-progress-track">
+                    <div
+                      class="prism-index-progress-fill"
+                      style={{
+                        width: `${
+                          semanticIndexStatus.progressTotal && semanticIndexStatus.progressTotal > 0
+                            ? Math.min(
+                                100,
+                                Math.round(
+                                  ((semanticIndexStatus.progressCurrent ?? 0) /
+                                    semanticIndexStatus.progressTotal) *
+                                    100,
+                                ),
+                              )
+                            : 15
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <div class="prism-index-progress-actions">
+                    <button
+                      type="button"
+                      class="prism-btn-mini is-danger"
+                      onClick={() => onCancelSemanticIndex?.()}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div class="prism-settings-section">
+            <div class="prism-section-label">Tier 1 — Fast Library Discovery (Default)</div>
+            <div class="prism-appearance-card">
+              <span class="prism-field-hint">
+                Embeds titles, abstracts, child notes, and PDF annotations across your entire
+                library. Incremental updates only re-embed changed items.
+              </span>
+              <div class="prism-index-action-row">
+                <button
+                  type="button"
+                  class="prism-btn-primary"
+                  disabled={
+                    semanticIndexStatus?.state === "indexing" ||
+                    semanticIndexStatus?.state === "unconfigured"
+                  }
+                  onClick={() => onRebuildSemanticTier1?.(false)}
+                >
+                  Build / Update Tier 1 Index
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary"
+                  disabled={
+                    semanticIndexStatus?.state === "indexing" ||
+                    semanticIndexStatus?.state === "unconfigured"
+                  }
+                  onClick={() => onRebuildSemanticTier1?.(true)}
+                >
+                  Full Rebuild
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="prism-settings-section">
+            <div class="prism-section-label">Tier 2 — Full-Text PDF Bodies (On-Demand)</div>
+            <div class="prism-appearance-card">
+              <span class="prism-field-hint">
+                Chunks and embeds page-indexed PDF bodies for deep passage-level semantic retrieval
+                with exact page citations.
+              </span>
+
+              <div class="prism-index-action-row">
+                <button
+                  type="button"
+                  class="prism-btn-secondary"
+                  disabled={
+                    semanticIndexStatus?.state === "indexing" ||
+                    semanticIndexStatus?.state === "unconfigured" ||
+                    !semanticIndexStatus?.activePaperKey
+                  }
+                  onClick={() =>
+                    onIndexCurrentPaperTier2?.(semanticIndexStatus?.activePaperKey ?? undefined)
+                  }
+                >
+                  {semanticIndexStatus?.activePaperTitle
+                    ? `Index Current PDF (“${semanticIndexStatus.activePaperTitle.slice(0, 28)}${
+                        semanticIndexStatus.activePaperTitle.length > 28 ? "…" : ""
+                      }”)`
+                    : "Open or Select a Paper to Index PDF"}
+                </button>
+              </div>
+
+              <div class="prism-index-collection-row">
+                <select
+                  class="prism-input prism-routing-select"
+                  value={selectedIndexCollection}
+                  aria-label="Select collection for Tier 2 PDF indexing"
+                  onChange={(e) =>
+                    setSelectedIndexCollection((e.currentTarget as HTMLSelectElement).value)
+                  }
+                >
+                  <option value="">Choose a collection to index full-text PDFs…</option>
+                  {(semanticIndexStatus?.collections ?? []).map((col) => (
+                    <option key={col.key} value={col.key}>
+                      {col.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  class="prism-btn-secondary"
+                  disabled={
+                    !selectedIndexCollection ||
+                    semanticIndexStatus?.state === "indexing" ||
+                    semanticIndexStatus?.state === "unconfigured"
+                  }
+                  onClick={() => {
+                    if (selectedIndexCollection) {
+                      onIndexCollectionTier2?.(selectedIndexCollection);
+                    }
+                  }}
+                >
+                  Index Collection
+                </button>
+              </div>
+
+              <label class="prism-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(semanticIndexStatus?.autoIndexTier2OnOpen)}
+                  onChange={(e) =>
+                    onSetAutoIndexTier2OnOpen?.((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span>Automatically index PDF body (Tier 2) in the background when opened</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="prism-settings-section">
+            <div class="prism-section-label">Maintenance</div>
+            <div class="prism-appearance-card">
+              <div class="prism-index-action-row">
+                <button
+                  type="button"
+                  class="prism-btn-secondary is-danger"
+                  disabled={
+                    semanticIndexStatus?.state === "indexing" ||
+                    (semanticIndexStatus?.totalChunks ?? 0) === 0
+                  }
+                  onClick={() => onClearSemanticIndex?.()}
+                >
+                  Clear Local Vector Index
+                </button>
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {activeTab === "general" && (
@@ -1294,6 +1632,32 @@ export function ProviderSettings({
                   }
                 />
                 <span>Show per-session token &amp; estimated cost readout</span>
+              </label>
+              <label class="prism-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={autoCompactEnabled}
+                  onChange={(e) =>
+                    onChangeAutoCompactEnabled?.((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span>
+                  Auto-compact long conversations (prioritizes native OpenAI / Claude compaction
+                  APIs)
+                </span>
+              </label>
+              <label class="prism-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={enableProviderNativeTools}
+                  onChange={(e) =>
+                    onChangeEnableProviderNativeTools?.((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span>
+                  Enable provider built-in server tools by default (Web Search, Web Fetch, Code
+                  Execution &amp; Image Generation on OpenAI, Claude &amp; Gemini)
+                </span>
               </label>
             </div>
           </div>

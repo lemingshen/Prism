@@ -3,6 +3,7 @@ import {
   appendCompactionCheckpoint,
   appendNode,
   buildLlmHistoryFromPath,
+  collectReferencedMediaAssetIds,
   createEmptySession,
   createEmptyStore,
   createRegenerateBranch,
@@ -13,6 +14,7 @@ import {
   mergePaperChatStores,
   parsePaperChatStore,
   sanitizeStoreForPersistence,
+  shouldAutoCompactBranch,
   switchBranch,
 } from "../../src/core/chat/tree";
 import type { PaperChatStore } from "../../src/core/types";
@@ -239,5 +241,56 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
     const parsed = parsePaperChatStore(JSON.parse(persistedJson), "ITEM99");
     expect(parsed?.paperItemKey).toBe("ITEM99");
     expect(parsed?.sessions[sid]?.nodes["n1"]?.parts).toHaveLength(2);
+  });
+
+  it("evaluates auto-compact thresholds, preserves compactionMethod, and hydrates multimodal media_ref parts", () => {
+    let session = createEmptySession("paper", "Long Thread", 1000, "sess-auto");
+    session = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Analyze Figure 2" },
+        { type: "media_ref", assetId: "img-fig2", mimeType: "image/png", caption: "Figure 2" },
+      ],
+      now: 1001,
+    }).session;
+    session = appendNode(session, { id: "a1", parentId: "u1", role: "assistant", text: "A1", now: 1002 }).session;
+    session = appendNode(session, { id: "u2", parentId: "a1", role: "user", text: "Q2", now: 1003 }).session;
+    session = appendNode(session, { id: "a2", parentId: "u2", role: "assistant", text: "A2", now: 1004 }).session;
+
+    const path = getActivePath(session);
+    expect(shouldAutoCompactBranch(path, 28_000, 32_000)).toBe(true);
+    expect(shouldAutoCompactBranch(path, 10_000, 32_000)).toBe(false);
+
+    // Multimodal media_ref hydration into LLM image content part
+    const history = buildLlmHistoryFromPath(path, (assetId) =>
+      assetId === "img-fig2" ? { mimeType: "image/png", dataBase64: "QUJD" } : null,
+    );
+    expect(history[0]?.parts).toEqual([
+      { type: "text", text: "Analyze Figure 2" },
+      { type: "image", mimeType: "image/png", dataBase64: "QUJD" },
+    ]);
+
+    // After compaction checkpoint, auto-compact should pause until >= 4 new turns accumulate
+    const compacted = appendCompactionCheckpoint(session, "a2", "Native summary", {
+      tokensBefore: 28_000,
+      tokensAfter: 500,
+      model: "gpt-6.2-sol",
+      method: "native-openai",
+      now: 1005,
+    });
+    expect(compacted.checkpointNode.compactionMethod).toBe("native-openai");
+    expect(shouldAutoCompactBranch(getActivePath(compacted.session), 28_000, 32_000)).toBe(false);
+
+    // Referenced media asset collection for orphan cleanup upon session deletion
+    const store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "ITEM1",
+      updatedAt: 1005,
+      activeSessionId: "sess-auto",
+      sessions: { "sess-auto": compacted.session },
+    };
+    expect(Array.from(collectReferencedMediaAssetIds(store))).toEqual(["img-fig2"]);
   });
 });

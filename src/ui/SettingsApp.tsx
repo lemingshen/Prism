@@ -6,22 +6,28 @@ import { DEFAULT_TOGGLE_SHORTCUT, normalizeShortcutSpec } from "../core/uiHelper
 import {
   BRIDGE_CHANNEL,
   type ConnectionTestResult,
+  type EcosystemStateSnapshot,
   type HostToUiMessage,
   type ModelsListResult,
   type ProviderProfileSummary,
   type ProviderSaveInput,
+  type SemanticIndexStatus,
   type StorageMode,
   type TaskRoutingConfig,
   type ThemeSnapshot,
   type UiToHostMessage,
 } from "../core/types";
 import {
+  DatabaseIcon,
+  GlobeIcon,
   KeyIcon,
   PrismIcon,
   RouteIcon,
   ShieldCheckIcon,
   SlidersIcon,
+  SparklesIcon,
 } from "./components/Icons";
+import { EcosystemSettings } from "./components/EcosystemSettings";
 import { ProviderSettings, type SettingsSectionTab } from "./components/ProviderSettings";
 
 interface WindowWithArgs extends Window {
@@ -91,6 +97,21 @@ const NAV_ITEMS: Array<{
     subtitle: "Assign distinct models to Chat, Fast/Cheap compaction, Vision, and Embedding roles.",
   },
   {
+    id: "index",
+    label: "Semantic Index",
+    subtitle: "Manage device-local Tier 1 & Tier 2 embeddings for private library-wide hybrid search.",
+  },
+  {
+    id: "mcp",
+    label: "MCP & Web",
+    subtitle: "Expose Zotero via local MCP, connect external MCP servers, and configure BYOK web search.",
+  },
+  {
+    id: "skills",
+    label: "Skills",
+    subtitle: "Create, import (SKILL.md), and manage reusable research workflows triggered via `/`.",
+  },
+  {
     id: "general",
     label: "Appearance & Sync",
     subtitle: "Customize chat font size, tool execution limits, cost display, and Zotero sync mode.",
@@ -109,7 +130,19 @@ export function SettingsApp(): JSX.Element {
   const [platform, setPlatform] = useState<"mac" | "win" | "linux">("mac");
   const [maxToolSteps, setMaxToolSteps] = useState<number>(6);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
+  const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [enableProviderNativeTools, setEnableProviderNativeTools] = useState<boolean>(true);
   const [providerError, setProviderError] = useState<string | null>(null);
+  const [semanticIndexStatus, setSemanticIndexStatus] = useState<SemanticIndexStatus | null>(null);
+  const [ecosystemState, setEcosystemState] = useState<EcosystemStateSnapshot | null>(null);
+  const [mcpTestResults, setMcpTestResults] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
+  const [testingMcpIds, setTestingMcpIds] = useState<Record<string, boolean>>({});
+  const [skillBackupNotice, setSkillBackupNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   const [testResults, setTestResults] = useState<Record<string, ConnectionTestResult>>({});
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
@@ -151,16 +184,41 @@ export function SettingsApp(): JSX.Element {
           setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
+          setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          setEnableProviderNativeTools(data.enableProviderNativeTools !== false);
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setTaskRouting(data.taskRouting ?? {});
+          if (data.modelsByProvider) {
+            setModelsResults((prev) => {
+              const next = { ...prev };
+              for (const [profileId, models] of Object.entries(data.modelsByProvider!)) {
+                if (models.length > 0) {
+                  next[profileId] = { profileId, ok: true, models };
+                }
+              }
+              return next;
+            });
+          }
           setProviderError(null);
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:refreshAllModels" });
           break;
         }
         case "host:providersUpdated": {
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setTaskRouting(data.taskRouting ?? {});
+          if (data.modelsByProvider) {
+            setModelsResults((prev) => {
+              const next = { ...prev };
+              for (const [profileId, models] of Object.entries(data.modelsByProvider!)) {
+                if (models.length > 0) {
+                  next[profileId] = { profileId, ok: true, models };
+                }
+              }
+              return next;
+            });
+          }
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
           if (data.toggleShortcut) {
@@ -168,6 +226,12 @@ export function SettingsApp(): JSX.Element {
           }
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
+          if (typeof data.autoCompactEnabled === "boolean") {
+            setAutoCompactEnabled(data.autoCompactEnabled);
+          }
+          if (typeof data.enableProviderNativeTools === "boolean") {
+            setEnableProviderNativeTools(data.enableProviderNativeTools);
+          }
           setProviderError(null);
           break;
         }
@@ -191,6 +255,26 @@ export function SettingsApp(): JSX.Element {
         }
         case "host:themeUpdated": {
           applyThemeSnapshot(data.theme);
+          break;
+        }
+        case "host:semanticIndexStatus": {
+          setSemanticIndexStatus(data.status);
+          break;
+        }
+        case "host:ecosystemState": {
+          setEcosystemState(data.state);
+          break;
+        }
+        case "host:mcpTestResult": {
+          setTestingMcpIds((prev) => ({ ...prev, [data.serverId]: false }));
+          setMcpTestResults((prev) => ({
+            ...prev,
+            [data.serverId]: { ok: data.ok, message: data.message },
+          }));
+          break;
+        }
+        case "host:skillBackupResult": {
+          setSkillBackupNotice({ ok: data.ok, message: data.message });
           break;
         }
       }
@@ -327,6 +411,24 @@ export function SettingsApp(): JSX.Element {
     });
   };
 
+  const handleChangeAutoCompactEnabled = (enabled: boolean) => {
+    setAutoCompactEnabled(enabled);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setAutoCompactEnabled",
+      enabled,
+    });
+  };
+
+  const handleChangeEnableProviderNativeTools = (enabled: boolean) => {
+    setEnableProviderNativeTools(enabled);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setEnableProviderNativeTools",
+      enabled,
+    });
+  };
+
   const handleChangeTaskRouting = (nextRouting: TaskRoutingConfig) => {
     setTaskRouting(nextRouting);
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setTaskRouting", taskRouting: nextRouting });
@@ -353,7 +455,14 @@ export function SettingsApp(): JSX.Element {
               key={item.id}
               type="button"
               class={`prism-prefs-nav-btn ${activeTab === item.id ? "is-active" : ""}`}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                setActiveTab(item.id);
+                if (item.id === "index") {
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getSemanticIndexStatus" });
+                } else if (item.id === "mcp" || item.id === "skills") {
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getEcosystemState" });
+                }
+              }}
             >
               <span class="prism-prefs-nav-left">
                 <span class="prism-prefs-nav-icon">
@@ -361,6 +470,12 @@ export function SettingsApp(): JSX.Element {
                     <KeyIcon size={15} />
                   ) : item.id === "routing" ? (
                     <RouteIcon size={15} />
+                  ) : item.id === "index" ? (
+                    <DatabaseIcon size={15} />
+                  ) : item.id === "mcp" ? (
+                    <GlobeIcon size={15} />
+                  ) : item.id === "skills" ? (
+                    <SparklesIcon size={15} />
                   ) : (
                     <SlidersIcon size={15} />
                   )}
@@ -369,6 +484,15 @@ export function SettingsApp(): JSX.Element {
               </span>
               {item.id === "providers" && (
                 <span class="prism-prefs-nav-count">{providers.length}</span>
+              )}
+              {item.id === "index" && semanticIndexStatus && semanticIndexStatus.tier1ItemCount > 0 && (
+                <span class="prism-prefs-nav-count">{semanticIndexStatus.tier1ItemCount}</span>
+              )}
+              {item.id === "mcp" && ecosystemState && ecosystemState.externalMcpServers.length > 0 && (
+                <span class="prism-prefs-nav-count">{ecosystemState.externalMcpServers.length}</span>
+              )}
+              {item.id === "skills" && ecosystemState && ecosystemState.skills.length > 0 && (
+                <span class="prism-prefs-nav-count">{ecosystemState.skills.length}</span>
               )}
             </button>
           ))}
@@ -401,7 +525,61 @@ export function SettingsApp(): JSX.Element {
         </header>
 
         <div class="prism-prefs-scroll">
-          <ProviderSettings
+          {activeTab === "mcp" || activeTab === "skills" ? (
+            <EcosystemSettings
+              activeTab={activeTab}
+              state={ecosystemState}
+              mcpTestResults={mcpTestResults}
+              testingMcpIds={testingMcpIds}
+              skillBackupNotice={skillBackupNotice}
+              onSetInboundMcpMode={(mode) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setInboundMcpMode", mode })
+              }
+              onSaveMcpServer={(input) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveMcpServer", input })
+              }
+              onDeleteMcpServer={(serverId) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:deleteMcpServer", serverId })
+              }
+              onToggleMcpServer={(serverId, enabled) =>
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:toggleMcpServer",
+                  serverId,
+                  enabled,
+                })
+              }
+              onTestMcpServer={(serverId) => {
+                setTestingMcpIds((prev) => ({ ...prev, [serverId]: true }));
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:testMcpServer", serverId });
+              }}
+              onSaveWebSearchConfig={(input) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveWebSearchConfig", input })
+              }
+              onSaveSkill={(skill) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })
+              }
+              onDeleteSkill={(skillId) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:deleteSkill", skillId })
+              }
+              onToggleSkill={(skillId, enabled) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:toggleSkill", skillId, enabled })
+              }
+              onImportSkillMarkdown={(markdown) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:importSkillMarkdown", markdown })
+              }
+              onBackupSkillsToNote={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:backupSkillsToNote" })
+              }
+              onCopyText={(text) => {
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(text).catch(() => {});
+                }
+              }}
+            />
+          ) : (
+            <ProviderSettings
             activeTab={activeTab}
             providers={providers}
             activeProviderId={activeProviderId}
@@ -412,6 +590,8 @@ export function SettingsApp(): JSX.Element {
             platform={platform}
             maxToolSteps={maxToolSteps}
             showCostEstimates={showCostEstimates}
+            autoCompactEnabled={autoCompactEnabled}
+            enableProviderNativeTools={enableProviderNativeTools}
             providerError={providerError}
             testResults={testResults}
             testingIds={testingIds}
@@ -434,7 +614,38 @@ export function SettingsApp(): JSX.Element {
             onChangeToggleShortcut={handleChangeToggleShortcut}
             onChangeMaxToolSteps={handleChangeMaxToolSteps}
             onChangeShowCostEstimates={handleChangeShowCostEstimates}
+            onChangeAutoCompactEnabled={handleChangeAutoCompactEnabled}
+            onChangeEnableProviderNativeTools={handleChangeEnableProviderNativeTools}
+            semanticIndexStatus={semanticIndexStatus}
+            onOpenRoutingTab={() => setActiveTab("routing")}
+            onRebuildSemanticTier1={(force) =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:rebuildSemanticIndexTier1", force })
+            }
+            onIndexCurrentPaperTier2={(itemKey) =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:indexCurrentPaperTier2", itemKey })
+            }
+            onIndexCollectionTier2={(collectionKey) =>
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:indexCollectionTier2",
+                collectionKey,
+              })
+            }
+            onClearSemanticIndex={() =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:clearSemanticIndex" })
+            }
+            onCancelSemanticIndex={() =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelSemanticIndex" })
+            }
+            onSetAutoIndexTier2OnOpen={(enabled) =>
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:setAutoIndexTier2OnOpen",
+                enabled,
+              })
+            }
           />
+          )}
         </div>
       </main>
     </div>

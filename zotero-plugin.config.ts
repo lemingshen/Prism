@@ -62,6 +62,12 @@ export default defineConfig({
         jsxImportSource: "preact",
         sourcemap: !isProd,
         minify: isProd,
+        loader: {
+          ".woff2": "file",
+          ".woff": "file",
+          ".ttf": "file",
+        },
+        assetNames: "assets/[name]",
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-sidebar.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
@@ -77,7 +83,26 @@ export default defineConfig({
         jsxImportSource: "preact",
         sourcemap: !isProd,
         minify: isProd,
+        loader: {
+          ".woff2": "file",
+          ".woff": "file",
+          ".ttf": "file",
+        },
+        assetNames: "assets/[name]",
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-settings.js`,
+        define: {
+          __env__: JSON.stringify(isProd ? "production" : "development"),
+        },
+      },
+      {
+        entryPoints: ["src/worker/computeWorker.ts"],
+        bundle: true,
+        format: "iife",
+        platform: "browser",
+        target: "firefox115",
+        sourcemap: !isProd,
+        minify: isProd,
+        outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-worker.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
         },

@@ -5,13 +5,21 @@ import type {
   GeneratedImageOutput,
   LlmChatMessage,
   ModelCapabilities,
+  NativeServerToolKind,
   ProviderProfile,
+  ProviderWebSource,
   ReasoningEffort,
   TokenUsage,
+  ToolActivityRecord,
   ToolCall,
   ToolDefinition,
 } from "../types";
-import { normalizeBaseUrl, resolveApiStyle, resolveModelCapabilities } from "./catalog";
+import {
+  normalizeBaseUrl,
+  resolveApiStyle,
+  resolveModelCapabilities,
+  sortModelsBySotaPriority,
+} from "./catalog";
 import type { SseEvent } from "./sse";
 
 export interface BuiltProviderRequest {
@@ -36,8 +44,70 @@ export interface ParsedStreamChunk {
   audio?: GeneratedAudioOutput;
   toolCallDeltas?: ToolCallDelta[];
   completedToolCalls?: ToolCall[];
+  /** Live status updates for provider-executed built-in server tools */
+  serverToolActivities?: ToolActivityRecord[];
+  /** Content block index belonging to a provider server tool (prevents input_json_delta leaking into client tool calls) */
+  serverToolBlockIndex?: number;
+  /** Grounded web sources/citations returned by provider built-in search/fetch tools */
+  webSources?: ProviderWebSource[];
   usage?: Partial<TokenUsage>;
   done?: boolean;
+}
+
+export function resolveEffectiveNativeServerTools(
+  profile: ProviderProfile,
+  caps: ModelCapabilities,
+  enableNativeTools?: boolean,
+  disabledNativeTools?: ReadonlySet<NativeServerToolKind>,
+): NativeServerToolKind[] {
+  if (
+    !enableNativeTools ||
+    profile.category === "other" ||
+    caps.isEmbeddingModel ||
+    !caps.supportsTools
+  ) {
+    return [];
+  }
+  const supported = caps.nativeServerTools ?? [];
+  if (!disabledNativeTools || disabledNativeTools.size === 0) {
+    return [...supported];
+  }
+  return supported.filter((tool) => !disabledNativeTools.has(tool));
+}
+
+function normalizeWebSource(url: unknown, title?: unknown): ProviderWebSource | null {
+  if (typeof url !== "string") return null;
+  const trimmedUrl = url.trim();
+  if (!/^https?:\/\//i.test(trimmedUrl)) return null;
+  let cleanTitle = typeof title === "string" ? title.trim() : "";
+  if (!cleanTitle) {
+    try {
+      cleanTitle = new URL(trimmedUrl).hostname.replace(/^www\./i, "");
+    } catch {
+      cleanTitle = trimmedUrl;
+    }
+  }
+  return { title: cleanTitle, url: trimmedUrl };
+}
+
+function formatClaudeServerToolLabel(rawName: unknown): string {
+  const name = typeof rawName === "string" ? rawName.trim().toLowerCase() : "";
+  if (name.includes("web_search")) return "Web Search";
+  if (name.includes("web_fetch")) return "Web Fetch";
+  if (name.includes("code_execution") || name.includes("bash") || name.includes("text_editor")) {
+    return "Code Execution";
+  }
+  return name || "Server Tool";
+}
+
+function parseDataImageUri(uri: unknown): GeneratedImageOutput | null {
+  if (typeof uri !== "string") return null;
+  const match = uri.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match?.[1] || !match[2]) return null;
+  return {
+    mimeType: match[1].toLowerCase(),
+    dataBase64: match[2].replace(/\s+/g, ""),
+  };
 }
 
 const ANTHROPIC_BUDGET_MAP: Record<Exclude<ReasoningEffort, "off">, number> = {
@@ -122,6 +192,19 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
           type: "function_call_output",
           call_id: tr.toolResult.toolCallId,
           output: tr.toolResult.content,
+        });
+      }
+      continue;
+    }
+
+    const compactionParts = msg.parts.filter(
+      (p): p is { type: "compaction"; encryptedContent: string } => p.type === "compaction",
+    );
+    if (compactionParts.length > 0) {
+      for (const cp of compactionParts) {
+        input.push({
+          type: "compaction",
+          encrypted_content: cp.encryptedContent,
         });
       }
       continue;
@@ -331,6 +414,7 @@ function buildGeminiPayload(
   reasoningEffort: ReasoningEffort | undefined,
   tools?: ToolDefinition[],
   maxOutputTokens?: number,
+  nativeServerTools: NativeServerToolKind[] = [],
 ): Record<string, unknown> {
   const systemParts: Array<{ text: string }> = [];
   const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
@@ -426,16 +510,35 @@ function buildGeminiPayload(
   if (Object.keys(generationConfig).length > 0) {
     body.generationConfig = generationConfig;
   }
-  if (tools && tools.length > 0) {
-    body.tools = [
-      {
-        functionDeclarations: tools.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          parametersJsonSchema: tool.parameters,
-        })),
-      },
-    ];
+  const hasNativeGoogleSearch = nativeServerTools.includes("google_search");
+  const filteredClientTools =
+    tools && tools.length > 0
+      ? hasNativeGoogleSearch
+        ? tools.filter((t) => t.name !== "web_search")
+        : tools
+      : [];
+
+  // Combine native Gemini tools (googleSearch, urlContext, codeExecution) and custom
+  // functionDeclarations inside a SINGLE unified Tool object to satisfy Gemini API constraints.
+  const unifiedTool: Record<string, unknown> = {};
+  if (hasNativeGoogleSearch) {
+    unifiedTool.googleSearch = {};
+  }
+  if (nativeServerTools.includes("url_context")) {
+    unifiedTool.urlContext = {};
+  }
+  if (nativeServerTools.includes("code_execution")) {
+    unifiedTool.codeExecution = {};
+  }
+  if (filteredClientTools.length > 0) {
+    unifiedTool.functionDeclarations = filteredClientTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parametersJsonSchema: tool.parameters,
+    }));
+  }
+  if (Object.keys(unifiedTool).length > 0) {
+    body.tools = [unifiedTool];
   }
   return body;
 }
@@ -448,6 +551,8 @@ export function buildProviderRequest(options: {
   reasoningEffort?: ReasoningEffort;
   includeReasoningSummary?: boolean;
   tools?: ToolDefinition[];
+  enableNativeTools?: boolean;
+  disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
   maxOutputTokens?: number;
 }): BuiltProviderRequest {
   const {
@@ -458,6 +563,8 @@ export function buildProviderRequest(options: {
     reasoningEffort,
     includeReasoningSummary = stream,
     tools,
+    enableNativeTools = false,
+    disabledNativeTools,
     maxOutputTokens,
   } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -469,6 +576,12 @@ export function buildProviderRequest(options: {
     profile.reasoningEffortsOverride,
     baseUrl,
     profile.capabilitiesOverride,
+  );
+  const activeNativeTools = resolveEffectiveNativeServerTools(
+    profile,
+    caps,
+    enableNativeTools,
+    disabledNativeTools,
   );
 
   if (apiStyle === "claude") {
@@ -483,12 +596,42 @@ export function buildProviderRequest(options: {
       body.system = system;
     }
 
-    if (tools && tools.length > 0) {
-      body.tools = tools.map((tool) => ({
+    const claudeServerTools: Array<Record<string, unknown>> = [];
+    const reservedToolNames = new Set<string>();
+    for (const kind of activeNativeTools) {
+      if (kind === "web_search") {
+        claudeServerTools.push({
+          type: "web_search_20250305",
+          name: "web_search",
+          max_uses: 5,
+        });
+        reservedToolNames.add("web_search");
+      } else if (kind === "web_fetch") {
+        claudeServerTools.push({
+          type: "web_fetch_20250910",
+          name: "web_fetch",
+          max_uses: 5,
+        });
+        reservedToolNames.add("web_fetch");
+      } else if (kind === "code_execution") {
+        claudeServerTools.push({
+          type: "code_execution_20250825",
+          name: "code_execution",
+        });
+        reservedToolNames.add("code_execution");
+      }
+    }
+
+    const clientTools = (tools ?? [])
+      .filter((tool) => !reservedToolNames.has(tool.name))
+      .map((tool) => ({
         name: tool.name,
         description: tool.description,
         input_schema: tool.parameters,
       }));
+    const combinedClaudeTools = [...claudeServerTools, ...clientTools];
+    if (combinedClaudeTools.length > 0) {
+      body.tools = combinedClaudeTools;
     }
 
     if (reasoningEffort && reasoningEffort !== "off") {
@@ -527,7 +670,14 @@ export function buildProviderRequest(options: {
   if (apiStyle === "google") {
     const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
     const encodedModel = encodeURIComponent(profile.model);
-    const body = buildGeminiPayload(messages, caps, reasoningEffort, tools, maxOutputTokens);
+    const body = buildGeminiPayload(
+      messages,
+      caps,
+      reasoningEffort,
+      tools,
+      maxOutputTokens,
+      activeNativeTools,
+    );
     const headers = mergeCustomHeaders(
       {
         "Content-Type": "application/json",
@@ -543,7 +693,7 @@ export function buildProviderRequest(options: {
   }
 
   // Official OpenAI Series uses OpenAI's official Responses API (`POST https://api.openai.com/v1/responses`),
-  // which natively supports GPT-5.4 / GPT-6.2 reasoning + simultaneous tool calling.
+  // which natively supports GPT-5.4 / GPT-6.2 reasoning + built-in server tools + custom tool calling.
   if (profile.category === "openai") {
     const { instructions, input } = buildOpenAiResponsesInput(messages);
     const body: Record<string, unknown> = {
@@ -555,13 +705,33 @@ export function buildProviderRequest(options: {
     if (instructions) {
       body.instructions = instructions;
     }
-    if (tools && tools.length > 0) {
-      body.tools = tools.map((tool) => ({
+
+    const openAiServerTools: Array<Record<string, unknown>> = [];
+    const hasNativeWebSearch = activeNativeTools.includes("web_search");
+    for (const kind of activeNativeTools) {
+      if (kind === "web_search") {
+        openAiServerTools.push({ type: "web_search" });
+      } else if (kind === "code_interpreter") {
+        openAiServerTools.push({
+          type: "code_interpreter",
+          container: { type: "auto" },
+        });
+      } else if (kind === "image_generation") {
+        openAiServerTools.push({ type: "image_generation" });
+      }
+    }
+
+    const clientTools = (tools ?? [])
+      .filter((tool) => !(hasNativeWebSearch && tool.name === "web_search"))
+      .map((tool) => ({
         type: "function",
         name: tool.name,
         description: tool.description,
         parameters: tool.parameters,
       }));
+    const combinedOpenAiTools = [...openAiServerTools, ...clientTools];
+    if (combinedOpenAiTools.length > 0) {
+      body.tools = combinedOpenAiTools;
     }
     if (maxOutputTokens) {
       body.max_output_tokens = maxOutputTokens;
@@ -707,7 +877,14 @@ export function parseProviderSseEvent(
     if (eventType === "content_block_start") {
       const idx = typeof parsed.index === "number" ? parsed.index : 0;
       const block = parsed.content_block as
-        | { type?: string; id?: string; name?: string }
+        | {
+            type?: string;
+            id?: string;
+            name?: string;
+            tool_use_id?: string;
+            input?: Record<string, unknown>;
+            content?: unknown;
+          }
         | undefined;
       if (block?.type === "thinking") {
         return {
@@ -726,6 +903,92 @@ export function parseProviderSseEvent(
           ],
         };
       }
+      if (block?.type === "server_tool_use") {
+        const label = formatClaudeServerToolLabel(block.name);
+        const query =
+          typeof block.input?.query === "string"
+            ? block.input.query.trim()
+            : typeof block.input?.url === "string"
+              ? block.input.url.trim()
+              : undefined;
+        return {
+          serverToolBlockIndex: idx,
+          serverToolActivities: [
+            {
+              id: block.id || `claude-srv-${idx}`,
+              name: label,
+              status: "running",
+              ...(query ? { summary: query.slice(0, 140) } : {}),
+            },
+          ],
+        };
+      }
+      if (
+        block?.type === "web_search_tool_result" ||
+        block?.type === "web_fetch_tool_result" ||
+        block?.type === "code_execution_tool_result" ||
+        block?.type === "bash_code_execution_tool_result" ||
+        block?.type === "text_editor_code_execution_tool_result"
+      ) {
+        const label = formatClaudeServerToolLabel(block.type.replace(/_tool_result$/, ""));
+        const activityId = block.tool_use_id || `claude-srv-${idx}`;
+        const webSources: ProviderWebSource[] = [];
+        let isError = false;
+        let summary: string | undefined;
+
+        if (Array.isArray(block.content)) {
+          for (const entry of block.content) {
+            if (!entry || typeof entry !== "object") continue;
+            const rec = entry as { type?: string; url?: string; title?: string };
+            if (typeof rec.type === "string" && rec.type.endsWith("_error")) {
+              isError = true;
+            }
+            const src = normalizeWebSource(rec.url, rec.title);
+            if (src) webSources.push(src);
+          }
+          if (webSources.length > 0) {
+            summary = `${webSources.length} source${webSources.length === 1 ? "" : "s"}`;
+          }
+        } else if (block.content && typeof block.content === "object") {
+          const rec = block.content as {
+            type?: string;
+            url?: string;
+            error_code?: string;
+            stdout?: string;
+            stderr?: string;
+            return_code?: number;
+            content?: { title?: string };
+          };
+          if (
+            (typeof rec.type === "string" && rec.type.endsWith("_error")) ||
+            Boolean(rec.error_code) ||
+            (typeof rec.return_code === "number" && rec.return_code !== 0)
+          ) {
+            isError = true;
+          }
+          const src = normalizeWebSource(rec.url, rec.content?.title);
+          if (src) {
+            webSources.push(src);
+            summary = src.title;
+          } else if (typeof rec.stdout === "string" && rec.stdout.trim()) {
+            summary = rec.stdout.trim().slice(0, 120);
+          } else if (typeof rec.stderr === "string" && rec.stderr.trim()) {
+            summary = rec.stderr.trim().slice(0, 120);
+          }
+        }
+
+        return {
+          serverToolActivities: [
+            {
+              id: activityId,
+              name: label,
+              status: isError ? "error" : "done",
+              ...(summary ? { summary } : {}),
+            },
+          ],
+          ...(webSources.length > 0 ? { webSources } : {}),
+        };
+      }
       return null;
     }
     if (eventType === "content_block_delta") {
@@ -737,6 +1000,7 @@ export function parseProviderSseEvent(
             thinking?: string;
             signature?: string;
             partial_json?: string;
+            citation?: { url?: string; title?: string };
           }
         | undefined;
       if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
@@ -747,6 +1011,10 @@ export function parseProviderSseEvent(
       }
       if (delta?.type === "text_delta" && typeof delta.text === "string") {
         return { textDelta: delta.text };
+      }
+      if (delta?.type === "citations_delta" && delta.citation) {
+        const src = normalizeWebSource(delta.citation.url, delta.citation.title);
+        return src ? { webSources: [src] } : null;
       }
       if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
         return {
@@ -778,13 +1046,31 @@ export function parseProviderSseEvent(
               thoughtSignature?: string;
               inlineData?: { mimeType?: string; data?: string };
               functionCall?: { id?: string; name?: string; args?: Record<string, unknown> };
+              executableCode?: { id?: string; language?: string; code?: string };
+              codeExecutionResult?: { id?: string; outcome?: string; output?: string };
+            }>;
+          };
+          groundingMetadata?: {
+            webSearchQueries?: string[];
+            groundingChunks?: Array<{
+              web?: { uri?: string; title?: string };
+            }>;
+          };
+          urlContextMetadata?: {
+            urlMetadata?: Array<{
+              retrievedUrl?: string;
+              urlRetrievalStatus?: string;
             }>;
           };
         }>
       | undefined;
 
-    const parts = candidates?.[0]?.content?.parts ?? [];
+    const firstCandidate = candidates?.[0];
+    const parts = firstCandidate?.content?.parts ?? [];
     let toolCounter = 0;
+    const serverToolActivities: ToolActivityRecord[] = [];
+    const webSources: ProviderWebSource[] = [];
+
     for (const part of parts) {
       if (part.functionCall?.name) {
         const args = part.functionCall.args ?? {};
@@ -796,6 +1082,25 @@ export function parseProviderSseEvent(
           ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
         };
         out.completedToolCalls = [...(out.completedToolCalls ?? []), call];
+      } else if (part.executableCode) {
+        serverToolActivities.push({
+          id: part.executableCode.id || "gemini-code-execution",
+          name: "Code Execution",
+          status: "running",
+          summary: part.executableCode.language || "PYTHON",
+        });
+      } else if (part.codeExecutionResult) {
+        const isErr = Boolean(
+          part.codeExecutionResult.outcome && part.codeExecutionResult.outcome !== "OUTCOME_OK",
+        );
+        serverToolActivities.push({
+          id: part.codeExecutionResult.id || "gemini-code-execution",
+          name: "Code Execution",
+          status: isErr ? "error" : "done",
+          ...(part.codeExecutionResult.output
+            ? { summary: part.codeExecutionResult.output.trim().slice(0, 120) }
+            : {}),
+        });
       } else if (part.inlineData?.data && part.inlineData.mimeType) {
         if (part.inlineData.mimeType.toLowerCase().startsWith("audio/")) {
           out.audio = {
@@ -815,6 +1120,53 @@ export function parseProviderSseEvent(
           out.textDelta = (out.textDelta ?? "") + part.text;
         }
       }
+    }
+
+    const grounding = firstCandidate?.groundingMetadata;
+    if (grounding) {
+      const queries = Array.isArray(grounding.webSearchQueries)
+        ? grounding.webSearchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+        : [];
+      const chunks = Array.isArray(grounding.groundingChunks) ? grounding.groundingChunks : [];
+      for (const gc of chunks) {
+        const src = normalizeWebSource(gc.web?.uri, gc.web?.title);
+        if (src) webSources.push(src);
+      }
+      if (queries.length > 0 || webSources.length > 0) {
+        serverToolActivities.push({
+          id: "gemini-google-search",
+          name: "Google Search",
+          status: "done",
+          ...(queries.length > 0 ? { summary: queries.slice(0, 3).join("; ").slice(0, 140) } : {}),
+        });
+      }
+    }
+
+    const urlCtx = firstCandidate?.urlContextMetadata;
+    if (urlCtx && Array.isArray(urlCtx.urlMetadata) && urlCtx.urlMetadata.length > 0) {
+      const retrievedUrls: string[] = [];
+      for (const entry of urlCtx.urlMetadata) {
+        const src = normalizeWebSource(entry.retrievedUrl);
+        if (src) {
+          webSources.push(src);
+          retrievedUrls.push(src.title);
+        }
+      }
+      if (retrievedUrls.length > 0) {
+        serverToolActivities.push({
+          id: "gemini-url-context",
+          name: "URL Context",
+          status: "done",
+          summary: retrievedUrls.slice(0, 3).join(", ").slice(0, 140),
+        });
+      }
+    }
+
+    if (serverToolActivities.length > 0) {
+      out.serverToolActivities = serverToolActivities;
+    }
+    if (webSources.length > 0) {
+      out.webSources = webSources;
     }
 
     const usageMeta = parsed.usageMetadata as
@@ -837,6 +1189,8 @@ export function parseProviderSseEvent(
       out.image ||
       out.audio ||
       out.completedToolCalls ||
+      out.serverToolActivities ||
+      out.webSources ||
       out.usage
       ? out
       : null;
@@ -847,6 +1201,14 @@ export function parseProviderSseEvent(
   if (responseEventType.startsWith("response.")) {
     if (responseEventType === "response.output_text.delta" && typeof parsed.delta === "string") {
       return parsed.delta.length > 0 ? { textDelta: parsed.delta } : null;
+    }
+    if (responseEventType === "response.output_text.annotation.added") {
+      const ann = parsed.annotation as { type?: string; url?: string; title?: string } | undefined;
+      if (ann?.type === "url_citation") {
+        const src = normalizeWebSource(ann.url, ann.title);
+        return src ? { webSources: [src] } : null;
+      }
+      return null;
     }
     if (
       (responseEventType === "response.reasoning_summary_text.delta" ||
@@ -862,6 +1224,7 @@ export function parseProviderSseEvent(
         : { reasoningStarted: true };
     }
     if (responseEventType === "response.output_item.added") {
+      const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
       const item = parsed.item as
         | { type?: string; id?: string; call_id?: string; name?: string }
         | undefined;
@@ -869,7 +1232,6 @@ export function parseProviderSseEvent(
         return { reasoningStarted: true };
       }
       if (item?.type === "function_call" && item.name) {
-        const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
         return {
           toolCallDeltas: [
             {
@@ -878,6 +1240,135 @@ export function parseProviderSseEvent(
               name: item.name,
             },
           ],
+        };
+      }
+      if (item?.type === "web_search_call") {
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ws-${idx}`,
+              name: "Web Search",
+              status: "running",
+            },
+          ],
+        };
+      }
+      if (item?.type === "code_interpreter_call") {
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ci-${idx}`,
+              name: "Code Interpreter",
+              status: "running",
+            },
+          ],
+        };
+      }
+      if (item?.type === "image_generation_call") {
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ig-${idx}`,
+              name: "Image Generation",
+              status: "running",
+            },
+          ],
+        };
+      }
+      return null;
+    }
+    if (responseEventType === "response.output_item.done") {
+      const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
+      const item = parsed.item as
+        | {
+            type?: string;
+            id?: string;
+            status?: string;
+            result?: string;
+            output_format?: string;
+            revised_prompt?: string;
+            action?: {
+              query?: string;
+              url?: string;
+              sources?: Array<{ url?: string; title?: string }>;
+            };
+            outputs?: Array<{ type?: string; logs?: string; url?: string }>;
+          }
+        | undefined;
+      if (item?.type === "web_search_call") {
+        const webSources: ProviderWebSource[] = [];
+        if (Array.isArray(item.action?.sources)) {
+          for (const s of item.action.sources) {
+            const src = normalizeWebSource(s.url, s.title);
+            if (src) webSources.push(src);
+          }
+        }
+        const singleUrl = normalizeWebSource(item.action?.url);
+        if (singleUrl) webSources.push(singleUrl);
+        const summary =
+          typeof item.action?.query === "string" && item.action.query.trim()
+            ? item.action.query.trim().slice(0, 140)
+            : webSources.length > 0
+              ? `${webSources.length} source${webSources.length === 1 ? "" : "s"}`
+              : undefined;
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ws-${idx}`,
+              name: "Web Search",
+              status: item.status === "failed" ? "error" : "done",
+              ...(summary ? { summary } : {}),
+            },
+          ],
+          ...(webSources.length > 0 ? { webSources } : {}),
+        };
+      }
+      if (item?.type === "code_interpreter_call") {
+        let outImage: GeneratedImageOutput | undefined;
+        let summary: string | undefined;
+        if (Array.isArray(item.outputs)) {
+          for (const output of item.outputs) {
+            if (output.type === "image" && output.url) {
+              const parsedImg = parseDataImageUri(output.url);
+              if (parsedImg) outImage = parsedImg;
+            } else if (output.type === "logs" && typeof output.logs === "string" && output.logs.trim()) {
+              summary = output.logs.trim().slice(0, 120);
+            }
+          }
+        }
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ci-${idx}`,
+              name: "Code Interpreter",
+              status: item.status === "failed" ? "error" : "done",
+              ...(summary ? { summary } : {}),
+            },
+          ],
+          ...(outImage ? { image: outImage } : {}),
+        };
+      }
+      if (item?.type === "image_generation_call") {
+        const rawFmt = (item.output_format || "png").toLowerCase();
+        const mimeType = rawFmt === "jpg" || rawFmt === "jpeg"
+          ? "image/jpeg"
+          : rawFmt === "webp"
+            ? "image/webp"
+            : "image/png";
+        const generatedImg: GeneratedImageOutput | undefined =
+          typeof item.result === "string" && item.result.trim().length > 0
+            ? { mimeType, dataBase64: item.result.trim() }
+            : undefined;
+        return {
+          serverToolActivities: [
+            {
+              id: item.id || `oai-ig-${idx}`,
+              name: "Image Generation",
+              status: item.status === "failed" ? "error" : "done",
+              ...(item.revised_prompt ? { summary: item.revised_prompt.slice(0, 140) } : {}),
+            },
+          ],
+          ...(generatedImg ? { image: generatedImg } : {}),
         };
       }
       return null;
@@ -1130,7 +1621,11 @@ export function buildListModelsRequest(options: {
   };
 }
 
-export function parseListModelsResponse(apiStyle: ApiWireStyle, rawJson: unknown): string[] {
+export function parseListModelsResponse(
+  apiStyle: ApiWireStyle,
+  rawJson: unknown,
+  category?: ProviderProfile["category"],
+): string[] {
   const obj = (rawJson ?? {}) as Record<string, unknown>;
   const seen = new Set<string>();
   const ids: string[] = [];
@@ -1145,20 +1640,205 @@ export function parseListModelsResponse(apiStyle: ApiWireStyle, rawJson: unknown
   };
 
   if (apiStyle === "google") {
-    const models = obj.models as Array<{ name?: string }> | undefined;
+    const models = obj.models as Array<{ name?: string; supportedGenerationMethods?: string[] }> | undefined;
     if (Array.isArray(models)) {
       for (const m of models) {
+        if (
+          Array.isArray(m?.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.length > 0 &&
+          !m.supportedGenerationMethods.some((g) => /generateContent|embedContent/i.test(g))
+        ) {
+          continue;
+        }
         push(m?.name);
       }
     }
-    return ids;
+    return sortModelsBySotaPriority(ids, category ?? "google");
   }
 
   const data = obj.data as Array<{ id?: string }> | undefined;
   if (Array.isArray(data)) {
     for (const m of data) {
-      push(m?.id);
+      const id = typeof m?.id === "string" ? m.id.trim() : "";
+      // Exclude non-chat audio/moderation/legacy-completion endpoints from OpenAI chat model lists
+      if (
+        category === "openai" &&
+        /(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
+          id,
+        )
+      ) {
+        continue;
+      }
+      push(id);
     }
   }
-  return ids;
+  return sortModelsBySotaPriority(ids, category);
+}
+
+/**
+ * Builds an OpenAI native `/responses/compact` compaction request (prioritized before custom prompts).
+ */
+export function buildOpenAiNativeCompactRequest(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  messages: LlmChatMessage[];
+}): BuiltProviderRequest {
+  const { profile, apiKey, messages } = options;
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
+  const { instructions, input } = buildOpenAiResponsesInput(messages);
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+
+  return {
+    url: `${baseUrl}/responses/compact`,
+    headers: mergeCustomHeaders(headers, profile.customHeaders),
+    body: {
+      model: profile.model,
+      ...(instructions ? { instructions } : {}),
+      input,
+    },
+  };
+}
+
+/**
+ * Extracts either a human-readable summary or OpenAI's opaque `encrypted_content` compaction item
+ * from `POST /v1/responses/compact`.
+ */
+export function parseOpenAiNativeCompactPayload(rawJson: unknown): {
+  summary: string;
+  encryptedContent?: string;
+} | null {
+  if (!rawJson || typeof rawJson !== "object") return null;
+  const obj = rawJson as Record<string, unknown>;
+  const outputs = Array.isArray(obj.output) ? (obj.output as Array<Record<string, unknown>>) : [];
+  const textSnippets: string[] = [];
+  let encryptedContent: string | undefined;
+
+  for (const item of outputs) {
+    if (
+      item.type === "compaction" &&
+      typeof item.encrypted_content === "string" &&
+      item.encrypted_content.trim()
+    ) {
+      encryptedContent = item.encrypted_content.trim();
+    }
+    if (typeof item.summary === "string" && item.summary.trim()) {
+      textSnippets.push(item.summary.trim());
+    }
+    if (Array.isArray(item.summary)) {
+      for (const s of item.summary as Array<{ text?: string }>) {
+        if (typeof s?.text === "string" && s.text.trim()) {
+          textSnippets.push(s.text.trim());
+        }
+      }
+    }
+    if (Array.isArray(item.content)) {
+      for (const c of item.content as Array<{ text?: string; type?: string }>) {
+        if (typeof c?.text === "string" && c.text.trim()) {
+          textSnippets.push(c.text.trim());
+        }
+      }
+    }
+    if (typeof item.text === "string" && item.text.trim()) {
+      textSnippets.push(item.text.trim());
+    }
+  }
+
+  if (textSnippets.length > 0) {
+    return { summary: textSnippets.join("\n\n").trim(), encryptedContent };
+  }
+  if (typeof obj.output_text === "string" && obj.output_text.trim()) {
+    return { summary: obj.output_text.trim(), encryptedContent };
+  }
+  if (encryptedContent) {
+    return {
+      summary:
+        "Conversation context compacted natively via OpenAI `/v1/responses/compact` (encrypted server-side context state preserved for continuation).",
+      encryptedContent,
+    };
+  }
+  return null;
+}
+
+/**
+ * Extracts a human-readable & continuation-ready compaction summary from OpenAI's `/responses/compact` response.
+ */
+export function parseOpenAiNativeCompactResponse(rawJson: unknown): string | null {
+  return parseOpenAiNativeCompactPayload(rawJson)?.summary ?? null;
+}
+
+/**
+ * Builds an Anthropic Messages API native Context Compaction request (`compact-2026-01-12` beta).
+ * Respects Anthropic's 50,000-token minimum `trigger.value` requirement.
+ */
+export function buildClaudeNativeCompactRequest(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  messages: LlmChatMessage[];
+}): BuiltProviderRequest {
+  const { profile, apiKey, messages } = options;
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
+  const { system, messages: anthropicMessages } = buildAnthropicMessages(messages);
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+    "anthropic-beta": "compact-2026-01-12",
+  };
+  if (apiKey.trim()) {
+    headers["x-api-key"] = apiKey.trim();
+  }
+
+  return {
+    url: `${baseUrl}/messages`,
+    headers: mergeCustomHeaders(headers, profile.customHeaders),
+    body: {
+      model: profile.model,
+      max_tokens: 1024,
+      stream: false,
+      ...(system ? { system } : {}),
+      messages: [
+        ...anthropicMessages,
+        {
+          role: "user",
+          content:
+            "Confirm context compaction is complete and preserve all paper concepts, equations, page citations, and open questions.",
+        },
+      ],
+      context_management: {
+        edits: [
+          {
+            type: "compact_20260112",
+            trigger: { type: "input_tokens", value: 50000 },
+            pause_after_compaction: true,
+          },
+        ],
+      },
+    },
+  };
+}
+
+/**
+ * Extracts Anthropic's native `compaction` content block when returned by the API.
+ */
+export function parseClaudeNativeCompactResponse(rawJson: unknown): string | null {
+  if (!rawJson || typeof rawJson !== "object") return null;
+  const obj = rawJson as Record<string, unknown>;
+  const content = Array.isArray(obj.content) ? (obj.content as Array<Record<string, unknown>>) : [];
+  for (const block of content) {
+    if (block.type === "compaction") {
+      if (typeof block.content === "string" && block.content.trim()) {
+        return block.content.trim();
+      }
+      if (typeof block.text === "string" && block.text.trim()) {
+        return block.text.trim();
+      }
+    }
+  }
+  return null;
 }

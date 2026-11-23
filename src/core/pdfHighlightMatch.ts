@@ -57,7 +57,10 @@ function normalizeSnippet(text: string): string {
  * Builds a single normalized text string across all PDF.js text spans while tracking
  * which span index produced each normalized character.
  */
-function buildNormalizedSpanMap(spans: TextLayerSpan[]): {
+function buildNormalizedSpanMap(
+  spans: TextLayerSpan[],
+  keepHyphenBoundarySpace = false,
+): {
   normalized: string;
   charToSpan: number[];
 } {
@@ -90,8 +93,8 @@ function buildNormalizedSpanMap(spans: TextLayerSpan[]): {
       }
     }
 
-    // Add word boundary space between spans unless previous span ended with a line-wrap hyphen
-    if (!endsWithHyphen && !prevSpace) {
+    // Add word boundary space between spans unless joining a line-wrap hyphenated word
+    if ((!endsWithHyphen || keepHyphenBoundarySpace) && !prevSpace) {
       normalized += " ";
       charToSpan.push(span.index);
       prevSpace = true;
@@ -162,7 +165,7 @@ export function matchQuoteToTextSpans(
     return null;
   }
 
-  // Pass 1: Exact normalized substring match
+  // Pass 1: Exact normalized substring match (handles both `learn-\ning` -> `learning` and compound `self-\nattention` -> `self-attention`)
   const exactIdx = normalized.indexOf(normQuote);
   if (exactIdx !== -1) {
     const indices = collectUniqueSpanIndices(charToSpan, exactIdx, exactIdx + normQuote.length);
@@ -171,6 +174,23 @@ export function matchQuoteToTextSpans(
         matchedSpanIndices: indices,
         confidence: 1,
         matchedText: normalized.slice(exactIdx, exactIdx + normQuote.length),
+      };
+    }
+  }
+
+  const compoundMap = buildNormalizedSpanMap(spans, true);
+  const compoundIdx = compoundMap.normalized.indexOf(normQuote);
+  if (compoundIdx !== -1) {
+    const indices = collectUniqueSpanIndices(
+      compoundMap.charToSpan,
+      compoundIdx,
+      compoundIdx + normQuote.length,
+    );
+    if (indices.length > 0) {
+      return {
+        matchedSpanIndices: indices,
+        confidence: 1,
+        matchedText: compoundMap.normalized.slice(compoundIdx, compoundIdx + normQuote.length),
       };
     }
   }

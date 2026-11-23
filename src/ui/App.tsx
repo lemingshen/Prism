@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { exportSessionToMarkdown } from "../core/chat/serialization";
 import {
   appendCompactionCheckpoint,
   appendNode,
@@ -13,12 +14,17 @@ import {
   getNodeMarkdownText,
   getPathToNode,
   getSiblingInfo,
+  shouldAutoCompactBranch,
   switchBranch,
   updateNode,
   withMarkdownText,
 } from "../core/chat/tree";
 import { PLUGIN_NAME } from "../core/config";
-import { clampFontSize, REASONING_EFFORT_LABELS } from "../core/providers/catalog";
+import {
+  clampFontSize,
+  isLocalEndpointUrl,
+  REASONING_EFFORT_LABELS,
+} from "../core/providers/catalog";
 import {
   BRIDGE_CHANNEL,
   WORKSPACE_STORE_KEY,
@@ -33,13 +39,20 @@ import {
   type ChatScope,
   type ChatSession,
   type ChatSyncStatus,
+  type CitationAnchor,
   type ContentPart,
+  type EcosystemStateSnapshot,
+  type ExtractionColumn,
+  type ExtractionExportFormat,
+  type ExtractionSourceOption,
+  type ExtractionTableState,
   type HostToUiMessage,
   type MentionCandidate,
   type PaperChatStore,
   type ProviderProfileSummary,
   type ReadingContextSnapshot,
   type ReasoningEffort,
+  type SlashCommandCandidate,
   type StorageMode,
   type ThemeSnapshot,
   type ToolActivityRecord,
@@ -56,6 +69,7 @@ import {
 } from "../core/uiHelpers";
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
+import { ExtractionDrawer } from "./components/ExtractionDrawer";
 import {
   CheckIcon,
   CloseIcon,
@@ -73,6 +87,7 @@ import {
   SettingsIcon,
   SparklesIcon,
   StopIcon,
+  TableIcon,
   TrashIcon,
   ZapIcon,
 } from "./components/Icons";
@@ -279,8 +294,22 @@ export function App(): JSX.Element {
   const [fontSize, setFontSize] = useState<number>(13);
   const [maxContextTokens, setMaxContextTokens] = useState<number>(32000);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
+  const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
+      ? !navigator.onLine
+      : false,
+  );
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<{
+    id: string;
+    title: string;
+    nodeCount: number;
+    isLastSession: boolean;
+    deleteAll?: boolean;
+  } | null>(null);
   const [providers, setProviders] = useState<ProviderProfileSummary[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null);
+  const [modelsByProvider, setModelsByProvider] = useState<Record<string, string[]>>({});
   const [selectedEffortByProvider, setSelectedEffortByProvider] = useState<
     Record<string, ReasoningEffort>
   >({});
@@ -304,6 +333,9 @@ export function App(): JSX.Element {
 
   const [showHistory, setShowHistory] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(false);
+  const [showExtraction, setShowExtraction] = useState(false);
+  const [extractionSources, setExtractionSources] = useState<ExtractionSourceOption[]>([]);
+  const [extractionTable, setExtractionTable] = useState<ExtractionTableState | null>(null);
   const [annotationResults, setAnnotationResults] = useState<AnnotationSearchResult[]>([]);
   const [annotationCollections, setAnnotationCollections] = useState<
     Array<{ key: string; name: string }>
@@ -316,6 +348,8 @@ export function App(): JSX.Element {
 
   const [attachedSelections, setAttachedSelections] = useState<AttachedContextItem[]>([]);
   const [attachedMentions, setAttachedMentions] = useState<AttachedMentionContext[]>([]);
+  const [activeSlashCommands, setActiveSlashCommands] = useState<SlashCommandCandidate[]>([]);
+  const [ecosystemState, setEcosystemState] = useState<EcosystemStateSnapshot | null>(null);
   const [mentionResults, setMentionResults] = useState<MentionCandidate[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const mentionRequestIdRef = useRef<string | null>(null);
@@ -349,7 +383,9 @@ export function App(): JSX.Element {
     sessionId: string;
     afterNodeId: string | null;
     tokensBefore: number;
+    isAuto?: boolean;
   } | null>(null);
+  const lastAutoCompactLeafRef = useRef<string | null>(null);
 
   const composerFocusRef = useRef<ComposerFocusHandle | null>(null);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
@@ -470,6 +506,24 @@ export function App(): JSX.Element {
       null,
     [chatProviders, providers, activeProviderId],
   );
+
+  const localProviders = useMemo(
+    () => chatProviders.filter((p) => isLocalEndpointUrl(p.baseUrl)),
+    [chatProviders],
+  );
+
+  const activeIsLocal = Boolean(activeProvider && isLocalEndpointUrl(activeProvider.baseUrl));
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   const supportedEfforts = activeProvider?.capabilities.reasoningEfforts ?? [];
 
@@ -614,9 +668,13 @@ export function App(): JSX.Element {
           setFontSize(clampFontSize(data.fontSize));
           setMaxContextTokens(data.maxContextTokens);
           setShowCostEstimates(Boolean(data.showCostEstimates));
+          setAutoCompactEnabled(data.autoCompactEnabled !== false);
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setSelectedEffortByProvider(data.effortByProvider ?? {});
+          if (data.modelsByProvider) {
+            setModelsByProvider(data.modelsByProvider);
+          }
           setContext(data.context);
           setIncludeActivePaper(true);
           hostInitializedRef.current = true;
@@ -635,12 +693,18 @@ export function App(): JSX.Element {
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setSelectedEffortByProvider(data.effortByProvider ?? {});
+          if (data.modelsByProvider) {
+            setModelsByProvider(data.modelsByProvider);
+          }
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
           if (data.toggleShortcut) {
             setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           }
           setShowCostEstimates(Boolean(data.showCostEstimates));
+          if (typeof data.autoCompactEnabled === "boolean") {
+            setAutoCompactEnabled(data.autoCompactEnabled);
+          }
           break;
         }
         case "host:chatStoreLoaded": {
@@ -775,6 +839,8 @@ export function App(): JSX.Element {
             const nextSess = updateNode(sess, target.assistantNodeId, (n) => ({
               ...n,
               error: data.error,
+              errorCode: data.code,
+              errorAction: data.action,
               updatedAt: now,
             }));
             const nextStore: PaperChatStore = {
@@ -820,6 +886,8 @@ export function App(): JSX.Element {
                 tokensBefore: target.tokensBefore,
                 tokensAfter,
                 model: data.model,
+                method: data.method,
+                opaqueCompactionPayload: data.opaqueCompactionPayload,
               },
             );
             const nextStore: PaperChatStore = {
@@ -830,6 +898,18 @@ export function App(): JSX.Element {
             persistStore(nextStore, false);
             return nextStore;
           });
+          {
+            const methodLabel =
+              data.method === "native-openai"
+                ? "via OpenAI native compaction"
+                : data.method === "native-claude"
+                  ? "via Claude native compaction"
+                  : "via summary checkpoint";
+            showTransientNotice(
+              "info",
+              `${target.isAuto ? "Auto-compacted" : "Compacted"} conversation ${methodLabel}.`,
+            );
+          }
           break;
         }
         case "host:themeUpdated": {
@@ -926,15 +1006,25 @@ export function App(): JSX.Element {
           if (updated.error) {
             showTransientNotice("err", updated.error);
           } else if (updated.status === "committed") {
-            const count = updated.createdAnnotationKeys?.length ?? updated.items.length;
-            showTransientNotice(
-              "info",
-              `Applied ${count} native PDF annotation${count === 1 ? "" : "s"} to Zotero.`,
-            );
+            const count =
+              updated.kind === "create_annotations"
+                ? (updated.createdAnnotationKeys?.length ?? updated.items.length)
+                : (updated.appliedCount ?? 1);
+            const msgByKind: Record<ApprovalProposal["kind"], string> = {
+              create_annotations: `Applied ${count} native PDF annotation${count === 1 ? "" : "s"} to Zotero.`,
+              update_metadata: `Applied ${count} metadata update${count === 1 ? "" : "s"} to Zotero.`,
+              manage_tags: `Updated tags on ${count} Zotero item${count === 1 ? "" : "s"}.`,
+              assign_collections: `Updated collections for ${count} Zotero item${count === 1 ? "" : "s"}.`,
+              create_note: `Created Zotero note "${updated.noteCreate?.title ?? ""}".`,
+              edit_note: `Patched note "${updated.noteEdit?.noteTitle ?? ""}" (${count} replacement${count === 1 ? "" : "s"}).`,
+              import_paper: `Imported ${count} scholarly item${count === 1 ? "" : "s"} into Zotero.`,
+              mcp_tool_call: `Executed external MCP tool "${updated.mcpToolCall?.toolName ?? ""}".`,
+            };
+            showTransientNotice("info", msgByKind[updated.kind]);
           } else if (updated.status === "undone") {
-            showTransientNotice("info", "Undid PDF annotation batch in Zotero.");
+            showTransientNotice("info", "Reverted changes atomically in Zotero.");
           } else if (updated.status === "rejected") {
-            showTransientNotice("info", "Annotation proposal dismissed.");
+            showTransientNotice("info", "Proposal dismissed — no changes written.");
           }
           break;
         }
@@ -951,6 +1041,24 @@ export function App(): JSX.Element {
               });
             }
             setAnnotationLoading(false);
+          }
+          break;
+        }
+        case "host:ecosystemState": {
+          setEcosystemState(data.state);
+          break;
+        }
+        case "host:extractionSources": {
+          setExtractionSources(data.sources);
+          break;
+        }
+        case "host:extractionUpdated": {
+          setExtractionTable(data.table);
+          break;
+        }
+        case "host:extractionExportResult": {
+          if (data.message !== "Export cancelled.") {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
           }
           break;
         }
@@ -1074,6 +1182,12 @@ export function App(): JSX.Element {
     );
   }, []);
 
+  const handleSelectSlashCommand = useCallback((cmd: SlashCommandCandidate) => {
+    setActiveSlashCommands((prev) =>
+      prev.some((c) => c.id === cmd.id) ? prev : [...prev, cmd],
+    );
+  }, []);
+
   const handleSaveImageToNote = useCallback(
     (dataUrl: string, caption: string) => {
       postToHost({
@@ -1088,7 +1202,12 @@ export function App(): JSX.Element {
   );
 
   const handleApproveProposal = useCallback(
-    (proposalId: string, selectedItemIds: string[], proposal: ApprovalProposal) => {
+    (
+      proposalId: string,
+      selectedItemIds: string[],
+      proposal: ApprovalProposal,
+      selectedOccurrenceIndex?: number | "all",
+    ) => {
       setChatStore((prev) => {
         const { store: nextStore } = replaceProposalInStore(prev, {
           ...proposal,
@@ -1103,10 +1222,33 @@ export function App(): JSX.Element {
         type: "ui:approveProposal",
         proposalId,
         selectedItemIds,
+        selectedOccurrenceIndex,
         proposal,
       });
     },
     [],
+  );
+
+  const handleSaveReplyAsNote = useCallback(
+    (payload: {
+      title: string;
+      markdown: string;
+      standalone: boolean;
+      citations?: import("../core/types").CitationAnchor[];
+      images?: Array<{ src: string; alt?: string }>;
+    }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:saveReplyAsNote",
+        title: payload.title,
+        markdown: payload.markdown,
+        parentItemKey: payload.standalone ? null : context.itemKey,
+        standalone: payload.standalone,
+        citations: payload.citations,
+        images: payload.images,
+      });
+    },
+    [context.itemKey],
   );
 
   const handleRejectProposal = useCallback((proposalId: string, proposal: ApprovalProposal) => {
@@ -1259,10 +1401,40 @@ export function App(): JSX.Element {
     persistStore(nextStore, false);
   };
 
-  const handleDeleteSession = (sessionId: string) => {
+  const handleRequestDeleteSession = (sessionId: string) => {
+    const target = chatStore.sessions[sessionId];
+    if (!target) return;
+    const totalSessions = Object.keys(chatStore.sessions).length;
+    setPendingDeleteSession({
+      id: sessionId,
+      title: target.title || "Untitled chat",
+      nodeCount: Object.keys(target.nodes).length,
+      isLastSession: totalSessions <= 1,
+    });
+  };
+
+  const handleRequestDeleteAllSessions = () => {
+    const allSessions = Object.values(chatStore.sessions);
+    const totalNodes = allSessions.reduce((acc, s) => acc + Object.keys(s.nodes).length, 0);
+    setPendingDeleteSession({
+      id: "__all__",
+      title: `all ${allSessions.length} chat sessions`,
+      nodeCount: totalNodes,
+      isLastSession: true,
+      deleteAll: true,
+    });
+  };
+
+  const handleConfirmDeleteSession = () => {
+    if (!pendingDeleteSession) return;
+    const { id: sessionId, deleteAll } = pendingDeleteSession;
+    setPendingDeleteSession(null);
+
     stopStreaming();
     abortCompacting();
-    const remainingEntries = Object.entries(chatStore.sessions).filter(([id]) => id !== sessionId);
+    const remainingEntries = deleteAll
+      ? []
+      : Object.entries(chatStore.sessions).filter(([id]) => id !== sessionId);
     const now = Date.now();
     let nextStore: PaperChatStore;
     if (remainingEntries.length === 0) {
@@ -1287,7 +1459,13 @@ export function App(): JSX.Element {
       };
     }
     setChatStore(nextStore);
-    persistStore(nextStore, false);
+    // Explicitly notify host to update JSON store or erase the Zotero JSON attachment/note when empty
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:deleteChatHistory",
+      store: nextStore,
+      deletedSessionId: sessionId,
+    });
   };
 
   const dispatchStreamForAssistantNode = useCallback(
@@ -1299,6 +1477,7 @@ export function App(): JSX.Element {
       quotesSnapshot: Array<{ text: string; pageNumber?: number }>,
       extraMediaDataUrls?: Record<string, string>,
       mentionsSnapshot?: AttachedMentionContext[],
+      slashSnapshot?: SlashCommandCandidate[],
     ) => {
       if (!activeProvider) {
         openSettingsWindow();
@@ -1320,6 +1499,13 @@ export function App(): JSX.Element {
         return dataUrl ? parseDataUrlToImagePart(dataUrl) : null;
       };
 
+      const activeSkillIds = (slashSnapshot ?? [])
+        .filter((c) => c.kind === "skill" && c.skillId)
+        .map((c) => c.skillId!);
+      const preferredToolNames = (slashSnapshot ?? [])
+        .filter((c) => (c.kind === "tool" || c.kind === "mcp") && c.toolName)
+        .map((c) => c.toolName!);
+
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:sendChat",
@@ -1332,6 +1518,8 @@ export function App(): JSX.Element {
           attachedQuotes: quotesSnapshot,
           attachedMentions:
             mentionsSnapshot && mentionsSnapshot.length > 0 ? mentionsSnapshot : undefined,
+          activeSkillIds: activeSkillIds.length > 0 ? activeSkillIds : undefined,
+          preferredToolNames: preferredToolNames.length > 0 ? preferredToolNames : undefined,
           messages: buildLlmHistoryFromPath(promptPath, mediaResolver),
         },
       });
@@ -1369,6 +1557,7 @@ export function App(): JSX.Element {
       .filter((item) => item.kind === "selection" && item.text)
       .map((item) => ({ text: item.text ?? "", pageNumber: item.pageNumber }));
     const mentionsSnapshot = overrideText ? [] : attachedMentions;
+    const slashSnapshot = overrideText ? [] : activeSlashCommands;
 
     const userParts: ContentPart[] = [];
     if (text) {
@@ -1441,6 +1630,7 @@ export function App(): JSX.Element {
     setDraftImages([]);
     setAttachedSelections([]);
     setAttachedMentions([]);
+    setActiveSlashCommands([]);
     dispatchStreamForAssistantNode(
       nextStore,
       sessWithAssistant.id,
@@ -1449,6 +1639,7 @@ export function App(): JSX.Element {
       quotesSnapshot,
       pendingUserMedia.length > 0 ? newMediaDataUrls : undefined,
       mentionsSnapshot,
+      slashSnapshot,
     );
   };
 
@@ -1588,36 +1779,120 @@ export function App(): JSX.Element {
     persistStore(nextStore, false);
   };
 
-  const handleCompactContext = () => {
-    if (!activeSession || !activeProvider || !canCompact) {
+  const handleCompactContext = useCallback(
+    (isAuto = false) => {
+      if (!activeSession || !activeProvider || !canCompact) {
+        return;
+      }
+      const history = buildLlmHistoryFromPath(activePath);
+      if (history.length < 2) {
+        return;
+      }
+
+      setCompactError(null);
+      const requestId = createUuid();
+      compactTargetRef.current = {
+        requestId,
+        storeKey: chatStore.paperItemKey,
+        sessionId: activeSession.id,
+        afterNodeId: activePath[activePath.length - 1]?.id ?? null,
+        tokensBefore: conversationTokens,
+        isAuto,
+      };
+      setCompactingRequestId(requestId);
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:compactContext",
+        request: {
+          requestId,
+          providerId: activeProvider.id,
+          messages: history,
+        },
+      });
+    },
+    [activePath, activeProvider, activeSession, canCompact, chatStore.paperItemKey, conversationTokens],
+  );
+
+  const effectiveMaxContext = activeProvider?.maxContextTokens ?? maxContextTokens;
+
+  // Automatically compact long conversation branches when approaching context budget (prioritizing native API compaction)
+  useEffect(() => {
+    if (!autoCompactEnabled || isStreaming || isCompacting || !activeSession || !activeProvider) {
       return;
     }
-    const history = buildLlmHistoryFromPath(activePath);
-    if (history.length < 2) {
+    const lastNode = activePath[activePath.length - 1];
+    if (!lastNode || lastNode.role !== "assistant" || lastNode.error) {
       return;
     }
+    if (lastAutoCompactLeafRef.current === lastNode.id) {
+      return;
+    }
+    if (!shouldAutoCompactBranch(activePath, conversationTokens, effectiveMaxContext)) {
+      return;
+    }
+    lastAutoCompactLeafRef.current = lastNode.id;
+    handleCompactContext(true);
+  }, [
+    activePath,
+    activeProvider,
+    activeSession,
+    autoCompactEnabled,
+    conversationTokens,
+    effectiveMaxContext,
+    handleCompactContext,
+    isCompacting,
+    isStreaming,
+  ]);
 
-    setCompactError(null);
-    const requestId = createUuid();
-    compactTargetRef.current = {
-      requestId,
-      storeKey: chatStore.paperItemKey,
-      sessionId: activeSession.id,
-      afterNodeId: activePath[activePath.length - 1]?.id ?? null,
-      tokensBefore: conversationTokens,
-    };
-    setCompactingRequestId(requestId);
+  const handleDropTextContext = useCallback(
+    (payload: { text: string; pageNumber?: number; paperTitle?: string }) => {
+      const text = payload.text.trim();
+      if (!text) return;
+      const snippetLabel =
+        text.length > 26 ? `“${text.slice(0, 26).trimEnd()}…”` : `“${text}”`;
+      const pageSuffix = payload.pageNumber ? ` (p. ${payload.pageNumber})` : "";
+      setAttachedSelections((prev) => [
+        ...prev,
+        {
+          id: createUuid(),
+          kind: "selection",
+          label: `${snippetLabel}${pageSuffix}`,
+          detail: payload.paperTitle ? `${payload.paperTitle}${pageSuffix}\n${text}` : text,
+          text: payload.paperTitle ? `${text} — (${payload.paperTitle}${pageSuffix})` : text,
+          pageNumber: payload.pageNumber,
+          estimatedTokens: estimateTokens(text),
+          removable: true,
+        },
+      ]);
+      showTransientNotice("info", "Attached dropped selection as context.");
+    },
+    [showTransientNotice],
+  );
 
+  const handleDropZoteroData = useCallback((rawData: string, mimeType?: string) => {
     postToHost({
       channel: BRIDGE_CHANNEL,
-      type: "ui:compactContext",
-      request: {
-        requestId,
-        providerId: activeProvider.id,
-        messages: history,
-      },
+      type: "ui:resolveDroppedItems",
+      rawData,
+      mimeType,
     });
-  };
+  }, []);
+
+  const handleSwitchToLocalProvider = useCallback(() => {
+    const firstLocal = localProviders[0];
+    if (firstLocal) {
+      setActiveProviderId(firstLocal.id);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:setActiveProvider",
+        profileId: firstLocal.id,
+      });
+      showTransientNotice("info", `Switched to offline-ready local model "${firstLocal.name}".`);
+    } else {
+      openSettingsWindow();
+    }
+  }, [localProviders, openSettingsWindow, showTransientNotice]);
 
   const handleExport = (format: ChatExportFormat, exportScope: ChatExportScope) => {
     if (!activeSession) return;
@@ -1637,6 +1912,65 @@ export function App(): JSX.Element {
     });
   };
 
+  const handleExportSessionDocx = () => {
+    if (!activeSession) return;
+    setShowExportMenu(false);
+    const md = exportSessionToMarkdown(activeSession, {
+      exportScope: "active-branch",
+      paperTitle: context.title ?? undefined,
+    });
+    const allCitations: CitationAnchor[] = [];
+    const seen = new Set<string>();
+    for (const node of activePath) {
+      for (const c of node.citations ?? []) {
+        const key = `${c.itemKey}:${c.pageNumber}:${c.quoteSnippet.slice(0, 40)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          allCitations.push(c);
+        }
+      }
+    }
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:exportReviewDocx",
+      title: activeSession.title || context.title || "Prism Literature Review",
+      markdown: md,
+      citations: allCitations,
+    });
+  };
+
+  const handleRunExtraction = useCallback(
+    (req: {
+      sourceKind: "collection" | "selected" | "active";
+      sourceKey?: string;
+      sourceLabel?: string;
+      columns: ExtractionColumn[];
+    }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runExtraction",
+        targetKind: req.sourceKind,
+        sourceKey: req.sourceKey,
+        sourceLabel: req.sourceLabel,
+        columns: req.columns,
+        providerId: activeProvider?.id,
+      });
+    },
+    [activeProvider?.id],
+  );
+
+  const handleExportExtraction = useCallback(
+    (table: ExtractionTableState, format: ExtractionExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportExtractionTable",
+        table,
+        format,
+      });
+    },
+    [],
+  );
+
   const handleCopy = (text: string) => {
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
     if (navigator.clipboard?.writeText) {
@@ -1655,7 +1989,6 @@ export function App(): JSX.Element {
         : "Ask across your Zotero library…";
 
   const shortcutHint = formatShortcutLabel(toggleShortcut, platform === "mac");
-  const effectiveMaxContext = activeProvider?.maxContextTokens ?? maxContextTokens;
   const activeProviderReady = Boolean(
     activeProvider && (activeProvider.hasApiKey || activeProvider.apiKeyRequired === false),
   );
@@ -1701,11 +2034,31 @@ export function App(): JSX.Element {
           </button>
           <button
             type="button"
+            class={`prism-icon-btn ${showExtraction ? "is-active" : ""}`}
+            title="Research Extraction Matrix (CSV / Excel / DOCX)"
+            onClick={() => {
+              setShowExportMenu(false);
+              setShowHistory(false);
+              setShowAnnotations(false);
+              setShowExtraction((prev) => {
+                const next = !prev;
+                if (next) {
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" });
+                }
+                return next;
+              });
+            }}
+          >
+            <TableIcon size={14} />
+          </button>
+          <button
+            type="button"
             class={`prism-icon-btn ${showAnnotations ? "is-active" : ""}`}
             title="Search library annotations"
             onClick={() => {
               setShowExportMenu(false);
               setShowHistory(false);
+              setShowExtraction(false);
               setShowAnnotations((v) => !v);
             }}
           >
@@ -1718,6 +2071,7 @@ export function App(): JSX.Element {
             onClick={() => {
               setShowExportMenu(false);
               setShowAnnotations(false);
+              setShowExtraction(false);
               setShowHistory((v) => !v);
             }}
           >
@@ -1732,6 +2086,7 @@ export function App(): JSX.Element {
               onClick={() => {
                 setShowHistory(false);
                 setShowAnnotations(false);
+                setShowExtraction(false);
                 setShowExportMenu((v) => !v);
               }}
             >
@@ -1746,6 +2101,14 @@ export function App(): JSX.Element {
                 >
                   <span class="prism-popover-opt-name">Export Active Branch (.md)</span>
                   <span class="prism-popover-opt-model">Current conversation path</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-popover-option"
+                  onClick={handleExportSessionDocx}
+                >
+                  <span class="prism-popover-opt-name">Export Literature Review (.docx)</span>
+                  <span class="prism-popover-opt-model">Citation-aware Word with zotero:// links</span>
                 </button>
                 <button
                   type="button"
@@ -1786,6 +2149,27 @@ export function App(): JSX.Element {
         </div>
       </header>
 
+      {showExtraction && (
+        <ExtractionDrawer
+          sources={extractionSources}
+          table={extractionTable}
+          hasActiveProvider={Boolean(activeProvider)}
+          onRefreshSources={() =>
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" })
+          }
+          onRunExtraction={handleRunExtraction}
+          onCancelExtraction={() =>
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelExtraction" })
+          }
+          onExportTable={handleExportExtraction}
+          onSaveTableAsNote={(payload) => handleSaveReplyAsNote(payload)}
+          onJumpToCitation={(citation) =>
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
+          }
+          onClose={() => setShowExtraction(false)}
+        />
+      )}
+
       {showAnnotations && (
         <AnnotationSearchDrawer
           results={annotationResults}
@@ -1817,9 +2201,21 @@ export function App(): JSX.Element {
                 <span>{syncLabel}</span>
               </span>
             </span>
-            <button type="button" class="prism-link-btn" onClick={handleNewSession}>
-              + New
-            </button>
+            <div class="prism-history-head-actions">
+              {sortedSessions.length > 1 && (
+                <button
+                  type="button"
+                  class="prism-link-btn is-danger"
+                  title="Delete all sessions and remove the Zotero JSON history item"
+                  onClick={handleRequestDeleteAllSessions}
+                >
+                  Clear all
+                </button>
+              )}
+              <button type="button" class="prism-link-btn" onClick={handleNewSession}>
+                + New
+              </button>
+            </div>
           </div>
           <div class="prism-history-list">
             {sortedSessions.map((session) => {
@@ -1880,7 +2276,7 @@ export function App(): JSX.Element {
                     type="button"
                     class="prism-history-delete"
                     title="Delete session"
-                    onClick={() => handleDeleteSession(session.id)}
+                    onClick={() => handleRequestDeleteSession(session.id)}
                   >
                     <TrashIcon size={12} />
                   </button>
@@ -1889,6 +2285,26 @@ export function App(): JSX.Element {
             })}
           </div>
         </section>
+      )}
+
+      {isOffline && (
+        <div class={`prism-offline-bar ${activeIsLocal ? "is-local" : "is-warn"}`}>
+          <span class="prism-offline-dot" aria-hidden="true" />
+          <span class="prism-offline-text">
+            {activeIsLocal
+              ? `Offline mode · Running locally via ${activeProvider?.name ?? "Local LLM"}`
+              : "You are offline · Cloud endpoints unavailable"}
+          </span>
+          {!activeIsLocal && (
+            <button
+              type="button"
+              class="prism-offline-action"
+              onClick={handleSwitchToLocalProvider}
+            >
+              {localProviders[0] ? `Use ${localProviders[0].name}` : "Add Local LLM"}
+            </button>
+          )}
+        </div>
       )}
 
       {noticeBanner && (
@@ -1981,12 +2397,28 @@ export function App(): JSX.Element {
                     node.role === "assistant" ? () => handleRegenerate(node.id) : undefined
                   }
                   onOpenSettings={openSettingsWindow}
+                  onCompactContext={canCompact ? () => handleCompactContext(false) : undefined}
+                  onSwitchToLocalProvider={handleSwitchToLocalProvider}
                   onJumpToCitation={(citation) =>
                     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
                   }
                   onApproveProposal={handleApproveProposal}
                   onRejectProposal={handleRejectProposal}
                   onUndoProposal={handleUndoProposal}
+                  hasActivePaper={Boolean(context.itemKey)}
+                  onSaveReplyAsNote={node.role === "assistant" ? handleSaveReplyAsNote : undefined}
+                  onExportReplyDocx={
+                    node.role === "assistant"
+                      ? (payload) =>
+                          postToHost({
+                            channel: BRIDGE_CHANNEL,
+                            type: "ui:exportReviewDocx",
+                            title: payload.title,
+                            markdown: payload.markdown,
+                            citations: payload.citations,
+                          })
+                      : undefined
+                  }
                 />
               );
             })}
@@ -2011,12 +2443,32 @@ export function App(): JSX.Element {
           showCostEstimates={showCostEstimates}
           canCompact={canCompact}
           isCompacting={isCompacting}
-          onCompact={handleCompactContext}
+          onCompact={() => handleCompactContext(false)}
           onAbortCompact={abortCompacting}
           onRemove={handleRemoveContextItem}
         />
 
         <div class="prism-composer-box">
+          {activeSlashCommands.length > 0 && (
+            <div class="prism-slash-pills-bar">
+              {activeSlashCommands.map((cmd) => (
+                <span key={cmd.id} class={`prism-slash-pill kind-${cmd.kind}`}>
+                  <SparklesIcon size={10} />
+                  <span>{cmd.trigger}</span>
+                  <button
+                    type="button"
+                    class="prism-pill-remove"
+                    title={`Remove ${cmd.trigger}`}
+                    onClick={() =>
+                      setActiveSlashCommands((prev) => prev.filter((c) => c.id !== cmd.id))
+                    }
+                  >
+                    <CloseIcon size={9} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <MarkdownComposer
             value={input}
             placeholder={placeholder}
@@ -2031,6 +2483,10 @@ export function App(): JSX.Element {
             mentionLoading={mentionLoading}
             onSearchMentions={handleSearchMentions}
             onSelectMention={handleSelectMention}
+            slashCommands={ecosystemState?.slashCommands ?? []}
+            onSelectSlashCommand={handleSelectSlashCommand}
+            onDropTextContext={handleDropTextContext}
+            onDropZoteroData={handleDropZoteroData}
             onChange={setInput}
             onSubmit={() => handleSend()}
             onToggleLiveMode={() => setLiveMarkdownInput((v) => !v)}
@@ -2075,25 +2531,67 @@ export function App(): JSX.Element {
 
                 {showProviderMenu && (
                   <div class="prism-provider-popover" role="menu">
-                    {(chatProviders.length > 0 ? chatProviders : providers).map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        class={`prism-popover-option ${p.id === activeProvider?.id ? "is-active" : ""}`}
-                        onClick={() => {
-                          postToHost({
-                            channel: BRIDGE_CHANNEL,
-                            type: "ui:setActiveProvider",
-                            profileId: p.id,
-                          });
-                          setShowProviderMenu(false);
-                        }}
-                      >
-                        <span class="prism-popover-opt-name">{p.name}</span>
-                        <span class="prism-popover-opt-model">{p.model}</span>
-                      </button>
-                    ))}
+                    {(chatProviders.length > 0 ? chatProviders : providers).map((p) => {
+                      const liveSotaModels = (modelsByProvider[p.id] ?? [])
+                        .filter((m) => !/embed/i.test(m))
+                        .slice(0, 6);
+                      return (
+                        <div key={p.id} class="prism-popover-provider-group">
+                          <button
+                            type="button"
+                            class={`prism-popover-option ${p.id === activeProvider?.id ? "is-active" : ""}`}
+                            onClick={() => {
+                              postToHost({
+                                channel: BRIDGE_CHANNEL,
+                                type: "ui:setActiveProvider",
+                                profileId: p.id,
+                              });
+                              setShowProviderMenu(false);
+                            }}
+                          >
+                            <span class="prism-popover-opt-name">{p.name}</span>
+                            <span class="prism-popover-opt-model">{p.model}</span>
+                          </button>
+                          {liveSotaModels.length > 1 && (
+                            <div class="prism-popover-sota-chips" role="group" aria-label={`SOTA models for ${p.name}`}>
+                              {liveSotaModels.map((modelId) => {
+                                const isCur = p.id === activeProvider?.id && p.model === modelId;
+                                return (
+                                  <button
+                                    key={modelId}
+                                    type="button"
+                                    class={`prism-popover-sota-chip ${isCur ? "is-active" : ""}`}
+                                    title={`Switch ${p.name} to ${modelId}`}
+                                    onClick={() => {
+                                      postToHost({
+                                        channel: BRIDGE_CHANNEL,
+                                        type: "ui:setProviderModel",
+                                        profileId: p.id,
+                                        model: modelId,
+                                      });
+                                      setShowProviderMenu(false);
+                                    }}
+                                  >
+                                    {modelId}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                     <div class="prism-popover-sep" />
+                    <button
+                      type="button"
+                      class="prism-popover-option"
+                      onClick={() => {
+                        postToHost({ channel: BRIDGE_CHANNEL, type: "ui:refreshAllModels" });
+                        showTransientNotice("info", "Refreshing live SOTA models across configured providers…");
+                      }}
+                    >
+                      <span class="prism-popover-opt-name">Refresh SOTA models</span>
+                    </button>
                     <button
                       type="button"
                       class="prism-popover-option"
@@ -2245,6 +2743,59 @@ export function App(): JSX.Element {
           </div>
         </div>
       </footer>
+
+      {pendingDeleteSession && (
+        <div
+          class="prism-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete chat history"
+          onClick={() => setPendingDeleteSession(null)}
+        >
+          <div class="prism-modal-card" onClick={(e) => e.stopPropagation()}>
+            <h3 class="prism-modal-title">
+              {pendingDeleteSession.deleteAll
+                ? "Delete All Chat History?"
+                : "Delete Chat History?"}
+            </h3>
+            <p class="prism-modal-desc">
+              {pendingDeleteSession.deleteAll ? (
+                <>
+                  Delete <strong>{pendingDeleteSession.title}</strong> (
+                  {pendingDeleteSession.nodeCount} message
+                  {pendingDeleteSession.nodeCount === 1 ? "" : "s"})? The corresponding Zotero JSON
+                  history item and cached files will also be permanently deleted.
+                </>
+              ) : (
+                <>
+                  Delete <strong>“{pendingDeleteSession.title}”</strong> (
+                  {pendingDeleteSession.nodeCount} message
+                  {pendingDeleteSession.nodeCount === 1 ? "" : "s"})?
+                  {pendingDeleteSession.isLastSession
+                    ? " Because this is the only session for this item, the corresponding Zotero JSON history item and cached files will also be permanently deleted."
+                    : " This session and any unused media attachments will be permanently removed."}
+                </>
+              )}
+            </p>
+            <div class="prism-modal-actions">
+              <button
+                type="button"
+                class="prism-btn-mini"
+                onClick={() => setPendingDeleteSession(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="prism-btn-mini is-danger"
+                onClick={handleConfirmDeleteSession}
+              >
+                Delete Permanently
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ImageLightbox
         image={lightboxImage}

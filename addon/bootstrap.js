@@ -46,6 +46,7 @@ async function startup({ id, version, rootURI }, _reason) {
     Services,
     Components,
     ChromeUtils,
+    ChromeWorker: typeof ChromeWorker !== "undefined" ? ChromeWorker : undefined,
     fetch: typeof fetch !== "undefined" ? fetch : mainWin?.fetch?.bind(mainWin),
     AbortController:
       typeof AbortController !== "undefined" ? AbortController : mainWin?.AbortController,
@@ -100,4 +101,5 @@ function shutdown(_data, _reason) {
     }
     chromeHandle = undefined;
   }
+  addonData = undefined;
 }
