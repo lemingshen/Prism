@@ -21,6 +21,7 @@ import {
 import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
+import { skillsManager } from "./host/skillsManager";
 
 function getAddon() {
   return Zotero.Prism;
@@ -189,7 +190,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               win?.ZoteroPane?.getSelectedCollection?.();
             if (!host || !col || typeof col !== "object") return;
             host.attachMentionAndOpen(buildMentionCandidateFromCollection(col), {
-              switchScope: "collection",
               focusInput: true,
             });
           },
@@ -269,6 +269,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                   mimeType: cachedCrop.mimeType,
                   dataBase64: cachedCrop.dataBase64,
                   name: cachedCrop.caption || cachedCrop.name,
+                  caption: cachedCrop.caption,
+                  pdfCropRef: cachedCrop.pdfCropRef,
                   attachmentKey: attachment?.key ?? null,
                 }
               : {
@@ -400,6 +402,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                   mimeType: cachedCrop.mimeType,
                   dataBase64: cachedCrop.dataBase64,
                   name: cachedCrop.caption || cachedCrop.name,
+                  caption: cachedCrop.caption,
+                  pdfCropRef: cachedCrop.pdfCropRef,
                   attachmentKey: attachment?.key ?? null,
                 }
               : {
@@ -498,6 +502,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
 
   semanticIndexManager.startNotifier();
   inboundMcpServer.syncWithPrefs();
+  mcpClientManager.restoreCachedTools();
   addon.data.initialized = true;
 }
 
@@ -542,6 +547,17 @@ function onShutdown(): void {
   logger.debug(`Shutting down ${PLUGIN_NAME}`);
   addon.data.alive = false;
   addon.data.initialized = false;
+
+  // Tear down per-window SidebarHosts first so in-flight streams abort cleanly before flushing stores
+  const allWindows = new Set<Window>([
+    ...addon.data.windowCleanups.keys(),
+    ...addon.data.sidebarHosts.keys(),
+    ...addon.data.loadedWindows.values(),
+  ]);
+  for (const win of allWindows) {
+    addon.runWindowCleanups(win);
+  }
+
   extractionManager.cancelActiveRun();
   semanticIndexManager.destroy();
   inboundMcpServer.destroy();
@@ -550,6 +566,7 @@ function onShutdown(): void {
   chatStoreManager.destroy();
   libraryMutationManager.destroy();
   annotationManager.destroy();
+  skillsManager.destroy();
   clearPaperTextCache();
 
   for (const entry of addon.data.readerEventHandlers) {
@@ -578,15 +595,6 @@ function onShutdown(): void {
       logger.error(err, "Failed to unregister preference pane");
     }
     addon.data.prefPaneId = null;
-  }
-
-  const allWindows = new Set<Window>([
-    ...addon.data.windowCleanups.keys(),
-    ...addon.data.sidebarHosts.keys(),
-    ...addon.data.loadedWindows.values(),
-  ]);
-  for (const win of allWindows) {
-    addon.runWindowCleanups(win);
   }
 }
 

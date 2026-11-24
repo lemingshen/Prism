@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import type { AttachedContextItem, ChatScope, ReadingContextSnapshot } from "../../core/types";
+import type { AttachedContextItem, ReadingContextSnapshot } from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import {
   CloseIcon,
@@ -13,94 +13,56 @@ import {
 } from "./Icons";
 
 interface ScopeHeaderProps {
-  scope: ChatScope;
   context: ReadingContextSnapshot;
   isSynthesisMode?: boolean;
-  onScopeChange: (scope: ChatScope) => void;
 }
 
-const SCOPE_OPTIONS: Array<{ value: ChatScope; label: string }> = [
-  { value: "paper", label: "This Paper" },
-  { value: "collection", label: "Collection" },
-  { value: "library", label: "Library" },
-];
-
 export function ScopeHeader({
-  scope,
   context,
   isSynthesisMode = false,
-  onScopeChange,
 }: ScopeHeaderProps): JSX.Element {
   const hasPaper = Boolean(context.title);
   const metaParts = [context.authorsSummary, context.year].filter(Boolean);
 
   return (
     <div class="prism-context-strip">
-      <div class="prism-scope-tabs" role="tablist" aria-label="Chat scope">
-        {SCOPE_OPTIONS.map((opt) => (
-          <button
-            key={opt.value}
-            type="button"
-            role="tab"
-            aria-selected={scope === opt.value}
-            class={`prism-scope-tab ${scope === opt.value ? "is-active" : ""}`}
-            onClick={() => onScopeChange(opt.value)}
-          >
-            {opt.label}
-          </button>
-        ))}
-      </div>
-
       <div class="prism-active-target">
-        {scope === "paper" ? (
-          hasPaper ? (
-            <div class="prism-target-compact">
-              <FileTextIcon size={13} class="prism-target-icon" />
-              <div class="prism-target-text-col">
-                <span class="prism-target-title" title={context.title ?? undefined}>
-                  {context.title}
-                </span>
-                {metaParts.length > 0 && (
-                  <span class="prism-target-subtitle">{metaParts.join(" · ")}</span>
-                )}
-              </div>
-              {isSynthesisMode ? (
-                <span class="prism-synthesis-badge" title="Cross-paper comparative synthesis active">
-                  Synthesis
-                </span>
-              ) : context.currentPage ? (
-                <span class="prism-page-badge">
-                  p.{context.currentPage}
-                  {context.totalPages ? `/${context.totalPages}` : ""}
-                </span>
-              ) : (
-                <span class="prism-source-badge">
-                  {context.source === "reader" ? "PDF" : "Item"}
-                </span>
+        {hasPaper ? (
+          <div class="prism-target-compact">
+            <FileTextIcon size={13} class="prism-target-icon" />
+            <div class="prism-target-text-col">
+              <span class="prism-target-title" title={context.title ?? undefined}>
+                {context.title}
+              </span>
+              {metaParts.length > 0 && (
+                <span class="prism-target-subtitle">{metaParts.join(" · ")}</span>
               )}
             </div>
-          ) : (
-            <div class="prism-target-empty">
-              Select a paper or open a PDF to bind chat history automatically.
-            </div>
-          )
-        ) : scope === "collection" ? (
+            {isSynthesisMode ? (
+              <span class="prism-synthesis-badge" title="Cross-paper comparative synthesis active">
+                Synthesis
+              </span>
+            ) : context.currentPage ? (
+              <span class="prism-page-badge">
+                p.{context.currentPage}
+                {context.totalPages ? `/${context.totalPages}` : ""}
+              </span>
+            ) : (
+              <span class="prism-source-badge">
+                {context.source === "reader" ? "PDF" : "Item"}
+              </span>
+            )}
+          </div>
+        ) : context.collectionName ? (
           <div class="prism-target-compact">
-            <span class="prism-target-title">
-              {context.collectionName
-                ? `Collection: ${context.collectionName}`
-                : "Current Collection"}
-            </span>
-            <span class="prism-synthesis-badge" title="Cross-paper synthesis with per-paper citations">
-              Synthesis
+            <FolderIcon size={13} class="prism-target-icon" />
+            <span class="prism-target-title" title={context.collectionName}>
+              {context.collectionName}
             </span>
           </div>
         ) : (
-          <div class="prism-target-compact">
-            <span class="prism-target-title">Entire Zotero Library</span>
-            <span class="prism-synthesis-badge" title="Cross-paper synthesis across your library">
-              Synthesis
-            </span>
+          <div class="prism-target-empty">
+            Select a paper or open a PDF to bind chat history automatically.
           </div>
         )}
       </div>

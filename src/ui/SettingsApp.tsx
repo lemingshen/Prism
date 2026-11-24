@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { PLUGIN_NAME } from "../core/config";
-import { clampFontSize, clampMaxToolSteps } from "../core/providers/catalog";
+import { clampFontSize, clampMaxToolSteps, clampUiFontSize } from "../core/providers/catalog";
 import { DEFAULT_TOGGLE_SHORTCUT, normalizeShortcutSpec } from "../core/uiHelpers";
 import {
   BRIDGE_CHANNEL,
@@ -126,6 +126,7 @@ export function SettingsApp(): JSX.Element {
   const [taskRouting, setTaskRouting] = useState<TaskRoutingConfig>({});
   const [storageMode, setStorageMode] = useState<StorageMode>("attachment");
   const [fontSize, setFontSize] = useState<number>(13);
+  const [uiFontSize, setUiFontSize] = useState<number>(13);
   const [toggleShortcut, setToggleShortcut] = useState<string>(DEFAULT_TOGGLE_SHORTCUT);
   const [platform, setPlatform] = useState<"mac" | "win" | "linux">("mac");
   const [maxToolSteps, setMaxToolSteps] = useState<number>(6);
@@ -149,23 +150,16 @@ export function SettingsApp(): JSX.Element {
   const [modelsResults, setModelsResults] = useState<Record<string, ModelsListResult>>({});
   const [fetchingModelsIds, setFetchingModelsIds] = useState<Record<string, boolean>>({});
 
-  const testWatchdogsRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const fetchWatchdogsRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-
-  const clearWatchdog = useCallback(
-    (map: Record<string, ReturnType<typeof setTimeout>>, profileId: string) => {
-      const handle = map[profileId];
-      if (handle !== undefined) {
-        clearTimeout(handle);
-        delete map[profileId];
-      }
-    },
-    [],
-  );
-
   useEffect(() => {
     document.documentElement.style.setProperty("--prism-font-size", `${clampFontSize(fontSize)}px`);
   }, [fontSize]);
+
+  useEffect(() => {
+    const clamped = clampUiFontSize(uiFontSize);
+    const root = document.documentElement;
+    root.style.setProperty("--prism-ui-font-size", `${clamped}px`);
+    root.style.setProperty("--prism-ui-scale", String(clamped / 13));
+  }, [uiFontSize]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -181,6 +175,9 @@ export function SettingsApp(): JSX.Element {
           setPlatform(data.platform);
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
+          if (typeof data.uiFontSize === "number") {
+            setUiFontSize(clampUiFontSize(data.uiFontSize));
+          }
           setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
@@ -221,6 +218,9 @@ export function SettingsApp(): JSX.Element {
           }
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
+          if (typeof data.uiFontSize === "number") {
+            setUiFontSize(clampUiFontSize(data.uiFontSize));
+          }
           if (data.toggleShortcut) {
             setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           }
@@ -241,14 +241,12 @@ export function SettingsApp(): JSX.Element {
         }
         case "host:providerTestResult": {
           const { result } = data;
-          clearWatchdog(testWatchdogsRef.current, result.profileId);
           setTestingIds((prev) => ({ ...prev, [result.profileId]: false }));
           setTestResults((prev) => ({ ...prev, [result.profileId]: result }));
           break;
         }
         case "host:modelsListed": {
           const { result } = data;
-          clearWatchdog(fetchWatchdogsRef.current, result.profileId);
           setFetchingModelsIds((prev) => ({ ...prev, [result.profileId]: false }));
           setModelsResults((prev) => ({ ...prev, [result.profileId]: result }));
           break;
@@ -285,14 +283,8 @@ export function SettingsApp(): JSX.Element {
 
     return () => {
       window.removeEventListener("message", onMessage);
-      for (const id of Object.keys(testWatchdogsRef.current)) {
-        clearWatchdog(testWatchdogsRef.current, id);
-      }
-      for (const id of Object.keys(fetchWatchdogsRef.current)) {
-        clearWatchdog(fetchWatchdogsRef.current, id);
-      }
     };
-  }, [clearWatchdog]);
+  }, []);
 
   const handleSaveProvider = (inputPayload: ProviderSaveInput, setActive?: boolean) => {
     postToHost({
@@ -305,7 +297,6 @@ export function SettingsApp(): JSX.Element {
 
   const handleTestProvider = (inputPayload: ProviderSaveInput) => {
     const profileId = inputPayload.profile.id;
-    clearWatchdog(testWatchdogsRef.current, profileId);
     setTestingIds((prev) => ({ ...prev, [profileId]: true }));
 
     const sent = postToHost({
@@ -325,28 +316,11 @@ export function SettingsApp(): JSX.Element {
           message: "Could not reach Zotero host window. Reopen Prism Settings from Zotero.",
         },
       }));
-      return;
     }
-
-    testWatchdogsRef.current[profileId] = setTimeout(() => {
-      delete testWatchdogsRef.current[profileId];
-      setTestingIds((prev) => ({ ...prev, [profileId]: false }));
-      setTestResults((prev) => ({
-        ...prev,
-        [profileId]: {
-          profileId,
-          ok: false,
-          latencyMs: 25_000,
-          message:
-            "Connection test timed out waiting for response (25s). Verify your API key, model ID, and network/proxy.",
-        },
-      }));
-    }, 25_000);
   };
 
   const handleFetchModels = (inputPayload: ProviderSaveInput) => {
     const profileId = inputPayload.profile.id;
-    clearWatchdog(fetchWatchdogsRef.current, profileId);
     setFetchingModelsIds((prev) => ({ ...prev, [profileId]: true }));
 
     const sent = postToHost({
@@ -366,28 +340,19 @@ export function SettingsApp(): JSX.Element {
           error: "Could not reach Zotero host window.",
         },
       }));
-      return;
     }
-
-    fetchWatchdogsRef.current[profileId] = setTimeout(() => {
-      delete fetchWatchdogsRef.current[profileId];
-      setFetchingModelsIds((prev) => ({ ...prev, [profileId]: false }));
-      setModelsResults((prev) => ({
-        ...prev,
-        [profileId]: {
-          profileId,
-          ok: false,
-          models: [],
-          error: "Timed out fetching models (25s).",
-        },
-      }));
-    }, 25_000);
   };
 
   const handleChangeFontSize = (nextSize: number) => {
     const clamped = clampFontSize(nextSize);
     setFontSize(clamped);
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setFontSize", fontSize: clamped });
+  };
+
+  const handleChangeUiFontSize = (nextSize: number) => {
+    const clamped = clampUiFontSize(nextSize);
+    setUiFontSize(clamped);
+    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setUiFontSize", uiFontSize: clamped });
   };
 
   const handleChangeToggleShortcut = (nextShortcut: string) => {
@@ -571,6 +536,12 @@ export function SettingsApp(): JSX.Element {
               onBackupSkillsToNote={() =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:backupSkillsToNote" })
               }
+              onRestoreSkillsFromNote={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:restoreSkillsFromNote" })
+              }
+              onExportSkillMarkdown={(skillId) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:exportSkillMarkdown", skillId })
+              }
               onCopyText={(text) => {
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
                 if (navigator.clipboard?.writeText) {
@@ -586,6 +557,7 @@ export function SettingsApp(): JSX.Element {
             taskRouting={taskRouting}
             storageMode={storageMode}
             fontSize={fontSize}
+            uiFontSize={uiFontSize}
             toggleShortcut={toggleShortcut}
             platform={platform}
             maxToolSteps={maxToolSteps}
@@ -611,6 +583,7 @@ export function SettingsApp(): JSX.Element {
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setStorageMode", storageMode: mode })
             }
             onChangeFontSize={handleChangeFontSize}
+            onChangeUiFontSize={handleChangeUiFontSize}
             onChangeToggleShortcut={handleChangeToggleShortcut}
             onChangeMaxToolSteps={handleChangeMaxToolSteps}
             onChangeShowCostEstimates={handleChangeShowCostEstimates}

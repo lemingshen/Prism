@@ -1,7 +1,7 @@
 /**
  * Pure TypeScript engines for Epic 7 (Safe Library Organization & Note Authoring):
  * - FR-7.1 Diff builders for metadata, tags, collections, and notes
- * - FR-7.2 Venue normalization, OpenAlex abstract reconstruction, metadata audit
+ * - FR-7.2 Venue normalization and metadata audit
  * - FR-7.3 Rich Markdown -> Zotero Note HTML (tables, LaTeX math, embedded images, zotero:// links)
  *   and surgical note patching with multi-occurrence disambiguation + unified line diffs
  *
@@ -176,31 +176,6 @@ export function normalizeDoi(rawDoi: string): string {
 }
 
 /**
- * Reconstructs plain-text abstract from OpenAlex's `abstract_inverted_index` object (`FR-7.2`).
- */
-export function reconstructOpenAlexAbstract(
-  invertedIndex: Record<string, number[]> | null | undefined,
-): string {
-  if (!invertedIndex || typeof invertedIndex !== "object") return "";
-  const pairs: Array<{ pos: number; word: string }> = [];
-  for (const [word, positions] of Object.entries(invertedIndex)) {
-    if (!Array.isArray(positions)) continue;
-    for (const pos of positions) {
-      if (typeof pos === "number" && Number.isFinite(pos) && pos >= 0) {
-        pairs.push({ pos, word });
-      }
-    }
-  }
-  if (pairs.length === 0) return "";
-  pairs.sort((a, b) => a.pos - b.pos);
-  return pairs
-    .map((p) => p.word)
-    .join(" ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/**
  * Computes field-by-field before/after metadata changes without overwriting non-empty fields
  * unless `overwriteExisting` is explicitly true (`FR-7.1` & `FR-7.2`).
  */
@@ -222,7 +197,17 @@ export function diffMetadataFields(
       after = normalizeVenueName(after);
     }
     if (before && !overwrite && before === after) continue;
-    if (before && !overwrite && field !== "publicationTitle" && field !== "DOI") continue;
+    // Only auto-normalize existing non-empty venue fields when overwriteExisting is false;
+    // never silently clobber an existing DOI on a title-based external lookup.
+    if (
+      before &&
+      !overwrite &&
+      field !== "publicationTitle" &&
+      field !== "proceedingsTitle" &&
+      field !== "conferenceName"
+    ) {
+      continue;
+    }
     if (before === after) continue;
 
     changes.push({
@@ -589,16 +574,111 @@ export function findNotePatchOccurrences(
   });
 }
 
+const ALLOWED_NOTE_HTML_TAGS = new Set([
+  "p",
+  "div",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "u",
+  "s",
+  "del",
+  "code",
+  "pre",
+  "ul",
+  "ol",
+  "li",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "a",
+  "span",
+  "br",
+  "hr",
+  "table",
+  "thead",
+  "tbody",
+  "tr",
+  "th",
+  "td",
+  "blockquote",
+  "sup",
+  "sub",
+]);
+
+function sanitizeNoteReplacementHtml(html: string): string {
+  // Strip dangerous container elements completely
+  const stripped = html
+    .replace(/<(script|style|iframe|object|embed|svg|math|form)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<(script|style|iframe|object|embed|svg|math|form|img|input)\b[^>]*\/?>/gi, "");
+  // Keep only allowlisted formatting tags with safe href/class attributes
+  return stripped.replace(/<(\/?)([a-zA-Z0-9]+)([^>]*)>/g, (_m, slash: string, rawTag: string, attrs: string) => {
+    const tag = rawTag.toLowerCase();
+    if (!ALLOWED_NOTE_HTML_TAGS.has(tag)) return "";
+    if (slash) return `</${tag}>`;
+    if (tag === "br" || tag === "hr") return `<${tag}/>`;
+    if (tag === "a") {
+      const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? "").trim();
+      if (/^(?:https?:\/\/|zotero:\/\/|mailto:)/i.test(href)) {
+        return `<a href="${escapeHtml(href)}">`;
+      }
+      return "<a>";
+    }
+    if (tag === "span" || tag === "p") {
+      const clsMatch = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const cls = (clsMatch?.[1] ?? clsMatch?.[2] ?? "").trim();
+      if (cls === "math") return `<${tag} class="math">`;
+    }
+    return `<${tag}>`;
+  });
+}
+
 function formatReplacementForHtml(replaceText: string, rawMatched: string): string {
-  // If replacement already contains intentional HTML tags, keep it; otherwise escape text cleanly
+  // If replacement contains intentional formatting HTML tags, sanitize strictly before inserting
   if (/<(p|div|strong|em|code|ul|ol|li|h[1-6]|a|span|br|table|blockquote)\b/i.test(replaceText)) {
-    return replaceText;
+    return sanitizeNoteReplacementHtml(replaceText);
   }
   // If replacement is multiline Markdown paragraphs and matched whole block, preserve line breaks
   if (replaceText.includes("\n") && !rawMatched.includes("<")) {
     return escapeHtml(replaceText).replace(/\n/g, "<br/>");
   }
   return escapeHtml(replaceText).replace(/\n/g, "<br/>");
+}
+
+/**
+ * Rebalances any inline HTML tags that were opened or closed exclusively inside `rawMatched`
+ * so replacing text spanning `<strong>...</strong>` boundaries never emits broken unbalanced HTML.
+ */
+function balanceMatchedHtmlBoundaries(rawMatched: string, replacementHtml: string): string {
+  const voidTags = new Set(["br", "hr", "img", "input", "meta", "link"]);
+  const unmatchedCloses: string[] = [];
+  const openStack: Array<{ name: string; fullTag: string }> = [];
+  const tagRe = /<(\/?)([a-zA-Z0-9]+)(?:\s[^>]*)?(\/?)>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(rawMatched)) !== null) {
+    const isClose = m[1] === "/";
+    const name = m[2]!.toLowerCase();
+    const isSelfClosing = m[3] === "/" || voidTags.has(name);
+    if (isSelfClosing) continue;
+    if (!isClose) {
+      openStack.push({ name, fullTag: m[0] });
+    } else {
+      const lastOpenIdx = openStack.map((o) => o.name).lastIndexOf(name);
+      if (lastOpenIdx !== -1) {
+        openStack.splice(lastOpenIdx, 1);
+      } else {
+        unmatchedCloses.push(name);
+      }
+    }
+  }
+  const closingPrefix = unmatchedCloses.map((name) => `</${name}>`).join("");
+  const reopeningSuffix = openStack.map((o) => o.fullTag).join("");
+  return `${replacementHtml}${closingPrefix}${reopeningSuffix}`;
 }
 
 /**
@@ -628,7 +708,8 @@ export function applyNotePatchToHtml(
   for (const idx of sortedDesc) {
     const m = matches[idx]!;
     const replacementHtml = formatReplacementForHtml(replaceText, m.rawMatched);
-    result = result.slice(0, m.start) + replacementHtml + result.slice(m.end);
+    const balanced = balanceMatchedHtmlBoundaries(m.rawMatched, replacementHtml);
+    result = result.slice(0, m.start) + balanced + result.slice(m.end);
   }
 
   return {

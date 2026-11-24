@@ -17,7 +17,6 @@ import {
   htmlToReadableNoteText,
   normalizeDoi,
   normalizeVenueName,
-  reconstructOpenAlexAbstract,
   renderMarkdownToZoteroNoteHtml,
 } from "../core/libraryMutations";
 import type {
@@ -33,7 +32,6 @@ import type {
 import { createUuid } from "../core/uiHelpers";
 import { annotationManager } from "./annotationManager";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
-import { resolveOpenAlexWork } from "./externalDiscovery";
 import { logger } from "./logger";
 import { mcpClientManager } from "./mcpClientManager";
 import { formatZoteroError, runTransactionWithTagRetry } from "./zoteroDbHelpers";
@@ -90,7 +88,7 @@ async function fetchJsonViaZoteroHttp(url: string, timeoutMs = 12_000): Promise<
 }
 
 /**
- * Queries Crossref & OpenAlex (zero account needed) to repair missing DOI, abstract, venue,
+ * Queries Crossref (free, zero account needed) to repair missing DOI, abstract, venue,
  * publication year, volume, issue, or pages (`FR-7.2`).
  */
 export async function lookupExternalMetadataRepair(input: {
@@ -165,56 +163,6 @@ export async function lookupExternalMetadataRepair(input: {
     logger.debug(`Crossref metadata lookup skipped: ${String(err)}`);
   }
 
-  // 2. OpenAlex lookup (especially strong for missing abstracts & open DOIs)
-  try {
-    const resolvedDoi = mergedFields.DOI || cleanDoi;
-    const oaUrl = resolvedDoi
-      ? `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(resolvedDoi)}`
-      : input.title
-        ? `https://api.openalex.org/works?search=${encodeURIComponent(input.title)}&per-page=1`
-        : "";
-    if (oaUrl) {
-      const json = (await fetchJsonViaZoteroHttp(oaUrl)) as {
-        results?: Array<Record<string, unknown>>;
-      } & Record<string, unknown>;
-      const work = resolvedDoi ? json : json?.results?.[0];
-      if (work && typeof work === "object") {
-        const oaTitle = String(work.title ?? "");
-        const titleMatches =
-          Boolean(resolvedDoi) ||
-          (input.title &&
-            oaTitle &&
-            oaTitle.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 28) ===
-              input.title.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 28));
-
-        if (titleMatches) {
-          sources.push("OpenAlex");
-          if (!mergedFields.DOI && typeof work.doi === "string" && work.doi.trim()) {
-            mergedFields.DOI = normalizeDoi(work.doi);
-          }
-          if (!mergedFields.date && typeof work.publication_year === "number") {
-            mergedFields.date = String(work.publication_year);
-          }
-          if (!mergedFields.publicationTitle) {
-            const loc = work.primary_location as
-              | { source?: { display_name?: string } }
-              | undefined;
-            const venue = loc?.source?.display_name?.trim();
-            if (venue) mergedFields.publicationTitle = normalizeVenueName(venue);
-          }
-          if (!mergedFields.abstractNote && work.abstract_inverted_index) {
-            const abs = reconstructOpenAlexAbstract(
-              work.abstract_inverted_index as Record<string, number[]>,
-            );
-            if (abs) mergedFields.abstractNote = abs;
-          }
-        }
-      }
-    }
-  } catch (err) {
-    logger.debug(`OpenAlex metadata lookup skipped: ${String(err)}`);
-  }
-
   if (Object.keys(mergedFields).length === 0) {
     return null;
   }
@@ -259,6 +207,13 @@ function resolveCollectionInput(
     }
   }
   return out;
+}
+
+function getVenueFieldForItem(item: Zotero.Item): string {
+  const itemType = String(item.itemType ?? "").toLowerCase();
+  if (itemType === "conferencepaper") return "proceedingsTitle";
+  if (itemType === "booksection") return "bookTitle";
+  return "publicationTitle";
 }
 
 function readItemEditableFields(item: Zotero.Item, fieldNames: string[]): Record<string, string> {
@@ -368,7 +323,7 @@ class LibraryMutationManager {
 
   /**
    * Audits papers for missing DOIs, abstracts, dates, or inconsistent venue formatting,
-   * optionally querying Crossref/OpenAlex for repair suggestions (`FR-7.2`).
+   * optionally querying Crossref for repair suggestions (`FR-7.2`).
    */
   public async inspectMetadataIssues(input: {
     itemKeys?: string[];
@@ -407,21 +362,23 @@ class LibraryMutationManager {
       }
     }
 
-    const fieldsToAudit = ["title", "date", "publicationTitle", "DOI", "abstractNote", "volume", "issue", "pages"];
     const report = [];
 
     for (const item of items.slice(0, limit)) {
+      const venueField = getVenueFieldForItem(item);
+      const fieldsToAudit = ["title", "date", venueField, "DOI", "abstractNote", "volume", "issue", "pages"];
       const current = readItemEditableFields(item, fieldsToAudit);
       const issues: string[] = [];
       if (!current.DOI) issues.push("Missing DOI");
       if (!current.abstractNote) issues.push("Missing abstract");
       if (!current.date) issues.push("Missing publication date");
-      if (!current.publicationTitle) {
-        issues.push("Missing venue / publicationTitle");
+      const currentVenue = current[venueField] ?? "";
+      if (!currentVenue) {
+        issues.push(`Missing venue / ${venueField}`);
       } else {
-        const normalizedVenue = normalizeVenueName(current.publicationTitle);
-        if (normalizedVenue !== current.publicationTitle) {
-          issues.push(`Inconsistent venue formatting ("${current.publicationTitle}" → "${normalizedVenue}")`);
+        const normalizedVenue = normalizeVenueName(currentVenue);
+        if (normalizedVenue !== currentVenue) {
+          issues.push(`Inconsistent venue formatting ("${currentVenue}" → "${normalizedVenue}")`);
         }
       }
 
@@ -434,7 +391,12 @@ class LibraryMutationManager {
           firstAuthorLastName: creators[0]?.lastName || undefined,
         });
         if (ext) {
-          suggested = ext;
+          const mappedFields = { ...ext.fields };
+          if (mappedFields.publicationTitle && venueField !== "publicationTitle") {
+            mappedFields[venueField] = mappedFields.publicationTitle;
+            delete mappedFields.publicationTitle;
+          }
+          suggested = { source: ext.source, fields: mappedFields };
         }
       }
 
@@ -471,6 +433,7 @@ class LibraryMutationManager {
       if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) continue;
 
       const paperTitle = String(item.getField?.("title") ?? "Untitled").trim();
+      const venueField = getVenueFieldForItem(item);
       const mergedProposed: Record<string, string> = {};
       const sources: string[] = [];
 
@@ -483,14 +446,23 @@ class LibraryMutationManager {
         });
         if (ext) {
           Object.assign(mergedProposed, ext.fields);
+          if (mergedProposed.publicationTitle && venueField !== "publicationTitle") {
+            mergedProposed[venueField] = mergedProposed.publicationTitle;
+            delete mergedProposed.publicationTitle;
+          }
           sources.push(ext.source);
         }
         // Also normalize existing venue even if external lookup found nothing new
-        const existingVenue = String(item.getField?.("publicationTitle") ?? "").trim();
-        if (existingVenue && !mergedProposed.publicationTitle) {
+        let existingVenue = "";
+        try {
+          existingVenue = String(item.getField?.(venueField) ?? "").trim();
+        } catch {
+          // Non-fatal: venueField may not apply to this itemType
+        }
+        if (existingVenue && !mergedProposed[venueField]) {
           const norm = normalizeVenueName(existingVenue);
           if (norm !== existingVenue) {
-            mergedProposed.publicationTitle = norm;
+            mergedProposed[venueField] = norm;
             sources.push("Normalized");
           }
         }
@@ -499,7 +471,8 @@ class LibraryMutationManager {
       if (spec.fields && typeof spec.fields === "object") {
         for (const [k, v] of Object.entries(spec.fields)) {
           if (typeof v === "string" && v.trim()) {
-            mergedProposed[k] = v.trim();
+            const targetKey = k === "publicationTitle" ? venueField : k;
+            mergedProposed[targetKey] = v.trim();
           }
         }
         if (sources.length === 0) sources.push("Proposed");
@@ -761,15 +734,46 @@ class LibraryMutationManager {
     images?: Array<{ src: string; alt?: string }>;
     tags?: string[];
   }): Promise<{ ok: boolean; message: string; noteKey?: string }> {
-    const proposed = await this.proposeCreateNote({
+    const images = input.images;
+    let markdown = input.markdown;
+    let omittedImages = false;
+
+    let proposed = await this.proposeCreateNote({
       title: input.title,
-      markdown: input.markdown,
+      markdown,
       parentItemKey: input.parentItemKey ?? undefined,
       standalone: input.standalone,
       citations: input.citations,
-      images: input.images,
+      images,
       tags: input.tags ?? ["Prism Note"],
     });
+    if (
+      proposed.proposal?.noteCreate &&
+      proposed.proposal.noteCreate.htmlPreview.length > 230_000
+    ) {
+      if (images && images.length > 0) {
+        omittedImages = true;
+        markdown = `${markdown.trim()}\n\n> *Note: Embedded images were omitted to stay within Zotero's 250 KB note sync limit.*`;
+        proposed = await this.proposeCreateNote({
+          title: input.title,
+          markdown,
+          parentItemKey: input.parentItemKey ?? undefined,
+          standalone: input.standalone,
+          citations: input.citations,
+          tags: input.tags ?? ["Prism Note"],
+        });
+      }
+      if (
+        proposed.proposal?.noteCreate &&
+        proposed.proposal.noteCreate.htmlPreview.length > 230_000
+      ) {
+        return {
+          ok: false,
+          message:
+            "This reply exceeds Zotero's 250 KB Note sync limit. Export to Markdown or DOCX instead.",
+        };
+      }
+    }
     if (proposed.error || !proposed.proposal) {
       return { ok: false, message: proposed.error ?? "Could not prepare Zotero note." };
     }
@@ -781,12 +785,13 @@ class LibraryMutationManager {
       committed.undoSnapshot?.kind === "create_note"
         ? committed.undoSnapshot.createdNoteKey
         : undefined;
+    const suffix = omittedImages ? " (embedded images omitted to fit Zotero's 250 KB sync cap)" : "";
     return {
       ok: true,
       noteKey,
       message: committed.noteCreate?.standalone
-        ? `Saved standalone Zotero note "${committed.noteCreate.title}".`
-        : `Saved child Zotero note "${committed.noteCreate?.title ?? input.title}".`,
+        ? `Saved standalone Zotero note "${committed.noteCreate.title}"${suffix}.`
+        : `Saved child Zotero note "${committed.noteCreate?.title ?? input.title}"${suffix}.`,
     };
   }
 
@@ -906,14 +911,13 @@ class LibraryMutationManager {
   }
 
   /**
-   * Phase 1 (`propose()`): `import_paper` — prepares discovered OpenAlex/DOI papers for
-   * explicit user approval prior to creating Zotero items (`FR-8.1`).
+   * Phase 1 (`propose()`): `import_paper` — prepares discovered web-search / arXiv / DOI papers
+   * with target collection classification for explicit user approval prior to writing (`FR-8.1`).
    */
   public async proposeImportPapers(input: {
     summary?: string;
     papers: Array<{
       doi?: string;
-      openAlexId?: string;
       title?: string;
       authors?: string[];
       year?: number;
@@ -922,59 +926,144 @@ class LibraryMutationManager {
       url?: string;
       openAccessPdfUrl?: string;
       collectionKey?: string;
+      collectionName?: string;
+      reason?: string;
     }>;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
+    const libraryID = Zotero.Libraries.userLibraryID;
+    const allCols = getAllUserCollections();
     const imports: ProposedPaperImport[] = [];
+    const seenNormalizedTitles = new Set<string>();
+    let skippedDuplicateCount = 0;
+
+    const normalizeTitleKey = (raw: string): string =>
+      raw
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+        .trim();
 
     for (const spec of input.papers.slice(0, 10)) {
-      let title = spec.title?.trim() ?? "";
-      let authors = Array.isArray(spec.authors) ? spec.authors.map(String).filter(Boolean) : [];
+      const title = spec.title?.trim() ?? "";
+      const authors = Array.isArray(spec.authors) ? spec.authors.map(String).filter(Boolean) : [];
       let year = spec.year;
       let venue = spec.venue?.trim();
       let abstractText = spec.abstractText?.trim();
+      const url = spec.url?.trim();
+      const openAccessPdfUrl = spec.openAccessPdfUrl?.trim();
       let doi = spec.doi ? normalizeDoi(spec.doi) : undefined;
-      let openAlexId = spec.openAlexId?.trim();
-      let url = spec.url?.trim();
-      let openAccessPdfUrl = spec.openAccessPdfUrl?.trim();
-      let citedByCount: number | undefined;
 
-      if ((!title || authors.length === 0) && (doi || openAlexId)) {
-        const resolved = await resolveOpenAlexWork({ doi, openAlexId });
-        if (resolved) {
-          title = title || resolved.title;
-          if (authors.length === 0) authors = resolved.authors;
-          year = year ?? resolved.year;
-          venue = venue || resolved.venue;
-          abstractText = abstractText || resolved.abstractText;
-          doi = doi || resolved.doi;
-          openAlexId = openAlexId || resolved.openAlexId;
-          url = url || resolved.url;
-          openAccessPdfUrl = openAccessPdfUrl || resolved.openAccessPdfUrl;
-          citedByCount = resolved.citedByCount;
+      // Auto-derive canonical arXiv DOI from arXiv landing/PDF URLs when DOI was omitted
+      if (!doi && url) {
+        const arxivMatch = url.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})(?:v\d+)?/i);
+        if (arxivMatch?.[1]) {
+          doi = `10.48550/arXiv.${arxivMatch[1]}`;
+        }
+      }
+
+      // Lightweight Crossref enrichment if web-search metadata is missing DOI, venue, year, or abstract
+      if ((doi || title) && (!doi || !venue || !year || !abstractText)) {
+        try {
+          const repair = await lookupExternalMetadataRepair({
+            doi,
+            title: title || undefined,
+            firstAuthorLastName: authors[0]?.split(/\s+/).pop(),
+          });
+          if (repair?.fields) {
+            doi = doi || repair.fields.DOI;
+            venue = venue || repair.fields.publicationTitle;
+            abstractText = abstractText || repair.fields.abstractNote;
+            if (!year && repair.fields.date) {
+              const yMatch = repair.fields.date.match(/\b(19|20)\d{2}\b/);
+              if (yMatch?.[0]) year = Number(yMatch[0]);
+            }
+          }
+        } catch {
+          // Non-fatal: web-search metadata alone is still valid for import
         }
       }
 
       if (!title && !doi) continue;
+
+      const titleNorm = title ? normalizeTitleKey(title) : "";
+      if (titleNorm && seenNormalizedTitles.has(titleNorm)) {
+        continue;
+      }
+
+      // Skip papers already in the user's library (matched by DOI or exact title)
+      let alreadyInLibrary = false;
+      if (doi) {
+        try {
+          const dupSearch = new Zotero.Search({ libraryID });
+          dupSearch.addCondition("DOI", "is", doi);
+          dupSearch.addCondition("deleted", "false");
+          const existingIds = await dupSearch.search();
+          if (existingIds.length > 0) {
+            alreadyInLibrary = true;
+          }
+        } catch {
+          // Non-fatal duplicate check
+        }
+      }
+      if (!alreadyInLibrary && title && title.length >= 12) {
+        try {
+          const titleSearch = new Zotero.Search({ libraryID });
+          titleSearch.addCondition("title", "is", title);
+          titleSearch.addCondition("deleted", "false");
+          const existingIds = await titleSearch.search();
+          if (existingIds.length > 0) {
+            alreadyInLibrary = true;
+          }
+        } catch {
+          // Non-fatal duplicate check
+        }
+      }
+      if (alreadyInLibrary) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+
+      if (titleNorm) {
+        seenNormalizedTitles.add(titleNorm);
+      }
+
+      const rawColCandidates = [spec.collectionKey?.trim(), spec.collectionName?.trim()].filter(
+        (v): v is string => Boolean(v),
+      );
+      const resolvedCol =
+        rawColCandidates.length > 0
+          ? resolveCollectionInput(rawColCandidates, allCols)[0]
+          : undefined;
+      const requestedNewColName =
+        !resolvedCol && spec.collectionName?.trim()
+          ? spec.collectionName.trim().slice(0, 80)
+          : undefined;
+
       imports.push({
         id: `imp-${createUuid().slice(0, 10)}`,
         doi,
-        openAlexId,
         title: title || `DOI: ${doi}`,
         authors,
         year,
         venue,
         abstractText: abstractText?.slice(0, 1500),
-        citedByCount,
         url: url || (doi ? `https://doi.org/${doi}` : undefined),
         openAccessPdfUrl,
-        collectionKey: spec.collectionKey?.trim() || undefined,
+        collectionKey: resolvedCol?.key,
+        collectionName: resolvedCol?.name ?? requestedNewColName,
+        isNewCollection: Boolean(requestedNewColName),
+        reason: spec.reason?.trim()?.slice(0, 240) || undefined,
         selected: true,
       });
     }
 
     if (imports.length === 0) {
-      return { error: "No valid DOI or scholarly work metadata provided to import." };
+      return {
+        error:
+          skippedDuplicateCount > 0
+            ? `All ${skippedDuplicateCount} requested paper(s) are already in your Zotero library.`
+            : "No valid paper title, URL, or DOI provided to import.",
+      };
     }
 
     const now = Date.now();
@@ -1106,18 +1195,15 @@ class LibraryMutationManager {
           return this.failPending(existing, "Select at least one paper before approving.");
         }
 
-        const resolvedItems: Array<{ diff: ProposedTagDiff; item: Zotero.Item }> = [];
-        for (const diff of targets) {
-          const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
-          if (item && !item.deleted) resolvedItems.push({ diff, item });
-        }
-
         const undoItems: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }> = [];
-        const allAddedTags = resolvedItems.flatMap(({ diff }) => diff.addTags);
+        const allAddedTags = targets.flatMap((diff) => diff.addTags);
 
         await runTransactionWithTagRetry(allAddedTags, async () => {
           undoItems.length = 0;
-          for (const { diff, item } of resolvedItems) {
+          for (const diff of targets) {
+            // Re-fetch fresh Zotero.Item inside retry closure so rolled-back mutations never linger
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
+            if (!item || item.deleted) continue;
             const added: string[] = [];
             const removed: string[] = [];
             for (const t of diff.addTags) {
@@ -1287,17 +1373,85 @@ class LibraryMutationManager {
 
         const createdIds: number[] = [];
         const createdKeys: string[] = [];
+        const createdCollectionIds: number[] = [];
+        const createdCollectionKeys: string[] = [];
+        const existingCols = getAllUserCollections();
+        const newlyCreatedColByLowerName = new Map<string, string>();
 
         await runAtomicZoteroTransaction(async () => {
           for (const spec of targets) {
-            const item = new Zotero.Item("journalArticle");
+            let targetCollectionKey = spec.collectionKey;
+            if (!targetCollectionKey && spec.collectionName?.trim()) {
+              const lower = spec.collectionName.trim().toLowerCase();
+              const matchedExisting = existingCols.find((c) => c.name.toLowerCase() === lower);
+              if (matchedExisting) {
+                targetCollectionKey = matchedExisting.key;
+              } else if (newlyCreatedColByLowerName.has(lower)) {
+                targetCollectionKey = newlyCreatedColByLowerName.get(lower);
+              } else if (typeof Zotero.Collection === "function") {
+                const col = new Zotero.Collection({
+                  libraryID,
+                  name: spec.collectionName.trim(),
+                } as never);
+                col.name = spec.collectionName.trim();
+                await saveItemInsideTx(col as unknown as Zotero.Item);
+                targetCollectionKey = col.key;
+                newlyCreatedColByLowerName.set(lower, col.key);
+                createdCollectionIds.push(col.id);
+                createdCollectionKeys.push(col.key);
+              }
+            }
+
+            const venueStr = spec.venue ? normalizeVenueName(spec.venue) : "";
+            const isPreprint =
+              (!venueStr || /\barxiv\b|\bbiorxiv\b|\bmedrxiv\b|\bpreprint\b/i.test(venueStr)) &&
+              Boolean(
+                spec.url?.match(/arxiv\.org|biorxiv\.org|medrxiv\.org/i) ||
+                  spec.doi?.toLowerCase().startsWith("10.48550/arxiv"),
+              );
+            const isConference =
+              !isPreprint &&
+              /\b(?:proceedings|conference|symposium|workshop|neurips|icml|iclr|cvpr|iccv|eccv|acl|emnlp|naacl|aaai|ijcai|ccs|sp|usenix|ndss|chi|uist|sigcomm|sosp|osdi|icse|fse|ase|kdd|www|sigir)\b/i.test(
+                venueStr,
+              );
+            const itemType = isPreprint
+              ? "preprint"
+              : isConference
+                ? "conferencePaper"
+                : "journalArticle";
+
+            const item = new Zotero.Item(itemType);
             item.libraryID = libraryID;
             item.setField("title", spec.title);
-            if (spec.doi) item.setField("DOI", spec.doi);
+            if (spec.doi) {
+              try {
+                item.setField("DOI", spec.doi);
+              } catch {
+                // Skip if item type omits DOI field
+              }
+            }
             if (spec.year) item.setField("date", String(spec.year));
-            if (spec.venue) item.setField("publicationTitle", normalizeVenueName(spec.venue));
+            if (venueStr) {
+              const venueField =
+                itemType === "conferencePaper"
+                  ? "proceedingsTitle"
+                  : itemType === "preprint"
+                    ? "repository"
+                    : "publicationTitle";
+              try {
+                item.setField(venueField, venueStr);
+              } catch {
+                try {
+                  item.setField("publicationTitle", venueStr);
+                } catch {
+                  // Ignore unsupported venue field
+                }
+              }
+            }
             if (spec.abstractText) item.setField("abstractNote", spec.abstractText);
-            if (spec.url) item.setField("url", spec.url);
+            if (spec.url || spec.openAccessPdfUrl) {
+              item.setField("url", spec.url || spec.openAccessPdfUrl || "");
+            }
             if (spec.authors.length > 0 && typeof item.setCreators === "function") {
               item.setCreators(
                 spec.authors.map((full) => {
@@ -1308,8 +1462,8 @@ class LibraryMutationManager {
                 }),
               );
             }
-            if (spec.collectionKey) {
-              item.addToCollection(spec.collectionKey);
+            if (targetCollectionKey) {
+              item.addToCollection(targetCollectionKey);
             }
             await saveItemInsideTx(item);
             createdIds.push(item.id);
@@ -1328,6 +1482,10 @@ class LibraryMutationManager {
             kind: "import_paper",
             createdItemIds: createdIds,
             createdItemKeys: createdKeys,
+            createdCollectionIds:
+              createdCollectionIds.length > 0 ? createdCollectionIds : undefined,
+            createdCollectionKeys:
+              createdCollectionKeys.length > 0 ? createdCollectionKeys : undefined,
           },
           appliedCount: createdIds.length,
           error: undefined,
@@ -1428,15 +1586,13 @@ class LibraryMutationManager {
           }
         });
       } else if (snap.kind === "manage_tags") {
-        const resolved: Array<{ item: Zotero.Item; addedTags: string[]; removedTags: string[] }> = [];
-        for (const entry of snap.items) {
-          const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, entry.itemKey);
-          if (item && !item.deleted) resolved.push({ item, ...entry });
-        }
-        await runAtomicZoteroTransaction(async () => {
-          for (const { item, addedTags, removedTags } of resolved) {
-            for (const t of addedTags) item.removeTag(t);
-            for (const t of removedTags) item.addTag(t);
+        const restoredTags = snap.items.flatMap((entry) => entry.removedTags);
+        await runTransactionWithTagRetry(restoredTags, async () => {
+          for (const entry of snap.items) {
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, entry.itemKey);
+            if (!item || item.deleted) continue;
+            for (const t of entry.addedTags) item.removeTag(t);
+            for (const t of entry.removedTags) item.addTag(t);
             await saveItemInsideTx(item);
           }
         });
@@ -1504,6 +1660,26 @@ class LibraryMutationManager {
             }
           }
         }
+        // Also remove any brand-new collections created solely by this import batch
+        const colIds = new Set<number>(snap.createdCollectionIds ?? []);
+        if (colIds.size === 0) {
+          for (const k of snap.createdCollectionKeys ?? []) {
+            const col = Zotero.Collections.getByLibraryAndKey(libraryID, k);
+            if (col && typeof col === "object" && !col.deleted) {
+              colIds.add(col.id);
+            }
+          }
+        }
+        for (const cid of colIds) {
+          try {
+            const col = Zotero.Collections.get(cid);
+            if (col && typeof col === "object" && !col.deleted) {
+              await col.eraseTx?.();
+            }
+          } catch {
+            // Non-fatal collection cleanup error
+          }
+        }
       }
 
       return this.storeUpdated({
@@ -1517,7 +1693,7 @@ class LibraryMutationManager {
       logger.error(err, `Failed undoing Prism proposal ${proposalId}`);
       return this.storeUpdated({
         ...existing,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatZoteroError(err),
         updatedAt: Date.now(),
       });
     }

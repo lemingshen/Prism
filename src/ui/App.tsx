@@ -1,5 +1,11 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  computeActiveStreamElapsedMs,
+  finalizeRunningTools,
+  upsertProposalList,
+  upsertToolActivity,
+} from "../core/chat/activeStream";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
 import {
   appendCompactionCheckpoint,
@@ -22,8 +28,11 @@ import {
 import { PLUGIN_NAME } from "../core/config";
 import {
   clampFontSize,
+  clampUiFontSize,
+  formatCompactModelName,
   isLocalEndpointUrl,
   REASONING_EFFORT_LABELS,
+  resolveEffectiveContextTokens,
 } from "../core/providers/catalog";
 import {
   BRIDGE_CHANNEL,
@@ -55,7 +64,6 @@ import {
   type SlashCommandCandidate,
   type StorageMode,
   type ThemeSnapshot,
-  type ToolActivityRecord,
   type UiSourceKind,
   type UiToHostMessage,
 } from "../core/types";
@@ -203,28 +211,11 @@ function applyFontSize(fontSize: number): void {
   document.documentElement.style.setProperty("--prism-font-size", `${clampFontSize(fontSize)}px`);
 }
 
-function upsertToolActivity(
-  existing: ToolActivityRecord[] | undefined,
-  incoming: ToolActivityRecord,
-): ToolActivityRecord[] {
-  const list = existing ?? [];
-  const idx = list.findIndex((item) => item.id === incoming.id);
-  if (idx === -1) {
-    return [...list, incoming];
-  }
-  return list.map((item, i) => (i === idx ? incoming : item));
-}
-
-function upsertProposal(
-  existing: ApprovalProposal[] | undefined,
-  incoming: ApprovalProposal,
-): ApprovalProposal[] {
-  const list = existing ?? [];
-  const idx = list.findIndex((item) => item.id === incoming.id);
-  if (idx === -1) {
-    return [...list, incoming];
-  }
-  return list.map((item, i) => (i === idx ? incoming : item));
+function applyUiFontSize(uiFontSize: number): void {
+  const clamped = clampUiFontSize(uiFontSize);
+  const root = document.documentElement;
+  root.style.setProperty("--prism-ui-font-size", `${clamped}px`);
+  root.style.setProperty("--prism-ui-scale", String(clamped / 13));
 }
 
 function replaceProposalInStore(
@@ -292,7 +283,8 @@ export function App(): JSX.Element {
   const [toggleShortcut, setToggleShortcut] = useState<string>(DEFAULT_TOGGLE_SHORTCUT);
   const [storageMode, setStorageMode] = useState<StorageMode>("attachment");
   const [fontSize, setFontSize] = useState<number>(13);
-  const [maxContextTokens, setMaxContextTokens] = useState<number>(32000);
+  const [uiFontSize, setUiFontSize] = useState<number>(13);
+  const [maxContextTokens, setMaxContextTokens] = useState<number>(0);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
@@ -319,7 +311,7 @@ export function App(): JSX.Element {
   const [showExportMenu, setShowExportMenu] = useState(false);
 
   const [context, setContext] = useState<ReadingContextSnapshot>(EMPTY_CONTEXT);
-  const [scope, setScope] = useState<ChatScope>("paper");
+  const scope: ChatScope = context.itemKey ? "paper" : "library";
 
   // Persisted tree-structured store for the active paper or workspace (FR-2.2 & FR-2.5)
   const [chatStore, setChatStore] = useState<PaperChatStore>(() =>
@@ -360,6 +352,7 @@ export function App(): JSX.Element {
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [streamingRequestId, setStreamingRequestId] = useState<string | null>(null);
   const [reasoningActiveNodeId, setReasoningActiveNodeId] = useState<string | null>(null);
+  const [reattachedElapsedByNode, setReattachedElapsedByNode] = useState<Record<string, number>>({});
   const [compactingRequestId, setCompactingRequestId] = useState<string | null>(null);
   const [compactError, setCompactError] = useState<string | null>(null);
 
@@ -394,8 +387,7 @@ export function App(): JSX.Element {
   const isStreaming = streamingRequestId !== null;
   const isCompacting = compactingRequestId !== null;
 
-  const targetStoreKey =
-    scope === "paper" && context.itemKey ? context.itemKey : WORKSPACE_STORE_KEY;
+  const targetStoreKey = context.itemKey ?? WORKSPACE_STORE_KEY;
 
   const showTransientNotice = useCallback((kind: "info" | "err", text: string) => {
     setNoticeBanner({ kind, text });
@@ -605,6 +597,7 @@ export function App(): JSX.Element {
     }
     setStreamingRequestId(null);
     setReasoningActiveNodeId(null);
+    setReattachedElapsedByNode({});
   }, [persistStore]);
 
   const abortCompacting = useCallback(() => {
@@ -624,7 +617,13 @@ export function App(): JSX.Element {
     applyFontSize(fontSize);
   }, [fontSize]);
 
-  // Automatically load paper-bound or workspace chat store whenever active paper / scope changes (FR-2.5)
+  useEffect(() => {
+    applyUiFontSize(uiFontSize);
+  }, [uiFontSize]);
+
+  // Automatically load paper-bound or workspace chat store whenever active paper / scope changes (FR-2.5).
+  // Any running stream on the previous paper is kept alive in the background on the host so
+  // switching tabs, collections, or windows never interrupts thinking or loses the reply.
   useEffect(() => {
     if (!hostInitializedRef.current) {
       return;
@@ -633,12 +632,16 @@ export function App(): JSX.Element {
       return;
     }
 
-    // Flush any active work on the previous paper immediately before switching
+    // Flush the previous paper's local snapshot without aborting its active background stream
     if (loadedStoreKeyRef.current && storeRef.current.paperItemKey === loadedStoreKeyRef.current) {
-      stopStreaming();
       abortCompacting();
       persistStore(storeRef.current, true);
     }
+
+    activeStreamTargetRef.current = null;
+    setStreamingRequestId(null);
+    setReasoningActiveNodeId(null);
+    setReattachedElapsedByNode({});
 
     loadedStoreKeyRef.current = targetStoreKey;
     setRenamingSessionId(null);
@@ -650,7 +653,7 @@ export function App(): JSX.Element {
       storeKey: targetStoreKey,
       scope,
     });
-  }, [targetStoreKey, scope, persistStore, stopStreaming, abortCompacting]);
+  }, [targetStoreKey, scope, persistStore, abortCompacting]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -666,6 +669,9 @@ export function App(): JSX.Element {
           setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
+          if (typeof data.uiFontSize === "number") {
+            setUiFontSize(clampUiFontSize(data.uiFontSize));
+          }
           setMaxContextTokens(data.maxContextTokens);
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
@@ -698,6 +704,9 @@ export function App(): JSX.Element {
           }
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
+          if (typeof data.uiFontSize === "number") {
+            setUiFontSize(clampUiFontSize(data.uiFontSize));
+          }
           if (data.toggleShortcut) {
             setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           }
@@ -719,6 +728,26 @@ export function App(): JSX.Element {
             state: "saved",
             storageMode: data.storageMode,
           });
+          if (data.activeStream && data.activeStream.storeKey === data.store.paperItemKey) {
+            activeStreamTargetRef.current = {
+              requestId: data.activeStream.requestId,
+              storeKey: data.activeStream.storeKey,
+              sessionId: data.activeStream.sessionId,
+              assistantNodeId: data.activeStream.assistantNodeId,
+            };
+            setStreamingRequestId(data.activeStream.requestId);
+            setReasoningActiveNodeId(
+              data.activeStream.isReasoningActive ? data.activeStream.assistantNodeId : null,
+            );
+            setReattachedElapsedByNode({
+              [data.activeStream.assistantNodeId]: computeActiveStreamElapsedMs(data.activeStream),
+            });
+          } else {
+            activeStreamTargetRef.current = null;
+            setStreamingRequestId(null);
+            setReasoningActiveNodeId(null);
+            setReattachedElapsedByNode({});
+          }
           if (data.mergedConflict) {
             showTransientNotice(
               "info",
@@ -746,8 +775,11 @@ export function App(): JSX.Element {
           }
           if (data.reasoningStarted || data.reasoningDelta) {
             setReasoningActiveNodeId(target.assistantNodeId);
-          }
-          if (data.textDelta) {
+          } else if (
+            data.reasoningEnded ||
+            data.textDelta ||
+            data.toolActivity?.status === "running"
+          ) {
             setReasoningActiveNodeId((curr) => (curr === target.assistantNodeId ? null : curr));
           }
           setChatStore((prev) => {
@@ -775,7 +807,7 @@ export function App(): JSX.Element {
                     ? upsertToolActivity(n.toolActivities, data.toolActivity)
                     : n.toolActivities,
                   proposals: data.proposal
-                    ? upsertProposal(n.proposals, data.proposal)
+                    ? upsertProposalList(n.proposals, data.proposal)
                     : n.proposals,
                   updatedAt: Date.now(),
                 };
@@ -810,6 +842,10 @@ export function App(): JSX.Element {
               model: data.model,
               usage: data.usage ?? n.usage,
               reasoningDurationMs: data.reasoningDurationMs ?? n.reasoningDurationMs,
+              toolActivities: finalizeRunningTools(
+                n.toolActivities,
+                data.aborted ? "error" : "done",
+              ),
               updatedAt: now,
             }));
             const nextStore: PaperChatStore = {
@@ -824,6 +860,7 @@ export function App(): JSX.Element {
           activeStreamTargetRef.current = null;
           setStreamingRequestId(null);
           setReasoningActiveNodeId(null);
+          setReattachedElapsedByNode({});
           break;
         }
         case "host:streamError": {
@@ -841,6 +878,7 @@ export function App(): JSX.Element {
               error: data.error,
               errorCode: data.code,
               errorAction: data.action,
+              toolActivities: finalizeRunningTools(n.toolActivities, "error"),
               updatedAt: now,
             }));
             const nextStore: PaperChatStore = {
@@ -854,6 +892,7 @@ export function App(): JSX.Element {
           activeStreamTargetRef.current = null;
           setStreamingRequestId(null);
           setReasoningActiveNodeId(null);
+          setReattachedElapsedByNode({});
           break;
         }
         case "host:compactResult": {
@@ -955,9 +994,6 @@ export function App(): JSX.Element {
           break;
         }
         case "host:attachMention": {
-          if (data.switchScope) {
-            setScope(data.switchScope);
-          }
           setAttachedMentions((prev) =>
             prev.some((m) => m.id === data.mention.id) ? prev : [...prev, data.mention],
           );
@@ -1096,7 +1132,7 @@ export function App(): JSX.Element {
 
   const contextItems = useMemo<AttachedContextItem[]>(() => {
     const items: AttachedContextItem[] = [];
-    if (scope === "paper" && includeActivePaper && context.title) {
+    if (includeActivePaper && context.title) {
       const shortTitle =
         context.title.length > 28 ? `${context.title.slice(0, 28).trimEnd()}…` : context.title;
       items.push({
@@ -1106,22 +1142,6 @@ export function App(): JSX.Element {
         detail: context.title,
         estimatedTokens: context.estimatedPaperTokens || 2400,
         removable: true,
-      });
-    } else if (scope === "collection") {
-      items.push({
-        id: "active-collection",
-        kind: "collection",
-        label: context.collectionName ?? "Current Collection",
-        estimatedTokens: 0,
-        removable: false,
-      });
-    } else if (scope === "library") {
-      items.push({
-        id: "active-library",
-        kind: "library",
-        label: "Entire Library",
-        estimatedTokens: 0,
-        removable: false,
       });
     }
     const mentionPills: AttachedContextItem[] = attachedMentions.map((m) => ({
@@ -1144,7 +1164,7 @@ export function App(): JSX.Element {
     }));
 
     return [...items, ...attachedSelections, ...mentionPills, ...mediaPills];
-  }, [scope, includeActivePaper, context, attachedSelections, attachedMentions, draftImages]);
+  }, [includeActivePaper, context, attachedSelections, attachedMentions, draftImages]);
 
   const handleRemoveContextItem = (id: string) => {
     if (id === "active-paper") {
@@ -1485,6 +1505,10 @@ export function App(): JSX.Element {
       }
 
       setCompactError(null);
+      // Persist the pending user + assistant nodes immediately so host background stream
+      // completion & tab-switch re-attachment always find this turn in the chat store.
+      persistStore(storeAfterInsert, false);
+
       const requestId = createUuid();
       activeStreamTargetRef.current = {
         requestId,
@@ -1493,6 +1517,7 @@ export function App(): JSX.Element {
         assistantNodeId,
       };
       setStreamingRequestId(requestId);
+      setReattachedElapsedByNode({});
 
       const mediaResolver = (assetId: string) => {
         const dataUrl = extraMediaDataUrls?.[assetId] ?? mediaDataUrlsRef.current[assetId];
@@ -1513,6 +1538,9 @@ export function App(): JSX.Element {
           requestId,
           providerId: activeProvider.id,
           scope,
+          storeKey: storeAfterInsert.paperItemKey,
+          sessionId,
+          assistantNodeId,
           reasoningEffort: activeReasoningEffort,
           includeActivePaper,
           attachedQuotes: quotesSnapshot,
@@ -1524,7 +1552,14 @@ export function App(): JSX.Element {
         },
       });
     },
-    [activeProvider, activeReasoningEffort, includeActivePaper, openSettingsWindow, scope],
+    [
+      activeProvider,
+      activeReasoningEffort,
+      includeActivePaper,
+      openSettingsWindow,
+      persistStore,
+      scope,
+    ],
   );
 
   const handlePickImageFiles = async (files: FileList | null) => {
@@ -1814,7 +1849,14 @@ export function App(): JSX.Element {
     [activePath, activeProvider, activeSession, canCompact, chatStore.paperItemKey, conversationTokens],
   );
 
-  const effectiveMaxContext = activeProvider?.maxContextTokens ?? maxContextTokens;
+  const effectiveMaxContext = activeProvider
+    ? resolveEffectiveContextTokens(
+        activeProvider.maxContextTokens,
+        activeProvider.capabilities.contextWindow,
+      )
+    : maxContextTokens >= 2048
+      ? maxContextTokens
+      : 128_000;
 
   // Automatically compact long conversation branches when approaching context budget (prioritizing native API compaction)
   useEffect(() => {
@@ -1980,13 +2022,9 @@ export function App(): JSX.Element {
 
   const placeholder = !activeProvider
     ? "Configure an API provider in Settings to start chatting…"
-    : scope === "paper"
-      ? context.title
-        ? "Ask a question about this paper…"
-        : "Ask a question about the selected paper…"
-      : scope === "collection"
-        ? "Ask across the current collection…"
-        : "Ask across your Zotero library…";
+    : context.title
+      ? "Ask about this paper, or search & organize your library…"
+      : "Ask about your Zotero library, search papers, or organize collections…";
 
   const shortcutHint = formatShortcutLabel(toggleShortcut, platform === "mac");
   const activeProviderReady = Boolean(
@@ -2001,11 +2039,9 @@ export function App(): JSX.Element {
           ? "Note sync"
           : "Attachment sync";
 
-  const isSynthesisMode =
-    scope !== "paper" ||
-    attachedMentions.some(
-      (m) => m.kind === "collection" || m.kind === "tag" || m.kind === "item" || m.kind === "pdf",
-    );
+  const isSynthesisMode = attachedMentions.some(
+    (m) => m.kind === "collection" || m.kind === "tag" || m.kind === "item" || m.kind === "pdf",
+  );
   const activeStarters = isSynthesisMode ? SYNTHESIS_STARTER_PROMPTS : STARTER_PROMPTS;
 
   return (
@@ -2315,10 +2351,8 @@ export function App(): JSX.Element {
       )}
 
       <ScopeHeader
-        scope={scope}
         context={context}
         isSynthesisMode={isSynthesisMode}
-        onScopeChange={setScope}
       />
 
       <main class="prism-chat-scroll">
@@ -2376,8 +2410,13 @@ export function App(): JSX.Element {
                   siblingInfo={siblingInfo}
                   mediaDataUrls={mediaDataUrls}
                   liveMarkdownInput={liveMarkdownInput}
-                  isStreaming={isStreaming && isLast && node.role === "assistant"}
+                  isStreaming={
+                    isStreaming &&
+                    (activeStreamTargetRef.current?.assistantNodeId === node.id ||
+                      (isLast && node.role === "assistant"))
+                  }
                   isReasoningStreaming={reasoningActiveNodeId === node.id}
+                  initialReasoningElapsedMs={reattachedElapsedByNode[node.id]}
                   disabledActions={isStreaming || isCompacting}
                   showCostEstimates={showCostEstimates}
                   onCopy={handleCopy}
@@ -2416,6 +2455,17 @@ export function App(): JSX.Element {
                             title: payload.title,
                             markdown: payload.markdown,
                             citations: payload.citations,
+                          })
+                      : undefined
+                  }
+                  onExportReplyMarkdown={
+                    node.role === "assistant"
+                      ? (payload) =>
+                          postToHost({
+                            channel: BRIDGE_CHANNEL,
+                            type: "ui:exportReplyMarkdown",
+                            title: payload.title,
+                            markdown: payload.markdown,
                           })
                       : undefined
                   }
@@ -2522,7 +2572,7 @@ export function App(): JSX.Element {
                 >
                   <span class={`prism-status-dot ${activeProviderReady ? "is-ready" : ""}`} />
                   <span class="prism-model-pill-text">
-                    {activeProvider ? activeProvider.model : "Add Provider…"}
+                    {activeProvider ? formatCompactModelName(activeProvider.model) : "Add Provider…"}
                   </span>
                   <span class="prism-pill-caret" aria-hidden="true">
                     ▾
@@ -2534,7 +2584,7 @@ export function App(): JSX.Element {
                     {(chatProviders.length > 0 ? chatProviders : providers).map((p) => {
                       const liveSotaModels = (modelsByProvider[p.id] ?? [])
                         .filter((m) => !/embed/i.test(m))
-                        .slice(0, 6);
+                        .slice(0, 5);
                       return (
                         <div key={p.id} class="prism-popover-provider-group">
                           <button

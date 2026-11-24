@@ -13,6 +13,7 @@ import {
   normalizeDiscoveredMcpTools,
   parseMcpHttpResponse,
 } from "../core/mcpProtocol";
+import { redactSecrets } from "../core/redact";
 import type {
   ExternalMcpSaveInput,
   ExternalMcpServerConfig,
@@ -25,6 +26,7 @@ import { createUuid } from "../core/uiHelpers";
 import { getPref, setPref } from "../utils/prefs";
 import { credentialStore } from "./credentialStore";
 import { logger } from "./logger";
+import { isLocalEndpointUrl } from "./zoteroDbHelpers";
 
 const VALID_POLICIES = new Set<McpSafetyPolicy>(["ask", "auto-read", "trusted"]);
 
@@ -93,11 +95,31 @@ function writeConfigs(servers: ExternalMcpServerConfig[]): void {
   setPref("mcpServers", JSON.stringify(servers));
 }
 
+function readCachedToolsMap(): Record<string, McpDiscoveredTool[]> {
+  try {
+    const raw = getPref<string>("mcpCachedTools", "{}");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, McpDiscoveredTool[]>;
+  } catch {
+    return {};
+  }
+}
+
+function writeCachedToolsMap(map: Record<string, McpDiscoveredTool[]>): void {
+  try {
+    setPref("mcpCachedTools", JSON.stringify(map));
+  } catch {
+    // Non-fatal cache write failure
+  }
+}
+
 async function sendHttpMcpRpc(
   server: ExternalMcpServerConfig,
   authToken: string,
   payload: unknown,
   sessionId?: string,
+  expectResponse = true,
 ): Promise<{ json: ReturnType<typeof parseMcpHttpResponse>; sessionId?: string; status: number }> {
   const url = server.url?.trim();
   if (!url || !/^https?:\/\//i.test(url)) {
@@ -135,6 +157,32 @@ async function sendHttpMcpRpc(
         ).HTTP
       : undefined;
 
+  // Prefer native fetch on localhost so local MCP servers still work when Zotero is offline
+  if (isLocalEndpointUrl(url) && typeof fetch === "function") {
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const text = await resp.text();
+      if (!resp.ok && expectResponse) {
+        throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
+      }
+      return {
+        json: expectResponse && text.trim()
+          ? parseMcpHttpResponse(text, resp.headers.get("content-type") ?? "application/json")
+          : null,
+        sessionId: resp.headers.get("mcp-session-id") ?? sessionId,
+        status: resp.status,
+      };
+    } catch (err) {
+      if (!zoteroHttp || typeof zoteroHttp.request !== "function") {
+        throw err;
+      }
+    }
+  }
+
   if (zoteroHttp && typeof zoteroHttp.request === "function") {
     const xhr = await zoteroHttp.request("POST", url, {
       headers,
@@ -147,11 +195,13 @@ async function sendHttpMcpRpc(
     if (status === 0) throw new Error(`Could not reach MCP endpoint ${url}.`);
     const contentType = xhr.getResponseHeader?.("content-type") ?? "application/json";
     const nextSession = xhr.getResponseHeader?.("mcp-session-id") ?? sessionId;
-    if (status < 200 || status >= 300) {
+    if ((status < 200 || status >= 300) && expectResponse) {
       throw new Error(`MCP endpoint returned HTTP ${status}: ${(xhr.responseText ?? "").slice(0, 200)}`);
     }
     return {
-      json: parseMcpHttpResponse(xhr.responseText ?? "", contentType),
+      json: expectResponse && (xhr.responseText ?? "").trim()
+        ? parseMcpHttpResponse(xhr.responseText ?? "", contentType)
+        : null,
       sessionId: nextSession || undefined,
       status,
     };
@@ -163,11 +213,13 @@ async function sendHttpMcpRpc(
     body: JSON.stringify(payload),
   });
   const text = await resp.text();
-  if (!resp.ok) {
+  if (!resp.ok && expectResponse) {
     throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
   }
   return {
-    json: parseMcpHttpResponse(text, resp.headers.get("content-type") ?? "application/json"),
+    json: expectResponse && text.trim()
+      ? parseMcpHttpResponse(text, resp.headers.get("content-type") ?? "application/json")
+      : null,
     sessionId: resp.headers.get("mcp-session-id") ?? sessionId,
     status: resp.status,
   };
@@ -175,12 +227,16 @@ async function sendHttpMcpRpc(
 
 /**
  * Executes a one-shot local stdio MCP exchange using Gecko's `Subprocess.sys.mjs` when available (`FR-8.4`).
+ * Resolves bare command names via `Subprocess.pathSearch`, drains stderr asynchronously so pipes never deadlock,
+ * reads JSON-RPC lines incrementally until `targetResponseId` arrives (with 20s timeout), and terminates cleanly.
  */
 const activeStdioProcs = new Set<{ kill: () => Promise<void> }>();
 
 async function sendStdioMcpRpcSequence(
   server: ExternalMcpServerConfig,
   requests: unknown[],
+  targetResponseId: number | string,
+  timeoutMs = 20_000,
 ): Promise<Array<ReturnType<typeof parseMcpHttpResponse>>> {
   const cmd = server.command?.trim();
   if (!cmd) throw new Error("Stdio MCP server requires an executable command.");
@@ -190,6 +246,7 @@ async function sendStdioMcpRpcSequence(
       ChromeUtils?: {
         importESModule?: (uri: string) => {
           Subprocess?: {
+            pathSearch?: (command: string, env?: Record<string, string>) => Promise<string>;
             call: (opts: {
               command: string;
               arguments?: string[];
@@ -218,8 +275,17 @@ async function sendStdioMcpRpcSequence(
     );
   }
 
+  let resolvedCmd = cmd;
+  if (!cmd.includes("/") && !cmd.includes("\\") && typeof subprocess.pathSearch === "function") {
+    try {
+      resolvedCmd = await subprocess.pathSearch(cmd);
+    } catch {
+      // Keep raw command if pathSearch does not find it
+    }
+  }
+
   const proc = await subprocess.call({
-    command: cmd,
+    command: resolvedCmd,
     arguments: server.args ?? [],
     environment: server.env,
     environmentAppend: true,
@@ -229,35 +295,109 @@ async function sendStdioMcpRpcSequence(
   });
   activeStdioProcs.add(proc);
 
+  // Drain stderr in background so verbose MCP servers never block on a full stderr pipe buffer
+  let stderrLog = "";
+  const drainStderr = (async () => {
+    try {
+      if (!proc.stderr) return;
+      let chunk = await proc.stderr.readString();
+      while (chunk) {
+        if (stderrLog.length < 2000) stderrLog += chunk;
+        chunk = await proc.stderr.readString();
+      }
+    } catch {
+      // Ignore pipe close
+    }
+  })();
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+
   try {
     const payload = requests.map((r) => JSON.stringify(r)).join("\n") + "\n";
     if (proc.stdin) {
       await proc.stdin.write(payload);
-      await proc.stdin.close();
     }
 
-    let output = "";
-    if (proc.stdout) {
-      let chunk = await proc.stdout.readString();
-      while (chunk) {
-        output += chunk;
-        chunk = await proc.stdout.readString();
+    const parsedResponses: Array<ReturnType<typeof parseMcpHttpResponse>> = [];
+    const readLoop = (async () => {
+      if (!proc.stdout) return;
+      let buffer = "";
+      while (!timedOut) {
+        const chunk = await proc.stdout.readString();
+        if (!chunk) break;
+        buffer += chunk;
+        let nlIdx: number;
+        while ((nlIdx = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, nlIdx).trim();
+          buffer = buffer.slice(nlIdx + 1);
+          if (!line.startsWith("{")) continue;
+          const parsed = parseMcpHttpResponse(line, "application/json");
+          if (parsed) {
+            parsedResponses.push(parsed);
+            if (parsed.id === targetResponseId) {
+              return;
+            }
+          }
+        }
       }
-    }
-    await proc.wait().catch(() => {});
+      const tail = buffer.trim();
+      if (tail.startsWith("{")) {
+        const parsed = parseMcpHttpResponse(tail, "application/json");
+        if (parsed) parsedResponses.push(parsed);
+      }
+    })();
 
-    const lines = output
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith("{"));
-    return lines.map((line) => parseMcpHttpResponse(line, "application/json"));
+    const timeoutPromise = new Promise<void>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        void proc.kill().catch(() => {});
+        reject(
+          new Error(
+            `Stdio MCP server "${server.name}" timed out after ${Math.round(timeoutMs / 1000)}s.${
+              stderrLog.trim() ? ` Stderr: ${stderrLog.trim().slice(0, 200)}` : ""
+            }`,
+          ),
+        );
+      }, timeoutMs);
+    });
+
+    await Promise.race([readLoop, timeoutPromise]);
+    return parsedResponses;
   } finally {
+    if (timer !== null) clearTimeout(timer);
+    try {
+      await proc.stdin?.close().catch(() => {});
+      await proc.kill().catch(() => {});
+      await proc.wait().catch(() => {});
+    } catch {
+      // Ignore cleanup failures
+    }
+    await drainStderr.catch(() => {});
     activeStdioProcs.delete(proc);
   }
 }
 
 class McpClientManager {
   private readonly runtime = new Map<string, RuntimeServerState>();
+
+  /**
+   * Restores previously discovered MCP tools from local prefs on Zotero startup so enabled
+   * external MCP servers remain immediately usable across restarts without requiring re-Test.
+   */
+  public restoreCachedTools(): void {
+    const cached = readCachedToolsMap();
+    const configs = readConfigs();
+    for (const cfg of configs) {
+      const tools = cached[cfg.id];
+      if (Array.isArray(tools) && tools.length > 0 && !this.runtime.has(cfg.id)) {
+        this.runtime.set(cfg.id, {
+          health: "connected",
+          tools,
+        });
+      }
+    }
+  }
 
   public listServers(): ExternalMcpServerSummary[] {
     return readConfigs().map((cfg) => {
@@ -296,6 +436,11 @@ class McpClientManager {
     writeConfigs(next);
     credentialStore.deleteSecret("mcp", serverId);
     this.runtime.delete(serverId);
+    const cached = readCachedToolsMap();
+    if (serverId in cached) {
+      delete cached[serverId];
+      writeCachedToolsMap(cached);
+    }
   }
 
   public toggleServer(serverId: string, enabled: boolean): ExternalMcpServerSummary[] {
@@ -319,8 +464,9 @@ class McpClientManager {
     const initReq = buildMcpJsonRpcRequest(1, "initialize", {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "zotero-prism", version: "0.1.0" },
+      clientInfo: { name: "zotero-prism", version: Zotero.Prism?.data.info?.version ?? "0.1.0" },
     });
+    const initializedNotification = { jsonrpc: "2.0", method: "notifications/initialized" };
     const listReq = buildMcpJsonRpcRequest(2, "tools/list", {});
 
     try {
@@ -334,6 +480,8 @@ class McpClientManager {
         if (initRes.json?.error) {
           throw new Error(initRes.json.error.message || "MCP initialize failed.");
         }
+        // Complete MCP handshake with `notifications/initialized` (non-fatal if server ignores notifications)
+        await sendHttpMcpRpc(server, token, initializedNotification, sessionId, false).catch(() => {});
         const listRes = await sendHttpMcpRpc(server, token, listReq, sessionId);
         if (listRes.json?.error) {
           throw new Error(listRes.json.error.message || "MCP tools/list failed.");
@@ -341,7 +489,11 @@ class McpClientManager {
         const resultObj = listRes.json?.result as { tools?: unknown } | undefined;
         tools = normalizeDiscoveredMcpTools(server.id, resultObj?.tools);
       } else {
-        const responses = await sendStdioMcpRpcSequence(server, [initReq, listReq]);
+        const responses = await sendStdioMcpRpcSequence(
+          server,
+          [initReq, initializedNotification, listReq],
+          2,
+        );
         const listResp = responses.find((r) => r?.id === 2) ?? responses[responses.length - 1];
         if (!listResp) throw new Error("Stdio MCP server returned no JSON-RPC response.");
         if (listResp.error) throw new Error(listResp.error.message || "MCP tools/list error.");
@@ -355,6 +507,9 @@ class McpClientManager {
         sessionId,
         tools,
       });
+      const cached = readCachedToolsMap();
+      cached[server.id] = tools;
+      writeCachedToolsMap(cached);
 
       const summary = this.listServers().find((s) => s.id === server.id);
       return {
@@ -364,7 +519,7 @@ class McpClientManager {
         summary,
       };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logger.error(err, `External MCP discovery failed for "${server.name}"`);
       this.runtime.set(server.id, {
         health: "error",
@@ -427,10 +582,12 @@ class McpClientManager {
       return { text: `External MCP server "${serverId}" is no longer configured.`, isError: true };
     }
 
-    const callReq = buildMcpJsonRpcRequest(Date.now(), "tools/call", {
+    const callId = Date.now();
+    const callReq = buildMcpJsonRpcRequest(callId, "tools/call", {
       name: rawToolName,
       arguments: args,
     });
+    const initializedNotification = { jsonrpc: "2.0", method: "notifications/initialized" };
 
     try {
       if (server.transport === "http") {
@@ -443,8 +600,14 @@ class McpClientManager {
             buildMcpJsonRpcRequest(1, "initialize", {
               protocolVersion: MCP_PROTOCOL_VERSION,
               capabilities: {},
-              clientInfo: { name: "zotero-prism", version: "0.1.0" },
+              clientInfo: {
+                name: "zotero-prism",
+                version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+              },
             }),
+          );
+          await sendHttpMcpRpc(server, token, initializedNotification, initRes.sessionId, false).catch(
+            () => {},
           );
           if (initRes.sessionId) {
             rt = {
@@ -457,7 +620,7 @@ class McpClientManager {
         }
         const res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
         if (res.json?.error) {
-          return { text: res.json.error.message || "MCP tool call failed.", isError: true };
+          return { text: redactSecrets(res.json.error.message || "MCP tool call failed."), isError: true };
         }
         return extractMcpToolCallText(res.json?.result);
       }
@@ -465,15 +628,24 @@ class McpClientManager {
       const initReq = buildMcpJsonRpcRequest(1, "initialize", {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
-        clientInfo: { name: "zotero-prism", version: "0.1.0" },
+        clientInfo: {
+          name: "zotero-prism",
+          version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+        },
       });
-      const responses = await sendStdioMcpRpcSequence(server, [initReq, callReq]);
-      const callResp = responses[responses.length - 1];
+      const responses = await sendStdioMcpRpcSequence(
+        server,
+        [initReq, initializedNotification, callReq],
+        callId,
+      );
+      const callResp = responses.find((r) => r?.id === callId) ?? responses[responses.length - 1];
       if (!callResp) return { text: "Stdio MCP server returned no response.", isError: true };
-      if (callResp.error) return { text: callResp.error.message || "MCP error.", isError: true };
+      if (callResp.error) {
+        return { text: redactSecrets(callResp.error.message || "MCP error."), isError: true };
+      }
       return extractMcpToolCallText(callResp.result);
     } catch (err) {
-      return { text: err instanceof Error ? err.message : String(err), isError: true };
+      return { text: redactSecrets(err instanceof Error ? err.message : String(err)), isError: true };
     }
   }
 

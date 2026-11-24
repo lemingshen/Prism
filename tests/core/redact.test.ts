@@ -23,6 +23,15 @@ describe("redactSecrets (FR-1.2 no-leak guarantee)", () => {
     expect(cleaned).toContain("[REDACTED]");
   });
 
+  it("redacts Tavily, Brave Search, and x-subscription-token headers", () => {
+    const raw =
+      "tavily=tvly-dev-abcdef123456 | brave=BSA1234567890abcdef | x-subscription-token: my_brave_secret_999";
+    const cleaned = redactSecrets(raw);
+    expect(cleaned).not.toContain("tvly-dev-abcdef123456");
+    expect(cleaned).not.toContain("BSA1234567890abcdef");
+    expect(cleaned).not.toContain("my_brave_secret_999");
+  });
+
   it("leaves non-secret research text untouched", () => {
     const prose = "Equation (3) shows attention weights across 128k tokens on page 4.";
     expect(redactSecrets(prose)).toBe(prose);

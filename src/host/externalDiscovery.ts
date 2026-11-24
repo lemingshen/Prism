@@ -1,22 +1,19 @@
 /**
- * Host runtime for External Literature Discovery & Optional Web Fetch/Search (FR-8.1 & FR-8.2):
- * - OpenAlex REST API search & citation/reference network traversal (zero account required)
+ * Host runtime for Direct URL Fetch & Optional BYOK Web Search (FR-8.2):
  * - Direct URL text extraction (`fetch_web_url`)
  * - Optional BYOK Web Search (Tavily, Brave Search, Serper) with keys in `Services.logins`
+ *   (Model APIs with inherent built-in Web Search—OpenAI, Claude, Google Gemini—use their native web search directly.)
  */
 
 import {
   extractReadableTextFromHtml,
   isSafeHttpUrl,
   parseBraveResponse,
-  parseOpenAlexWork,
-  parseOpenAlexWorksResponse,
   parseSerperResponse,
   parseTavilyResponse,
-  type OpenAlexWorkSummary,
   type WebSearchHit,
 } from "../core/externalDiscovery";
-import { normalizeDoi } from "../core/libraryMutations";
+import { redactSecrets } from "../core/redact";
 import type {
   WebSearchConfigSummary,
   WebSearchProviderKind,
@@ -84,124 +81,6 @@ async function httpRequest(
 }
 
 /**
- * Searches OpenAlex's 240M+ scholarly works catalog (`FR-8.1`, zero account needed).
- */
-export async function searchOpenAlexWorks(input: {
-  query: string;
-  yearFrom?: number;
-  yearTo?: number;
-  openAccessOnly?: boolean;
-  sort?: "relevance" | "cited_by_count" | "publication_date";
-  limit?: number;
-}): Promise<{ works: OpenAlexWorkSummary[]; error?: string }> {
-  const q = input.query.trim();
-  if (!q) return { works: [], error: "Provide a search query for OpenAlex." };
-
-  const perPage = Math.min(20, Math.max(1, input.limit ?? 8));
-  const params = new URLSearchParams();
-  params.set("search", q);
-  params.set("per-page", String(perPage));
-
-  const filters: string[] = [];
-  if (typeof input.yearFrom === "number" && Number.isFinite(input.yearFrom)) {
-    filters.push(`from_publication_date:${Math.floor(input.yearFrom)}-01-01`);
-  }
-  if (typeof input.yearTo === "number" && Number.isFinite(input.yearTo)) {
-    filters.push(`to_publication_date:${Math.floor(input.yearTo)}-12-31`);
-  }
-  if (input.openAccessOnly) {
-    filters.push("is_oa:true");
-  }
-  if (filters.length > 0) {
-    params.set("filter", filters.join(","));
-  }
-
-  if (input.sort === "cited_by_count") {
-    params.set("sort", "cited_by_count:desc");
-  } else if (input.sort === "publication_date") {
-    params.set("sort", "publication_date:desc");
-  }
-
-  try {
-    const res = await httpRequest("GET", `https://api.openalex.org/works?${params.toString()}`, {
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) {
-      return { works: [], error: `OpenAlex returned HTTP ${res.status}.` };
-    }
-    const json = JSON.parse(res.text) as unknown;
-    return { works: parseOpenAlexWorksResponse(json) };
-  } catch (err) {
-    logger.error(err, "OpenAlex search failed");
-    return { works: [], error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-/**
- * Resolves a single OpenAlex work by OpenAlex ID (`W...`) or DOI (`FR-8.1`).
- */
-export async function resolveOpenAlexWork(ref: {
-  openAlexId?: string;
-  doi?: string;
-}): Promise<OpenAlexWorkSummary | null> {
-  const cleanId = ref.openAlexId?.trim().replace(/^https?:\/\/openalex\.org\//i, "");
-  const cleanDoi = ref.doi ? normalizeDoi(ref.doi) : "";
-  const url = cleanId
-    ? `https://api.openalex.org/works/${encodeURIComponent(cleanId)}`
-    : cleanDoi
-      ? `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}`
-      : "";
-  if (!url) return null;
-
-  try {
-    const res = await httpRequest("GET", url, { headers: { Accept: "application/json" } });
-    if (!res.ok) return null;
-    return parseOpenAlexWork(JSON.parse(res.text));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Inspects OpenAlex citation / reference networks (`cited_by` or `references`) (`FR-8.1`).
- */
-export async function getOpenAlexCitationNetwork(input: {
-  openAlexId?: string;
-  doi?: string;
-  direction: "cited_by" | "references";
-  limit?: number;
-}): Promise<{ seedWork?: OpenAlexWorkSummary; works: OpenAlexWorkSummary[]; error?: string }> {
-  const seed = await resolveOpenAlexWork({ openAlexId: input.openAlexId, doi: input.doi });
-  if (!seed) {
-    return { works: [], error: "Could not resolve target work on OpenAlex from the given DOI or OpenAlex ID." };
-  }
-
-  const perPage = Math.min(20, Math.max(1, input.limit ?? 8));
-  const filterExpr =
-    input.direction === "cited_by"
-      ? `cites:${seed.openAlexId}`
-      : `cited_by:${seed.openAlexId}`;
-  const url = `https://api.openalex.org/works?filter=${encodeURIComponent(filterExpr)}&sort=cited_by_count:desc&per-page=${perPage}`;
-
-  try {
-    const res = await httpRequest("GET", url, { headers: { Accept: "application/json" } });
-    if (!res.ok) {
-      return { seedWork: seed, works: [], error: `OpenAlex returned HTTP ${res.status}.` };
-    }
-    return {
-      seedWork: seed,
-      works: parseOpenAlexWorksResponse(JSON.parse(res.text)),
-    };
-  } catch (err) {
-    return {
-      seedWork: seed,
-      works: [],
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-/**
  * Fetches a public web URL and extracts clean readable article text (`FR-8.2`).
  */
 export async function fetchWebUrlContent(
@@ -245,7 +124,7 @@ export async function fetchWebUrlContent(
     return {
       ok: false,
       url,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSecrets(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -294,7 +173,7 @@ export async function runByokWebSearch(
       provider: "none",
       hits: [],
       error:
-        "Live web search is disabled. Configure Tavily, Brave Search, or Serper under Prism Settings → MCP & Web, or use `search_openalex` / `fetch_web_url`.",
+        "BYOK external web search is disabled. Use the model's built-in Web Search tool, `fetch_web_url`, or optionally configure Tavily, Brave Search, or Serper under Prism Settings → MCP & Web.",
     };
   }
 
@@ -352,7 +231,7 @@ export async function runByokWebSearch(
     return {
       provider: cfg.provider,
       hits: [],
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSecrets(err instanceof Error ? err.message : String(err)),
     };
   }
 }

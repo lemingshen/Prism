@@ -15,6 +15,7 @@ import {
   SearchIcon,
   TagIcon,
 } from "./Icons";
+import { PrismSelect } from "./PrismSelect";
 
 interface AnnotationSearchDrawerProps {
   results: AnnotationSearchResult[];
@@ -285,21 +286,22 @@ export function AnnotationSearchDrawer({
                 onInput={(e) => setAuthor((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
-            <label class="prism-ann-field">
+            <div class="prism-ann-field">
               <span>Collection</span>
-              <select
-                class="prism-ann-input"
+              <PrismSelect
+                size="sm"
                 value={collectionKey}
-                onChange={(e) => setCollectionKey((e.currentTarget as HTMLSelectElement).value)}
-              >
-                <option value="">All collections</option>
-                {collections.map((col) => (
-                  <option key={col.key} value={col.key}>
-                    {col.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                ariaLabel="Filter annotations by collection"
+                options={[
+                  { value: "", label: "All collections" },
+                  ...collections.map((col) => ({
+                    value: col.key,
+                    label: col.name,
+                  })),
+                ]}
+                onChange={(val) => setCollectionKey(val)}
+              />
+            </div>
             <label class="prism-ann-field">
               <span>From date</span>
               <input

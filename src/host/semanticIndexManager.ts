@@ -28,11 +28,17 @@ import type {
   SemanticIndexStatus,
   SemanticSearchHit,
 } from "../core/types";
+import { redactSecrets } from "../core/redact";
 import { getPref, setPref } from "../utils/prefs";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { extractPaperBundle } from "./pdfTextIndex";
 import { providerStore } from "./providerStore";
+import {
+  formatZoteroError,
+  getLocalProfileDir,
+  isLocalEndpointUrl,
+} from "./zoteroDbHelpers";
 
 const INDEX_FILENAME = "semantic-index.v1.json";
 const EMBED_BATCH_SIZE = 12;
@@ -90,7 +96,7 @@ function yieldToUi(ms = 16): Promise<void> {
   });
 }
 
-function getNonStreamingZoteroFetch(timeoutMs = 30_000): FetchLike {
+function getNonStreamingZoteroFetch(): FetchLike {
   const zoteroHttp =
     typeof Zotero !== "undefined"
       ? (
@@ -112,6 +118,15 @@ function getNonStreamingZoteroFetch(timeoutMs = 30_000): FetchLike {
 
   const requestFn = zoteroHttp.request.bind(zoteroHttp);
   return async (url: string, init?: RequestInit): Promise<Response> => {
+    // Allow local Ollama / LM Studio embeddings even when Zotero is in Work Offline mode
+    if (isLocalEndpointUrl(url) && typeof fetch === "function") {
+      try {
+        return await fetch(url, init);
+      } catch {
+        // Fall through to Zotero.HTTP.request if native fetch cannot reach endpoint
+      }
+    }
+
     const method = (init?.method ?? "POST").toUpperCase();
     const headers: Record<string, string> = {};
     if (init?.headers) {
@@ -136,7 +151,7 @@ function getNonStreamingZoteroFetch(timeoutMs = 30_000): FetchLike {
       const xhr = await requestFn(method, url, {
         headers,
         body,
-        timeout: timeoutMs,
+        timeout: 0,
         noCache: true,
         successCodes: false,
         cancellerReceiver: (fn: () => void) => {
@@ -301,13 +316,18 @@ class SemanticIndexManager {
 
   private getProfileIndexPath(): string | null {
     const pathUtils = getPathUtils();
-    if (!pathUtils || typeof Zotero === "undefined") return null;
+    if (!pathUtils) return null;
     // Strictly Zotero Profile directory (device-local, NEVER synced via WebDAV per FR-6.2)
-    const profileDir =
-      (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
-      (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
+    const profileDir = getLocalProfileDir();
     if (!profileDir) return null;
     return pathUtils.join(profileDir, "prism-cache", INDEX_FILENAME);
+  }
+
+  public clearError(): void {
+    if (this.lastError) {
+      this.lastError = undefined;
+      this.emitStatus();
+    }
   }
 
   public async ensureLoaded(): Promise<LocalSemanticIndexData> {
@@ -349,9 +369,7 @@ class SemanticIndexManager {
     const indexPath = this.getProfileIndexPath();
     if (!io || !pathUtils || !indexPath) return;
     try {
-      const profileDir =
-        (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
-        (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
+      const profileDir = getLocalProfileDir();
       if (profileDir) {
         await io.makeDirectory(pathUtils.join(profileDir, "prism-cache"), {
           ignoreExisting: true,
@@ -453,7 +471,7 @@ class SemanticIndexManager {
     signal?: AbortSignal,
   ): Promise<{ vectors: number[][]; dimensions: number }> {
     const runtime: ProviderRuntime = {
-      fetch: getNonStreamingZoteroFetch(Math.max(20_000, profile.timeoutMs ?? 45_000)),
+      fetch: getNonStreamingZoteroFetch(),
       AbortController: typeof AbortController === "function" ? AbortController : undefined,
     };
     const res = await generateEmbeddings({
@@ -619,7 +637,7 @@ class SemanticIndexManager {
     } catch (err) {
       if (!this.cancelRequested) {
         logger.error(err, "Tier 1 semantic indexing failed");
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = redactSecrets(formatZoteroError(err));
       }
     } finally {
       this.isIndexing = false;
@@ -662,7 +680,7 @@ class SemanticIndexManager {
     } catch (err) {
       if (!this.cancelRequested) {
         logger.error(err, `Tier 2 semantic indexing failed for ${itemKey}`);
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = redactSecrets(formatZoteroError(err));
       }
     } finally {
       this.isIndexing = false;
@@ -732,7 +750,7 @@ class SemanticIndexManager {
     } catch (err) {
       if (!this.cancelRequested) {
         logger.error(err, `Collection Tier 2 indexing failed for ${collectionKey}`);
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = redactSecrets(formatZoteroError(err));
       }
     } finally {
       this.isIndexing = false;

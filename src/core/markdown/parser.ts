@@ -122,9 +122,11 @@ export function parseMarkdownInline(
       }
     }
 
-    // Inline image `![alt](https://...)`
+    // Inline image `![alt](https://... | data:image/...)`
     if (rest.startsWith("![")) {
-      const imgMatch = rest.match(/^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/);
+      const imgMatch = rest.match(
+        /^!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/(?:png|jpeg|jpg|webp|gif);base64,)[^\s)]+)\)/i,
+      );
       if (imgMatch) {
         out.push({ type: "image", alt: imgMatch[1] ?? "", src: imgMatch[2]! });
         i += imgMatch[0].length;
@@ -132,17 +134,17 @@ export function parseMarkdownInline(
       }
     }
 
-    // Safe Markdown link `[label](https://...)`
+    // Safe Markdown link `[label](https://... | zotero://...)`
     if (rest[0] === "[") {
-      const linkMatch = rest.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/);
+      const linkMatch = rest.match(/^\[([^\]]+)\]\(((?:https?:\/\/|zotero:\/\/)[^\s)]+)\)/i);
       if (linkMatch) {
         out.push({ type: "link", label: linkMatch[1]!, href: linkMatch[2]! });
         i += linkMatch[0].length;
         continue;
       }
 
-      // Citation chips: `[1]`, `[1, 2]`, `[p. 4]`, `[pp. 4-5]`, `[S1]`, `[Author 2025, p. 4]`, `[Author et al., 2024, p. 3]`
-      const multiNumMatch = rest.match(/^\[(\d+(?:\s*,\s*\d+)+)\]/);
+      // Citation chips: `[1]`, `[1, 2]`, `[p. 4]`, `[pp. 4-5]`, `[S1]`, `[Author 2025, p. 4]`, `[张 2024, p. 4]`
+      const multiNumMatch = citations.length > 0 ? rest.match(/^\[(\d+(?:\s*,\s*\d+)+)\]/) : null;
       if (multiNumMatch) {
         const parts = multiNumMatch[1]!.split(",").map((s) => s.trim()).filter(Boolean);
         for (const num of parts) {
@@ -158,10 +160,16 @@ export function parseMarkdownInline(
       }
 
       const citMatch = rest.match(
-        /^\[(\d+|S\d+|pp?\.\s*\d+(?:[-–]\d+)?|[A-Z][A-Za-zÀ-ÿ.'-]+(?:\s+(?:et\s+al\.?|&\s+[A-Z][A-Za-zÀ-ÿ.'-]+))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*pp?\.\s*\d+(?:[-–]\d+)?)?)\]/i,
+        /^\[(\d+|S\d+|pp?\.\s*\d+(?:[-–]\d+)?|[\p{L}][\p{L}.'-]*(?:\s+(?:(?:van|von|de|del|der|la|le|da|di|el)\s+)*[\p{L}][\p{L}.'-]*)*(?:\s+(?:et\s+al\.?|&\s+[\p{L}][\p{L}.'-]*))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*pp?\.\s*\d+(?:[-–]\d+)?)?)\]/iu,
       );
       if (citMatch) {
         const inner = citMatch[1]!.trim();
+        // Do not hijack bare `[1]` (e.g. `arr[1]`) when no citation anchors exist
+        if (/^\d+$/.test(inner) && citations.length === 0) {
+          pushText(rest[0]!);
+          i += 1;
+          continue;
+        }
         const lowerInner = inner.toLowerCase();
         const pageNumFromInner = inner.match(/pp?\.\s*(\d+)/i)?.[1];
         const matched =
@@ -171,7 +179,7 @@ export function parseMarkdownInline(
             ? citations.find((c) => {
                 const samePage = c.pageNumber === Number(pageNumFromInner);
                 if (!samePage) return false;
-                const surname = inner.match(/^([A-Z][A-Za-zÀ-ÿ.'-]+)/)?.[1]?.toLowerCase();
+                const surname = inner.match(/^([\p{L}][\p{L}.'-]*)/u)?.[1]?.toLowerCase();
                 if (!surname || surname === "p" || surname === "pp") return true;
                 return (
                   (c.label ?? "").toLowerCase().includes(surname) ||

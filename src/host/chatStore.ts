@@ -21,7 +21,13 @@ import {
   type StorageMode,
 } from "../core/types";
 import { logger } from "./logger";
-import { formatZoteroError, promptSaveFileCrossVersion } from "./zoteroDbHelpers";
+import {
+  decodeBase64,
+  encodeBase64,
+  formatZoteroError,
+  getLocalProfileDir,
+  promptSaveFileCrossVersion,
+} from "./zoteroDbHelpers";
 
 export const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
 export const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
@@ -38,6 +44,7 @@ interface PendingMediaBlob {
 interface PendingFlushEntry {
   store: PaperChatStore;
   storageMode: StorageMode;
+  libraryID?: number;
   pendingMedia: PendingMediaBlob[];
   timer: ReturnType<typeof setTimeout> | null;
   onStatus?: (status: ChatSyncStatus) => void;
@@ -80,25 +87,6 @@ function mimeToExt(mimeType: string): string {
   return "bin";
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
-
 function sanitizeFileSlug(raw: string): string {
   return (
     raw
@@ -134,20 +122,17 @@ export class ChatStoreManager {
 
   private getLocalCacheFilePath(storeKey: string): string | null {
     const pathUtils = getPathUtils();
-    if (!pathUtils || typeof Zotero === "undefined") {
-      return null;
-    }
-    const profileDir =
-      (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
-      (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
-    if (!profileDir) {
+    const profileDir = getLocalProfileDir();
+    if (!pathUtils || !profileDir) {
       return null;
     }
     const safeKey = storeKey.replace(/[^a-zA-Z0-9_-]/g, "_");
     return pathUtils.join(profileDir, "prism-cache", "stores", `${safeKey}.json`);
   }
 
-  private async readLocalCache(storeKey: string): Promise<PaperChatStore | null> {
+  private async readLocalCache(
+    storeKey: string,
+  ): Promise<{ store: PaperChatStore; wasSynced: boolean } | null> {
     const io = getIoUtils();
     const cachePath = this.getLocalCacheFilePath(storeKey);
     if (!io || !cachePath) {
@@ -159,30 +144,40 @@ export class ChatStoreManager {
       }
       const raw = await io.readUTF8(cachePath);
       const parsed = JSON.parse(raw) as unknown;
-      return parsePaperChatStore(parsed, storeKey);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        "__prismCacheWrapper" in parsed &&
+        (parsed as { __prismCacheWrapper?: unknown }).__prismCacheWrapper === 1
+      ) {
+        const wrapper = parsed as { store?: unknown; wasSynced?: boolean };
+        const store = parsePaperChatStore(wrapper.store, storeKey);
+        return store ? { store, wasSynced: Boolean(wrapper.wasSynced) } : null;
+      }
+      const legacy = parsePaperChatStore(parsed, storeKey);
+      return legacy ? { store: legacy, wasSynced: false } : null;
     } catch (err) {
       logger.debug(`Failed to read local Prism cache for ${storeKey}: ${String(err)}`);
       return null;
     }
   }
 
-  private async writeLocalCache(store: PaperChatStore): Promise<void> {
+  private async writeLocalCache(store: PaperChatStore, wasSynced = false): Promise<void> {
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     const cachePath = this.getLocalCacheFilePath(store.paperItemKey);
-    if (!io || !pathUtils || !cachePath) {
+    const profileDir = getLocalProfileDir();
+    if (!io || !pathUtils || !cachePath || !profileDir) {
       return;
     }
     try {
-      const profileDir =
-        (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
-        (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
-      if (profileDir) {
-        const dirPath = pathUtils.join(profileDir, "prism-cache", "stores");
-        await io.makeDirectory(dirPath, { ignoreExisting: true, createAncestors: true });
-      }
+      const dirPath = pathUtils.join(profileDir, "prism-cache", "stores");
+      await io.makeDirectory(dirPath, { ignoreExisting: true, createAncestors: true });
       const clean = sanitizeStoreForPersistence(store);
-      await io.writeUTF8(cachePath, JSON.stringify(clean));
+      await io.writeUTF8(
+        cachePath,
+        JSON.stringify({ __prismCacheWrapper: 1, wasSynced, store: clean }),
+      );
     } catch (err) {
       logger.debug(`Failed to update local Prism cache for ${store.paperItemKey}: ${String(err)}`);
     }
@@ -190,18 +185,22 @@ export class ChatStoreManager {
 
   /**
    * Resolves the Zotero parent item for a given storeKey:
-   * - Regular paper key: returns the corresponding Zotero paper item.
+   * - Regular paper key: returns the corresponding Zotero paper item (supports user & group libraries).
    * - `WORKSPACE_STORE_KEY`: finds or (when `createIfMissing` is true) creates the dedicated
    *   synced standalone `[Prism AI Research Workspace]` item (FR-2.5).
    */
   private async resolveHostItem(
     storeKey: string,
     createIfMissing: boolean,
+    libraryIDOverride?: number,
   ): Promise<Zotero.Item | null> {
     if (typeof Zotero === "undefined") {
       return null;
     }
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID =
+      storeKey === WORKSPACE_STORE_KEY
+        ? Zotero.Libraries.userLibraryID
+        : (libraryIDOverride ?? Zotero.Libraries.userLibraryID);
 
     if (storeKey !== WORKSPACE_STORE_KEY) {
       try {
@@ -319,7 +318,10 @@ export class ChatStoreManager {
         }
         const raw = await io.readUTF8(fallbackPath);
         const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
-        return parsed ? { store: parsed, mediaDataUrls: {} } : null;
+        if (!parsed) return null;
+        const fallbackDir = fallbackPath.replace(/[\\/][^\\/]+$/, "");
+        const mediaDataUrls = await this.hydrateMediaAssets(fallbackDir || storageDir.path, parsed);
+        return { store: parsed, mediaDataUrls };
       }
 
       const raw = await io.readUTF8(jsonPath);
@@ -364,7 +366,7 @@ export class ChatStoreManager {
         const filePath = pathUtils.join(storageDirPath, "media", `${assetId}.${ext}`);
         if (await io.exists(filePath)) {
           const bytes = await io.read(filePath);
-          result[assetId] = `data:${mimeType};base64,${uint8ArrayToBase64(bytes)}`;
+          result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
         }
       } catch {
         // Non-fatal: missing media asset degrades gracefully
@@ -390,6 +392,7 @@ export class ChatStoreManager {
     storeKey: string,
     defaultScope: ChatScope,
     storageMode: StorageMode,
+    libraryID?: number,
   ): Promise<{
     store: PaperChatStore;
     mergedConflict: boolean;
@@ -397,9 +400,11 @@ export class ChatStoreManager {
   }> {
     // If there is an unsaved pending flush for this key, use its latest in-memory store immediately
     const pending = this.pendingFlushes.get(storeKey);
-    const localCache = pending?.store ?? (await this.readLocalCache(storeKey));
+    const cachedRecord = pending ? null : await this.readLocalCache(storeKey);
+    const localCache = pending?.store ?? cachedRecord?.store ?? null;
+    const localWasPreviouslySynced = pending ? false : Boolean(cachedRecord?.wasSynced);
 
-    const parentItem = await this.resolveHostItem(storeKey, false);
+    const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
     let syncedStore: PaperChatStore | null = null;
     let mediaDataUrls: Record<string, string> = {};
 
@@ -426,19 +431,30 @@ export class ChatStoreManager {
     if (localCache && syncedStore) {
       if (areStoresEquivalent(localCache, syncedStore)) {
         finalStore = syncedStore;
+        await this.writeLocalCache(finalStore, true);
       } else {
         finalStore = mergePaperChatStores(localCache, syncedStore);
         mergedConflict = true;
         // Persist merged result back to both cache and synced Zotero item so conflict resolves everywhere
-        await this.writeLocalCache(finalStore);
-        this.scheduleSave(finalStore, storageMode, [], false);
+        await this.writeLocalCache(finalStore, false);
+        this.scheduleSave(finalStore, storageMode, [], false, undefined, libraryID);
       }
     } else if (syncedStore) {
       finalStore = syncedStore;
-      await this.writeLocalCache(finalStore);
-    } else if (localCache) {
+      await this.writeLocalCache(finalStore, true);
+    } else if (localCache && !localWasPreviouslySynced) {
+      // Unsynced offline local store: preserve until synced
       finalStore = localCache;
     } else {
+      // Either fresh item OR store was previously synced and deleted remotely on another device:
+      // clear stale local cache so remote deletion is respected instead of resurrecting deleted chats.
+      if (localCache && localWasPreviouslySynced) {
+        const io = getIoUtils();
+        const cachePath = this.getLocalCacheFilePath(storeKey);
+        if (io && cachePath) {
+          await io.remove(cachePath, { ignoreAbsent: true }).catch(() => {});
+        }
+      }
       finalStore = createEmptyStore(storeKey, defaultScope);
     }
 
@@ -463,12 +479,13 @@ export class ChatStoreManager {
     pendingMedia: PendingMediaBlob[] = [],
     immediate = false,
     onStatus?: (status: ChatSyncStatus) => void,
+    libraryID?: number,
   ): void {
     const cleanStore = sanitizeStoreForPersistence(store);
     const storeKey = cleanStore.paperItemKey;
 
-    // Fast non-synced local cache updates right away
-    void this.writeLocalCache(cleanStore);
+    // Fast non-synced local cache updates right away (marked unsynced until Zotero write completes)
+    void this.writeLocalCache(cleanStore, false);
 
     const existing = this.pendingFlushes.get(storeKey);
     if (existing?.timer) {
@@ -479,6 +496,7 @@ export class ChatStoreManager {
     const entry: PendingFlushEntry = {
       store: cleanStore,
       storageMode,
+      libraryID: libraryID ?? existing?.libraryID,
       pendingMedia: combinedMedia,
       timer: null,
       onStatus: onStatus ?? existing?.onStatus,
@@ -537,10 +555,11 @@ export class ChatStoreManager {
 
         try {
           if (entry.storageMode === "attachment") {
-            await this.writeToAttachmentAdapter(entry.store, entry.pendingMedia);
+            await this.writeToAttachmentAdapter(entry.store, entry.pendingMedia, entry.libraryID);
           } else {
-            await this.writeToNoteAdapter(entry.store);
+            await this.writeToNoteAdapter(entry.store, entry.libraryID);
           }
+          await this.writeLocalCache(entry.store, true);
 
           entry.onStatus?.({
             storeKey,
@@ -570,6 +589,7 @@ export class ChatStoreManager {
   private async writeToAttachmentAdapter(
     store: PaperChatStore,
     pendingMedia: PendingMediaBlob[],
+    libraryID?: number,
   ): Promise<void> {
     const io = getIoUtils();
     const pathUtils = getPathUtils();
@@ -577,7 +597,7 @@ export class ChatStoreManager {
       return;
     }
 
-    const parentItem = await this.resolveHostItem(store.paperItemKey, true);
+    const parentItem = await this.resolveHostItem(store.paperItemKey, true, libraryID);
     if (!parentItem) {
       return;
     }
@@ -620,7 +640,7 @@ export class ChatStoreManager {
       for (const blob of pendingMedia) {
         const ext = mimeToExt(blob.mimeType);
         const mediaPath = pathUtils.join(mediaDir, `${blob.assetId}.${ext}`);
-        await io.write(mediaPath, base64ToUint8Array(blob.dataBase64));
+        await io.write(mediaPath, decodeBase64(blob.dataBase64));
       }
     }
 
@@ -648,8 +668,16 @@ export class ChatStoreManager {
           }
         ).Sync?.Storage?.Local;
 
+        let markedDirty = false;
         if (storageLocal?.checkForUpdatedFiles) {
-          await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]);
+          markedDirty = Boolean(await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]));
+        }
+        if (
+          (!markedDirty || pendingMedia.length > 0) &&
+          typeof storageLocal?.updateSyncStates === "function"
+        ) {
+          const uploadState = storageLocal.SYNC_STATE_TO_UPLOAD ?? 0;
+          await storageLocal.updateSyncStates(att.libraryID, [att.id], uploadState);
         }
       } catch (err) {
         logger.debug(`Non-fatal sync-state refresh warning: ${formatZoteroError(err)}`);
@@ -661,12 +689,12 @@ export class ChatStoreManager {
   /**
    * Mode B — Tagged Child Note Adapter with automatic <180K char part rollover (FR-2.1 & FR-2.4).
    */
-  private async writeToNoteAdapter(store: PaperChatStore): Promise<void> {
+  private async writeToNoteAdapter(store: PaperChatStore, libraryID?: number): Promise<void> {
     if (typeof Zotero === "undefined") {
       return;
     }
 
-    const parentItem = await this.resolveHostItem(store.paperItemKey, true);
+    const parentItem = await this.resolveHostItem(store.paperItemKey, true, libraryID);
     if (!parentItem) {
       return;
     }
@@ -723,6 +751,7 @@ export class ChatStoreManager {
     updatedStore: PaperChatStore,
     storageMode: StorageMode,
     onStatus?: (status: ChatSyncStatus) => void,
+    libraryID?: number,
   ): Promise<{ purgedItem: boolean }> {
     const cleanStore = sanitizeStoreForPersistence(updatedStore);
     const storeKey = cleanStore.paperItemKey;
@@ -752,7 +781,7 @@ export class ChatStoreManager {
       }
 
       let purgedItem = false;
-      const parentItem = await this.resolveHostItem(storeKey, false);
+      const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
       if (parentItem) {
         // Erase ALL matching stored JSON attachments (`prism-chat-history.json`) and their storage dirs
         const attachments = this.findAllChatStoreAttachments(parentItem);
@@ -810,7 +839,7 @@ export class ChatStoreManager {
     }
 
     // Remaining sessions exist: persist updated JSON immediately and prune orphaned media files
-    this.scheduleSave(cleanStore, storageMode, [], true, onStatus);
+    this.scheduleSave(cleanStore, storageMode, [], true, onStatus, libraryID);
     const inFlight = this.inFlightWrites.get(storeKey);
     if (inFlight) {
       await inFlight.catch(() => {});
@@ -818,7 +847,7 @@ export class ChatStoreManager {
 
     if (io?.getChildren && pathUtils) {
       try {
-        const parentItem = await this.resolveHostItem(storeKey, false);
+        const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
         const att = parentItem ? this.findChatStoreAttachment(parentItem) : null;
         if (att) {
           const storageDir = Zotero.Attachments.getStorageDirectory(att);
@@ -847,7 +876,9 @@ export class ChatStoreManager {
    * Tears down pending timers and flushes all queued stores cleanly on plugin shutdown (`NFR-2`).
    */
   public destroy(): void {
-    void this.flushAll();
+    void this.flushAll().finally(() => {
+      this.inFlightWrites.clear();
+    });
   }
 
   /**
@@ -857,8 +888,9 @@ export class ChatStoreManager {
     win: Window,
     request: ChatExportRequest,
     storageMode: StorageMode,
+    libraryID?: number,
   ): Promise<ChatExportResult> {
-    const { store } = await this.loadStore(request.storeKey, "paper", storageMode);
+    const { store } = await this.loadStore(request.storeKey, "paper", storageMode, libraryID);
     const session = store.sessions[request.sessionId];
     if (!session) {
       return {
@@ -870,7 +902,7 @@ export class ChatStoreManager {
 
     if (request.format === "zotero-note") {
       try {
-        const parentItem = await this.resolveHostItem(request.storeKey, false);
+        const parentItem = await this.resolveHostItem(request.storeKey, false, libraryID);
         const note = new Zotero.Item("note");
         note.libraryID = parentItem?.libraryID ?? Zotero.Libraries.userLibraryID;
         if (parentItem && request.storeKey !== WORKSPACE_STORE_KEY) {

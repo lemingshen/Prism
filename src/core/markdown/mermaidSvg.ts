@@ -83,24 +83,42 @@ function renderFlowchart(lines: string[], direction: "TD" | "LR"): MermaidDiagra
       continue;
     }
 
-    // Match: A -->|label| B, A -- label --> B, A -.-> B, A ==> B, A --> B
-    const edgeMatch = line.match(
-      /^(.+?)\s*(?:--\s+([^->]+?)\s*-->|(-->|-.->|==>)(?:\|([^|]+)\|)?)\s*(.+)$/,
-    );
-    if (edgeMatch) {
-      const left = parseNodeToken(edgeMatch[1]!);
-      const right = parseNodeToken(edgeMatch[5]!);
-      registerNode(left);
-      registerNode(right);
-      const arrow = edgeMatch[3] ?? "-->";
-      const label = (edgeMatch[2] ?? edgeMatch[4] ?? "").trim() || undefined;
-      rawEdges.push({
-        from: left.id,
-        to: right.id,
+    // Match single or chained edges: `A --> B`, `A -->|lbl| B --> C`, `A -- lbl --> B`, `A -.-> B`, `A ==> B`
+    const edgeOpRe = /\s*(?:--\s+([^->]+?)\s*-->|(-->|-.->|==>)(?:\|([^|]+)\|)?)\s*/g;
+    edgeOpRe.lastIndex = 0;
+    const ops: Array<{ start: number; end: number; label?: string; dashed: boolean }> = [];
+    let m: RegExpExecArray | null;
+    while ((m = edgeOpRe.exec(line)) !== null) {
+      const arrow = m[2] ?? "-->";
+      const label = (m[1] ?? m[3] ?? "").trim() || undefined;
+      ops.push({
+        start: m.index,
+        end: m.index + m[0].length,
         label,
         dashed: arrow === "-.->",
       });
-      continue;
+    }
+    if (ops.length > 0) {
+      const segments: string[] = [];
+      let prevEnd = 0;
+      for (const op of ops) {
+        segments.push(line.slice(prevEnd, op.start).trim());
+        prevEnd = op.end;
+      }
+      segments.push(line.slice(prevEnd).trim());
+      if (segments.every((s) => s.length > 0)) {
+        const parsedNodes = segments.map((s) => parseNodeToken(s));
+        for (const n of parsedNodes) registerNode(n);
+        for (let i = 0; i < ops.length; i += 1) {
+          rawEdges.push({
+            from: parsedNodes[i]!.id,
+            to: parsedNodes[i + 1]!.id,
+            label: ops[i]!.label,
+            dashed: ops[i]!.dashed,
+          });
+        }
+        continue;
+      }
     }
 
     // Standalone node declaration
@@ -330,17 +348,37 @@ export function parseMermaidDiagram(source: string): MermaidDiagramSvg | null {
 
 /**
  * Strict XSS sanitizer for model-emitted inline SVG code blocks (`FR-3.5` / `FR-3.7`).
- * Strips scripts, foreignObject, event handlers, and javascript/data URLs.
+ * Strips active/embedded elements (`script`, `foreignObject`, `iframe`, `object`, `embed`,
+ * `animate`, `set`, `use`, `style`, `a`), event handlers, and obfuscated `javascript:`/`data:` URLs.
  */
 export function sanitizeInlineSvg(rawSvg: string): string | null {
   const trimmed = rawSvg.trim();
   if (!/^<svg[\s>]/i.test(trimmed) || !/<\/svg>\s*$/i.test(trimmed)) {
     return null;
   }
-  return trimmed
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
+  const cleaned = trimmed
+    .replace(
+      /<(script|foreignObject|iframe|object|embed|style|animate|animateTransform|animateMotion|set)\b[\s\S]*?<\/\1>/gi,
+      "",
+    )
+    .replace(
+      /<(script|foreignObject|iframe|object|embed|style|animate|animateTransform|animateMotion|set|use)\b[^>]*\/?>/gi,
+      "",
+    )
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*(?:javascript|data):[^"]*"|'\s*(?:javascript|data):[^']*')/gi, "");
+    .replace(/\s(?:href|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, (full) => {
+      const decoded = full
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) =>
+          String.fromCharCode(Number.parseInt(hex, 16) || 32),
+        )
+        .replace(/&#(\d+);?/g, (_, dec: string) =>
+          String.fromCharCode(Number.parseInt(dec, 10) || 32),
+        )
+        .replace(/[\s\0]+/g, "");
+      if (/(?:javascript|vbscript|data):/i.test(decoded)) {
+        return "";
+      }
+      return full;
+    });
+  return cleaned;
 }

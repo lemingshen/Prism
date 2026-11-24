@@ -9,7 +9,6 @@ import {
   htmlToReadableNoteText,
   normalizeDoi,
   normalizeVenueName,
-  reconstructOpenAlexAbstract,
   renderMarkdownToZoteroNoteHtml,
 } from "../../src/core/libraryMutations";
 
@@ -23,16 +22,6 @@ describe("Metadata normalization & repair diffs (FR-7.1 & FR-7.2)", () => {
     expect(normalizeVenueName("Nature Machine Intelligence")).toBe("Nature Machine Intelligence");
     expect(normalizeDoi("https://doi.org/10.1145/12345.67890")).toBe("10.1145/12345.67890");
     expect(normalizeDoi("doi: 10.1000/xyz")).toBe("10.1000/xyz");
-  });
-
-  it("reconstructs OpenAlex inverted-index abstracts in exact word order", () => {
-    const abs = reconstructOpenAlexAbstract({
-      Transformer: [0],
-      models: [1],
-      scale: [2],
-      "well.": [3],
-    });
-    expect(abs).toBe("Transformer models scale well.");
   });
 
   it("computes minimal before/after metadata diffs without clobbering existing fields by default", () => {
@@ -156,5 +145,31 @@ describe("Rich Zotero Note authoring & surgical note editing (FR-7.3)", () => {
     expect(diff.some((d) => d.type === "del" && d.text === "Old finding here")).toBe(true);
     expect(diff.some((d) => d.type === "add" && d.text === "Updated finding here")).toBe(true);
     expect(diff.some((d) => d.type === "ctx" && d.text === "Line 1")).toBe(true);
+  });
+
+  it("balances split inline tags across surgical patch boundaries, strips unsafe HTML, and protects existing DOIs", () => {
+    const noteHtml = "<p>The <strong>key limitation</strong> is memory cost.</p>";
+    const patched = applyNotePatchToHtml(
+      noteHtml,
+      "limitation is memory",
+      "<em>bottleneck</em> <script>alert(1)</script>is VRAM",
+      0,
+    );
+    expect(patched.ok).toBe(true);
+    expect(patched.patchedHtml).not.toContain("<script>");
+    // Split <strong> tag across the patch boundary must stay balanced with a matching closing </strong>
+    const openStrongCount = (patched.patchedHtml.match(/<strong>/g) ?? []).length;
+    const closeStrongCount = (patched.patchedHtml.match(/<\/strong>/g) ?? []).length;
+    expect(openStrongCount).toBeGreaterThan(0);
+    expect(closeStrongCount).toBe(openStrongCount);
+    expect(patched.patchedHtml).toContain("<em>bottleneck</em>");
+
+    // Existing DOI must NOT be clobbered when overwriteExisting is false
+    const doiChanges = diffMetadataFields(
+      { DOI: "10.1145/existing.doi", proceedingsTitle: "icml" },
+      { DOI: "10.1145/other.doi", proceedingsTitle: "icml" },
+      { overwriteExisting: false },
+    );
+    expect(doiChanges.map((c) => c.field)).toEqual(["proceedingsTitle"]);
   });
 });

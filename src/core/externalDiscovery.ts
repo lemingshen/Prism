@@ -1,26 +1,9 @@
 /**
- * Pure TypeScript parsers for External Literature Discovery & Web Fetch/Search (FR-8.1 & FR-8.2):
- * - OpenAlex academic works & citation/reference network parsing
+ * Pure TypeScript parsers for Web Fetch & Optional BYOK Web Search (FR-8.2):
  * - Safe URL validation & HTML-to-readable-text extraction
  * - Tavily, Brave Search, and Serper BYOK search result parsers
  * Zero Zotero/DOM globals — 100% unit-testable in Vitest.
  */
-
-import { normalizeDoi, reconstructOpenAlexAbstract } from "./libraryMutations";
-
-export interface OpenAlexWorkSummary {
-  openAlexId: string;
-  doi?: string;
-  title: string;
-  authors: string[];
-  year?: number;
-  venue?: string;
-  citedByCount: number;
-  abstractText: string;
-  url?: string;
-  openAccessPdfUrl?: string;
-  referencedWorksCount: number;
-}
 
 export interface WebSearchHit {
   title: string;
@@ -30,85 +13,30 @@ export interface WebSearchHit {
 }
 
 /**
- * Parses a single OpenAlex Work JSON object into a compact, grounded scholarly record (`FR-8.1`).
- */
-export function parseOpenAlexWork(raw: unknown): OpenAlexWorkSummary | null {
-  if (!raw || typeof raw !== "object") return null;
-  const w = raw as Record<string, unknown>;
-  const idRaw = typeof w.id === "string" ? w.id.trim() : "";
-  const title = typeof w.display_name === "string"
-    ? w.display_name.trim()
-    : typeof w.title === "string"
-      ? w.title.trim()
-      : "";
-  if (!idRaw && !title) return null;
-
-  const openAlexId = idRaw.replace(/^https?:\/\/openalex\.org\//i, "");
-  const doi = typeof w.doi === "string" && w.doi.trim() ? normalizeDoi(w.doi) : undefined;
-  const year = typeof w.publication_year === "number" ? w.publication_year : undefined;
-  const citedByCount = typeof w.cited_by_count === "number" ? w.cited_by_count : 0;
-
-  const authors: string[] = [];
-  if (Array.isArray(w.authorships)) {
-    for (const a of w.authorships.slice(0, 12)) {
-      const name = (a as { author?: { display_name?: string } })?.author?.display_name?.trim();
-      if (name) authors.push(name);
-    }
-  }
-
-  const primaryLoc = w.primary_location as
-    | {
-        source?: { display_name?: string };
-        landing_page_url?: string;
-        pdf_url?: string;
-      }
-    | undefined;
-  const openAccess = w.open_access as { oa_url?: string } | undefined;
-  const venue = primaryLoc?.source?.display_name?.trim() || undefined;
-  const openAccessPdfUrl = primaryLoc?.pdf_url?.trim() || openAccess?.oa_url?.trim() || undefined;
-  const url =
-    primaryLoc?.landing_page_url?.trim() ||
-    (doi ? `https://doi.org/${doi}` : undefined) ||
-    (openAlexId ? `https://openalex.org/${openAlexId}` : undefined);
-
-  const abstractText = reconstructOpenAlexAbstract(
-    w.abstract_inverted_index as Record<string, number[]> | undefined,
-  );
-  const referencedWorksCount = Array.isArray(w.referenced_works) ? w.referenced_works.length : 0;
-
-  return {
-    openAlexId,
-    doi,
-    title: title || "Untitled work",
-    authors,
-    year,
-    venue,
-    citedByCount,
-    abstractText: abstractText.slice(0, 1200),
-    url,
-    openAccessPdfUrl,
-    referencedWorksCount,
-  };
-}
-
-export function parseOpenAlexWorksResponse(json: unknown): OpenAlexWorkSummary[] {
-  if (!json || typeof json !== "object") return [];
-  const obj = json as { results?: unknown[] };
-  if (!Array.isArray(obj.results)) return [];
-  return obj.results
-    .map((item) => parseOpenAlexWork(item))
-    .filter((w): w is OpenAlexWorkSummary => w !== null);
-}
-
-/**
  * Validates that a URL is an allowed public HTTP(S) web URL (`FR-8.2`).
  */
 export function isSafeHttpUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-    const host = u.hostname.toLowerCase();
-    if (!host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0") {
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host === "::1" ||
+      host === "::" ||
+      host === "0.0.0.0" ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
+      /^::ffff:(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+    ) {
       return false;
     }
     return true;
@@ -232,4 +160,24 @@ export function parseSerperResponse(json: unknown): WebSearchHit[] {
       };
     })
     .filter((h): h is WebSearchHit => h !== null);
+}
+
+/**
+ * Returns true when the user prompt explicitly requests searching external / Internet
+ * sources (web, online, arXiv, OpenAlex, Google Scholar, etc.) rather than their local
+ * Zotero library, so the agent goes directly to web/scholarly search first.
+ */
+export function isExplicitExternalSearchQuery(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (
+    /\b(?:my|local|zotero)\s+(?:library|collection|collections|papers|database)\b|我的(?:文献)?库|本地库/i.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  return /\b(?:from|on|via|over|across|in|using)\s+(?:the\s+)?(?:internet|web|online|arxiv|google\s+scholar|scholar|openalex|semantic\s+scholar|pubmed|external(?:\s+(?:sources?|literature|databases?))?)\b|\b(?:search|find|discover|look\s*up|fetch|get|check)\b[^.!?\n]{0,60}\b(?:internet|web|online|arxiv|google\s+scholar|openalex|external)\b|\b(?:internet|web|online)\s+(?:search|lookup|papers?)\b|在网上|从网上|互联网|联网(?:搜索|查|找)/i.test(
+    trimmed,
+  );
 }

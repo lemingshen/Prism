@@ -519,7 +519,7 @@ export function ApprovalCard({
             </div>
           )}
 
-          {/* 7. OpenAlex / DOI Paper Import (FR-8.1) */}
+          {/* 7. Web Search / DOI Paper Import (FR-8.1) */}
           {proposal.kind === "import_paper" &&
             (proposal.paperImports ?? []).map((paper) => {
               const isChecked = selectedIds.has(paper.id);
@@ -553,7 +553,24 @@ export function ApprovalCard({
                       .filter(Boolean)
                       .join(" · ")}
                   </div>
-                  {paper.doi && <div class="prism-diff-reason">DOI: {paper.doi}</div>}
+                  {(paper.collectionName || paper.collectionKey) && (
+                    <div class="prism-approval-tags">
+                      <span class="prism-approval-tag">
+                        <FolderIcon size={10} />
+                        <span>
+                          {paper.isNewCollection
+                            ? `+ New collection: ${paper.collectionName}`
+                            : (paper.collectionName ?? paper.collectionKey)}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+                  {paper.reason && <div class="prism-diff-reason">{paper.reason}</div>}
+                  {paper.doi ? (
+                    <div class="prism-diff-reason">DOI: {paper.doi}</div>
+                  ) : paper.url ? (
+                    <div class="prism-diff-reason">{paper.url}</div>
+                  ) : null}
                 </div>
               );
             })}

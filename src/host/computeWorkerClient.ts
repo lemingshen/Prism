@@ -26,12 +26,36 @@ interface WorkerLike {
 }
 
 interface PendingJob {
+  req: ComputeWorkerRequest;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
 const WORKER_TIMEOUT_MS = 20_000;
+
+declare const ChromeWorker: (new (url: string) => WorkerLike) | undefined;
+
+function resolveChromeWorkerCtor(): (new (url: string) => WorkerLike) | null {
+  try {
+    if (typeof ChromeWorker === "function") return ChromeWorker;
+  } catch {
+    // Ignore ReferenceError
+  }
+  const g = globalThis as unknown as {
+    ChromeWorker?: new (url: string) => WorkerLike;
+  };
+  if (typeof g.ChromeWorker === "function") return g.ChromeWorker;
+  if (typeof Zotero !== "undefined") {
+    const winCtor = (
+      Zotero.getMainWindow?.() as unknown as {
+        ChromeWorker?: new (url: string) => WorkerLike;
+      } | null
+    )?.ChromeWorker;
+    if (typeof winCtor === "function") return winCtor;
+  }
+  return null;
+}
 
 class ComputeWorkerClient {
   private worker: WorkerLike | null = null;
@@ -43,16 +67,14 @@ class ComputeWorkerClient {
     if (this.worker) return this.worker;
 
     try {
-      const g = globalThis as unknown as {
-        ChromeWorker?: new (url: string) => WorkerLike;
-      };
-      if (typeof g.ChromeWorker !== "function") {
+      const WorkerCtor = resolveChromeWorkerCtor();
+      if (!WorkerCtor) {
         this.workerUnavailable = true;
         return null;
       }
 
       const workerUrl = `chrome://${PLUGIN_REF}/content/scripts/${PLUGIN_REF}-worker.js`;
-      const worker = new g.ChromeWorker(workerUrl);
+      const worker = new WorkerCtor(workerUrl);
 
       worker.onmessage = (event) => {
         const msg = event?.data;
@@ -71,6 +93,17 @@ class ComputeWorkerClient {
       worker.onerror = (err) => {
         logger.debug(`Prism ChromeWorker error; falling back to async execution: ${String(err)}`);
         this.workerUnavailable = true;
+        // Fulfill all in-flight jobs via synchronous fallback instead of rejecting active searches
+        const inflight = Array.from(this.pending.entries());
+        this.pending.clear();
+        for (const [, job] of inflight) {
+          clearTimeout(job.timer);
+          try {
+            job.resolve(executeComputeRequest(job.req));
+          } catch (fallbackErr) {
+            job.reject(fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr)));
+          }
+        }
         this.terminate();
       };
 
@@ -103,6 +136,7 @@ class ComputeWorkerClient {
       }, WORKER_TIMEOUT_MS);
 
       this.pending.set(req.id, {
+        req,
         resolve: (val) => resolve(val as T),
         reject,
         timer,

@@ -16,6 +16,13 @@ export function estimateTokens(text: string): number {
 }
 
 export function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    if (Math.abs(m - Math.round(m)) < 0.005) {
+      return `${Math.round(m)}M`;
+    }
+    return `${Number(m.toFixed(2))}M`;
+  }
   if (tokens >= 1000) {
     const k = tokens / 1000;
     return `${k >= 10 ? Math.round(k) : k.toFixed(1)}k`;

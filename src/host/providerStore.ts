@@ -127,11 +127,7 @@ function sanitizeProfile(raw: LegacyRawProfile): ProviderProfile | null {
     maxContextTokens:
       typeof raw.maxContextTokens === "number" && raw.maxContextTokens >= 2048
         ? Math.round(raw.maxContextTokens)
-        : 32_000,
-    timeoutMs:
-      typeof raw.timeoutMs === "number" && raw.timeoutMs >= 5000
-        ? Math.round(raw.timeoutMs)
-        : 90_000,
+        : undefined,
     customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
     reasoningEffortsOverride:
       Array.isArray(raw.reasoningEffortsOverride) && raw.reasoningEffortsOverride.length > 0
@@ -148,9 +144,27 @@ function readRawProfiles(): ProviderProfile[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-    return parsed
+    const profiles = parsed
       .map((entry) => sanitizeProfile(entry as LegacyRawProfile))
       .filter((p): p is ProviderProfile => p !== null);
+
+    // One-time migration: unlock full model context window for profiles previously saved
+    // with the old hardcoded 32,000-token default.
+    if (!getPref<boolean>("migratedAutoContextWindow", false)) {
+      let migrated = false;
+      for (const p of profiles) {
+        if (p.maxContextTokens === 32_000) {
+          p.maxContextTokens = undefined;
+          migrated = true;
+        }
+      }
+      if (migrated) {
+        writeRawProfiles(profiles);
+      }
+      setPref("migratedAutoContextWindow", true);
+    }
+
+    return profiles;
   } catch (err) {
     logger.error(err, "Failed to parse stored Prism provider profiles");
     return [];
@@ -168,7 +182,6 @@ function writeRawProfiles(profiles: ProviderProfile[]): void {
     model: p.model,
     apiKeyRequired: p.apiKeyRequired,
     maxContextTokens: p.maxContextTokens,
-    timeoutMs: p.timeoutMs,
     customHeaders: p.customHeaders,
     reasoningEffortsOverride: p.reasoningEffortsOverride,
     capabilitiesOverride: p.capabilitiesOverride,

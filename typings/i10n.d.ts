@@ -15,5 +15,6 @@ export type FluentMessageId =
   | 'prism-prefs-storage-mode'
   | 'prism-prefs-storage-note'
   | 'prism-prefs-title'
+  | 'prism-prefs-ui-font-size'
   | 'prism-toggle-sidebar'
   | 'prism-toolbar-tooltip';

@@ -23,6 +23,7 @@ import {
   TableIcon,
   TrashIcon,
 } from "./Icons";
+import { PrismSelect } from "./PrismSelect";
 
 interface ExtractionDrawerProps {
   sources: ExtractionSourceOption[];
@@ -141,23 +142,23 @@ export function ExtractionDrawer({
 
       <div class="prism-ext-controls">
         <div class="prism-ext-source-row">
-          <select
-            class="prism-ann-input prism-ext-source-select"
+          <PrismSelect
+            size="sm"
+            class="prism-ext-source-select"
             value={selectedSourceId}
-            aria-label="Paper source for extraction"
+            ariaLabel="Paper source for extraction"
             disabled={isRunning}
-            onChange={(e) => setSelectedSourceId((e.currentTarget as HTMLSelectElement).value)}
-          >
-            {sources.length === 0 ? (
-              <option value="">Select papers or a collection in Zotero…</option>
-            ) : (
-              sources.map((src) => (
-                <option key={src.id} value={src.id}>
-                  {src.label}
-                </option>
-              ))
-            )}
-          </select>
+            placeholder="Select papers or a collection in Zotero…"
+            options={
+              sources.length === 0
+                ? [{ value: "", label: "Select papers or a collection in Zotero…" }]
+                : sources.map((src) => ({
+                    value: src.id,
+                    label: src.label,
+                  }))
+            }
+            onChange={(val) => setSelectedSourceId(val)}
+          />
 
           {isRunning ? (
             <button

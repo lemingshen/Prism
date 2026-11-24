@@ -50,6 +50,8 @@ export type NativeServerToolKind =
 export interface ProviderWebSource {
   title: string;
   url: string;
+  /** True when explicitly cited by the model (e.g., Anthropic `citations_delta` or OpenAI `url_citation`) rather than a raw search result hit */
+  cited?: boolean;
 }
 
 export interface ModelCapabilities {
@@ -85,7 +87,6 @@ export interface ProviderProfile {
   model: string;
   apiKeyRequired?: boolean;
   maxContextTokens?: number;
-  timeoutMs?: number;
   customHeaders?: Record<string, string>;
   /** Optional user override for custom/local models */
   reasoningEffortsOverride?: ReasoningEffort[];
@@ -132,6 +133,7 @@ export type ChatScope = "paper" | "collection" | "library";
 export interface CitationAnchor {
   id: string;
   itemKey: string;
+  libraryID?: number;
   attachmentKey?: string;
   /** 1-based page number displayed to the user */
   pageNumber: number;
@@ -149,6 +151,7 @@ export interface MentionCandidate {
   kind: MentionKind;
   /** Zotero itemKey or collectionKey (or tag name for kind="tag") */
   key: string;
+  libraryID?: number;
   label: string;
   subtitle?: string;
   estimatedTokens: number;
@@ -158,6 +161,7 @@ export interface AttachedMentionContext {
   id: string;
   kind: MentionKind;
   key: string;
+  libraryID?: number;
   label: string;
   subtitle?: string;
   estimatedTokens: number;
@@ -219,6 +223,7 @@ export type AnnotationKind = "highlight" | "underline" | "image" | "note" | "ink
 export interface ProposedPdfAnnotationItem {
   id: string;
   itemKey: string;
+  libraryID?: number;
   attachmentKey: string;
   paperTitle?: string;
   annotationType: "highlight" | "underline";
@@ -331,7 +336,6 @@ export interface ProposedNoteEdit {
 export interface ProposedPaperImport {
   id: string;
   doi?: string;
-  openAlexId?: string;
   title: string;
   authors: string[];
   year?: number;
@@ -341,6 +345,9 @@ export interface ProposedPaperImport {
   url?: string;
   openAccessPdfUrl?: string;
   collectionKey?: string;
+  collectionName?: string;
+  isNewCollection?: boolean;
+  reason?: string;
   selected?: boolean;
 }
 
@@ -383,6 +390,8 @@ export type ProposalUndoSnapshot =
       kind: "import_paper";
       createdItemIds: number[];
       createdItemKeys: string[];
+      createdCollectionIds?: number[];
+      createdCollectionKeys?: string[];
     };
 
 export interface ApprovalProposal {
@@ -697,6 +706,15 @@ export type LlmMessagePart =
   | { type: "text"; text: string }
   | { type: "image"; mimeType: string; dataBase64: string }
   | { type: "thinking"; thinking: string; signature: string }
+  | { type: "raw_anthropic_block"; block: Record<string, unknown> }
+  | { type: "raw_openai_output_item"; item: Record<string, unknown> }
+  | { type: "raw_gemini_part"; part: Record<string, unknown> }
+  | {
+      type: "openai_chat_reasoning";
+      reasoningContent?: string;
+      reasoning?: string;
+      reasoningDetails?: Array<Record<string, unknown>>;
+    }
   | { type: "compaction"; encryptedContent: string }
   | { type: "tool_call"; toolCall: ToolCall }
   | { type: "tool_result"; toolResult: ToolResult };
@@ -851,6 +869,7 @@ export interface ChatExportResult {
 
 export interface ReadingContextSnapshot {
   source: "reader" | "library" | "empty";
+  libraryID?: number;
   itemKey: string | null;
   attachmentKey: string | null;
   title: string | null;
@@ -872,10 +891,25 @@ export interface ThemeSnapshot {
   vars: Record<string, string>;
 }
 
+export interface ActiveStreamSnapshot {
+  requestId: string;
+  storeKey: string;
+  sessionId: string;
+  assistantNodeId: string;
+  model: string;
+  reasoningEffort?: ReasoningEffort;
+  isReasoningActive: boolean;
+  accumulatedReasoningMs: number;
+  activeReasoningSegmentStartAt: number | null;
+}
+
 export interface ChatStreamRequest {
   requestId: string;
   providerId: string;
   scope: ChatScope;
+  storeKey?: string;
+  sessionId?: string;
+  assistantNodeId?: string;
   reasoningEffort?: ReasoningEffort;
   includeActivePaper: boolean;
   attachedQuotes: Array<{ text: string; pageNumber?: number }>;
@@ -899,6 +933,7 @@ export type HostToUiMessage =
       platform: "mac" | "win" | "linux";
       storageMode: StorageMode;
       fontSize: number;
+      uiFontSize?: number;
       maxContextTokens: number;
       maxToolSteps: number;
       showCostEstimates: boolean;
@@ -923,6 +958,7 @@ export type HostToUiMessage =
       modelsByProvider?: Record<string, string[]>;
       storageMode: StorageMode;
       fontSize: number;
+      uiFontSize?: number;
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
@@ -951,6 +987,7 @@ export type HostToUiMessage =
       textDelta?: string;
       reasoningDelta?: string;
       reasoningStarted?: boolean;
+      reasoningEnded?: boolean;
       image?: GeneratedImageOutput;
       audio?: GeneratedAudioOutput;
       toolActivity?: ToolActivityRecord;
@@ -1103,6 +1140,7 @@ export type HostToUiMessage =
       storageMode: StorageMode;
       mergedConflict?: boolean;
       mediaDataUrls?: Record<string, string>;
+      activeStream?: ActiveStreamSnapshot | null;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1136,6 +1174,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:openSettings" }
     | { type: "ui:setStorageMode"; storageMode: StorageMode }
     | { type: "ui:setFontSize"; fontSize: number }
+    | { type: "ui:setUiFontSize"; uiFontSize: number }
     | { type: "ui:setToggleShortcut"; shortcut: string }
     | { type: "ui:setMaxToolSteps"; maxToolSteps: number }
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
@@ -1188,6 +1227,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:toggleSkill"; skillId: string; enabled: boolean }
     | { type: "ui:importSkillMarkdown"; markdown: string }
     | { type: "ui:backupSkillsToNote" }
+    | { type: "ui:restoreSkillsFromNote" }
+    | { type: "ui:exportSkillMarkdown"; skillId: string }
     | { type: "ui:getExtractionSources" }
     | {
         type: "ui:runExtraction";
@@ -1208,6 +1249,11 @@ export type UiToHostMessage = UiBridgeEnvelope &
         title: string;
         markdown: string;
         citations?: CitationAnchor[];
+      }
+    | {
+        type: "ui:exportReplyMarkdown";
+        title: string;
+        markdown: string;
       }
     | { type: "ui:setTaskRouting"; taskRouting: TaskRoutingConfig }
     | {

@@ -293,4 +293,76 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
     };
     expect(Array.from(collectReferencedMediaAssetIds(store))).toEqual(["img-fig2"]);
   });
+
+  it("round-trips proposals, compactionMethod, opaqueCompactionPayload, and treats audio media_ref safely", () => {
+    let session = createEmptySession("paper", "Proposal & Audio", 6000, "sess-pa");
+    const u1 = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      text: "Highlight key findings",
+      now: 6001,
+    });
+    session = u1.session;
+    const a1 = appendNode(session, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      parts: [
+        { type: "markdown", text: "Prepared proposal and audio summary." },
+        { type: "media_ref", assetId: "aud-1", mimeType: "audio/mpeg", caption: "Audio overview" },
+      ],
+      now: 6002,
+    });
+    session = a1.session;
+    session.nodes["a1"]!.proposals = [
+      {
+        id: "prop-1",
+        kind: "create_annotations",
+        title: "Create 1 PDF Annotation",
+        summary: "Highlight main claim",
+        status: "pending",
+        items: [],
+        createdAt: 6002,
+        updatedAt: 6002,
+      },
+    ];
+    const comp = appendCompactionCheckpoint(session, "a1", "Encrypted checkpoint", {
+      tokensBefore: 40_000,
+      tokensAfter: 200,
+      method: "native-openai",
+      opaqueCompactionPayload: "enc_opaque_payload_123",
+      now: 6003,
+    });
+    session = comp.session;
+
+    const store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_PA",
+      updatedAt: 6003,
+      activeSessionId: "sess-pa",
+      sessions: { "sess-pa": session },
+    };
+
+    const sanitized = sanitizeStoreForPersistence(store);
+    const reparsed = parsePaperChatStore(JSON.parse(JSON.stringify(sanitized)), "PAPER_PA");
+    expect(reparsed?.sessions["sess-pa"]?.nodes["a1"]?.proposals).toHaveLength(1);
+    expect(reparsed?.sessions["sess-pa"]?.nodes["a1"]?.proposals?.[0]?.id).toBe("prop-1");
+    expect(reparsed?.sessions["sess-pa"]?.nodes[comp.checkpointNode.id]?.compactionMethod).toBe(
+      "native-openai",
+    );
+    expect(
+      reparsed?.sessions["sess-pa"]?.nodes[comp.checkpointNode.id]?.opaqueCompactionPayload,
+    ).toBe("enc_opaque_payload_123");
+
+    // Audio media_ref must NOT be sent as type:"image"
+    const history = buildLlmHistoryFromPath([session.nodes["u1"]!, session.nodes["a1"]!], (id) =>
+      id === "aud-1" ? { mimeType: "audio/mpeg", dataBase64: "SUQz" } : null,
+    );
+    const assistantParts = history[1]?.parts ?? [];
+    expect(assistantParts.some((p) => p.type === "image")).toBe(false);
+    expect(
+      assistantParts.some((p) => p.type === "text" && p.text.includes("[Audio: Audio overview]")),
+    ).toBe(true);
+  });
 });

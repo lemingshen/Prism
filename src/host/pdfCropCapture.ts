@@ -10,6 +10,9 @@ import {
   getReaderPdfViewerWindow,
   type ZoteroReaderCompat,
 } from "./readerAccess";
+import { encodeBase64, formatZoteroError } from "./zoteroDbHelpers";
+
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
 
 export interface CapturedPdfCrop {
   mimeType: string;
@@ -39,16 +42,6 @@ export interface ReaderAnnotationLike {
 }
 
 const MAX_CROP_DIM = 1500;
-
-function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
-  }
-  return btoa(binary);
-}
 
 function cropCanvasRegion(
   doc: Document,
@@ -126,7 +119,7 @@ export async function captureAnnotationCropImage(
 
     if (io && annApi?.getCacheImagePath && annotation.key) {
       const annItem = await Zotero.Items.getByLibraryAndKeyAsync(
-        Zotero.Libraries.userLibraryID,
+        att?.libraryID ?? Zotero.Libraries.userLibraryID,
         annotation.key,
       );
       if (annItem) {
@@ -136,7 +129,7 @@ export async function captureAnnotationCropImage(
           if (bytes.length > 0) {
             return {
               mimeType: "image/png",
-              dataBase64: uint8ArrayToBase64(bytes),
+              dataBase64: encodeBase64(bytes),
               name,
               caption,
               ...(attachmentKey && rectTuple
@@ -281,23 +274,25 @@ export async function saveImageAsZoteroNote(
   dataUrl: string,
   caption: string,
   targetItemKey?: string | null,
+  libraryIDOverride?: number,
 ): Promise<{ ok: boolean; message: string }> {
   if (typeof Zotero === "undefined") {
     return { ok: false, message: "Zotero host is unavailable." };
   }
 
   let safeDataUrl = dataUrl;
-  // Compress into JPEG if needed so the Zotero Note stays safely under Zotero's 250K sync cap
+  // Compress into JPEG if needed so the Zotero Note stays safely under Zotero's 250K sync cap.
+  // Use XHTML namespace because Zotero's main window document is XUL (createElement would yield XUL elements without 2D canvas context).
   if (safeDataUrl.length > 180_000 && safeDataUrl.startsWith("data:image/")) {
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = win.document.createElement("img");
+        const el = win.document.createElementNS(XHTML_NS, "img") as HTMLImageElement;
         el.onload = () => resolve(el);
         el.onerror = () => reject(new Error("Image load failed"));
         el.src = safeDataUrl;
       });
       const scale = Math.min(1, 960 / Math.max(img.width || 1, img.height || 1));
-      const canvas = win.document.createElement("canvas");
+      const canvas = win.document.createElementNS(XHTML_NS, "canvas") as HTMLCanvasElement;
       canvas.width = Math.max(1, Math.round(img.width * scale));
       canvas.height = Math.max(1, Math.round(img.height * scale));
       const ctx = canvas.getContext("2d");
@@ -320,7 +315,7 @@ export async function saveImageAsZoteroNote(
   }
 
   try {
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
     const note = new Zotero.Item("note");
     note.libraryID = libraryID;
 
@@ -357,7 +352,7 @@ export async function saveImageAsZoteroNote(
     logger.error(err, "Failed saving image to Zotero Note");
     return {
       ok: false,
-      message: err instanceof Error ? err.message : "Failed to save image to Zotero Note.",
+      message: formatZoteroError(err),
     };
   }
 }

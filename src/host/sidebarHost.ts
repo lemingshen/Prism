@@ -1,4 +1,13 @@
 import {
+  applyCompletedStreamToStore,
+  applyFailedStreamToStore,
+  overlayActiveStreamOnStore,
+  toActiveStreamSnapshot,
+  upsertProposalList,
+  upsertToolActivity,
+  type ActiveStreamState,
+} from "../core/chat/activeStream";
+import {
   buildCitationGroundingPrompt,
   extractStructuredCitations,
   stripStreamingCitationsBlock,
@@ -8,8 +17,10 @@ import { PLUGIN_NAME, PLUGIN_REF } from "../core/config";
 import {
   clampFontSize,
   clampMaxToolSteps,
+  clampUiFontSize,
   NATIVE_SERVER_TOOL_LABELS,
   resolveApiStyle,
+  resolveEffectiveContextTokens,
   resolveModelCapabilities,
 } from "../core/providers/catalog";
 import { messagesContainImages, resolveProviderForTask } from "../core/providers/routing";
@@ -23,10 +34,14 @@ import {
   type ProviderRuntime,
 } from "../core/providers/client";
 import { redactSecrets } from "../core/redact";
-import { extractHttpUrlsFromText } from "../core/externalDiscovery";
+import {
+  extractHttpUrlsFromText,
+  isExplicitExternalSearchQuery,
+} from "../core/externalDiscovery";
 import { extractExplicitSlashInvocations } from "../core/skills";
 import {
   BRIDGE_CHANNEL,
+  WORKSPACE_STORE_KEY,
   type ChatScope,
   type ChatStreamRequest,
   type CitationAnchor,
@@ -42,6 +57,7 @@ import {
 import {
   createUuid,
   DEFAULT_TOGGLE_SHORTCUT,
+  estimateTokens,
   formatShortcutLabel,
   isToggleSidebarShortcut,
   normalizeShortcutSpec,
@@ -70,6 +86,7 @@ import { providerStore } from "./providerStore";
 import { semanticIndexManager } from "./semanticIndexManager";
 import { skillsManager } from "./skillsManager";
 import { readZoteroTheme, watchZoteroTheme } from "./themeSync";
+import { encodeBase64, isLocalEndpointUrl } from "./zoteroDbHelpers";
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const HOST_STYLE_ID = "prism-host-styles";
@@ -177,6 +194,8 @@ export class SidebarHost {
   private readonly slots = new Map<SlotKind, PanelSlot>();
   private settingsWin: Window | null = null;
   private readonly activeRequests = new Map<string, AbortController>();
+  private readonly activeStreams = new Map<string, ActiveStreamState>();
+  private readonly pendingStreamSaves = new Map<string, Promise<void>>();
   private readonly modelsByProvider = new Map<string, string[]>();
   private modelsRefreshPromise: Promise<void> | null = null;
   private mountRetryTimer: number | null = null;
@@ -193,11 +212,11 @@ export class SidebarHost {
     focusInput?: boolean;
   } | null = null;
 
-  private pendingMention: {
+  private pendingMentions: Array<{
     mention: MentionCandidate;
     switchScope?: ChatScope;
     focusInput?: boolean;
-  } | null = null;
+  }> = [];
 
   private pendingMedia: {
     mimeType: string;
@@ -230,11 +249,15 @@ export class SidebarHost {
     this.bindThemeObserver();
     this.disposers.push(
       observePref("fontSize", () => this.broadcastProviders()),
+      observePref("uiFontSize", () => this.broadcastProviders()),
       observePref("storageMode", () => this.broadcastProviders()),
       observePref("maxToolSteps", () => this.broadcastProviders()),
       observePref("showCostEstimates", () => this.broadcastProviders()),
       observePref("autoCompactEnabled", () => this.broadcastProviders()),
-      observePref("enableProviderNativeTools", () => this.broadcastProviders()),
+      observePref("enableProviderNativeTools", () => {
+        this.broadcastProviders();
+        void this.broadcastEcosystemState();
+      }),
       observePref("toggleShortcut", () => {
         this.refreshSidenavTooltips();
         this.broadcastProviders();
@@ -298,11 +321,11 @@ export class SidebarHost {
     mention: MentionCandidate,
     options?: { switchScope?: ChatScope; focusInput?: boolean },
   ): void {
-    this.pendingMention = {
+    this.pendingMentions.push({
       mention,
       switchScope: options?.switchScope,
       focusInput: options?.focusInput ?? true,
-    };
+    });
     this.tryMountSlots();
     const slot = this.getCurrentSlot();
     if (!slot) {
@@ -340,8 +363,6 @@ export class SidebarHost {
   }
 
   public destroy(): void {
-    void chatStoreManager.flushAll();
-
     if (this.settingsWin && !this.settingsWin.closed) {
       try {
         this.settingsWin.close();
@@ -359,6 +380,7 @@ export class SidebarHost {
       }
     }
     this.activeRequests.clear();
+    this.activeStreams.clear();
     extractionManager.cancelActiveRun();
 
     if (this.mountRetryTimer !== null) {
@@ -441,16 +463,15 @@ export class SidebarHost {
     return {
       fetch: safeFetch,
       AbortController: abortCtor,
-      setTimeout: (cb, ms) => this.win.setTimeout(cb, ms),
-      clearTimeout: (handle) => this.win.clearTimeout(handle as number),
     };
   }
 
   /**
    * Native Zotero.HTTP.request adapter for non-streaming calls (Test Connection, Fetch Models,
-   * Embeddings). Avoids cross-compartment fetch issues and honors Zotero's proxy/TLS/timeout settings.
+   * Embeddings). Avoids cross-compartment fetch issues and honors Zotero's proxy/TLS settings
+   * with no artificial request timeout (`timeout: 0`).
    */
-  private getNonStreamingFetch(timeoutMs = 15_000): FetchLike {
+  private getNonStreamingFetch(): FetchLike {
     const zoteroHttp = (
       typeof Zotero !== "undefined"
         ? (Zotero as unknown as {
@@ -471,8 +492,18 @@ export class SidebarHost {
     }
 
     const requestFn = zoteroHttp.request.bind(zoteroHttp);
+    const runtime = this.getProviderRuntime();
 
     return async (url: string, init?: RequestInit): Promise<Response> => {
+      // Allow local Ollama / LM Studio / vLLM requests even when Zotero is in Work Offline mode
+      if (isLocalEndpointUrl(url) && runtime.fetch) {
+        try {
+          return await runtime.fetch(url, init);
+        } catch {
+          // Fall through to Zotero.HTTP.request if native fetch fails
+        }
+      }
+
       const method = (init?.method ?? "GET").toUpperCase();
       const headers: Record<string, string> = {};
       if (init?.headers) {
@@ -501,7 +532,7 @@ export class SidebarHost {
         const xhr = await requestFn(method, url, {
           headers,
           body,
-          timeout: timeoutMs,
+          timeout: 0,
           noCache: true,
           successCodes: false,
           cancellerReceiver: (cancelFn: () => void) => {
@@ -535,6 +566,10 @@ export class SidebarHost {
 
   private getFontSize(): number {
     return clampFontSize(Number(getPref<number | string>("fontSize", 13)));
+  }
+
+  private getUiFontSize(): number {
+    return clampUiFontSize(Number(getPref<number | string>("uiFontSize", 13)));
   }
 
   private getMaxToolSteps(): number {
@@ -1022,6 +1057,11 @@ export class SidebarHost {
           this.broadcastProviders();
           break;
         }
+        case "ui:setUiFontSize": {
+          setPref("uiFontSize", clampUiFontSize(data.uiFontSize));
+          this.broadcastProviders();
+          break;
+        }
         case "ui:setToggleShortcut": {
           setPref("toggleShortcut", normalizeShortcutSpec(data.shortcut));
           this.refreshSidenavTooltips();
@@ -1046,6 +1086,7 @@ export class SidebarHost {
         case "ui:setEnableProviderNativeTools": {
           setPref("enableProviderNativeTools", Boolean(data.enabled));
           this.broadcastProviders();
+          void this.broadcastEcosystemState();
           break;
         }
         case "ui:searchMentions": {
@@ -1312,6 +1353,33 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:restoreSkillsFromNote": {
+          void (async () => {
+            const res = await skillsManager.restoreSkillsFromZoteroNote();
+            if (res.ok) {
+              await this.broadcastEcosystemState();
+            }
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:skillBackupResult",
+              ok: res.ok,
+              message: res.message,
+            });
+          })();
+          break;
+        }
+        case "ui:exportSkillMarkdown": {
+          void (async () => {
+            const res = await skillsManager.exportSkillToFile(this.win, data.skillId);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:skillBackupResult",
+              ok: res.ok,
+              message: res.message,
+            });
+          })();
+          break;
+        }
         case "ui:getExtractionSources": {
           this.postToWindow(replyWin, {
             channel: BRIDGE_CHANNEL,
@@ -1379,8 +1447,23 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:exportReplyMarkdown": {
+          void (async () => {
+            const res = await extractionManager.exportReviewDraftMarkdown(this.win, {
+              title: data.title,
+              markdown: data.markdown,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:extractionExportResult",
+              ...res,
+            });
+          })();
+          break;
+        }
         case "ui:setTaskRouting": {
           providerStore.setTaskRouting(data.taskRouting);
+          semanticIndexManager.clearError();
           this.broadcastProviders();
           break;
         }
@@ -1444,6 +1527,7 @@ export class SidebarHost {
           break;
         }
         case "ui:saveChatStore": {
+          const ctx = detectReadingContext(this.win);
           chatStoreManager.scheduleSave(
             data.store,
             this.getStorageMode(),
@@ -1456,11 +1540,13 @@ export class SidebarHost {
                 status,
               });
             },
+            ctx.libraryID,
           );
           break;
         }
         case "ui:deleteChatHistory": {
           void (async () => {
+            const ctx = detectReadingContext(this.win);
             const { purgedItem } = await chatStoreManager.deleteSessionAndSync(
               data.store,
               this.getStorageMode(),
@@ -1471,6 +1557,7 @@ export class SidebarHost {
                   status,
                 });
               },
+              ctx.libraryID,
             );
             this.postToWindow(replyWin, {
               channel: BRIDGE_CHANNEL,
@@ -1519,6 +1606,7 @@ export class SidebarHost {
   ): Promise<void> {
     try {
       await providerStore.saveProfile(input, Boolean(setActive));
+      semanticIndexManager.clearError();
       this.broadcastProviders();
       void this.broadcastEcosystemState();
       void this.refreshAllConfiguredModels(true);
@@ -1556,11 +1644,10 @@ export class SidebarHost {
         return;
       }
 
-      const timeoutMs = Math.min(20_000, Math.max(5_000, profile.timeoutMs ?? 15_000));
       const result = await testProviderConnection({
         profile,
         apiKey,
-        fetchImpl: this.getNonStreamingFetch(timeoutMs),
+        fetchImpl: this.getNonStreamingFetch(),
         runtime: this.getProviderRuntime(),
       });
 
@@ -1606,7 +1693,7 @@ export class SidebarHost {
       const result = await fetchProviderModels({
         profile,
         apiKey,
-        fetchImpl: this.getNonStreamingFetch(15_000),
+        fetchImpl: this.getNonStreamingFetch(),
         runtime: this.getProviderRuntime(),
       });
 
@@ -1664,7 +1751,7 @@ export class SidebarHost {
             const res = await fetchProviderModels({
               profile,
               apiKey,
-              fetchImpl: this.getNonStreamingFetch(12_000),
+              fetchImpl: this.getNonStreamingFetch(),
               runtime: this.getProviderRuntime(),
             });
             if (res.ok && res.models.length > 0) {
@@ -1702,7 +1789,8 @@ export class SidebarHost {
     query: string,
   ): Promise<void> {
     try {
-      const results = await searchLibraryMentions(query);
+      const ctx = detectReadingContext(this.win);
+      const results = await searchLibraryMentions(query, ctx.libraryID);
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:mentionResults",
@@ -1732,6 +1820,7 @@ export class SidebarHost {
       dataUrl,
       caption ?? "Prism Visual Output",
       itemKey ?? context.itemKey,
+      context.libraryID,
     );
     this.postToWindow(replyWin, {
       channel: BRIDGE_CHANNEL,
@@ -1751,24 +1840,26 @@ export class SidebarHost {
   ): Promise<string> {
     const context = detectReadingContext(this.win);
     const lines: string[] = [
-      "You are Prism, a helpful, concise, and rigorous AI research assistant embedded in Zotero.",
+      "You are Prism, an agentic, rigorous AI research assistant embedded in Zotero.",
+      "Each chat session is bound to the user's active paper for history & sync, AND in every chat you have full agent capabilities across the active paper, its collections, the entire Zotero library, and external literature/web discovery.",
       "Format all responses in clean Markdown (using LaTeX `$...$` / `$$...$$` for mathematical expressions when helpful).",
       "Be honest about what you can and cannot verify from the provided paper context.",
-      "For library-wide or cross-paper research queries, use hybrid multi-step retrieval: combine `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), and `read_paper_pages` to inspect exact pages before citing.",
+      "For questions about the user's own library, collections, or notes, use hybrid multi-step retrieval freely from any chat: combine `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), and `read_paper_pages` to inspect exact pages before citing.",
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray). Never claim annotations are already saved until the user clicks Approve in the inline Approval Card.",
-      "For library organization & note editing (`update_metadata`, `manage_tags`, `assign_collections`, `create_note`, `edit_note`), inspect existing state first (`list_library_taxonomy`, `inspect_library_metadata_issues`, `get_paper_notes`, `read_note_content`) and then emit a Preview-First proposal via the mutating tool. Never claim changes are already committed until the user clicks Approve.",
-      "Always prioritize the user's local Zotero library first. Only use external scholarly/web discovery (`search_openalex`, `get_openalex_citations`, `fetch_web_url`, `web_search`, or your built-in web search/fetch tools) when the user asks about external/current topics, pastes a URL, or local library coverage is insufficient. To import any externally discovered paper into Zotero, call `propose_import_paper` (Approval Card required).",
+      "You can also organize collections and the entire library (`update_metadata`, `manage_tags`, `assign_collections`, `create_note`, `edit_note`): only inspect tags/metadata issues (`list_library_taxonomy`, `inspect_library_metadata_issues`, `get_paper_notes`, `read_note_content`) when actually organizing or editing them—existing collections are already listed below—and emit a Preview-First proposal via the mutating tool. Never claim changes are already committed until the user clicks Approve.",
+      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources, go DIRECTLY to your built-in Web Search tool (or `web_search` / `fetch_web_url` if needed) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), match each paper to the most appropriate Zotero collection below (or suggest a clear new `collectionName` if none fits), and proactively call `propose_import_paper` with `collectionKey`/`collectionName` and a concise `reason` so the user gets an inline Approval Card to import with one click (nothing is ever written without user approval).",
     ];
     if (activeNativeServerTools && activeNativeServerTools.length > 0) {
       const labels = activeNativeServerTools.map((k) => NATIVE_SERVER_TOOL_LABELS[k]).join(", ");
       lines.push(
-        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—feel free to use them naturally for up-to-date web facts, computation/plotting, or visual creation whenever helpful, while always prioritizing Zotero tools for the user's own papers and library.`,
+        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—use built-in Web Search directly when the user asks to search the Internet or web (without scanning the local library first), and use Zotero tools when reading or organizing the user's own papers and library.`,
       );
     }
 
-    if (request.scope === "paper" && request.includeActivePaper && context.title) {
+    if (request.includeActivePaper && context.title) {
       lines.push("", "## Active Paper Metadata");
       lines.push(`- Title: ${context.title}`);
+      if (context.itemKey) lines.push(`- Zotero Item Key: ${context.itemKey}`);
       if (context.authorsSummary) lines.push(`- Authors: ${context.authorsSummary}`);
       if (context.year) lines.push(`- Year: ${context.year}`);
       if (context.currentPage) {
@@ -1780,11 +1871,20 @@ export class SidebarHost {
       if (context.itemKey) {
         try {
           const item = Zotero.Items.getByLibraryAndKey(
-            Zotero.Libraries.userLibraryID,
+            context.libraryID ?? Zotero.Libraries.userLibraryID,
             context.itemKey,
           );
           if (item) {
+            const doi = String(item.getField?.("DOI") ?? "").trim();
+            const venue = String(
+              item.getField?.("publicationTitle") ||
+                item.getField?.("proceedingsTitle") ||
+                item.getField?.("conferenceName") ||
+                "",
+            ).trim();
             const abstractText = String(item.getField?.("abstractNote") ?? "").trim();
+            if (venue) lines.push(`- Venue: ${venue}`);
+            if (doi) lines.push(`- DOI: ${doi}`);
             if (abstractText) {
               lines.push(`- Abstract: ${abstractText.slice(0, 3000)}`);
             }
@@ -1801,8 +1901,26 @@ export class SidebarHost {
           context.viewportPassage,
         );
       }
-    } else if (request.scope === "collection" && context.collectionName) {
+    }
+    if (context.collectionName) {
       lines.push("", `Active Zotero Collection: ${context.collectionName}`);
+    }
+
+    // Inject a compact list of existing Zotero collections so the agent can immediately
+    // classify & file newly discovered papers into appropriate collections.
+    try {
+      const targetLibId = context.libraryID ?? Zotero.Libraries.userLibraryID;
+      const rawCols = Zotero.Collections.getByLibrary(targetLibId, true) ?? [];
+      const activeCols = rawCols.filter((c) => c && !c.deleted).slice(0, 35);
+      if (activeCols.length > 0) {
+        lines.push(
+          "",
+          "## User's Zotero Collections (for filing imported or organized papers)",
+          ...activeCols.map((c) => `- ${c.name} [collectionKey: ${c.key}]`),
+        );
+      }
+    } catch {
+      // Non-fatal collection snapshot failure
     }
 
     if (request.attachedQuotes.length > 0) {
@@ -1813,7 +1931,10 @@ export class SidebarHost {
       });
     }
 
-    const mentionBlock = await hydrateMentionsForSystemPrompt(request.attachedMentions);
+    const mentionBlock = await hydrateMentionsForSystemPrompt(
+      request.attachedMentions,
+      context.libraryID,
+    );
     if (mentionBlock) {
       lines.push(mentionBlock);
     }
@@ -1830,6 +1951,7 @@ export class SidebarHost {
     const allKnownToolNames = [
       ...BUILTIN_ZOTERO_TOOLS.map((t) => t.name),
       ...mcpClientManager.getEnabledToolDefinitions().map((t) => t.name),
+      ...(activeNativeServerTools ?? []),
     ];
     const explicit = extractExplicitSlashInvocations(lastUserText, enabledSkills, allKnownToolNames);
     const activeSkillIdSet = new Set<string>([
@@ -1873,6 +1995,14 @@ export class SidebarHost {
       );
     }
 
+    if (isExplicitExternalSearchQuery(lastUserText)) {
+      lines.push(
+        "",
+        "## Direct Internet / External Search Instruction",
+        "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with your built-in Web Search tool (or `web_search` / `fetch_web_url`). Do NOT call local Zotero library search or taxonomy tools (`list_library_taxonomy`, `search_library_papers`, `search_library_metadata`, `semantic_search_library`, `search_library_fulltext`) before searching online—the active paper's metadata and the user's collections are already provided above, and `propose_import_paper` automatically skips duplicates already in the library.",
+      );
+    }
+
     if (evidenceContext && evidenceContext.sources.length > 0) {
       lines.push(
         buildCitationGroundingPrompt(evidenceContext.sources, {
@@ -1890,11 +2020,12 @@ export class SidebarHost {
     const routing = providerStore.getTaskRouting();
     let profile = providerStore.getProfile(request.providerId);
 
-    // If this turn contains image inputs and the selected chat profile lacks vision,
-    // automatically route to the configured Vision / Multimodal profile (FR-1.3).
+    // If this turn contains image inputs, honor any user-configured Vision / Multimodal routing profile,
+    // or fall back to a vision-capable profile when the active chat model lacks vision (FR-1.3).
     if (profile && messagesContainImages(request.messages)) {
       const activeSummary = summaries.find((s) => s.id === profile?.id);
-      if (activeSummary && !activeSummary.capabilities.supportsVision) {
+      const explicitVisionAssigned = Boolean(routing.vision);
+      if (explicitVisionAssigned || (activeSummary && !activeSummary.capabilities.supportsVision)) {
         const visionResolved = resolveProviderForTask(
           "vision",
           summaries,
@@ -1902,7 +2033,7 @@ export class SidebarHost {
           routing,
         );
         if (visionResolved.profile && visionResolved.profile.capabilities.supportsVision) {
-          profile = providerStore.getProfile(visionResolved.profile.id);
+          profile = providerStore.getProfile(visionResolved.profile.id) ?? profile;
         }
       }
     }
@@ -1927,6 +2058,12 @@ export class SidebarHost {
       profile.baseUrl,
       profile.capabilitiesOverride,
     );
+    const effectiveReasoningEffort =
+      request.reasoningEffort && caps.reasoningEfforts.includes(request.reasoningEffort)
+        ? request.reasoningEffort
+        : caps.reasoningEfforts.length > 0
+          ? caps.defaultReasoningEffort
+          : undefined;
     if (caps.isEmbeddingModel) {
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
@@ -1995,13 +2132,91 @@ export class SidebarHost {
       ],
     };
 
+    // Enforce effective context budget (defaults to model's full supported context window)
+    const configuredMaxTokens = Math.max(
+      4_000,
+      resolveEffectiveContextTokens(profile.maxContextTokens, caps.contextWindow),
+    );
+    const estimateMsgTokens = (m: LlmChatMessage): number =>
+      m.parts.reduce((acc, p) => {
+        if (p.type === "text") return acc + estimateTokens(p.text);
+        if (p.type === "image") return acc + 850;
+        return acc + 250;
+      }, 12);
+
+    const systemTokens = estimateMsgTokens(systemMessage);
+    const trimmedHistory = [...request.messages];
+    let historyTokens = trimmedHistory.reduce((acc, m) => acc + estimateMsgTokens(m), 0);
+    while (trimmedHistory.length > 2 && systemTokens + historyTokens > configuredMaxTokens) {
+      const firstIsCompaction = Boolean(
+        trimmedHistory[0]?.parts.some(
+          (p) =>
+            p.type === "compaction" ||
+            (p.type === "text" && p.text.startsWith("[Compacted conversation summary")),
+        ),
+      );
+      const dropIdx = firstIsCompaction && trimmedHistory.length > 3 ? 1 : 0;
+      const [dropped] = trimmedHistory.splice(dropIdx, 1);
+      if (dropped) {
+        historyTokens -= estimateMsgTokens(dropped);
+      }
+    }
+
     // Hide any trailing `<!--prism-citations ... -->` manifest while streaming live tokens
     let rawStreamText = "";
     let emittedVisibleLength = 0;
 
+    const expectsReasoning = Boolean(
+      effectiveReasoningEffort && effectiveReasoningEffort !== "off",
+    );
+    const streamRun: ActiveStreamState | null =
+      request.sessionId && request.assistantNodeId
+        ? {
+            requestId: request.requestId,
+            storeKey: request.storeKey ?? activeContext.itemKey ?? WORKSPACE_STORE_KEY,
+            sessionId: request.sessionId,
+            assistantNodeId: request.assistantNodeId,
+            scope: request.scope,
+            libraryID: activeContext.libraryID,
+            model: profile.model,
+            reasoningEffort: effectiveReasoningEffort,
+            text: "",
+            reasoning: "",
+            isReasoningActive: expectsReasoning,
+            accumulatedReasoningMs: 0,
+            activeReasoningSegmentStartAt: expectsReasoning ? Date.now() : null,
+            toolActivities: [],
+            proposals: [],
+            ephemeralImages: [],
+            ephemeralAudios: [],
+          }
+        : null;
+    if (streamRun) {
+      this.activeStreams.set(request.requestId, streamRun);
+    }
+
+    const markStreamReasoningStart = () => {
+      if (!streamRun) return;
+      streamRun.isReasoningActive = true;
+      if (streamRun.activeReasoningSegmentStartAt === null) {
+        streamRun.activeReasoningSegmentStartAt = Date.now();
+      }
+    };
+    const markStreamReasoningEnd = () => {
+      if (!streamRun) return;
+      if (streamRun.activeReasoningSegmentStartAt !== null) {
+        streamRun.accumulatedReasoningMs += Math.max(
+          0,
+          Date.now() - streamRun.activeReasoningSegmentStartAt,
+        );
+        streamRun.activeReasoningSegmentStartAt = null;
+      }
+      streamRun.isReasoningActive = false;
+    };
+
     try {
       logger.debug(
-        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${request.reasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}`,
+        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}`,
       );
       const availableTools = [
         ...BUILTIN_ZOTERO_TOOLS,
@@ -2010,13 +2225,14 @@ export class SidebarHost {
       const result = await runChatWithTools({
         profile,
         apiKey,
-        messages: [systemMessage, ...request.messages],
-        reasoningEffort: request.reasoningEffort,
+        messages: [systemMessage, ...trimmedHistory],
+        reasoningEffort: effectiveReasoningEffort,
         tools: caps.supportsTools ? availableTools : undefined,
         enableNativeTools,
         executeTool: caps.supportsTools
           ? (call) =>
               executeBuiltinZoteroTool(this.win, call, {
+                pinnedContext: activeContext,
                 onEvidenceDiscovered: (discovered) => {
                   for (const src of discovered) {
                     evidenceCatalog.push({
@@ -2026,7 +2242,10 @@ export class SidebarHost {
                   }
                 },
                 onProposalCreated: (proposal) => {
-                  this.postToWindow(replyWin, {
+                  if (streamRun) {
+                    streamRun.proposals = upsertProposalList(streamRun.proposals, proposal);
+                  }
+                  this.broadcastStreamMessage(replyWin, {
                     channel: BRIDGE_CHANNEL,
                     type: "host:streamDelta",
                     requestId: request.requestId,
@@ -2040,15 +2259,29 @@ export class SidebarHost {
         runtime: this.getProviderRuntime(),
         callbacks: {
           onReasoningStart: () => {
-            this.postToWindow(replyWin, {
+            markStreamReasoningStart();
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
               reasoningStarted: true,
             });
           },
+          onReasoningEnd: () => {
+            markStreamReasoningEnd();
+            this.broadcastStreamMessage(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:streamDelta",
+              requestId: request.requestId,
+              reasoningEnded: true,
+            });
+          },
           onReasoningDelta: (reasoningDelta) => {
-            this.postToWindow(replyWin, {
+            markStreamReasoningStart();
+            if (streamRun) {
+              streamRun.reasoning += reasoningDelta;
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
@@ -2056,12 +2289,16 @@ export class SidebarHost {
             });
           },
           onTextDelta: (textDelta) => {
+            markStreamReasoningEnd();
             rawStreamText += textDelta;
             const visibleSoFar = stripStreamingCitationsBlock(rawStreamText);
             if (visibleSoFar.length > emittedVisibleLength) {
               const safeDelta = visibleSoFar.slice(emittedVisibleLength);
               emittedVisibleLength = visibleSoFar.length;
-              this.postToWindow(replyWin, {
+              if (streamRun) {
+                streamRun.text += safeDelta;
+              }
+              this.broadcastStreamMessage(replyWin, {
                 channel: BRIDGE_CHANNEL,
                 type: "host:streamDelta",
                 requestId: request.requestId,
@@ -2070,7 +2307,10 @@ export class SidebarHost {
             }
           },
           onImageOutput: (image) => {
-            this.postToWindow(replyWin, {
+            if (streamRun) {
+              streamRun.ephemeralImages.push(image);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
@@ -2078,7 +2318,10 @@ export class SidebarHost {
             });
           },
           onAudioOutput: (audio) => {
-            this.postToWindow(replyWin, {
+            if (streamRun) {
+              streamRun.ephemeralAudios.push(audio);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
@@ -2086,7 +2329,13 @@ export class SidebarHost {
             });
           },
           onServerToolActivity: (toolActivity) => {
-            this.postToWindow(replyWin, {
+            if (toolActivity.status === "running") {
+              markStreamReasoningEnd();
+            }
+            if (streamRun) {
+              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, toolActivity);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
@@ -2094,41 +2343,54 @@ export class SidebarHost {
             });
           },
           onToolStart: (call) => {
-            this.postToWindow(replyWin, {
+            markStreamReasoningEnd();
+            const act = {
+              id: call.id,
+              name: call.name,
+              status: "running" as const,
+            };
+            if (streamRun) {
+              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
-              toolActivity: {
-                id: call.id,
-                name: call.name,
-                status: "running",
-              },
+              toolActivity: act,
             });
           },
           onToolDone: (call, toolResult) => {
-            this.postToWindow(replyWin, {
+            const act = {
+              id: call.id,
+              name: call.name,
+              status: (toolResult.isError ? "error" : "done") as "error" | "done",
+            };
+            if (streamRun) {
+              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
-              toolActivity: {
-                id: call.id,
-                name: call.name,
-                status: toolResult.isError ? "error" : "done",
-              },
+              toolActivity: act,
             });
           },
           onToolFallback: (reason) => {
             logger.debug(`Tool schema rejected by ${profile.name}; retrying without tools: ${reason}`);
-            this.postToWindow(replyWin, {
+            const act = {
+              id: `tool-fallback-${request.requestId}`,
+              name: "tools unavailable (fallback)",
+              status: "error" as const,
+              summary: reason,
+            };
+            if (streamRun) {
+              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+            }
+            this.broadcastStreamMessage(replyWin, {
               channel: BRIDGE_CHANNEL,
               type: "host:streamDelta",
               requestId: request.requestId,
-              toolActivity: {
-                id: `tool-fallback-${request.requestId}`,
-                name: "tools unavailable (fallback)",
-                status: "error",
-                summary: reason,
-              },
+              toolActivity: act,
             });
           },
         },
@@ -2158,10 +2420,13 @@ export class SidebarHost {
         }
       }
 
+      markStreamReasoningEnd();
+      this.activeStreams.delete(request.requestId);
+
       logger.debug(
         `Chat request finished: model="${profile.model}", effort="${request.reasoningEffort ?? "default"}", outputTokens=${result.usage?.outputTokens ?? 0}, citations=${citations.length}, webSources=${result.webSources?.length ?? 0}`,
       );
-      this.postToWindow(replyWin, {
+      this.broadcastStreamMessage(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:streamDone",
         requestId: request.requestId,
@@ -2172,12 +2437,45 @@ export class SidebarHost {
         finalText: finalMarkdown,
         citations: citations.length > 0 ? citations : undefined,
       });
+
+      if (streamRun) {
+        this.queueBackgroundStreamSave(streamRun.storeKey, async () => {
+          const storageMode = this.getStorageMode();
+          const loaded = await chatStoreManager.loadStore(
+            streamRun.storeKey,
+            streamRun.scope,
+            storageMode,
+            streamRun.libraryID,
+          );
+          const updated = applyCompletedStreamToStore(loaded.store, streamRun, {
+            finalText: finalMarkdown,
+            citations: citations.length > 0 ? citations : undefined,
+            model: profile.model,
+            usage: result.usage,
+            reasoningDurationMs: result.reasoningDurationMs,
+            aborted: result.aborted,
+          });
+          if (updated) {
+            chatStoreManager.scheduleSave(
+              updated,
+              storageMode,
+              [],
+              false,
+              undefined,
+              streamRun.libraryID,
+            );
+          }
+        });
+      }
     } catch (err) {
+      markStreamReasoningEnd();
+      this.activeStreams.delete(request.requestId);
+
       logger.error(err, `Chat stream failed for provider ${profile.name}`);
       const code = err instanceof ProviderRequestError ? err.code : "unknown";
       const action = err instanceof ProviderRequestError ? err.action : undefined;
       const message = redactSecrets(err instanceof Error ? err.message : String(err));
-      this.postToWindow(replyWin, {
+      this.broadcastStreamMessage(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:streamError",
         requestId: request.requestId,
@@ -2185,8 +2483,36 @@ export class SidebarHost {
         action,
         error: message,
       });
+
+      if (streamRun) {
+        this.queueBackgroundStreamSave(streamRun.storeKey, async () => {
+          const storageMode = this.getStorageMode();
+          const loaded = await chatStoreManager.loadStore(
+            streamRun.storeKey,
+            streamRun.scope,
+            storageMode,
+            streamRun.libraryID,
+          );
+          const updated = applyFailedStreamToStore(loaded.store, streamRun, {
+            error: message,
+            code,
+            action,
+          });
+          if (updated) {
+            chatStoreManager.scheduleSave(
+              updated,
+              storageMode,
+              [],
+              false,
+              undefined,
+              streamRun.libraryID,
+            );
+          }
+        });
+      }
     } finally {
       this.activeRequests.delete(request.requestId);
+      this.activeStreams.delete(request.requestId);
     }
   }
 
@@ -2319,11 +2645,7 @@ export class SidebarHost {
             const imgPath = annApi?.getCacheImagePath?.(item);
             if (imgPath && io && (await io.exists(imgPath))) {
               const bytes = await io.read(imgPath);
-              let binary = "";
-              for (let i = 0; i < bytes.length; i += 0x8000) {
-                binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-              }
-              const base64 = btoa(binary);
+              const base64 = encodeBase64(bytes);
               const caption = String(item.annotationComment ?? "").trim() ||
                 (Number.isFinite(pageLabel) && pageLabel > 0
                   ? `Framed figure (p. ${pageLabel})`
@@ -2386,6 +2708,15 @@ export class SidebarHost {
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             const obj = parsed as {
               kind?: string;
+              mimeType?: string;
+              dataBase64?: string;
+              name?: string;
+              caption?: string;
+              pdfCropRef?: {
+                attachmentKey: string;
+                pageIndex: number;
+                rect: [number, number, number, number];
+              };
               annotationKey?: string;
               annotation?: { key?: string; id?: string; text?: string; comment?: string; pageLabel?: string };
               key?: string;
@@ -2393,6 +2724,18 @@ export class SidebarHost {
               ids?: Array<number | string>;
             };
             if (obj.kind === "image_crop") {
+              if (typeof obj.dataBase64 === "string" && obj.dataBase64.length > 0) {
+                this.postToWindow(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:attachMedia",
+                  mimeType: obj.mimeType || "image/png",
+                  dataBase64: obj.dataBase64,
+                  name: obj.name || "Framed PDF figure",
+                  caption: obj.caption || obj.name || "Framed PDF figure",
+                  pdfCropRef: obj.pdfCropRef,
+                });
+                return;
+              }
               if (obj.annotationKey) {
                 await attachByItem(
                   await Zotero.Items.getByLibraryAndKeyAsync(libraryID, obj.annotationKey),
@@ -2492,25 +2835,73 @@ export class SidebarHost {
     }
   }
 
+  private findActiveStreamByStoreKey(storeKey: string): ActiveStreamState | null {
+    for (const run of this.activeStreams.values()) {
+      if (run.storeKey === storeKey) {
+        return run;
+      }
+    }
+    return null;
+  }
+
+  private queueBackgroundStreamSave(storeKey: string, task: () => Promise<void>): void {
+    const prev = this.pendingStreamSaves.get(storeKey) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(task)
+      .catch((err) => {
+        logger.error(err, `Failed to persist background stream result for ${storeKey}`);
+      });
+    this.pendingStreamSaves.set(storeKey, next);
+    void next.finally(() => {
+      if (this.pendingStreamSaves.get(storeKey) === next) {
+        this.pendingStreamSaves.delete(storeKey);
+      }
+    });
+  }
+
+  private broadcastStreamMessage(replyWin: Window, message: HostToUiMessage): void {
+    const delivered = new Set<Window>();
+    for (const slot of this.slots.values()) {
+      const win = slot.iframe?.contentWindow;
+      if (slot.uiReady && win) {
+        delivered.add(win);
+        this.postToWindow(win, message);
+      }
+    }
+    if (replyWin && !delivered.has(replyWin)) {
+      this.postToWindow(replyWin, message);
+    }
+  }
+
   private async handleLoadChatStore(
     replyWin: Window,
     storeKey: string,
     scope: "paper" | "collection" | "library",
   ): Promise<void> {
     try {
+      const pendingSave = this.pendingStreamSaves.get(storeKey);
+      if (pendingSave) {
+        await pendingSave;
+      }
       const storageMode = this.getStorageMode();
+      const ctx = detectReadingContext(this.win);
       const { store, mergedConflict, mediaDataUrls } = await chatStoreManager.loadStore(
         storeKey,
         scope,
         storageMode,
+        ctx.libraryID,
       );
+      const activeRun = this.findActiveStreamByStoreKey(storeKey);
+      const hydratedStore = activeRun ? overlayActiveStreamOnStore(store, activeRun) : store;
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:chatStoreLoaded",
-        store,
+        store: hydratedStore,
         storageMode,
         mergedConflict,
         mediaDataUrls,
+        activeStream: activeRun ? toActiveStreamSnapshot(activeRun) : null,
       });
     } catch (err) {
       logger.error(err, `Failed to load chat store for ${storeKey}`);
@@ -2521,7 +2912,13 @@ export class SidebarHost {
     replyWin: Window,
     request: import("../core/types").ChatExportRequest,
   ): Promise<void> {
-    const result = await chatStoreManager.exportSession(this.win, request, this.getStorageMode());
+    const ctx = detectReadingContext(this.win);
+    const result = await chatStoreManager.exportSession(
+      this.win,
+      request,
+      this.getStorageMode(),
+      ctx.libraryID,
+    );
     this.postToWindow(replyWin, {
       channel: BRIDGE_CHANNEL,
       type: "host:chatExportResult",
@@ -2548,6 +2945,7 @@ export class SidebarHost {
       modelsByProvider: this.getModelsByProviderRecord(),
       storageMode: this.getStorageMode(),
       fontSize: this.getFontSize(),
+      uiFontSize: this.getUiFontSize(),
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
@@ -2715,7 +3113,8 @@ export class SidebarHost {
       platform: detectPlatform(),
       storageMode: this.getStorageMode(),
       fontSize: this.getFontSize(),
-      maxContextTokens: getPref<number>("maxContextTokens", 32000),
+      uiFontSize: this.getUiFontSize(),
+      maxContextTokens: getPref<number>("maxContextTokens", 0),
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
@@ -2754,14 +3153,22 @@ export class SidebarHost {
     if (context.source === "reader" && context.itemKey) {
       semanticIndexManager.notifyPaperOpened(this.win, context.itemKey);
     }
+    const targetSlotKind: SlotKind = context.source === "reader" ? "reader" : "library";
+    const hasTargetSlot = this.slots.has(targetSlotKind);
     for (const slot of this.slots.values()) {
-      if (slot.uiReady) {
-        this.postToSlot(slot, {
-          channel: BRIDGE_CHANNEL,
-          type: "host:contextUpdated",
-          context,
-        });
+      if (!slot.uiReady) {
+        continue;
       }
+      // Keep the reader and library sidebar slots isolated so switching to a collection/library
+      // tab does not unload or disrupt an active reader chat session (and vice versa).
+      if (hasTargetSlot && slot.kind !== targetSlotKind) {
+        continue;
+      }
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context,
+      });
     }
   }
 
@@ -2778,14 +3185,15 @@ export class SidebarHost {
         ...selection,
       });
     }
-    if (this.pendingMention) {
-      const mentionPayload = this.pendingMention;
-      this.pendingMention = null;
-      this.postToSlot(slot, {
-        channel: BRIDGE_CHANNEL,
-        type: "host:attachMention",
-        ...mentionPayload,
-      });
+    if (this.pendingMentions.length > 0) {
+      const queued = this.pendingMentions.splice(0, this.pendingMentions.length);
+      for (const mentionPayload of queued) {
+        this.postToSlot(slot, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachMention",
+          ...mentionPayload,
+        });
+      }
     }
     if (this.pendingMedia) {
       const mediaPayload = this.pendingMedia;

@@ -40,22 +40,53 @@ async function startup({ id, version, rootURI }, _reason) {
 
   await Zotero.initializationPromise;
 
+  try {
+    Components.utils.importGlobalProperties?.([
+      "ChromeWorker",
+      "atob",
+      "btoa",
+      "fetch",
+      "AbortController",
+      "TextEncoder",
+      "TextDecoder",
+    ]);
+  } catch (err) {
+    log(`importGlobalProperties warning: ${err}`);
+  }
+
   const mainWin = Zotero.getMainWindow ? Zotero.getMainWindow() : null;
+  const resolveWin = () => Zotero.getMainWindow?.() ?? mainWin;
   const subscriptScope = {
     Zotero,
     Services,
     Components,
     ChromeUtils,
-    ChromeWorker: typeof ChromeWorker !== "undefined" ? ChromeWorker : undefined,
-    fetch: typeof fetch !== "undefined" ? fetch : mainWin?.fetch?.bind(mainWin),
+    ChromeWorker:
+      typeof ChromeWorker !== "undefined" ? ChromeWorker : mainWin?.ChromeWorker,
+    atob:
+      typeof atob !== "undefined"
+        ? atob
+        : (s) => resolveWin()?.atob?.(s),
+    btoa:
+      typeof btoa !== "undefined"
+        ? btoa
+        : (s) => resolveWin()?.btoa?.(s),
+    fetch:
+      typeof fetch !== "undefined"
+        ? fetch
+        : (...args) => resolveWin()?.fetch?.(...args),
     AbortController:
       typeof AbortController !== "undefined" ? AbortController : mainWin?.AbortController,
     TextDecoder: typeof TextDecoder !== "undefined" ? TextDecoder : mainWin?.TextDecoder,
     TextEncoder: typeof TextEncoder !== "undefined" ? TextEncoder : mainWin?.TextEncoder,
     setTimeout:
-      typeof setTimeout !== "undefined" ? setTimeout : mainWin?.setTimeout?.bind(mainWin),
+      typeof setTimeout !== "undefined"
+        ? setTimeout
+        : (...args) => resolveWin()?.setTimeout?.(...args),
     clearTimeout:
-      typeof clearTimeout !== "undefined" ? clearTimeout : mainWin?.clearTimeout?.bind(mainWin),
+      typeof clearTimeout !== "undefined"
+        ? clearTimeout
+        : (...args) => resolveWin()?.clearTimeout?.(...args),
   };
 
   Services.scriptloader.loadSubScript(

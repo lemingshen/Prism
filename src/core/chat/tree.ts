@@ -616,11 +616,19 @@ export function buildLlmHistoryFromPath(
         if (part.type === "media_ref") {
           const resolved = mediaResolver(part.assetId);
           if (resolved) {
-            parts.push({
-              type: "image",
-              mimeType: resolved.mimeType,
-              dataBase64: resolved.dataBase64,
-            });
+            if (resolved.mimeType.toLowerCase().startsWith("audio/")) {
+              const caption = part.caption?.trim();
+              parts.push({
+                type: "text",
+                text: caption ? `[Audio: ${caption}]` : "[Audio clip attached]",
+              });
+            } else {
+              parts.push({
+                type: "image",
+                mimeType: resolved.mimeType,
+                dataBase64: resolved.dataBase64,
+              });
+            }
           }
         }
       }
@@ -812,10 +820,15 @@ export function sanitizeStoreForPersistence(
       const cleanParts: ContentPart[] = node.parts.map((part) => {
         if (part.type === "markdown") {
           // Never allow giant raw base64 data URLs to bloat synced JSON
-          const sanitizedText = part.text.replace(
-            /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
-            "[omitted-inline-image]",
-          );
+          const sanitizedText = part.text
+            .replace(
+              /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
+              "[omitted-inline-image]",
+            )
+            .replace(
+              /data:audio\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
+              "[omitted-inline-audio]",
+            );
           return { type: "markdown", text: sanitizedText };
         }
         if (part.type === "media_ref" && options?.stripMediaBinaryMeta) {
@@ -845,6 +858,10 @@ export function sanitizeStoreForPersistence(
       }
       if (typeof node.compactedTokensAfter === "number") {
         rest.compactedTokensAfter = node.compactedTokensAfter;
+      }
+      if (node.compactionMethod) rest.compactionMethod = node.compactionMethod;
+      if (node.opaqueCompactionPayload) {
+        rest.opaqueCompactionPayload = node.opaqueCompactionPayload;
       }
       if (node.reasoning) rest.reasoning = node.reasoning;
       if (node.reasoningEffort) rest.reasoningEffort = node.reasoningEffort;
@@ -945,6 +962,10 @@ export function parsePaperChatStore(
           nObj.compactionMethod === "prompt-fallback"
             ? nObj.compactionMethod
             : undefined,
+        opaqueCompactionPayload:
+          typeof nObj.opaqueCompactionPayload === "string" && nObj.opaqueCompactionPayload.length > 0
+            ? nObj.opaqueCompactionPayload
+            : undefined,
         reasoning: typeof nObj.reasoning === "string" ? nObj.reasoning : undefined,
         reasoningEffort:
           typeof nObj.reasoningEffort === "string"
@@ -961,6 +982,9 @@ export function parsePaperChatStore(
           : undefined,
         toolActivities: Array.isArray(nObj.toolActivities)
           ? (nObj.toolActivities as ToolActivityRecord[])
+          : undefined,
+        proposals: Array.isArray(nObj.proposals)
+          ? (nObj.proposals as ChatNode["proposals"])
           : undefined,
         createdAt: typeof nObj.createdAt === "number" ? nObj.createdAt : Date.now(),
         updatedAt: typeof nObj.updatedAt === "number" ? nObj.updatedAt : Date.now(),

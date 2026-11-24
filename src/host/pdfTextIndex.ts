@@ -29,7 +29,10 @@ export interface ExtractedPaperBundle {
 }
 
 const MAX_CACHE_ENTRIES = 24;
-const pageCache = new Map<string, { cachedAt: number; pages: ExtractedPaperPage[] }>();
+const pageCache = new Map<
+  string,
+  { cachedAt: number; pagesByNumber: Map<number, ExtractedPaperPage> }
+>();
 
 /**
  * Releases cached extracted PDF page text during plugin shutdown (`NFR-2`).
@@ -42,12 +45,21 @@ function yieldFrame(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function cachePages(key: string, pages: ExtractedPaperPage[]): void {
-  if (pageCache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = pageCache.keys().next().value;
-    if (oldestKey) pageCache.delete(oldestKey);
+function mergePagesIntoCache(key: string, pages: ExtractedPaperPage[]): ExtractedPaperPage[] {
+  let entry = pageCache.get(key);
+  if (!entry) {
+    if (pageCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = pageCache.keys().next().value;
+      if (oldestKey) pageCache.delete(oldestKey);
+    }
+    entry = { cachedAt: Date.now(), pagesByNumber: new Map() };
+    pageCache.set(key, entry);
   }
-  pageCache.set(key, { cachedAt: Date.now(), pages });
+  entry.cachedAt = Date.now();
+  for (const p of pages) {
+    entry.pagesByNumber.set(p.pageNumber, p);
+  }
+  return Array.from(entry.pagesByNumber.values()).sort((a, b) => a.pageNumber - b.pageNumber);
 }
 
 export function formatAuthorYear(item: Zotero.Item): string | undefined {
@@ -265,18 +277,27 @@ export async function extractPaperBundle(
   let pages: ExtractedPaperPage[] = [];
   if (attachment) {
     const cached = pageCache.get(attachment.key);
-    if (cached && Date.now() - cached.cachedAt < 5 * 60_000) {
-      pages = cached.pages;
+    const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 5 * 60_000);
+    const focusCovered =
+      !focusPage || focusPage < 1 || Boolean(cached?.pagesByNumber.has(focusPage));
+
+    if (cacheValid && cached && focusCovered) {
+      pages = Array.from(cached.pagesByNumber.values()).sort((a, b) => a.pageNumber - b.pageNumber);
     } else {
       const openReader = findOpenReaderForAttachment(win, attachment.id);
+      let freshlyRead: ExtractedPaperPage[] = [];
       if (openReader) {
-        pages = await readPagesFromOpenPdfJs(openReader, focusPage);
+        freshlyRead = await readPagesFromOpenPdfJs(openReader, focusPage);
       }
-      if (pages.length === 0) {
-        pages = await readPagesFromZoteroFulltextCache(attachment);
+      if (freshlyRead.length === 0) {
+        freshlyRead = await readPagesFromZoteroFulltextCache(attachment);
       }
-      if (pages.length > 0) {
-        cachePages(attachment.key, pages);
+      if (freshlyRead.length > 0) {
+        pages = mergePagesIntoCache(attachment.key, freshlyRead);
+      } else if (cacheValid && cached) {
+        pages = Array.from(cached.pagesByNumber.values()).sort(
+          (a, b) => a.pageNumber - b.pageNumber,
+        );
       }
     }
   }
@@ -434,7 +455,7 @@ export async function buildTurnEvidenceCatalog(
     return { sources: [], crossPaper: false, paperCount: 0 };
   }
 
-  const libraryID = Zotero.Libraries.userLibraryID;
+  const libraryID = options.context.libraryID ?? Zotero.Libraries.userLibraryID;
   const targetItems = new Map<string, Zotero.Item>();
   const mentions = options.attachedMentions ?? [];
 
@@ -459,13 +480,14 @@ export async function buildTurnEvidenceCatalog(
   // 2. `@Mention` papers, PDFs, collections, and tags
   let scopeLabel: string | undefined;
   for (const m of mentions) {
+    const mentionLibId = m.libraryID ?? libraryID;
     try {
       if (m.kind === "item" || m.kind === "pdf") {
-        const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, m.key);
+        const it = await Zotero.Items.getByLibraryAndKeyAsync(mentionLibId, m.key);
         addItem(it);
       } else if (m.kind === "collection") {
         scopeLabel = scopeLabel ?? `Collection: ${m.label}`;
-        const rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, m.key);
+        const rawCol = Zotero.Collections.getByLibraryAndKey(mentionLibId, m.key);
         const childItems: Zotero.Item[] =
           rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
         for (const it of childItems) {
@@ -473,7 +495,7 @@ export async function buildTurnEvidenceCatalog(
         }
       } else if (m.kind === "tag") {
         scopeLabel = scopeLabel ?? `Tag: #${m.key}`;
-        const search = new Zotero.Search({ libraryID });
+        const search = new Zotero.Search({ libraryID: mentionLibId });
         search.addCondition("tag", "is", m.key);
         search.addCondition("deleted", "false");
         const ids = await search.search();

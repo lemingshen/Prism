@@ -207,11 +207,170 @@ export function clampFontSize(size: number): number {
   return Math.min(20, Math.max(11, Math.round(size)));
 }
 
+export function clampUiFontSize(size: number): number {
+  if (!Number.isFinite(size)) {
+    return 13;
+  }
+  return Math.min(20, Math.max(11, Math.round(size)));
+}
+
+function titleCaseModelWord(word: string): string {
+  if (!word) return "";
+  const lower = word.toLowerCase();
+  if (lower === "gpt") return "GPT";
+  if (lower === "chatgpt") return "ChatGPT";
+  if (lower === "deepseek") return "DeepSeek";
+  if (lower === "qwen") return "Qwen";
+  if (lower === "qwq") return "QwQ";
+  if (lower === "llama") return "Llama";
+  if (lower === "grok") return "Grok";
+  if (lower === "gemini") return "Gemini";
+  if (lower === "gemma") return "Gemma";
+  if (lower === "mistral") return "Mistral";
+  if (lower === "mixtral") return "Mixtral";
+  if (lower === "codestral") return "Codestral";
+  if (lower === "claude") return "Claude";
+  if (lower === "flash-lite") return "Flash-Lite";
+  if (/^\d+(\.\d+)?[bm]$/i.test(word)) {
+    return word.toUpperCase();
+  }
+  if (/^[rv]\d+(\.\d+)?$/i.test(word)) {
+    return word.toUpperCase();
+  }
+  if (/^o\d+$/i.test(word)) {
+    return lower;
+  }
+  if (/^\d/.test(word)) {
+    return word;
+  }
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+/**
+ * Formats a raw API model ID into a concise, human-friendly display name for the chat composer
+ * pill (e.g. `claude-opus-5-5` -> `Opus 5.5`, `gpt-6.2-sol` -> `GPT-6.2 Sol`,
+ * `models/gemini-3.8-flash` -> `Gemini 3.8 Flash`).
+ */
+export function formatCompactModelName(rawModelId: string): string {
+  const trimmed = rawModelId.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  // 1. Strip path/vendor prefix (e.g., `models/`, `anthropic/`, `openai/`, `google/`)
+  let id = trimmed.includes("/") ? trimmed.slice(trimmed.lastIndexOf("/") + 1) : trimmed;
+
+  // 2. Strip OpenRouter routing tags (`:free`, `:beta`, `:extended`, `:online`, `:nitro`, `:floor`)
+  //    while keeping parameter-size tags like `:8b`, `:14b`, `:70b`, `:latest` handled below.
+  id = id.replace(/:(?:free|beta|extended|online|nitro|floor|thinking|exacto)$/i, "");
+  id = id.replace(/:latest$/i, "");
+
+  // 3. Strip snapshot date stamps (`-20260929`, `-2025-04-14`, `@20250219`) and `-latest`
+  id = id.replace(/[@-]\d{8}$/, "");
+  id = id.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  id = id.replace(/-latest$/i, "");
+  id = id.replace(/-(?:preview|exp)(?:-\d{2}-\d{2})?$/i, "");
+
+  // 4. Anthropic Claude series -> e.g., `Opus 5.5`, `Sonnet 4.6`, `Haiku 4.5`, `Sonnet 3.7`
+  const claudeNew = id.match(
+    /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[-.](\d+))?(?:-(.+))?$/i,
+  );
+  if (claudeNew) {
+    const family = titleCaseModelWord(claudeNew[1]!);
+    const ver = claudeNew[3] ? `${claudeNew[2]}.${claudeNew[3]}` : claudeNew[2]!;
+    const suffix = claudeNew[4]
+      ? ` ${claudeNew[4].split("-").filter(Boolean).map(titleCaseModelWord).join(" ")}`
+      : "";
+    return `${family} ${ver}${suffix}`;
+  }
+
+  const claudeLegacy = id.match(/^claude-(\d+)(?:[-.](\d+))?-(opus|sonnet|haiku)(?:-(.+))?$/i);
+  if (claudeLegacy) {
+    const family = titleCaseModelWord(claudeLegacy[3]!);
+    const ver = claudeLegacy[2] ? `${claudeLegacy[1]}.${claudeLegacy[2]}` : claudeLegacy[1]!;
+    return `${family} ${ver}`;
+  }
+
+  // 5. OpenAI GPT / ChatGPT / o-series
+  const gptMatch = id.match(/^(chat)?gpt-(\d+(?:\.\d+)?[a-z]?)(?:-(.+))?$/i);
+  if (gptMatch) {
+    const prefix = gptMatch[1] ? "ChatGPT" : "GPT";
+    const ver = gptMatch[2]!;
+    const rest = gptMatch[3]
+      ? gptMatch[3]
+          .split("-")
+          .filter((tok) => tok && !/^(?:chat|turbo)$/i.test(tok))
+          .map(titleCaseModelWord)
+          .join(" ")
+      : "";
+    return rest ? `${prefix}-${ver} ${rest}` : `${prefix}-${ver}`;
+  }
+
+  const oSeriesMatch = id.match(/^(o\d+)(?:-(mini|pro|high|deep-research))?$/i);
+  if (oSeriesMatch) {
+    const base = oSeriesMatch[1]!.toLowerCase();
+    const variant = oSeriesMatch[2] ? `-${oSeriesMatch[2].toLowerCase()}` : "";
+    return `${base}${variant}`;
+  }
+
+  // 6. Google Gemini / Gemma
+  const geminiMatch = id.match(/^(gemini|gemma)-(\d+(?:\.\d+)?)(?:-(.+))?$/i);
+  if (geminiMatch) {
+    const brand = titleCaseModelWord(geminiMatch[1]!);
+    const ver = geminiMatch[2]!;
+    const tail = (geminiMatch[3] ?? "")
+      .replace(/-it$/i, "")
+      .replace(/flash-lite/i, "flash_lite");
+    const tokens = tail
+      .split("-")
+      .filter((t) => t && !/^(?:001|002)$/i.test(t))
+      .map((t) => (t === "flash_lite" ? "Flash-Lite" : titleCaseModelWord(t)));
+    return tokens.length > 0 ? `${brand} ${ver} ${tokens.join(" ")}` : `${brand} ${ver}`;
+  }
+
+  // 7. DeepSeek, Qwen, Llama, Grok, Mistral & generic Ollama / custom IDs
+  const normalizedSeparators = id
+    .replace(/^(qwen|llama|gemma|phi|mistral)(\d+(?:\.\d+)?)/i, "$1 $2")
+    .replace(/:/g, " ")
+    .replace(/[-_]+/g, " ")
+    .replace(/\binstruct\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!normalizedSeparators) {
+    return trimmed;
+  }
+
+  return normalizedSeparators
+    .split(" ")
+    .filter(Boolean)
+    .map(titleCaseModelWord)
+    .join(" ");
+}
+
 export function clampMaxToolSteps(steps: number): number {
   if (!Number.isFinite(steps)) {
     return 6;
   }
   return Math.min(15, Math.max(1, Math.round(steps)));
+}
+
+/**
+ * Resolves the active prompt context budget: defaults to the model's full supported
+ * `contextWindow` unless the user explicitly sets a custom cap (`maxContextTokens >= 2048`).
+ */
+export function resolveEffectiveContextTokens(
+  maxContextTokens: number | undefined,
+  modelContextWindow: number,
+): number {
+  const modelMax =
+    Number.isFinite(modelContextWindow) && modelContextWindow >= 2048
+      ? Math.round(modelContextWindow)
+      : 128_000;
+  if (typeof maxContextTokens === "number" && Number.isFinite(maxContextTokens) && maxContextTokens >= 2048) {
+    return Math.round(maxContextTokens);
+  }
+  return modelMax;
 }
 
 export function isLikelyEmbeddingModel(model: string): boolean {
@@ -297,7 +456,7 @@ export function resolveModelCapabilities(
         : [];
 
     caps = {
-      contextWindow: isGen5Plus ? 1_000_000 : 200_000,
+      contextWindow: isAdaptive ? 1_000_000 : 200_000,
       supportsVision: true,
       supportsImageOutput: false,
       supportsTools: true,
@@ -360,9 +519,10 @@ export function resolveModelCapabilities(
       isGen3 &&
       (isLite || /gemini-3(?:\.0)?-flash/.test(m) || /gemini-3\.6-flash/.test(m));
     const isGen3ProOnlyLowHigh = /gemini-3(?:\.0)?-pro/.test(m);
-    const isImageModel = m.includes("image") || m.includes("banana");
+    const isImageModel = m.includes("image") || m.includes("banana") || /\bimagen\b/.test(m);
+    const isNonToolGoogleModel = isImageModel || /\baqa\b/.test(m);
     const googleNativeTools: NativeServerToolKind[] =
-      category === "google" && !isImageModel
+      category === "google" && !isNonToolGoogleModel
         ? isGen4Plus || isGen3 || isGen25
           ? ["google_search", "url_context", "code_execution"]
           : isGen20
@@ -371,10 +531,10 @@ export function resolveModelCapabilities(
         : [];
 
     caps = {
-      contextWindow: 1_048_576,
+      contextWindow: /gemini-1\.5-pro/.test(m) ? 2_097_152 : 1_048_576,
       supportsVision: true,
       supportsImageOutput: isImageModel,
-      supportsTools: !isImageModel,
+      supportsTools: !isNonToolGoogleModel,
       nativeServerTools: googleNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGen4Plus || isGen3 ? "gemini-level" : isGen25 ? "gemini-budget" : "none",
@@ -443,10 +603,20 @@ export function resolveModelCapabilities(
       : [];
 
     caps = {
-      contextWindow: isGpt6Plus ? 1_050_000 : isGpt54Plus ? 1_000_000 : isGpt5 ? 400_000 : 200_000,
+      contextWindow: isGpt6Plus
+        ? 1_050_000
+        : isGpt54Plus
+          ? 1_000_000
+          : /^gpt-4\.1/.test(m)
+            ? 1_047_576
+            : isGpt5
+              ? 400_000
+              : isOSeries
+                ? 200_000
+                : 128_000,
       supportsVision: true,
       supportsImageOutput: m.includes("image"),
-      supportsTools: true,
+      supportsTools: !isSpecializedNonChat && !/^o1-(?:mini|preview)$/i.test(m),
       nativeServerTools: openAiNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGpt6Plus || isGpt5 || isOSeries ? "openai-effort" : "none",
@@ -504,11 +674,37 @@ export function resolveModelCapabilities(
       !isOpenRouter &&
       /(?:^gpt-[5-9]|^o[134](?:$|[-.])|r1|qwq|qwen3|thinking|reasoner)/.test(m);
 
+    const inferredOtherContextWindow = /gemini-1\.5-pro/.test(m)
+      ? 2_097_152
+      : /gemini-(?:[2-9])/.test(m)
+        ? 1_048_576
+        : /(?:^|\/)gpt-[6-9]/.test(m)
+          ? 1_050_000
+          : /(?:^|\/)gpt-4\.1/.test(m)
+            ? 1_047_576
+            : /(?:^|\/)gpt-5\.[4-9]/.test(m) ||
+                /claude-(?:opus|sonnet|haiku|fable|mythos)-(?:[5-9]|4-[6-9])/.test(m)
+              ? 1_000_000
+              : /(?:^|\/)gpt-5/.test(m)
+                ? 400_000
+                : /(?:claude-|\/o[134](?:$|[-.]))/.test(m)
+                  ? 200_000
+                  : isDeepSeek
+                    ? 128_000
+                    : isOpenRouter
+                      ? 200_000
+                      : 128_000;
+
+    const isNonToolOther =
+      /(?:^|[-/])(?:whisper|tts|dall-e|imagen|moderation|babbage|davinci|ada-002|transcribe|sora)/i.test(
+        m,
+      );
+
     caps = {
-      contextWindow: isDeepSeek ? 128_000 : isOpenRouter ? 200_000 : 128_000,
+      contextWindow: inferredOtherContextWindow,
       supportsVision: !isDeepSeek,
       supportsImageOutput: m.includes("image"),
-      supportsTools: true,
+      supportsTools: !isNonToolOther,
       nativeServerTools: [],
       isEmbeddingModel: false,
       thinkingStrategy: isDeepSeekReasoner
@@ -552,7 +748,7 @@ export function resolveModelCapabilities(
 
   if (reasoningEffortsOverride && reasoningEffortsOverride.length > 0) {
     const fallbackStrategy =
-      caps.thinkingStrategy !== "none"
+      caps.thinkingStrategy !== "none" && caps.thinkingStrategy !== "deepseek-reasoner"
         ? caps.thinkingStrategy
         : apiStyle === "claude"
           ? "anthropic-adaptive"

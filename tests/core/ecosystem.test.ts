@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   extractHttpUrlsFromText,
   extractReadableTextFromHtml,
+  isExplicitExternalSearchQuery,
   isSafeHttpUrl,
   parseBraveResponse,
-  parseOpenAlexWorksResponse,
   parseSerperResponse,
   parseTavilyResponse,
 } from "../../src/core/externalDiscovery";
@@ -26,51 +26,15 @@ import {
   serializeSkillToMarkdown,
 } from "../../src/core/skills";
 
-describe("External Literature Discovery & Web Fetch/Search parsers (FR-8.1 & FR-8.2)", () => {
-  it("parses OpenAlex works including reconstructed abstract, venue, DOI, and OA PDF URL", () => {
-    const works = parseOpenAlexWorksResponse({
-      results: [
-        {
-          id: "https://openalex.org/W2741809807",
-          doi: "https://doi.org/10.48550/arXiv.1706.03762",
-          display_name: "Attention Is All You Need",
-          publication_year: 2017,
-          cited_by_count: 120000,
-          authorships: [
-            { author: { display_name: "Ashish Vaswani" } },
-            { author: { display_name: "Noam Shazeer" } },
-          ],
-          primary_location: {
-            source: { display_name: "NeurIPS" },
-            pdf_url: "https://arxiv.org/pdf/1706.03762.pdf",
-          },
-          abstract_inverted_index: {
-            We: [0],
-            propose: [1],
-            "Transformer.": [2],
-          },
-          referenced_works: ["W1", "W2"],
-        },
-      ],
-    });
-
-    expect(works).toHaveLength(1);
-    expect(works[0]).toMatchObject({
-      openAlexId: "W2741809807",
-      doi: "10.48550/arXiv.1706.03762",
-      title: "Attention Is All You Need",
-      year: 2017,
-      venue: "NeurIPS",
-      citedByCount: 120000,
-      abstractText: "We propose Transformer.",
-      openAccessPdfUrl: "https://arxiv.org/pdf/1706.03762.pdf",
-      referencedWorksCount: 2,
-    });
-  });
-
+describe("External Web Fetch/Search parsers (FR-8.2)", () => {
   it("validates public HTTP(S) URLs, extracts pasted URLs, and cleans HTML bodies", () => {
     expect(isSafeHttpUrl("https://arxiv.org/abs/1706.03762")).toBe(true);
     expect(isSafeHttpUrl("http://127.0.0.1:23119/prism/mcp")).toBe(false);
+    expect(isSafeHttpUrl("http://[::1]:23119/prism/mcp")).toBe(false);
+    expect(isSafeHttpUrl("http://sub.localhost:8080/api")).toBe(false);
+    expect(isSafeHttpUrl("http://169.254.169.254/latest/meta-data/")).toBe(false);
+    expect(isSafeHttpUrl("http://172.16.0.1/internal")).toBe(false);
+    expect(isSafeHttpUrl("http://[fe80::1]/")).toBe(false);
     expect(isSafeHttpUrl("file:///etc/passwd")).toBe(false);
 
     expect(
@@ -196,11 +160,11 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
         {
           id: "t1",
           kind: "tool",
-          trigger: "/search_openalex",
-          label: "search_openalex",
-          description: "Search OpenAlex",
+          trigger: "/fetch_web_url",
+          label: "fetch_web_url",
+          description: "Fetch web URL",
           badge: "Tool",
-          toolName: "search_openalex",
+          toolName: "fetch_web_url",
         },
         {
           id: "s1",
@@ -217,11 +181,28 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
     expect(ranked[0]!.trigger).toBe("/lit-review");
 
     const invoked = extractExplicitSlashInvocations(
-      "/lit-review compare these using /search_openalex",
+      "/lit-review compare these using /fetch_web_url",
       BUILTIN_RESEARCH_SKILLS,
-      ["search_openalex", "read_paper_pages"],
+      ["fetch_web_url", "read_paper_pages"],
     );
     expect(invoked.matchedSkillIds).toEqual(["builtin-lit-review"]);
-    expect(invoked.matchedToolNames).toEqual(["search_openalex"]);
+    expect(invoked.matchedToolNames).toEqual(["fetch_web_url"]);
+  });
+
+  it("detects explicit Internet/web literature search requests without overriding local library queries", () => {
+    expect(
+      isExplicitExternalSearchQuery(
+        "Help me find some related papers to this paper from the Internet.",
+      ),
+    ).toBe(true);
+    expect(isExplicitExternalSearchQuery("Search online for recent FedConv follow-ups")).toBe(true);
+    expect(isExplicitExternalSearchQuery("Find papers on arXiv about heterogeneous FL")).toBe(true);
+    expect(isExplicitExternalSearchQuery("联网搜索这篇论文的相关工作")).toBe(true);
+
+    expect(isExplicitExternalSearchQuery("Find related papers in my library")).toBe(false);
+    expect(
+      isExplicitExternalSearchQuery("Search my library and the internet for related papers"),
+    ).toBe(false);
+    expect(isExplicitExternalSearchQuery("Summarize section 3 of this paper")).toBe(false);
   });
 });

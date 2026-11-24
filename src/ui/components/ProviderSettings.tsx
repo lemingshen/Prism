@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import {
   clampFontSize,
   clampMaxToolSteps,
+  clampUiFontSize,
   NATIVE_SERVER_TOOL_LABELS,
   OTHER_ENDPOINT_TEMPLATES,
   PROVIDER_CATEGORY_ORDER,
@@ -46,6 +47,7 @@ import {
   TrashIcon,
   ZapIcon,
 } from "./Icons";
+import { PrismSelect, type PrismSelectOption } from "./PrismSelect";
 
 export type SettingsSectionTab = "providers" | "routing" | "index" | "mcp" | "skills" | "general";
 
@@ -56,6 +58,7 @@ interface ProviderSettingsProps {
   taskRouting: TaskRoutingConfig;
   storageMode: StorageMode;
   fontSize: number;
+  uiFontSize?: number;
   toggleShortcut?: string;
   platform?: "mac" | "win" | "linux";
   maxToolSteps: number;
@@ -76,6 +79,7 @@ interface ProviderSettingsProps {
   onChangeTaskRouting: (routing: TaskRoutingConfig) => void;
   onChangeStorageMode: (mode: StorageMode) => void;
   onChangeFontSize: (fontSize: number) => void;
+  onChangeUiFontSize?: (uiFontSize: number) => void;
   onChangeToggleShortcut?: (shortcut: string) => void;
   onChangeMaxToolSteps: (steps: number) => void;
   onChangeShowCostEstimates: (show: boolean) => void;
@@ -97,17 +101,17 @@ const ALL_EFFORTS: ReasoningEffort[] = ["off", "minimal", "low", "medium", "high
 const CATEGORY_BADGES: Record<ProviderCategory, { badge: string; summary: string; officialHost: string }> = {
   openai: {
     badge: "OA",
-    summary: "Official OpenAI Responses API · gpt-6.2-sol, astra, o3",
+    summary: "Official OpenAI Responses API",
     officialHost: "api.openai.com/v1/responses",
   },
   claude: {
     badge: "CL",
-    summary: "Official Anthropic Messages API · sonnet-5-5, opus-5-5",
+    summary: "Official Anthropic Messages API",
     officialHost: "api.anthropic.com/v1/messages",
   },
   google: {
     badge: "GM",
-    summary: "Official Gemini API · gemini-3.8-flash, gemini-4-argon",
+    summary: "Official Google Gemini API",
     officialHost: "generativelanguage.googleapis.com/v1beta",
   },
   other: {
@@ -129,8 +133,7 @@ interface EditorDraft {
   apiKeyInput: string;
   clearSavedKey: boolean;
   hasExistingKey: boolean;
-  maxContextTokens: number;
-  timeoutMs: number;
+  maxContextTokens: string;
   headersText: string;
   useCustomReasoning: boolean;
   reasoningEffortsOverride: ReasoningEffort[];
@@ -169,7 +172,7 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
   const baseCaps = resolveModelCapabilities(
     category,
     preset.defaultApiStyle,
-    preset.defaultModel,
+    "",
     undefined,
     preset.defaultBaseUrl,
   );
@@ -180,13 +183,12 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
     category,
     apiStyle: preset.defaultApiStyle,
     baseUrl: preset.defaultBaseUrl,
-    model: preset.defaultModel,
+    model: "",
     apiKeyRequired: preset.apiKeyRequired,
     apiKeyInput: "",
     clearSavedKey: false,
     hasExistingKey: false,
-    maxContextTokens: 32000,
-    timeoutMs: 90000,
+    maxContextTokens: "",
     headersText: "",
     useCustomReasoning: false,
     reasoningEffortsOverride: ["off", "low", "medium", "high"],
@@ -217,8 +219,10 @@ function createDraftFromProfile(profile: ProviderProfileSummary): EditorDraft {
     apiKeyInput: "",
     clearSavedKey: false,
     hasExistingKey: profile.hasApiKey,
-    maxContextTokens: profile.maxContextTokens ?? 32000,
-    timeoutMs: profile.timeoutMs ?? 90000,
+    maxContextTokens:
+      typeof profile.maxContextTokens === "number" && profile.maxContextTokens >= 2048
+        ? String(profile.maxContextTokens)
+        : "",
     headersText: serializeHeaders(profile.customHeaders),
     useCustomReasoning: Boolean(profile.reasoningEffortsOverride?.length),
     reasoningEffortsOverride: profile.reasoningEffortsOverride ?? ["off", "low", "medium", "high"],
@@ -266,10 +270,12 @@ function draftToSaveInput(draft: EditorDraft): ProviderSaveInput {
     category: draft.category,
     apiStyle,
     baseUrl: effectiveBaseUrl,
-    model: draft.model.trim() || preset.defaultModel,
+    model: draft.model.trim(),
     apiKeyRequired: draft.category === "other" ? draft.apiKeyRequired : true,
-    maxContextTokens: Math.max(2048, Number(draft.maxContextTokens) || 32000),
-    timeoutMs: Math.max(5000, Number(draft.timeoutMs) || 90000),
+    maxContextTokens:
+      draft.maxContextTokens.trim() && Number(draft.maxContextTokens) >= 2048
+        ? Math.round(Number(draft.maxContextTokens))
+        : undefined,
     customHeaders: parseHeaders(draft.headersText),
     reasoningEffortsOverride:
       draft.useCustomReasoning && draft.reasoningEffortsOverride.length > 0
@@ -295,6 +301,7 @@ export function ProviderSettings({
   taskRouting,
   storageMode,
   fontSize,
+  uiFontSize = 13,
   toggleShortcut = DEFAULT_TOGGLE_SHORTCUT,
   platform = "mac",
   maxToolSteps,
@@ -312,6 +319,7 @@ export function ProviderSettings({
   onChangeTaskRouting,
   onChangeStorageMode,
   onChangeFontSize,
+  onChangeUiFontSize,
   onChangeToggleShortcut,
   onChangeMaxToolSteps,
   onChangeShowCostEstimates,
@@ -334,7 +342,7 @@ export function ProviderSettings({
   const [showKeyText, setShowKeyText] = useState(false);
   const lastAutoFetchedKeyRef = useRef<string>("");
 
-  // Automatically fetch live SOTA models as soon as the user enters/pastes an API key in the editor
+  // Automatically fetch the 5 most recently published models once the user enters an API key
   useEffect(() => {
     if (!draft) {
       lastAutoFetchedKeyRef.current = "";
@@ -351,6 +359,23 @@ export function ProviderSettings({
     }, 650);
     return () => clearTimeout(timer);
   }, [draft, onFetchModels]);
+
+  // Auto-select the newest fetched model when the user hasn't picked a model yet
+  useEffect(() => {
+    if (!draft || draft.model.trim()) return;
+    const hasCredentials =
+      draft.category === "other" && !draft.apiKeyRequired
+        ? Boolean(draft.baseUrl.trim())
+        : Boolean(draft.apiKeyInput.trim() || (draft.hasExistingKey && !draft.clearSavedKey));
+    if (!hasCredentials) return;
+    const fetched = modelsResults[draft.id];
+    const firstModel = fetched?.ok ? fetched.models[0] : undefined;
+    if (firstModel) {
+      setDraft((curr) =>
+        curr && curr.id === draft.id && !curr.model.trim() ? { ...curr, model: firstModel } : curr,
+      );
+    }
+  }, [draft, modelsResults]);
 
   const openNewDraft = (category: ProviderCategory) => {
     setShowKeyText(false);
@@ -377,11 +402,13 @@ export function ProviderSettings({
     const nextPreset = PROVIDER_CATEGORY_PRESETS[category];
     setDraft({
       ...draft,
+      id: draft.isNew ? createUuid() : draft.id,
       category,
       apiStyle: nextPreset.defaultApiStyle,
       name: draft.name === prevPreset.defaultName ? nextPreset.defaultName : draft.name,
       baseUrl: nextPreset.defaultBaseUrl,
-      model: nextPreset.defaultModel,
+      model: draft.isNew ? "" : draft.model,
+      apiKeyInput: draft.isNew ? "" : draft.apiKeyInput,
       apiKeyRequired: nextPreset.apiKeyRequired,
     });
   };
@@ -393,7 +420,7 @@ export function ProviderSettings({
       name: tpl.label,
       apiStyle: tpl.apiStyle,
       baseUrl: tpl.baseUrl,
-      model: tpl.model,
+      model: draft.isNew ? "" : draft.model,
       apiKeyRequired: tpl.apiKeyRequired,
     });
   };
@@ -433,17 +460,12 @@ export function ProviderSettings({
     const testResult = testResults[draft.id];
     const isFetchingModels = Boolean(fetchingModelsIds[draft.id]);
     const modelsResult = modelsResults[draft.id];
-    const presetModels =
-      draft.category === "other"
-        ? (OTHER_ENDPOINT_TEMPLATES.find((t) =>
-            draft.baseUrl.includes(t.baseUrl.replace(/^https?:\/\//, "")),
-          )?.suggestedModels ??
-          (apiStyle === "claude"
-            ? PROVIDER_CATEGORY_PRESETS.claude.suggestedModels
-            : preset.suggestedModels))
-        : preset.suggestedModels;
-    const liveModels = modelsResult?.ok ? modelsResult.models : [];
-    const suggestedModels = Array.from(new Set([...liveModels, ...presetModels]));
+    const hasCredentials =
+      draft.category === "other" && !draft.apiKeyRequired
+        ? Boolean(draft.baseUrl.trim())
+        : Boolean(draft.apiKeyInput.trim() || (draft.hasExistingKey && !draft.clearSavedKey));
+    // Initially empty: only show up to the 5 most recently published live models after credentials are provided
+    const liveModels = hasCredentials && modelsResult?.ok ? modelsResult.models.slice(0, 5) : [];
 
     return (
       <section class="prism-editor-surface">
@@ -634,9 +656,9 @@ export function ProviderSettings({
             <label class="prism-field">
               <span class="prism-field-label">
                 <span>Model ID</span>
-                {modelsResult?.ok && (
+                {liveModels.length > 0 && (
                   <span class="prism-key-pill is-saved">
-                    {modelsResult.models.length} live models
+                    {liveModels.length} most recent
                   </span>
                 )}
               </span>
@@ -645,6 +667,11 @@ export function ProviderSettings({
                   type="text"
                   class="prism-input prism-input-mono"
                   list={`prism-models-${draft.category}`}
+                  placeholder={
+                    hasCredentials
+                      ? "Select a fetched model below or type a model ID"
+                      : "Enter your API key above to fetch models"
+                  }
                   value={draft.model}
                   onInput={(e) =>
                     setDraft({ ...draft, model: (e.currentTarget as HTMLInputElement).value })
@@ -654,8 +681,12 @@ export function ProviderSettings({
                 <button
                   type="button"
                   class="prism-btn-secondary prism-btn-inline-icon"
-                  disabled={isFetchingModels}
-                  title="Fetch live model IDs available on your API key"
+                  disabled={isFetchingModels || !hasCredentials}
+                  title={
+                    hasCredentials
+                      ? "Fetch the 5 most recently published models from this provider"
+                      : "Enter your API key first to fetch available models"
+                  }
                   onClick={() => onFetchModels(draftToSaveInput(draft))}
                 >
                   <RefreshIcon size={13} />
@@ -663,71 +694,85 @@ export function ProviderSettings({
                 </button>
               </div>
               <datalist id={`prism-models-${draft.category}`}>
-                {suggestedModels.map((m) => (
+                {liveModels.map((m) => (
                   <option key={m} value={m} />
                 ))}
               </datalist>
-              <div class="prism-model-chips">
-                {suggestedModels.slice(0, 8).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
-                    onClick={() => setDraft({ ...draft, model: m })}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-              {modelsResult && !modelsResult.ok && modelsResult.error && (
+              {liveModels.length > 0 ? (
+                <div class="prism-model-chips">
+                  {liveModels.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
+                      onClick={() => setDraft({ ...draft, model: m })}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span class="prism-field-hint">
+                  {!hasCredentials
+                    ? "Enter your API key above to fetch the 5 most recently published models."
+                    : isFetchingModels
+                      ? "Fetching the 5 most recently published models…"
+                      : modelsResult?.ok
+                        ? "No models returned by this endpoint. You can type a model ID manually."
+                        : "Click Fetch Models to load the 5 most recently published models."}
+                </span>
+              )}
+              {hasCredentials && modelsResult && !modelsResult.ok && modelsResult.error && (
                 <span class="prism-field-hint is-danger-text">{modelsResult.error}</span>
               )}
-              <div class="prism-cap-pills-row">
-                {resolvedCaps.isEmbeddingModel ? (
-                  <>
-                    <span class="prism-cap-pill">Embedding Model</span>
-                    <span class="prism-cap-pill">
-                      {formatTokenCount(resolvedCaps.contextWindow)} ctx
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span class="prism-cap-pill">
-                      {formatTokenCount(resolvedCaps.contextWindow)} ctx
-                    </span>
-                    <span class={`prism-cap-pill ${resolvedCaps.supportsTools ? "is-on" : ""}`}>
-                      {resolvedCaps.supportsTools ? "Tools: Enabled" : "Tools: Off"}
-                    </span>
-                    {resolvedCaps.nativeServerTools &&
-                      resolvedCaps.nativeServerTools.length > 0 && (
-                        <span
-                          class={`prism-cap-pill ${enableProviderNativeTools ? "is-on" : ""}`}
-                          title="Provider built-in server tools automatically enabled in chat (configurable under Appearance & Sync)"
-                        >
-                          Built-in:{" "}
-                          {resolvedCaps.nativeServerTools
-                            .map((t) => NATIVE_SERVER_TOOL_LABELS[t])
-                            .join(" · ")}
+              {draft.model.trim() && (
+                <div class="prism-cap-pills-row">
+                  {resolvedCaps.isEmbeddingModel ? (
+                    <>
+                      <span class="prism-cap-pill">Embedding Model</span>
+                      <span class="prism-cap-pill">
+                        {formatTokenCount(resolvedCaps.contextWindow)} ctx
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span class="prism-cap-pill">
+                        {formatTokenCount(resolvedCaps.contextWindow)} ctx
+                      </span>
+                      <span class={`prism-cap-pill ${resolvedCaps.supportsTools ? "is-on" : ""}`}>
+                        {resolvedCaps.supportsTools ? "Tools: Enabled" : "Tools: Off"}
+                      </span>
+                      {resolvedCaps.nativeServerTools &&
+                        resolvedCaps.nativeServerTools.length > 0 && (
+                          <span
+                            class={`prism-cap-pill ${enableProviderNativeTools ? "is-on" : ""}`}
+                            title="Provider built-in server tools automatically enabled in chat (configurable under Appearance & Sync)"
+                          >
+                            Built-in:{" "}
+                            {resolvedCaps.nativeServerTools
+                              .map((t) => NATIVE_SERVER_TOOL_LABELS[t])
+                              .join(" · ")}
+                          </span>
+                        )}
+                      {resolvedCaps.supportsVision && <span class="prism-cap-pill">Vision</span>}
+                      {resolvedCaps.supportsImageOutput && (
+                        <span class="prism-cap-pill">Image Out</span>
+                      )}
+                      {resolvedCaps.reasoningEfforts.length > 0 && (
+                        <span class="prism-cap-pill is-on">
+                          Reasoning:{" "}
+                          {resolvedCaps.reasoningEfforts
+                            .map((e) => REASONING_EFFORT_LABELS[e])
+                            .join(" / ")}
                         </span>
                       )}
-                    {resolvedCaps.supportsVision && <span class="prism-cap-pill">Vision</span>}
-                    {resolvedCaps.supportsImageOutput && (
-                      <span class="prism-cap-pill">Image Out</span>
-                    )}
-                    {resolvedCaps.reasoningEfforts.length > 0 && (
-                      <span class="prism-cap-pill is-on">
-                        Reasoning:{" "}
-                        {resolvedCaps.reasoningEfforts
-                          .map((e) => REASONING_EFFORT_LABELS[e])
-                          .join(" / ")}
-                      </span>
-                    )}
-                    {resolvedCaps.thinkingStrategy === "deepseek-reasoner" && (
-                      <span class="prism-cap-pill is-on">Reasoning Trace</span>
-                    )}
-                  </>
-                )}
-              </div>
+                      {resolvedCaps.thinkingStrategy === "deepseek-reasoner" && (
+                        <span class="prism-cap-pill is-on">Reasoning Trace</span>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </label>
 
             <button
@@ -737,48 +782,33 @@ export function ProviderSettings({
             >
               {draft.showAdvanced
                 ? "▾ Hide advanced options"
-                : "▸ Advanced options (token cap, timeout, capability overrides, headers)"}
+                : "▸ Advanced options (token cap, capability overrides, headers)"}
             </button>
 
             {draft.showAdvanced && (
               <div class="prism-advanced-box">
-                <div class="prism-field-row">
-                  <label class="prism-field">
-                    <span class="prism-field-label">Prompt Token Cap</span>
-                    <input
-                      type="number"
-                      min={2048}
-                      max={2000000}
-                      step={1024}
-                      class="prism-input"
-                      value={draft.maxContextTokens}
-                      onInput={(e) =>
-                        setDraft({
-                          ...draft,
-                          maxContextTokens: Number((e.currentTarget as HTMLInputElement).value),
-                        })
-                      }
-                    />
-                  </label>
-
-                  <label class="prism-field">
-                    <span class="prism-field-label">Timeout (ms)</span>
-                    <input
-                      type="number"
-                      min={5000}
-                      max={600000}
-                      step={5000}
-                      class="prism-input"
-                      value={draft.timeoutMs}
-                      onInput={(e) =>
-                        setDraft({
-                          ...draft,
-                          timeoutMs: Number((e.currentTarget as HTMLInputElement).value),
-                        })
-                      }
-                    />
-                  </label>
-                </div>
+                <label class="prism-field">
+                  <span class="prism-field-label">Prompt Token Cap (Optional)</span>
+                  <input
+                    type="number"
+                    min={2048}
+                    max={2500000}
+                    step={4096}
+                    class="prism-input"
+                    placeholder={`Auto (${formatTokenCount(resolvedCaps.contextWindow)} max)`}
+                    value={draft.maxContextTokens}
+                    onInput={(e) =>
+                      setDraft({
+                        ...draft,
+                        maxContextTokens: (e.currentTarget as HTMLInputElement).value,
+                      })
+                    }
+                  />
+                  <span class="prism-field-hint">
+                    Leave blank to use this model&apos;s maximum context length (
+                    {formatTokenCount(resolvedCaps.contextWindow)}).
+                  </span>
+                </label>
 
                 {draft.category === "other" && (
                   <label class="prism-checkbox-row">
@@ -956,7 +986,14 @@ export function ProviderSettings({
             <button
               type="button"
               class="prism-btn-secondary prism-btn-inline-icon"
-              disabled={isTesting}
+              disabled={isTesting || !hasCredentials || !draft.model.trim()}
+              title={
+                !hasCredentials
+                  ? "Enter an API key first"
+                  : !draft.model.trim()
+                    ? "Fetch or enter a model ID first"
+                    : "Verify connectivity and credentials"
+              }
               onClick={() => onTestProvider(draftToSaveInput(draft))}
             >
               <ZapIcon size={13} />
@@ -1183,43 +1220,74 @@ export function ProviderSettings({
               {TASK_ROLE_ORDER.map((role) => {
                 const meta = TASK_ROLE_META[role];
                 const currentId = taskRouting[role] ?? "";
-                const options =
+                const candidateProviders =
                   role === "embedding"
                     ? providers.filter((p) => p.apiStyle !== "claude")
                     : providers.filter((p) => !p.capabilities.isEmbeddingModel);
+                const selectedProvider = candidateProviders.find((p) => p.id === currentId);
+                const nonEmbeddingAssignedToEmbed =
+                  role === "embedding" &&
+                  selectedProvider &&
+                  !selectedProvider.capabilities.isEmbeddingModel;
+
+                const selectOptions: PrismSelectOption[] = [
+                  {
+                    value: "",
+                    label:
+                      role === "embedding"
+                        ? "Auto / Not configured"
+                        : "Use active chat model (default)",
+                    description:
+                      role === "embedding"
+                        ? "Auto-detects any configured embedding profile"
+                        : "Follows whichever model is active in the sidebar",
+                  },
+                  ...candidateProviders.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    description: p.model,
+                    badge: p.capabilities.isEmbeddingModel
+                      ? "Embedding"
+                      : p.capabilities.supportsVision
+                        ? "Vision"
+                        : "Chat",
+                  })),
+                ];
+
                 return (
-                  <label key={role} class="prism-routing-card-item">
-                    <div class="prism-routing-meta">
-                      <span class="prism-routing-title">{meta.label}</span>
-                      <span class="prism-routing-desc">{meta.description}</span>
+                  <div key={role} class="prism-routing-card-wrap">
+                    <div class="prism-routing-card-item">
+                      <div class="prism-routing-meta">
+                        <span class="prism-routing-title">{meta.label}</span>
+                        <span class="prism-routing-desc">{meta.description}</span>
+                      </div>
+                      <PrismSelect
+                        class="prism-routing-select"
+                        value={currentId}
+                        options={selectOptions}
+                        ariaLabel={`${meta.label} model`}
+                        onChange={(val) => {
+                          const next: TaskRoutingConfig = { ...taskRouting };
+                          if (val) {
+                            next[role] = val;
+                          } else {
+                            delete next[role];
+                          }
+                          onChangeTaskRouting(next);
+                        }}
+                      />
                     </div>
-                    <select
-                      class="prism-input prism-routing-select"
-                      value={currentId}
-                      aria-label={`${meta.label} model`}
-                      onChange={(e) => {
-                        const val = (e.currentTarget as HTMLSelectElement).value;
-                        const next: TaskRoutingConfig = { ...taskRouting };
-                        if (val) {
-                          next[role] = val;
-                        } else {
-                          delete next[role];
-                        }
-                        onChangeTaskRouting(next);
-                      }}
-                    >
-                      <option value="">
-                        {role === "embedding"
-                          ? "Auto / Not configured"
-                          : "Use active chat model (default)"}
-                      </option>
-                      {options.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.model})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    {nonEmbeddingAssignedToEmbed && (
+                      <div class="prism-callout is-warn prism-routing-hint">
+                        <span>
+                          <strong>{selectedProvider.model}</strong> is a chat model. For Semantic
+                          Index embeddings, add a dedicated embedding profile (e.g.,{" "}
+                          <code>text-embedding-3-small</code>, <code>gemini-embedding-2</code>, or
+                          local Ollama <code>nomic-embed-text</code>).
+                        </span>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1294,14 +1362,18 @@ export function ProviderSettings({
               </div>
 
               {semanticIndexStatus?.state === "unconfigured" && (
-                <div class="prism-test-banner is-err">
-                  <span>
-                    Configure an Ollama (e.g. <code>nomic-embed-text</code>) or BYOK embedding
+                <div class="prism-callout is-info">
+                  <span class="prism-callout-text">
+                    Assign a local Ollama (e.g. <code>nomic-embed-text</code>) or BYOK embedding
                     profile under <strong>Model Routing</strong> to enable dense vector search.
                   </span>
                   {onOpenRoutingTab && (
-                    <button type="button" class="prism-btn-mini" onClick={onOpenRoutingTab}>
-                      Open Routing
+                    <button
+                      type="button"
+                      class="prism-btn-secondary prism-btn-xs"
+                      onClick={onOpenRoutingTab}
+                    >
+                      Configure in Model Routing →
                     </button>
                   )}
                 </div>
@@ -1419,21 +1491,20 @@ export function ProviderSettings({
               </div>
 
               <div class="prism-index-collection-row">
-                <select
-                  class="prism-input prism-routing-select"
+                <PrismSelect
+                  class="prism-index-collection-select"
                   value={selectedIndexCollection}
-                  aria-label="Select collection for Tier 2 PDF indexing"
-                  onChange={(e) =>
-                    setSelectedIndexCollection((e.currentTarget as HTMLSelectElement).value)
-                  }
-                >
-                  <option value="">Choose a collection to index full-text PDFs…</option>
-                  {(semanticIndexStatus?.collections ?? []).map((col) => (
-                    <option key={col.key} value={col.key}>
-                      {col.name}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Choose a collection to index full-text PDFs…"
+                  ariaLabel="Select collection for Tier 2 PDF indexing"
+                  options={[
+                    { value: "", label: "Choose a collection to index full-text PDFs…" },
+                    ...(semanticIndexStatus?.collections ?? []).map((col) => ({
+                      value: col.key,
+                      label: col.name,
+                    })),
+                  ]}
+                  onChange={(val) => setSelectedIndexCollection(val)}
+                />
                 <button
                   type="button"
                   class="prism-btn-secondary"
@@ -1452,15 +1523,22 @@ export function ProviderSettings({
                 </button>
               </div>
 
-              <label class="prism-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(semanticIndexStatus?.autoIndexTier2OnOpen)}
-                  onChange={(e) =>
-                    onSetAutoIndexTier2OnOpen?.((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>Automatically index PDF body (Tier 2) in the background when opened</span>
+              <label class="prism-switch-row">
+                <span class="prism-switch-copy">
+                  <span class="prism-switch-title">
+                    Automatically index PDF body (Tier 2) in the background when opened
+                  </span>
+                </span>
+                <span class="prism-toggle-switch">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(semanticIndexStatus?.autoIndexTier2OnOpen)}
+                    onChange={(e) =>
+                      onSetAutoIndexTier2OnOpen?.((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span class="prism-toggle-track" aria-hidden="true" />
+                </span>
               </label>
             </div>
           </div>
@@ -1489,11 +1567,22 @@ export function ProviderSettings({
       {activeTab === "general" && (
         <>
           <div class="prism-settings-section">
-            <div class="prism-section-label">Chat Typography</div>
+            <div class="prism-section-label">Typography</div>
             <div class="prism-appearance-card">
               <div class="prism-appearance-row">
                 <span class="prism-appearance-label">Chat Font Size</span>
-                <span class="prism-font-value">{fontSize}px</span>
+                <span class="prism-font-value-group">
+                  {fontSize !== 13 && (
+                    <button
+                      type="button"
+                      class="prism-link-btn"
+                      onClick={() => onChangeFontSize(13)}
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <span class="prism-font-value">{fontSize}px</span>
+                </span>
               </div>
               <div class="prism-font-controls">
                 <button
@@ -1538,6 +1627,68 @@ export function ProviderSettings({
                     across long contexts.
                   </div>
                 </div>
+              </div>
+
+              <div class="prism-typography-divider" />
+
+              <div class="prism-appearance-row">
+                <span class="prism-appearance-label">Plugin UI Font Size</span>
+                <span class="prism-font-value-group">
+                  {uiFontSize !== 13 && onChangeUiFontSize && (
+                    <button
+                      type="button"
+                      class="prism-link-btn"
+                      onClick={() => onChangeUiFontSize(13)}
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <span class="prism-font-value">{uiFontSize}px</span>
+                </span>
+              </div>
+              <span class="prism-field-hint">
+                Scales headers, tabs, buttons, pills, drawers, approval cards, and the Settings
+                window in real time.
+              </span>
+              <div class="prism-font-controls">
+                <button
+                  type="button"
+                  class="prism-btn-mini"
+                  disabled={uiFontSize <= 11}
+                  onClick={() => onChangeUiFontSize?.(clampUiFontSize(uiFontSize - 1))}
+                >
+                  A-
+                </button>
+                <input
+                  type="range"
+                  class="prism-range"
+                  min={11}
+                  max={20}
+                  step={1}
+                  value={uiFontSize}
+                  aria-label="Plugin UI font size"
+                  onInput={(e) =>
+                    onChangeUiFontSize?.(
+                      clampUiFontSize(Number((e.currentTarget as HTMLInputElement).value)),
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  class="prism-btn-mini"
+                  disabled={uiFontSize >= 20}
+                  onClick={() => onChangeUiFontSize?.(clampUiFontSize(uiFontSize + 1))}
+                >
+                  A+
+                </button>
+              </div>
+              <div class="prism-ui-preview-bar" aria-hidden="true">
+                <span class="prism-ui-preview-tab is-active">Paper.pdf · p.4</span>
+                <span class="prism-ui-preview-pill">
+                  <span class="prism-status-dot is-ready" />
+                  <span>Opus 5.5 ▾</span>
+                </span>
+                <span class="prism-ui-preview-effort">Medium ▾</span>
               </div>
             </div>
           </div>
@@ -1623,42 +1774,70 @@ export function ProviderSettings({
                   }
                 />
               </div>
-              <label class="prism-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={showCostEstimates}
-                  onChange={(e) =>
-                    onChangeShowCostEstimates((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>Show per-session token &amp; estimated cost readout</span>
-              </label>
-              <label class="prism-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={autoCompactEnabled}
-                  onChange={(e) =>
-                    onChangeAutoCompactEnabled?.((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>
-                  Auto-compact long conversations (prioritizes native OpenAI / Claude compaction
-                  APIs)
-                </span>
-              </label>
-              <label class="prism-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={enableProviderNativeTools}
-                  onChange={(e) =>
-                    onChangeEnableProviderNativeTools?.((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>
-                  Enable provider built-in server tools by default (Web Search, Web Fetch, Code
-                  Execution &amp; Image Generation on OpenAI, Claude &amp; Gemini)
-                </span>
-              </label>
+              <div class="prism-switch-group">
+                <label class="prism-switch-row">
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">Show token &amp; estimated cost readout</span>
+                    <span class="prism-switch-desc">
+                      Displays per-turn token usage and estimated API cost below responses.
+                    </span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={showCostEstimates}
+                      onChange={(e) =>
+                        onChangeShowCostEstimates((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+
+                <label class="prism-switch-row">
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">Auto-compact long conversations</span>
+                    <span class="prism-switch-desc">
+                      Automatically summarizes long branches, prioritizing native OpenAI / Claude
+                      compaction APIs.
+                    </span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={autoCompactEnabled}
+                      onChange={(e) =>
+                        onChangeAutoCompactEnabled?.((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+
+                <label class="prism-switch-row">
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">
+                      Enable provider built-in server tools by default
+                    </span>
+                    <span class="prism-switch-desc">
+                      Activates native Web Search, Web Fetch, Code Execution &amp; Image Generation
+                      on OpenAI, Claude &amp; Gemini.
+                    </span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={enableProviderNativeTools}
+                      onChange={(e) =>
+                        onChangeEnableProviderNativeTools?.(
+                          (e.currentTarget as HTMLInputElement).checked,
+                        )
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+              </div>
             </div>
           </div>
 

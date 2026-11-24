@@ -2,6 +2,7 @@ import type { EvidenceSource } from "../core/citations";
 import type {
   AnnotationKind,
   ApprovalProposal,
+  ReadingContextSnapshot,
   ToolCall,
   ToolDefinition,
   ToolResult,
@@ -11,9 +12,7 @@ import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import {
   fetchWebUrlContent,
-  getOpenAlexCitationNetwork,
   runByokWebSearch,
-  searchOpenAlexWorks,
 } from "./externalDiscovery";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
@@ -384,7 +383,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "inspect_library_metadata_issues",
     description:
-      "Audit one or more papers (or a collection) for missing DOIs, missing abstracts, missing dates/venues, or inconsistent venue formatting, optionally querying Crossref and OpenAlex for authoritative repair candidates.",
+      "Audit one or more papers (or a collection) for missing DOIs, missing abstracts, missing dates/venues, or inconsistent venue formatting, optionally querying Crossref for authoritative repair candidates.",
     parameters: {
       type: "object",
       properties: {
@@ -399,7 +398,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
         },
         lookupExternal: {
           type: "boolean",
-          description: "When true, queries Crossref and OpenAlex to fetch missing DOIs, abstracts, and formatted venues.",
+          description: "When true, queries Crossref to fetch missing DOIs, abstracts, and formatted venues.",
         },
         limit: {
           type: "integer",
@@ -412,7 +411,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "update_metadata",
     description:
-      "Propose metadata repairs or edits (venue normalization, missing DOIs/abstracts/dates/pages via Crossref/OpenAlex or explicit field values). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+      "Propose metadata repairs or edits (venue normalization, missing DOIs/abstracts/dates/pages via Crossref or explicit field values). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
     parameters: {
       type: "object",
       properties: {
@@ -432,7 +431,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
               },
               autoLookupExternal: {
                 type: "boolean",
-                description: "Automatically fetch missing DOI/abstract/venue/date from Crossref & OpenAlex and normalize venue formatting.",
+                description: "Automatically fetch missing DOI/abstract/venue/date from Crossref and normalize venue formatting.",
               },
               overwriteExisting: {
                 type: "boolean",
@@ -610,7 +609,8 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
           description: "Replacement text or HTML snippet.",
         },
         occurrenceIndex: {
-          description: "Optional 0-based match index when `findText` appears multiple times, or 'all'.",
+          type: "string",
+          description: "Optional 0-based match index as string (e.g. '0', '1') when `findText` appears multiple times, or 'all'.",
         },
         summary: {
           type: "string",
@@ -622,75 +622,39 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
     },
   },
   {
-    name: "search_openalex",
-    description:
-      "Search OpenAlex's free 240M+ scholarly literature catalog outside the local Zotero library (no account needed). Always check the user's local library first unless external search is explicitly requested or local coverage is insufficient.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          description: "Scholarly topic, title, or keywords to search on OpenAlex.",
-        },
-        yearFrom: { type: "integer", description: "Optional minimum publication year." },
-        yearTo: { type: "integer", description: "Optional maximum publication year." },
-        openAccessOnly: { type: "boolean", description: "Restrict to Open Access works." },
-        sort: {
-          type: "string",
-          enum: ["relevance", "cited_by_count", "publication_date"],
-          description: "Sort order (default relevance).",
-        },
-        limit: { type: "integer", description: "Max results (default 8, max 20)." },
-      },
-      required: ["query"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "get_openalex_citations",
-    description:
-      "Inspect OpenAlex citation or reference networks (`cited_by` papers citing a work, or `references` cited by a work) from a DOI or OpenAlex Work ID.",
-    parameters: {
-      type: "object",
-      properties: {
-        doi: { type: "string", description: "DOI of the seed paper." },
-        openAlexId: { type: "string", description: "OpenAlex work ID (e.g. W2741809807)." },
-        direction: {
-          type: "string",
-          enum: ["cited_by", "references"],
-          description: "'cited_by' for newer papers citing this work, or 'references' for works it cites.",
-        },
-        limit: { type: "integer", description: "Max results (default 8, max 20)." },
-      },
-      required: ["direction"],
-      additionalProperties: false,
-    },
-  },
-  {
     name: "propose_import_paper",
     description:
-      "Propose importing one or more externally discovered scholarly works (from OpenAlex / DOI) into the user's Zotero library. Preview-First: renders an Approval Card and writes NOTHING until the user clicks Approve.",
+      "Propose importing one or more externally discovered scholarly works (from web search, arXiv, or DOI) into appropriate collections in the user's Zotero library. Preview-First: renders an Approval Card and writes NOTHING until the user clicks Approve.",
     parameters: {
       type: "object",
       properties: {
-        summary: { type: "string", description: "Short summary of papers to import." },
+        summary: { type: "string", description: "Short summary of papers to import and why they fit the user's research." },
         papers: {
           type: "array",
           items: {
             type: "object",
             properties: {
-              doi: { type: "string", description: "DOI of the paper." },
-              openAlexId: { type: "string", description: "Optional OpenAlex work ID." },
+              doi: { type: "string", description: "DOI of the paper (if known)." },
               title: { type: "string", description: "Paper title." },
               authors: { type: "array", items: { type: "string" } },
               year: { type: "integer" },
               venue: { type: "string" },
               abstractText: { type: "string" },
-              url: { type: "string" },
+              url: { type: "string", description: "Paper landing page or arXiv URL." },
               openAccessPdfUrl: { type: "string" },
               collectionKey: {
                 type: "string",
-                description: "Optional existing Zotero collectionKey to place imported paper into.",
+                description: "Existing Zotero collectionKey where this paper belongs.",
+              },
+              collectionName: {
+                type: "string",
+                description:
+                  "Target Zotero collection name (matches an existing collection case-insensitively, or proposes creating a new classified collection if none fits).",
+              },
+              reason: {
+                type: "string",
+                description:
+                  "Concise 1-sentence reason explaining why this paper is relevant and why this collection fits.",
               },
             },
             additionalProperties: false,
@@ -717,7 +681,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "web_search",
     description:
-      "Run a live web query using the user's configured BYOK web search provider (Tavily, Brave Search, or Serper) when up-to-date web information is needed.",
+      "Run a live web query using the user's configured BYOK web search provider (Tavily, Brave Search, or Serper). Use directly whenever the user asks to search the Internet/web for papers or up-to-date information.",
     parameters: {
       type: "object",
       properties: {
@@ -763,6 +727,8 @@ function isInternalItem(item: Zotero.Item): boolean {
 }
 
 export interface BuiltinToolRuntimeOptions {
+  /** Snapshot of the reading context captured when the chat turn began so background turns stay bound to their paper even if the user switches tabs/collections. */
+  pinnedContext?: ReadingContextSnapshot;
   onEvidenceDiscovered?: (sources: Omit<EvidenceSource, "sourceId">[]) => void;
   onProposalCreated?: (proposal: ApprovalProposal) => void;
 }
@@ -772,8 +738,8 @@ export async function executeBuiltinZoteroTool(
   call: ToolCall,
   options?: BuiltinToolRuntimeOptions,
 ): Promise<ToolResult> {
-  const context = detectReadingContext(win);
-  const libraryId = Zotero.Libraries.userLibraryID;
+  const context = options?.pinnedContext ?? detectReadingContext(win);
+  const libraryId = context.libraryID ?? Zotero.Libraries.userLibraryID;
 
   if (call.name === "get_active_paper_metadata") {
     if (!context.itemKey) {
@@ -1081,6 +1047,7 @@ export async function executeBuiltinZoteroTool(
 
     const proposed = await annotationManager.proposePdfAnnotations(win, {
       itemKey: targetKey,
+      libraryID: libraryId,
       summary,
       annotations: rawList,
     });
@@ -1610,66 +1577,10 @@ export async function executeBuiltinZoteroTool(
     };
   }
 
-  if (call.name === "search_openalex") {
-    const res = await searchOpenAlexWorks({
-      query: String(call.parsedArguments.query ?? ""),
-      yearFrom:
-        typeof call.parsedArguments.yearFrom === "number"
-          ? call.parsedArguments.yearFrom
-          : undefined,
-      yearTo:
-        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
-      openAccessOnly: Boolean(call.parsedArguments.openAccessOnly),
-      sort:
-        call.parsedArguments.sort === "cited_by_count" ||
-        call.parsedArguments.sort === "publication_date"
-          ? call.parsedArguments.sort
-          : "relevance",
-      limit: Number(call.parsedArguments.limit) || 8,
-    });
-    return {
-      toolCallId: call.id,
-      name: call.name,
-      content: JSON.stringify({
-        count: res.works.length,
-        error: res.error,
-        works: res.works,
-      }),
-      isError: Boolean(res.error && res.works.length === 0),
-    };
-  }
-
-  if (call.name === "get_openalex_citations") {
-    const direction =
-      call.parsedArguments.direction === "references" ? "references" : "cited_by";
-    const res = await getOpenAlexCitationNetwork({
-      doi: typeof call.parsedArguments.doi === "string" ? call.parsedArguments.doi : undefined,
-      openAlexId:
-        typeof call.parsedArguments.openAlexId === "string"
-          ? call.parsedArguments.openAlexId
-          : undefined,
-      direction,
-      limit: Number(call.parsedArguments.limit) || 8,
-    });
-    return {
-      toolCallId: call.id,
-      name: call.name,
-      content: JSON.stringify({
-        direction,
-        seedWork: res.seedWork,
-        count: res.works.length,
-        error: res.error,
-        works: res.works,
-      }),
-      isError: Boolean(res.error && res.works.length === 0),
-    };
-  }
-
   if (call.name === "propose_import_paper") {
     const rawPapers = Array.isArray(call.parsedArguments.papers)
       ? (call.parsedArguments.papers as Array<{
           doi?: string;
-          openAlexId?: string;
           title?: string;
           authors?: string[];
           year?: number;
@@ -1678,6 +1589,8 @@ export async function executeBuiltinZoteroTool(
           url?: string;
           openAccessPdfUrl?: string;
           collectionKey?: string;
+          collectionName?: string;
+          reason?: string;
         }>)
       : [];
     const proposed = await libraryMutationManager.proposeImportPapers({

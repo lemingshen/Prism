@@ -140,10 +140,33 @@ export async function processImageFileToAttachment(
 }
 
 /**
- * Standard single-dollar (`$E=mc^2$`) and `\(...\)` inline LaTeX input rules for TipTap's
- * KaTeX-powered `InlineMath` node, rejecting currency pairs like `$10 and $20`.
+ * Standard single-dollar (`$E=mc^2$`) and `\(...\)` inline LaTeX input rules and Markdown
+ * tokenizer for TipTap's KaTeX-powered `InlineMath` node, rejecting currency pairs like
+ * `$10 and $20` both when typing AND when toggling Source <-> WYSIWYG.
  */
 const PrismInlineMath = InlineMath.extend({
+  markdownTokenizer: {
+    name: "inlineMath",
+    level: "inline",
+    start(src: string) {
+      const idx = src.indexOf("$");
+      return idx >= 0 ? idx : -1;
+    },
+    tokenize(src: string) {
+      // Do not consume display math `$$...$$`
+      if (src.startsWith("$$")) return undefined;
+      const match = src.match(/^\$([^$\n]+?)\$(?!\$)/);
+      if (!match) return undefined;
+      const inner = match[1] ?? "";
+      if (!inner || /^\s|\s$/.test(inner)) return undefined;
+      if (/^\d[\d,.]*\s+[A-Za-z]/.test(inner)) return undefined;
+      return {
+        type: "inlineMath",
+        raw: match[0],
+        latex: inner.trim(),
+      };
+    },
+  },
   addInputRules() {
     return [
       new InputRule({
@@ -402,6 +425,7 @@ export function MarkdownComposer({
 
   // Keep latest callbacks/state accessible inside stable ProseMirror event handlers
   const latestRef = useRef({
+    placeholder,
     onChange,
     onSubmit,
     onEscape,
@@ -424,6 +448,7 @@ export function MarkdownComposer({
     value,
   });
   latestRef.current = {
+    placeholder,
     onChange,
     onSubmit,
     onEscape,
@@ -893,7 +918,7 @@ export function MarkdownComposer({
           },
         }),
         Placeholder.configure({
-          placeholder,
+          placeholder: () => latestRef.current.placeholder,
         }),
       ],
       content: latestRef.current.value || "",
@@ -903,7 +928,7 @@ export function MarkdownComposer({
           class: "prism-tiptap-prosemirror",
           role: "textbox",
           "aria-multiline": "true",
-          "aria-label": placeholder,
+          "aria-label": latestRef.current.placeholder,
           spellcheck: "true",
         },
         handleKeyDown: (_view, event) => {
@@ -1028,19 +1053,29 @@ export function MarkdownComposer({
             if ($from.parent.type.name === "codeBlock") {
               return false;
             }
-            // Bare `$$` + Enter inserts a live KaTeX BlockMath node & opens popover
+            // Bare `$$` + Enter replaces the paragraph with a live KaTeX BlockMath node & opens popover
             const currentLineText = $from.parent.textContent.trim();
             if (currentLineText === "$$") {
               event.preventDefault();
-              const blockPos = $from.before();
+              const paraFrom = $from.depth > 0 ? $from.before() : $from.start();
+              const paraTo = $from.depth > 0 ? $from.after() : $from.end();
               editor
                 .chain()
                 .focus()
-                .deleteRange({ from: $from.start(), to: $from.end() })
+                .deleteRange({ from: paraFrom, to: paraTo })
                 .insertBlockMath({ latex: "\\;" })
                 .run();
+              // Resolve exact inserted blockMath node position from updated ProseMirror doc
+              let resolvedPos = paraFrom;
+              editor.state.doc.descendants((node, pos) => {
+                if (node.type.name === "blockMath" && pos >= Math.max(0, paraFrom - 2)) {
+                  resolvedPos = pos;
+                  return false;
+                }
+                return true;
+              });
               setActiveMathEdit({
-                pos: blockPos,
+                pos: resolvedPos,
                 display: "block",
                 latex: "",
                 isNew: true,
@@ -1111,7 +1146,6 @@ export function MarkdownComposer({
     };
   }, [
     liveMode,
-    placeholder,
     cancelMathEdit,
     commitMentionSelection,
     commitSlashSelection,
@@ -1120,6 +1154,15 @@ export function MarkdownComposer({
     insertInlineMathAtCaret,
     updateTriggersFromTipTap,
   ]);
+
+  // Refresh dynamic placeholder & aria-label without tearing down TipTap undo history
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!liveMode || !editor) return;
+    editor.view.dom.setAttribute("aria-label", placeholder);
+    // Trigger lightweight decoration refresh for TipTap's Placeholder plugin
+    editor.view.dispatch(editor.state.tr.setMeta("prismPlaceholderUpdate", placeholder));
+  }, [placeholder, liveMode]);
 
   // Sync external `value` changes into TipTap without resetting the user's cursor on internal edits
   useEffect(() => {

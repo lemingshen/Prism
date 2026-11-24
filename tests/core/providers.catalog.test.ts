@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   clampFontSize,
   clampMaxToolSteps,
+  clampUiFontSize,
   estimateUsageCostUsd,
+  formatCompactModelName,
   isLikelyEmbeddingModel,
   normalizeBaseUrl,
   resolveApiStyle,
+  resolveEffectiveContextTokens,
   resolveModelCapabilities,
 } from "../../src/core/providers/catalog";
 
@@ -131,5 +134,76 @@ describe("provider catalog & model capabilities (4-category model)", () => {
     expect(overridden.supportsVision).toBe(true);
     expect(overridden.supportsImageOutput).toBe(true);
     expect(overridden.supportsTools).toBe(false);
+  });
+
+  it("clamps UI font size and formats concise display names for the chat composer pill", () => {
+    expect(clampUiFontSize(8)).toBe(11);
+    expect(clampUiFontSize(14.6)).toBe(15);
+    expect(clampUiFontSize(28)).toBe(20);
+    expect(clampUiFontSize(Number.NaN)).toBe(13);
+
+    // Claude series (new and legacy formats, with snapshots and OpenRouter prefixes)
+    expect(formatCompactModelName("claude-opus-5-5")).toBe("Opus 5.5");
+    expect(formatCompactModelName("claude-opus-5-5-20260929")).toBe("Opus 5.5");
+    expect(formatCompactModelName("anthropic/claude-sonnet-5-5")).toBe("Sonnet 5.5");
+    expect(formatCompactModelName("claude-haiku-4-5")).toBe("Haiku 4.5");
+    expect(formatCompactModelName("claude-fable-5-2")).toBe("Fable 5.2");
+    expect(formatCompactModelName("claude-3-7-sonnet-20250219")).toBe("Sonnet 3.7");
+    expect(formatCompactModelName("claude-3-5-sonnet-20241022")).toBe("Sonnet 3.5");
+    expect(formatCompactModelName("claude-opus-4")).toBe("Opus 4");
+
+    // OpenAI series
+    expect(formatCompactModelName("gpt-6.2-sol")).toBe("GPT-6.2 Sol");
+    expect(formatCompactModelName("openai/gpt-6.2-astra")).toBe("GPT-6.2 Astra");
+    expect(formatCompactModelName("gpt-5.4-mini")).toBe("GPT-5.4 Mini");
+    expect(formatCompactModelName("gpt-4o-mini")).toBe("GPT-4o Mini");
+    expect(formatCompactModelName("o3")).toBe("o3");
+    expect(formatCompactModelName("o4-mini")).toBe("o4-mini");
+
+    // Google Gemini series
+    expect(formatCompactModelName("models/gemini-3.8-flash")).toBe("Gemini 3.8 Flash");
+    expect(formatCompactModelName("gemini-4-argon")).toBe("Gemini 4 Argon");
+    expect(formatCompactModelName("gemini-3.5-flash-lite")).toBe("Gemini 3.5 Flash-Lite");
+    expect(formatCompactModelName("gemini-3.1-pro-preview")).toBe("Gemini 3.1 Pro");
+
+    // DeepSeek, Ollama, OpenRouter & generic models
+    expect(formatCompactModelName("deepseek/deepseek-reasoner")).toBe("DeepSeek Reasoner");
+    expect(formatCompactModelName("deepseek-r1:8b")).toBe("DeepSeek R1 8B");
+    expect(formatCompactModelName("qwen3:8b")).toBe("Qwen 3 8B");
+    expect(formatCompactModelName("meta-llama/llama-3.3-70b-instruct:free")).toBe("Llama 3.3 70B");
+    expect(formatCompactModelName("local-model")).toBe("Local Model");
+
+    // Defaults to each model's full supported context window unless explicitly capped
+    expect(resolveEffectiveContextTokens(undefined, 1_050_000)).toBe(1_050_000);
+    expect(resolveEffectiveContextTokens(0, 1_000_000)).toBe(1_000_000);
+    expect(resolveEffectiveContextTokens(64_000, 1_000_000)).toBe(64_000);
+    expect(resolveModelCapabilities("claude", "claude", "claude-sonnet-4-6").contextWindow).toBe(
+      1_000_000,
+    );
+    expect(resolveModelCapabilities("openai", "openai", "gpt-4.1").contextWindow).toBe(1_047_576);
+    expect(
+      resolveModelCapabilities(
+        "other",
+        "openai",
+        "google/gemini-3.8-flash",
+        undefined,
+        "https://openrouter.ai/api/v1",
+      ).contextWindow,
+    ).toBe(1_048_576);
+
+    // Tool calling enabled by default for all tool-capable models across all 4 categories
+    expect(resolveModelCapabilities("openai", "openai", "gpt-5.4").supportsTools).toBe(true);
+    expect(resolveModelCapabilities("openai", "openai", "o3").supportsTools).toBe(true);
+    expect(resolveModelCapabilities("openai", "openai", "o1-mini").supportsTools).toBe(false);
+    expect(resolveModelCapabilities("openai", "openai", "whisper-1").supportsTools).toBe(false);
+    expect(resolveModelCapabilities("claude", "claude", "claude-opus-5-5").supportsTools).toBe(true);
+    expect(resolveModelCapabilities("google", "google", "gemini-3.8-flash").supportsTools).toBe(true);
+    expect(resolveModelCapabilities("google", "google", "gemini-3.1-flash-image").supportsTools).toBe(
+      false,
+    );
+    expect(resolveModelCapabilities("other", "openai", "qwen3:8b").supportsTools).toBe(true);
+    expect(resolveModelCapabilities("other", "openai", "nomic-embed-text").supportsTools).toBe(
+      false,
+    );
   });
 });

@@ -67,6 +67,7 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
         id: `item:${item.key}`,
         kind: "item",
         key: item.key,
+        libraryID: item.libraryID,
         label: title,
         subtitle: summarizeItemMeta(item) || String(item.itemType ?? "Paper"),
         estimatedTokens: Math.max(180, estimateTokens(title + " " + abstractText)),
@@ -82,16 +83,11 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
         mime.includes("application/xhtml") ||
         filename.endsWith(".html") ||
         filename.endsWith(".htm");
-      const isTextOrDoc =
-        mime.startsWith("text/") ||
-        mime === "application/json" ||
-        mime === "application/epub+zip" ||
-        mime.includes("wordprocessingml") ||
-        /\.(?:md|markdown|txt|csv|tsv|json|yaml|yml|epub|docx|tex|bib|rtf|py|ts|js)$/i.test(
-          filename,
-        );
       const isImageFile = mime.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(filename);
-      if (!isPdf && !isHtml && !isTextOrDoc && !isImageFile) {
+      const isStoredFile =
+        item.attachmentLinkMode === Zotero.Attachments.LINK_MODE_IMPORTED_FILE ||
+        item.attachmentLinkMode === Zotero.Attachments.LINK_MODE_LINKED_FILE;
+      if (!isPdf && !isHtml && !isImageFile && !isStoredFile) {
         return null;
       }
       const title =
@@ -112,6 +108,7 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
         id: `${kind}:${item.key}`,
         kind,
         key: item.key,
+        libraryID: item.libraryID,
         label: title,
         subtitle: parentTitle ? `${parentTitle} · ${fileTypeHint}` : fileTypeHint,
         estimatedTokens: isPdf ? 1200 : isImageFile ? 850 : 900,
@@ -128,6 +125,7 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
         id: `note:${item.key}`,
         kind: "note",
         key: item.key,
+        libraryID: item.libraryID,
         label: firstLine,
         subtitle: parentTitle,
         estimatedTokens: Math.max(60, Math.min(1800, estimateTokens(text))),
@@ -160,6 +158,7 @@ export function buildMentionCandidateFromCollection(col: Zotero.Collection): Men
     id: `collection:${col.key}`,
     kind: "collection",
     key: col.key,
+    libraryID: col.libraryID,
     label: col.name || "Collection",
     subtitle:
       pathParts.length > 1
@@ -175,12 +174,15 @@ export function buildMentionCandidateFromCollection(col: Zotero.Collection): Men
  * Queries the active Zotero library for `@` mention candidates across items, PDFs,
  * HTML snapshots, notes, collections, and tags.
  */
-export async function searchLibraryMentions(query: string): Promise<MentionCandidate[]> {
+export async function searchLibraryMentions(
+  query: string,
+  libraryIDOverride?: number,
+): Promise<MentionCandidate[]> {
   if (typeof Zotero === "undefined") {
     return [];
   }
 
-  const libraryID = Zotero.Libraries.userLibraryID;
+  const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
   const candidates: MentionCandidate[] = [];
 
   // 1. Collections
@@ -212,6 +214,7 @@ export async function searchLibraryMentions(query: string): Promise<MentionCandi
         id: `tag:${tagName}`,
         kind: "tag",
         key: tagName,
+        libraryID,
         label: `#${tagName}`,
         subtitle: "Tag filter",
         estimatedTokens: 120,
@@ -237,13 +240,30 @@ export async function searchLibraryMentions(query: string): Promise<MentionCandi
         ? await itemsApi.getAll(libraryID, false, false, true)
         : [];
 
-    // Cap raw scan so large libraries stay responsive (<20ms)
-    const maxScan = 900;
-    const recentFirst =
-      allItems.length > maxScan ? allItems.slice(allItems.length - maxScan) : allItems;
-    for (let i = recentFirst.length - 1; i >= 0; i -= 1) {
-      const item = recentFirst[i];
+    // When query is empty, scan recent items for instant popup (<15ms);
+    // when query is non-empty, scan across the full library so older items remain discoverable.
+    const trimmedQuery = query.trim().toLowerCase();
+    const scanItems =
+      !trimmedQuery && allItems.length > 900 ? allItems.slice(allItems.length - 900) : allItems;
+    for (let i = scanItems.length - 1; i >= 0; i -= 1) {
+      const item = scanItems[i];
       if (!item) continue;
+      if (trimmedQuery) {
+        const quickTitle = String(
+          item.getField?.("title") ?? item.attachmentFilename ?? "",
+        ).toLowerCase();
+        const quickMatch =
+          quickTitle.includes(trimmedQuery) ||
+          item.key.toLowerCase().includes(trimmedQuery) ||
+          Boolean(item.isNote?.());
+        if (!quickMatch) {
+          // Also check first author's last name before skipping
+          const firstAuthor = String(item.getCreators?.()?.[0]?.lastName ?? "").toLowerCase();
+          if (!firstAuthor.includes(trimmedQuery)) {
+            continue;
+          }
+        }
+      }
       const cand = buildMentionCandidateFromItem(item);
       if (cand) {
         candidates.push(cand);
@@ -304,15 +324,17 @@ async function readAttachmentTextExcerpt(att: Zotero.Item, maxChars = 4200): Pro
  */
 export async function hydrateMentionsForSystemPrompt(
   mentions: AttachedMentionContext[] | undefined,
+  defaultLibraryID?: number,
 ): Promise<string> {
   if (!mentions || mentions.length === 0 || typeof Zotero === "undefined") {
     return "";
   }
 
-  const libraryID = Zotero.Libraries.userLibraryID;
+  const fallbackLibraryID = defaultLibraryID ?? Zotero.Libraries.userLibraryID;
   const sections: string[] = [];
 
   for (const mention of mentions) {
+    const libraryID = mention.libraryID ?? fallbackLibraryID;
     try {
       if (mention.kind === "item") {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
@@ -347,14 +369,27 @@ export async function hydrateMentionsForSystemPrompt(
       if (mention.kind === "pdf" || mention.kind === "snapshot") {
         const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
         if (!att) continue;
-        const excerpt = await readAttachmentTextExcerpt(att, 4200);
-        const kindLabel = mention.kind === "pdf" ? "PDF" : "HTML Snapshot";
+        const mime = String(att.attachmentContentType ?? "").toLowerCase();
+        const filename = String(att.attachmentFilename ?? "");
+        const isImageFile = mime.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(filename);
+        const isHtml = mime.includes("html") || /\.html?$/i.test(filename);
+        const excerpt = isImageFile ? "" : await readAttachmentTextExcerpt(att, 4200);
+        const kindLabel =
+          mention.kind === "pdf"
+            ? "PDF"
+            : isImageFile
+              ? "Image File"
+              : isHtml
+                ? "HTML Snapshot"
+                : "File Attachment";
         sections.push(
           [
             `### @${kindLabel}: ${mention.label} (attachmentKey: ${att.key})`,
             excerpt
               ? excerpt
-              : "(No cached full text available yet; inspect parent paper metadata or ask user to index attachment.)",
+              : isImageFile
+                ? `(Image attachment "${filename || mention.label}", MIME: ${mime || "image/*"}. Drag or attach the image directly to inspect pixels visually.)`
+                : `(No cached full text available yet for "${filename || mention.label}"; inspect parent paper metadata or ask user to index attachment.)`,
           ].join("\n"),
         );
         continue;

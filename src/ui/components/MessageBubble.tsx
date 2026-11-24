@@ -1,8 +1,13 @@
 import type { JSX } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { getNodeMarkdownText, type SiblingInfo } from "../../core/chat/tree";
 import { REASONING_EFFORT_LABELS } from "../../core/providers/catalog";
-import type { ApprovalProposal, ChatNode, CitationAnchor } from "../../core/types";
+import type {
+  ApprovalProposal,
+  ChatNode,
+  CitationAnchor,
+  ToolActivityRecord,
+} from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import { ApprovalCard } from "./ApprovalCard";
 import {
@@ -12,6 +17,8 @@ import {
   CopyIcon,
   DownloadIcon,
   EditIcon,
+  FileTextIcon,
+  MoreHorizontalIcon,
   NoteIcon,
   PrismIcon,
   QuoteIcon,
@@ -28,6 +35,7 @@ interface MessageBubbleProps {
   liveMarkdownInput?: boolean;
   isStreaming?: boolean;
   isReasoningStreaming?: boolean;
+  initialReasoningElapsedMs?: number;
   disabledActions?: boolean;
   showCostEstimates?: boolean;
   onCopy: (text: string) => void;
@@ -62,6 +70,33 @@ interface MessageBubbleProps {
     markdown: string;
     citations?: CitationAnchor[];
   }) => void;
+  onExportReplyMarkdown?: (input: { title: string; markdown: string }) => void;
+}
+
+function stripMarkdownToPlainText(markdown: string): string {
+  return markdown
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/~~(.*?)~~/g, "$1")
+    .replace(/(\*|_)(.*?)\1/g, "$2")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function deriveReplyTitle(content: string, fallback: string): string {
+  return (
+    content
+      .replace(/^#+\s*/m, "")
+      .split("\n")[0]
+      ?.replace(/[*_`[\]]/g, "")
+      .trim()
+      .slice(0, 64) || fallback
+  );
 }
 
 function BranchSwitcher({
@@ -137,6 +172,9 @@ function ThinkingDisclosure({
   reasoning,
   reasoningTokens,
   reasoningDurationMs,
+  initialElapsedMs,
+  toolActivities,
+  isStreaming,
   isThinkingActive,
   onCopy,
   onOpenUrl,
@@ -146,6 +184,9 @@ function ThinkingDisclosure({
   reasoning?: string;
   reasoningTokens?: number;
   reasoningDurationMs?: number;
+  initialElapsedMs?: number;
+  toolActivities?: ToolActivityRecord[];
+  isStreaming: boolean;
   isThinkingActive: boolean;
   onCopy: (text: string) => void;
   onOpenUrl: (url: string) => void;
@@ -153,42 +194,74 @@ function ThinkingDisclosure({
   onJumpToCitation: (citation: CitationAnchor) => void;
 }): JSX.Element {
   const hasText = Boolean(reasoning && reasoning.trim().length > 0);
+  const tools = toolActivities ?? [];
+  const hasTools = tools.length > 0;
+  const hasExpandableContent = hasText || hasTools;
+  const runningTools = isStreaming ? tools.filter((t) => t.status === "running") : [];
+  const hasRunningTools = runningTools.length > 0;
+  const isLive = isThinkingActive || hasRunningTools;
   const [expanded, setExpanded] = useState<boolean>(false);
-  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(initialElapsedMs ?? 0);
   const [copiedThoughts, setCopiedThoughts] = useState(false);
-  const startRef = useRef<number | null>(null);
+  const accumulatedMsRef = useRef<number>(initialElapsedMs ?? 0);
+  const segmentStartRef = useRef<number | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement>(null);
 
-  // Collapsed by default (both while streaming and once finished); user can expand/collapse anytime
-  const isExpanded = expanded && hasText;
+  // Sync upward if re-attaching to a live background stream whose timer was already running
+  useEffect(() => {
+    if (typeof initialElapsedMs === "number" && initialElapsedMs > accumulatedMsRef.current) {
+      accumulatedMsRef.current = initialElapsedMs;
+      if (segmentStartRef.current !== null) {
+        segmentStartRef.current = Date.now();
+      }
+      setLiveElapsedMs(initialElapsedMs);
+    }
+  }, [initialElapsedMs]);
 
-  // Smooth live elapsed timer while the model is thinking
+  // Collapsed by default (both while streaming and once finished); user can expand/collapse anytime
+  const isExpanded = expanded && hasExpandableContent;
+
+  // Smooth cumulative elapsed timer across multiple thinking steps & interleaved tool rounds
   useEffect(() => {
     if (!isThinkingActive) {
-      startRef.current = null;
+      if (segmentStartRef.current !== null) {
+        accumulatedMsRef.current += Math.max(0, Date.now() - segmentStartRef.current);
+        segmentStartRef.current = null;
+        setLiveElapsedMs(accumulatedMsRef.current);
+      }
       return;
     }
-    if (startRef.current === null) {
-      startRef.current = Date.now();
-      setLiveElapsedMs(0);
+    if (segmentStartRef.current === null) {
+      segmentStartRef.current = Date.now();
     }
-    const timer = setInterval(() => {
-      if (startRef.current !== null) {
-        setLiveElapsedMs(Date.now() - startRef.current);
+    const tick = () => {
+      if (segmentStartRef.current !== null) {
+        setLiveElapsedMs(
+          accumulatedMsRef.current + Math.max(0, Date.now() - segmentStartRef.current),
+        );
       }
-    }, 100);
-    return () => clearInterval(timer);
+    };
+    tick();
+    const timer = setInterval(tick, 100);
+    return () => {
+      clearInterval(timer);
+      if (segmentStartRef.current !== null) {
+        accumulatedMsRef.current += Math.max(0, Date.now() - segmentStartRef.current);
+        segmentStartRef.current = null;
+      }
+    };
   }, [isThinkingActive]);
 
   // Smooth auto-scroll inside the live reasoning viewport when expanded during streaming
   useEffect(() => {
-    if (isThinkingActive && isExpanded && bodyScrollRef.current) {
+    if (isLive && isExpanded && bodyScrollRef.current) {
       bodyScrollRef.current.scrollTop = bodyScrollRef.current.scrollHeight;
     }
-  }, [reasoning, isThinkingActive, isExpanded]);
+  }, [reasoning, tools.length, isLive, isExpanded]);
 
   const activeStepHeading =
     isThinkingActive && reasoning ? extractLatestReasoningHeading(reasoning) : null;
+  const latestRunningTool = runningTools[runningTools.length - 1];
   const displayDurationMs = isThinkingActive
     ? liveElapsedMs
     : (reasoningDurationMs ?? (liveElapsedMs > 0 ? liveElapsedMs : undefined));
@@ -197,85 +270,116 @@ function ThinkingDisclosure({
   if (displayDurationMs && displayDurationMs >= 100) {
     summaryMetaParts.push(formatDurationSeconds(displayDurationMs));
   }
-  if (!isThinkingActive && reasoningTokens && reasoningTokens > 0) {
+  if (hasTools) {
+    summaryMetaParts.push(`${tools.length} tool${tools.length === 1 ? "" : "s"}`);
+  }
+  if (!isLive && reasoningTokens && reasoningTokens > 0) {
     summaryMetaParts.push(`${formatTokenCount(reasoningTokens)} tok`);
   }
 
+  const headerTitle = isThinkingActive
+    ? activeStepHeading
+      ? `Thinking · ${activeStepHeading}`
+      : "Thinking…"
+    : hasRunningTools && latestRunningTool
+      ? `Running ${latestRunningTool.name}…`
+      : displayDurationMs && displayDurationMs >= 100
+        ? `Thought for ${formatDurationSeconds(displayDurationMs)}`
+        : hasTools && !hasText
+          ? `Used ${tools.length} tool${tools.length === 1 ? "" : "s"}`
+          : "Thought process";
+
   return (
     <div
-      class={`prism-thinking-card ${isThinkingActive ? "is-live" : "is-done"} ${
+      class={`prism-thinking-card ${isLive ? "is-live" : "is-done"} ${
         isExpanded ? "is-expanded" : ""
       }`}
     >
       <button
         type="button"
         class="prism-thinking-header"
-        aria-expanded={hasText ? isExpanded : undefined}
-        disabled={!hasText && !isThinkingActive}
+        aria-expanded={hasExpandableContent ? isExpanded : undefined}
+        disabled={!hasExpandableContent && !isLive}
         title={
-          hasText
+          hasExpandableContent
             ? isExpanded
-              ? "Hide reasoning process"
-              : "Show full reasoning process"
+              ? "Hide reasoning and tool calls"
+              : "Show reasoning and tool calls"
             : reasoningTokens
               ? "Model completed internal reasoning (verify your OpenAI organization to unlock detailed summary text)"
               : "Model is reasoning…"
         }
         onClick={() => {
-          if (hasText) {
+          if (hasExpandableContent) {
             setExpanded((prev) => !prev);
           }
         }}
       >
-        <span class={`prism-think-orb ${isThinkingActive ? "is-active" : ""}`}>
+        <span class={`prism-think-orb ${isLive ? "is-active" : ""}`}>
           <SparklesIcon size={12} />
         </span>
 
         <span class="prism-thinking-label-col">
-          <span class={`prism-thinking-title ${isThinkingActive ? "prism-shimmer-text" : ""}`}>
-            {isThinkingActive
-              ? activeStepHeading
-                ? `Thinking · ${activeStepHeading}`
-                : "Thinking…"
-              : displayDurationMs && displayDurationMs >= 100
-                ? `Thought for ${formatDurationSeconds(displayDurationMs)}`
-                : "Thought process"}
+          <span class={`prism-thinking-title ${isLive ? "prism-shimmer-text" : ""}`}>
+            {headerTitle}
           </span>
         </span>
 
         {summaryMetaParts.length > 0 && (
-          <span class="prism-thinking-meta">
-            {isThinkingActive ? formatDurationSeconds(liveElapsedMs) : summaryMetaParts.join(" · ")}
-          </span>
+          <span class="prism-thinking-meta">{summaryMetaParts.join(" · ")}</span>
         )}
 
-        {hasText && (
+        {hasExpandableContent && (
           <span class={`prism-thinking-chevron ${isExpanded ? "is-open" : ""}`} aria-hidden="true">
             <ChevronRightIcon size={12} />
           </span>
         )}
       </button>
 
-      {hasText && (
+      {hasExpandableContent && (
         <div class={`prism-thinking-collapse ${isExpanded ? "is-open" : ""}`}>
           <div class="prism-thinking-collapse-inner">
             <div
               ref={bodyScrollRef}
-              class={`prism-thinking-viewport ${isThinkingActive ? "is-streaming" : ""}`}
+              class={`prism-thinking-viewport ${isLive ? "is-streaming" : ""}`}
             >
-              <div class="prism-thinking-timeline">
-                <MarkdownRenderer
-                  content={reasoning!}
-                  onJumpToCitation={onJumpToCitation}
-                  onOpenUrl={onOpenUrl}
-                  onCopy={onCopy}
-                  onOpenImage={onOpenImage}
-                />
-                {isThinkingActive && <span class="prism-thinking-caret" aria-hidden="true" />}
-              </div>
+              {hasTools && (
+                <div class={`prism-thinking-tools ${hasText ? "has-reasoning" : ""}`}>
+                  <div class="prism-thinking-tools-label">
+                    Tool calls ({tools.length})
+                  </div>
+                  <div class="prism-tool-row">
+                    {tools.map((act) => (
+                      <span
+                        key={act.id}
+                        class={`prism-tool-chip status-${act.status}`}
+                        title={act.summary ?? act.name}
+                      >
+                        <span class="prism-tool-name">{act.name}</span>
+                        <span>
+                          {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {hasText && (
+                <div class="prism-thinking-timeline">
+                  <MarkdownRenderer
+                    content={reasoning!}
+                    onJumpToCitation={onJumpToCitation}
+                    onOpenUrl={onOpenUrl}
+                    onCopy={onCopy}
+                    onOpenImage={onOpenImage}
+                  />
+                  {isThinkingActive && <span class="prism-thinking-caret" aria-hidden="true" />}
+                </div>
+              )}
             </div>
 
-            {!isThinkingActive && (
+            {!isLive && hasText && (
               <div class="prism-thinking-footer">
                 <button
                   type="button"
@@ -313,6 +417,7 @@ export function MessageBubble({
   liveMarkdownInput = true,
   isStreaming = false,
   isReasoningStreaming = false,
+  initialReasoningElapsedMs,
   disabledActions = false,
   showCostEstimates = true,
   onCopy,
@@ -332,20 +437,117 @@ export function MessageBubble({
   hasActivePaper = false,
   onSaveReplyAsNote,
   onExportReplyDocx,
+  onExportReplyMarkdown,
 }: MessageBubbleProps): JSX.Element {
   const content = getNodeMarkdownText(node);
   const [copied, setCopied] = useState(false);
-  const [showSaveNoteMenu, setShowSaveNoteMenu] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [activeSubmenu, setActiveSubmenu] = useState<"save-note" | "export" | null>(null);
+  const [moreMenuCoords, setMoreMenuCoords] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    placement: "bottom" | "top";
+    submenuSide: "left" | "right" | "inline";
+  } | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [compactionExpanded, setCompactionExpanded] = useState(false);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(content);
   const [editImages, setEditImages] = useState<DraftMediaAttachment[]>([]);
 
+  const closeMoreMenu = useCallback(() => {
+    setMoreMenuOpen(false);
+    setActiveSubmenu(null);
+  }, []);
+
+  const updateMoreMenuCoords = useCallback(() => {
+    const trigger = moreTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const menuWidth = 196;
+    const submenuWidth = 186;
+    const estMenuHeight = 164;
+
+    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const placement: "bottom" | "top" =
+      spaceBelow >= estMenuHeight || spaceBelow >= spaceAbove ? "bottom" : "top";
+    const top = placement === "bottom" ? Math.max(margin, rect.bottom + 5) : undefined;
+    const bottom = placement === "top" ? Math.max(margin, vh - rect.top + 5) : undefined;
+
+    const preferredLeft = Math.min(
+      Math.max(margin, rect.left),
+      Math.max(margin, vw - menuWidth - margin),
+    );
+
+    let submenuSide: "left" | "right" | "inline" = "inline";
+    if (vw >= menuWidth + submenuWidth + 28) {
+      if (preferredLeft - submenuWidth - 6 >= margin) {
+        submenuSide = "left";
+      } else if (preferredLeft + menuWidth + submenuWidth + 6 <= vw - margin) {
+        submenuSide = "right";
+      }
+    }
+
+    setMoreMenuCoords({ top, bottom, left: preferredLeft, placement, submenuSide });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!moreMenuOpen) {
+      setMoreMenuCoords(null);
+      return;
+    }
+    updateMoreMenuCoords();
+  }, [moreMenuOpen, updateMoreMenuCoords]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (moreTriggerRef.current?.contains(target) || moreMenuRef.current?.contains(target)) {
+        return;
+      }
+      closeMoreMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMoreMenu();
+        moreTriggerRef.current?.focus();
+      }
+    };
+    const onViewportChange = () => closeMoreMenu();
+
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
+    };
+  }, [moreMenuOpen, closeMoreMenu]);
+
   const handleCopy = () => {
     onCopy(content);
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
+  };
+
+  const handleCopyPlainText = () => {
+    onCopy(stripMarkdownToPlainText(content));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+    closeMoreMenu();
   };
 
   const handleStartEdit = () => {
@@ -575,10 +777,13 @@ export function MessageBubble({
   }
 
   const expectsReasoning = Boolean(node.reasoningEffort && node.reasoningEffort !== "off");
+  const hasToolActivities = Boolean(node.toolActivities && node.toolActivities.length > 0);
   const isThinkingActive =
-    isStreaming && !content && (isReasoningStreaming || Boolean(node.reasoning) || expectsReasoning);
+    isStreaming &&
+    (isReasoningStreaming || (!content && !hasToolActivities && expectsReasoning));
   const hasThinkingDisclosure =
     isThinkingActive ||
+    hasToolActivities ||
     Boolean(node.reasoning && node.reasoning.trim().length > 0) ||
     Boolean(node.usage?.reasoningTokens && node.usage.reasoningTokens > 0);
   const costLabel = formatCost(node.usage?.estimatedCostUsd);
@@ -599,28 +804,14 @@ export function MessageBubble({
       </div>
 
       <div class="prism-assistant-body">
-        {node.toolActivities && node.toolActivities.length > 0 && (
-          <div class="prism-tool-row">
-            {node.toolActivities.map((act) => (
-              <span
-                key={act.id}
-                class={`prism-tool-chip status-${act.status}`}
-                title={act.summary ?? act.name}
-              >
-                <span class="prism-tool-name">{act.name}</span>
-                <span>
-                  {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-
         {hasThinkingDisclosure && (
           <ThinkingDisclosure
             reasoning={node.reasoning}
             reasoningTokens={node.usage?.reasoningTokens}
             reasoningDurationMs={node.reasoningDurationMs}
+            initialElapsedMs={initialReasoningElapsedMs}
+            toolActivities={node.toolActivities}
+            isStreaming={isStreaming}
             isThinkingActive={isThinkingActive}
             onCopy={onCopy}
             onOpenUrl={onOpenUrl}
@@ -822,139 +1013,283 @@ export function MessageBubble({
             {content && (
               <button
                 type="button"
-                class="prism-action-btn"
+                class={`prism-msg-icon-btn ${copied ? "is-copied" : ""}`}
                 onClick={handleCopy}
-                title="Copy response"
+                title={copied ? "Copied!" : "Copy response"}
+                aria-label={copied ? "Copied" : "Copy response"}
               >
-                {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                <span>{copied ? "Copied" : "Copy"}</span>
-              </button>
-            )}
-            {content && onSaveReplyAsNote && (
-              <div class="prism-save-note-wrap">
-                <button
-                  type="button"
-                  class="prism-action-btn"
-                  disabled={disabledActions}
-                  title="Save reply as Zotero Note (preserves Markdown, tables, LaTeX, images & zotero:// links)"
-                  onClick={() => {
-                    const defaultTitle =
-                      content
-                        .replace(/^#+\s*/m, "")
-                        .split("\n")[0]
-                        ?.replace(/[*_`[\]]/g, "")
-                        .trim()
-                        .slice(0, 64) || "Prism Research Note";
-                    if (!hasActivePaper) {
-                      onSaveReplyAsNote({
-                        title: defaultTitle,
-                        markdown: content,
-                        standalone: true,
-                        citations: node.citations,
-                        images: displayImageUrls.filter((img) => img.src.startsWith("data:image/")),
-                      });
-                    } else {
-                      setShowSaveNoteMenu((v) => !v);
-                    }
-                  }}
-                >
-                  <NoteIcon size={12} />
-                  <span>Save Note</span>
-                </button>
-                {showSaveNoteMenu && (
-                  <div class="prism-save-note-popover" role="menu">
-                    <button
-                      type="button"
-                      class="prism-popover-option"
-                      onClick={() => {
-                        const defaultTitle =
-                          content
-                            .replace(/^#+\s*/m, "")
-                            .split("\n")[0]
-                            ?.replace(/[*_`[\]]/g, "")
-                            .trim()
-                            .slice(0, 64) || "Prism Paper Note";
-                        setShowSaveNoteMenu(false);
-                        onSaveReplyAsNote({
-                          title: defaultTitle,
-                          markdown: content,
-                          standalone: false,
-                          citations: node.citations,
-                          images: displayImageUrls.filter((img) =>
-                            img.src.startsWith("data:image/"),
-                          ),
-                        });
-                      }}
-                    >
-                      <span class="prism-popover-opt-name">Child Note</span>
-                      <span class="prism-popover-opt-model">Attach under active paper</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="prism-popover-option"
-                      onClick={() => {
-                        const defaultTitle =
-                          content
-                            .replace(/^#+\s*/m, "")
-                            .split("\n")[0]
-                            ?.replace(/[*_`[\]]/g, "")
-                            .trim()
-                            .slice(0, 64) || "Prism Synthesis Note";
-                        setShowSaveNoteMenu(false);
-                        onSaveReplyAsNote({
-                          title: defaultTitle,
-                          markdown: content,
-                          standalone: true,
-                          citations: node.citations,
-                          images: displayImageUrls.filter((img) =>
-                            img.src.startsWith("data:image/"),
-                          ),
-                        });
-                      }}
-                    >
-                      <span class="prism-popover-opt-name">Standalone Note</span>
-                      <span class="prism-popover-opt-model">Top-level Zotero library note</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-            {content && onExportReplyDocx && (
-              <button
-                type="button"
-                class="prism-action-btn"
-                disabled={disabledActions}
-                title="Export reply as citation-aware Word (.docx) with clickable zotero:// links"
-                onClick={() => {
-                  const defaultTitle =
-                    content
-                      .replace(/^#+\s*/m, "")
-                      .split("\n")[0]
-                      ?.replace(/[*_`[\]]/g, "")
-                      .trim()
-                      .slice(0, 64) || "Prism Literature Review";
-                  onExportReplyDocx({
-                    title: defaultTitle,
-                    markdown: content,
-                    citations: node.citations,
-                  });
-                }}
-              >
-                <DownloadIcon size={12} />
-                <span>DOCX</span>
+                {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
               </button>
             )}
             {onRegenerate && (
               <button
                 type="button"
-                class="prism-action-btn"
+                class="prism-msg-icon-btn"
                 disabled={disabledActions}
                 onClick={onRegenerate}
-                title="Regenerate into a new branch (keeps this answer)"
+                title="Retry (regenerate into a new branch)"
+                aria-label="Retry response"
               >
-                <RefreshIcon size={12} />
-                <span>Retry</span>
+                <RefreshIcon size={13} />
               </button>
+            )}
+            {content && (onSaveReplyAsNote || onExportReplyDocx || onExportReplyMarkdown) && (
+              <div class="prism-more-menu-wrap">
+                <button
+                  ref={moreTriggerRef}
+                  type="button"
+                  class={`prism-msg-icon-btn ${moreMenuOpen ? "is-active" : ""}`}
+                  disabled={disabledActions}
+                  aria-haspopup="menu"
+                  aria-expanded={moreMenuOpen}
+                  aria-label="More actions"
+                  title="More actions"
+                  onClick={() => {
+                    setMoreMenuOpen((prev) => {
+                      const next = !prev;
+                      if (!next) setActiveSubmenu(null);
+                      return next;
+                    });
+                  }}
+                >
+                  <MoreHorizontalIcon size={14} />
+                </button>
+
+                {moreMenuOpen && moreMenuCoords && (
+                  <div
+                    ref={moreMenuRef}
+                    role="menu"
+                    aria-label="Response actions"
+                    class={`prism-more-menu placement-${moreMenuCoords.placement}`}
+                    style={{
+                      top: moreMenuCoords.top !== undefined ? `${moreMenuCoords.top}px` : undefined,
+                      bottom:
+                        moreMenuCoords.bottom !== undefined
+                          ? `${moreMenuCoords.bottom}px`
+                          : undefined,
+                      left: `${moreMenuCoords.left}px`,
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="prism-more-item"
+                      onMouseEnter={() => {
+                        if (moreMenuCoords.submenuSide !== "inline") setActiveSubmenu(null);
+                      }}
+                      onClick={() => {
+                        handleCopy();
+                        closeMoreMenu();
+                      }}
+                    >
+                      <CopyIcon size={13} class="prism-more-item-icon" />
+                      <span class="prism-more-item-label">Copy</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="prism-more-item"
+                      onMouseEnter={() => {
+                        if (moreMenuCoords.submenuSide !== "inline") setActiveSubmenu(null);
+                      }}
+                      onClick={handleCopyPlainText}
+                    >
+                      <FileTextIcon size={13} class="prism-more-item-icon" />
+                      <span class="prism-more-item-label">Copy plain text</span>
+                    </button>
+
+                    {(onSaveReplyAsNote || onExportReplyDocx || onExportReplyMarkdown) && (
+                      <div class="prism-more-sep" role="separator" />
+                    )}
+
+                    {onSaveReplyAsNote && (
+                      <div
+                        class="prism-more-sub-wrap"
+                        onMouseEnter={() => {
+                          if (hasActivePaper && moreMenuCoords.submenuSide !== "inline") {
+                            setActiveSubmenu("save-note");
+                          }
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-haspopup={hasActivePaper ? "menu" : undefined}
+                          aria-expanded={hasActivePaper ? activeSubmenu === "save-note" : undefined}
+                          class={`prism-more-item ${activeSubmenu === "save-note" ? "is-open" : ""}`}
+                          onClick={() => {
+                            if (!hasActivePaper) {
+                              closeMoreMenu();
+                              onSaveReplyAsNote({
+                                title: deriveReplyTitle(content, "Prism Research Note"),
+                                markdown: content,
+                                standalone: true,
+                                citations: node.citations,
+                                images: displayImageUrls.filter((img) =>
+                                  img.src.startsWith("data:image/"),
+                                ),
+                              });
+                            } else {
+                              setActiveSubmenu((curr) =>
+                                curr === "save-note" ? null : "save-note",
+                              );
+                            }
+                          }}
+                        >
+                          <NoteIcon size={13} class="prism-more-item-icon" />
+                          <span class="prism-more-item-label">Save as note</span>
+                          {hasActivePaper && (
+                            <ChevronRightIcon
+                              size={11}
+                              class={`prism-more-item-chevron ${
+                                moreMenuCoords.submenuSide === "inline" &&
+                                activeSubmenu === "save-note"
+                                  ? "is-rotated"
+                                  : ""
+                              }`}
+                            />
+                          )}
+                        </button>
+
+                        {hasActivePaper && activeSubmenu === "save-note" && (
+                          <div
+                            role="menu"
+                            aria-label="Save as note options"
+                            class={`prism-more-submenu side-${moreMenuCoords.submenuSide}`}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="prism-more-item"
+                              onClick={() => {
+                                closeMoreMenu();
+                                onSaveReplyAsNote({
+                                  title: deriveReplyTitle(content, "Prism Paper Note"),
+                                  markdown: content,
+                                  standalone: false,
+                                  citations: node.citations,
+                                  images: displayImageUrls.filter((img) =>
+                                    img.src.startsWith("data:image/"),
+                                  ),
+                                });
+                              }}
+                            >
+                              <NoteIcon size={13} class="prism-more-item-icon" />
+                              <span class="prism-more-item-text">
+                                <span class="prism-more-item-label">Child Note</span>
+                                <span class="prism-more-item-desc">Under active paper</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="prism-more-item"
+                              onClick={() => {
+                                closeMoreMenu();
+                                onSaveReplyAsNote({
+                                  title: deriveReplyTitle(content, "Prism Synthesis Note"),
+                                  markdown: content,
+                                  standalone: true,
+                                  citations: node.citations,
+                                  images: displayImageUrls.filter((img) =>
+                                    img.src.startsWith("data:image/"),
+                                  ),
+                                });
+                              }}
+                            >
+                              <NoteIcon size={13} class="prism-more-item-icon" />
+                              <span class="prism-more-item-text">
+                                <span class="prism-more-item-label">Standalone Note</span>
+                                <span class="prism-more-item-desc">Top-level library note</span>
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {(onExportReplyDocx || onExportReplyMarkdown) && (
+                      <div
+                        class="prism-more-sub-wrap"
+                        onMouseEnter={() => {
+                          if (moreMenuCoords.submenuSide !== "inline") {
+                            setActiveSubmenu("export");
+                          }
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-haspopup="menu"
+                          aria-expanded={activeSubmenu === "export"}
+                          class={`prism-more-item ${activeSubmenu === "export" ? "is-open" : ""}`}
+                          onClick={() =>
+                            setActiveSubmenu((curr) => (curr === "export" ? null : "export"))
+                          }
+                        >
+                          <DownloadIcon size={13} class="prism-more-item-icon" />
+                          <span class="prism-more-item-label">Export</span>
+                          <ChevronRightIcon
+                            size={11}
+                            class={`prism-more-item-chevron ${
+                              moreMenuCoords.submenuSide === "inline" &&
+                              activeSubmenu === "export"
+                                ? "is-rotated"
+                                : ""
+                            }`}
+                          />
+                        </button>
+
+                        {activeSubmenu === "export" && (
+                          <div
+                            role="menu"
+                            aria-label="Export response formats"
+                            class={`prism-more-submenu side-${moreMenuCoords.submenuSide}`}
+                          >
+                            {onExportReplyDocx && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                class="prism-more-item"
+                                onClick={() => {
+                                  closeMoreMenu();
+                                  onExportReplyDocx({
+                                    title: deriveReplyTitle(content, "Prism Literature Review"),
+                                    markdown: content,
+                                    citations: node.citations,
+                                  });
+                                }}
+                              >
+                                <FileTextIcon size={13} class="prism-more-item-icon" />
+                                <span class="prism-more-item-label">Word (.docx)…</span>
+                              </button>
+                            )}
+                            {onExportReplyMarkdown && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                class="prism-more-item"
+                                onClick={() => {
+                                  closeMoreMenu();
+                                  onExportReplyMarkdown({
+                                    title: deriveReplyTitle(content, "Prism Response"),
+                                    markdown: content,
+                                  });
+                                }}
+                              >
+                                <DownloadIcon size={13} class="prism-more-item-icon" />
+                                <span class="prism-more-item-label">Markdown (.md)…</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
           {showCostEstimates && node.usage && (

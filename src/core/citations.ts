@@ -38,8 +38,10 @@ export function stripStreamingCitationsBlock(rawMarkdown: string): string {
   if (partialIdx !== -1) {
     cleaned = cleaned.slice(0, partialIdx);
   } else {
-    // Also guard against partial opening prefix right at the tail (`<!--pri...`)
-    const tailMatch = cleaned.match(/<!--\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/i);
+    // Also guard against partial opening prefix right at the tail (`<`, `<!`, `<!-`, `<!--`, `<!--pri...`)
+    const tailMatch = cleaned.match(
+      /<(?:!(?:-(?:-(?:\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/i,
+    );
     if (tailMatch && typeof tailMatch.index === "number") {
       cleaned = cleaned.slice(0, tailMatch.index);
     }
@@ -323,9 +325,9 @@ export function extractStructuredCitations(
         continue;
       }
 
-      // 3. `[Author 2024, p. 4]` or `[Author et al., 2021, p. 3]`
+      // 3. `[Author 2024, p. 4]`, `[Author et al., 2021, p. 3]`, `[张 2024, p. 4]`, `[van der Maaten 2008, p. 3]`
       const authorYearMatch = inner.match(
-        /^([A-Z][A-Za-zÀ-ÿ.'-]+)(?:\s+(?:et\s+al\.?|&\s+[A-Z][A-Za-zÀ-ÿ.'-]+))?,?\s+((?:19|20)\d{2})[a-z]?(?:,\s*pp?\.\s*(\d+)(?:[-–]\d+)?)?$/,
+        /^([\p{L}][\p{L}.'-]*(?:\s+(?:(?:van|von|de|del|der|la|le|da|di|el)\s+)*[\p{L}][\p{L}.'-]*)*)(?:\s+(?:et\s+al\.?|&\s+[\p{L}][\p{L}.'-]*))?,?\s+((?:19|20)\d{2})[a-z]?(?:,\s*pp?\.\s*(\d+)(?:[-–]\d+)?)?$/iu,
       );
       if (authorYearMatch) {
         const surname = authorYearMatch[1]!.toLowerCase();

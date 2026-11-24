@@ -1,7 +1,7 @@
 /**
  * Structured metadata & Zotero built-in full-text PDF search host module (FR-6.1).
  * Wraps `Zotero.Search` (title, creators, year, venue, DOI, tags, collections, and
- * `attachmentContent` via `Zotero.Fulltext`) and extracts page-numbered matching snippets.
+ * `fulltextContent` via `Zotero.Fulltext`) and extracts page-numbered matching snippets.
  */
 
 import {
@@ -137,7 +137,7 @@ function extractMatchingPageSnippets(
 
 async function queryZoteroCandidateItems(
   query: StructuredLibraryQuery,
-): Promise<Zotero.Item[]> {
+): Promise<{ items: Zotero.Item[]; usedFulltextSearch: boolean }> {
   const libraryID = Zotero.Libraries.userLibraryID;
   const itemsByKey = new Map<string, Zotero.Item>();
 
@@ -152,6 +152,7 @@ async function queryZoteroCandidateItems(
   );
 
   let usedSearch = false;
+  let usedFulltextSearch = false;
   if (hasNativeCondition) {
     try {
       const search = new Zotero.Search({ libraryID });
@@ -177,8 +178,9 @@ async function queryZoteroCandidateItems(
       }
       if (query.fulltextQuery?.trim()) {
         // Zotero's built-in `Zotero.Fulltext` PDF index condition
-        search.addCondition("attachmentContent", "contains", query.fulltextQuery.trim());
+        search.addCondition("fulltextContent", "contains", query.fulltextQuery.trim());
         search.addCondition("includeParentsAndChildren", "true");
+        usedFulltextSearch = true;
       }
 
       const ids = await search.search();
@@ -190,6 +192,7 @@ async function queryZoteroCandidateItems(
       }
       usedSearch = true;
     } catch (err) {
+      usedFulltextSearch = false;
       logger.debug(`Structured Zotero.Search fallback triggered: ${String(err)}`);
     }
   }
@@ -225,7 +228,7 @@ async function queryZoteroCandidateItems(
     }
   }
 
-  return Array.from(itemsByKey.values());
+  return { items: Array.from(itemsByKey.values()), usedFulltextSearch };
 }
 
 /**
@@ -239,7 +242,7 @@ export async function searchStructuredLibrary(
     return [];
   }
 
-  const candidates = await queryZoteroCandidateItems(query);
+  const { items: candidates, usedFulltextSearch } = await queryZoteroCandidateItems(query);
   const fulltextQuery = query.fulltextQuery?.trim() ?? "";
   const records: StructuredItemRecord[] = [];
 
@@ -270,7 +273,7 @@ export async function searchStructuredLibrary(
     const preFiltered = filterAndRankStructuredItems(records, {
       ...query,
       fulltextQuery: undefined,
-      limit: 24,
+      limit: usedFulltextSearch ? 60 : 24,
     });
     const itemByKey = new Map(candidates.map((it) => [it.key, it]));
     const enriched: StructuredItemRecord[] = [];

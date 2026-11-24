@@ -1,0 +1,282 @@
+import type {
+  ActiveStreamSnapshot,
+  ApprovalProposal,
+  ChatScope,
+  CitationAnchor,
+  GeneratedAudioOutput,
+  GeneratedImageOutput,
+  PaperChatStore,
+  ProviderErrorAction,
+  ProviderErrorCode,
+  ReasoningEffort,
+  TokenUsage,
+  ToolActivityRecord,
+} from "../types";
+import { updateNode, withMarkdownText } from "./tree";
+
+export interface ActiveStreamState {
+  requestId: string;
+  storeKey: string;
+  sessionId: string;
+  assistantNodeId: string;
+  scope: ChatScope;
+  libraryID?: number;
+  model: string;
+  reasoningEffort?: ReasoningEffort;
+  text: string;
+  reasoning: string;
+  isReasoningActive: boolean;
+  accumulatedReasoningMs: number;
+  activeReasoningSegmentStartAt: number | null;
+  toolActivities: ToolActivityRecord[];
+  proposals: ApprovalProposal[];
+  ephemeralImages: GeneratedImageOutput[];
+  ephemeralAudios: GeneratedAudioOutput[];
+}
+
+export function upsertToolActivity(
+  existing: ToolActivityRecord[] | undefined,
+  incoming: ToolActivityRecord,
+): ToolActivityRecord[] {
+  const list = existing ?? [];
+  let idx = list.findIndex((item) => item.id === incoming.id);
+  if (idx === -1 && incoming.status !== "running") {
+    idx = list.findIndex((item) => item.status === "running" && item.name === incoming.name);
+  }
+  if (idx === -1) {
+    return [...list, incoming];
+  }
+  return list.map((item, i) => (i === idx ? { ...item, ...incoming, id: item.id } : item));
+}
+
+export function finalizeRunningTools(
+  activities: ToolActivityRecord[] | undefined,
+  terminalStatus: "done" | "error",
+): ToolActivityRecord[] | undefined {
+  if (!activities || activities.length === 0) return activities;
+  let changed = false;
+  const next = activities.map((act) => {
+    if (act.status === "running") {
+      changed = true;
+      return { ...act, status: terminalStatus };
+    }
+    return act;
+  });
+  return changed ? next : activities;
+}
+
+export function upsertProposalList(
+  existing: ApprovalProposal[] | undefined,
+  incoming: ApprovalProposal,
+): ApprovalProposal[] {
+  const list = existing ?? [];
+  const idx = list.findIndex((item) => item.id === incoming.id);
+  if (idx === -1) {
+    return [...list, incoming];
+  }
+  return list.map((item, i) => (i === idx ? incoming : item));
+}
+
+/**
+ * Merges stream-created proposals into an existing node without overwriting proposals
+ * that the user has already approved, rejected, or undone mid-stream.
+ */
+export function mergeProposalsPreservingResolved(
+  existing: ApprovalProposal[] | undefined,
+  incoming: ApprovalProposal[] | undefined,
+): ApprovalProposal[] | undefined {
+  if (!incoming || incoming.length === 0) return existing;
+  const result = [...(existing ?? [])];
+  for (const prop of incoming) {
+    const idx = result.findIndex((item) => item.id === prop.id);
+    if (idx === -1) {
+      result.push(prop);
+    } else if (result[idx]!.status === "pending") {
+      result[idx] = prop;
+    }
+  }
+  return result;
+}
+
+export function toActiveStreamSnapshot(stream: ActiveStreamState): ActiveStreamSnapshot {
+  return {
+    requestId: stream.requestId,
+    storeKey: stream.storeKey,
+    sessionId: stream.sessionId,
+    assistantNodeId: stream.assistantNodeId,
+    model: stream.model,
+    reasoningEffort: stream.reasoningEffort,
+    isReasoningActive: stream.isReasoningActive,
+    accumulatedReasoningMs: stream.accumulatedReasoningMs,
+    activeReasoningSegmentStartAt: stream.activeReasoningSegmentStartAt,
+  };
+}
+
+export function computeActiveStreamElapsedMs(
+  snapshot: ActiveStreamSnapshot,
+  now = Date.now(),
+): number {
+  const runningMs =
+    snapshot.isReasoningActive && snapshot.activeReasoningSegmentStartAt !== null
+      ? Math.max(0, now - snapshot.activeReasoningSegmentStartAt)
+      : 0;
+  return Math.max(0, snapshot.accumulatedReasoningMs + runningMs);
+}
+
+/**
+ * Overlays a live in-progress background stream onto a loaded PaperChatStore so switching
+ * back to a paper immediately displays all accumulated reasoning, tools, proposals, and text.
+ */
+export function overlayActiveStreamOnStore(
+  store: PaperChatStore,
+  stream: ActiveStreamState,
+  now = Date.now(),
+): PaperChatStore {
+  if (store.paperItemKey !== stream.storeKey) {
+    return store;
+  }
+  const sess = store.sessions[stream.sessionId];
+  if (!sess || !sess.nodes[stream.assistantNodeId]) {
+    return store;
+  }
+
+  const nextSess = updateNode(
+    sess,
+    stream.assistantNodeId,
+    (node) => ({
+      ...node,
+      parts: stream.text ? withMarkdownText(node.parts, stream.text) : node.parts,
+      reasoning: stream.reasoning || node.reasoning,
+      model: stream.model || node.model,
+      reasoningEffort: stream.reasoningEffort ?? node.reasoningEffort,
+      toolActivities:
+        stream.toolActivities.length > 0 ? [...stream.toolActivities] : node.toolActivities,
+      proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+      ephemeralImages:
+        stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
+      ephemeralAudios:
+        stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
+      updatedAt: now,
+    }),
+    false,
+  );
+
+  return {
+    ...store,
+    activeSessionId: stream.sessionId,
+    sessions: {
+      ...store.sessions,
+      [stream.sessionId]: nextSess,
+    },
+  };
+}
+
+/**
+ * Applies a finalized background stream result (success or abort) onto a loaded store
+ * without losing any concurrent session edits or already-resolved approval proposals.
+ */
+export function applyCompletedStreamToStore(
+  store: PaperChatStore,
+  stream: ActiveStreamState,
+  completion: {
+    finalText: string;
+    citations?: CitationAnchor[];
+    model: string;
+    usage?: TokenUsage;
+    reasoningDurationMs?: number;
+    aborted?: boolean;
+  },
+  now = Date.now(),
+): PaperChatStore | null {
+  if (store.paperItemKey !== stream.storeKey) {
+    return null;
+  }
+  const sess = store.sessions[stream.sessionId];
+  if (!sess || !sess.nodes[stream.assistantNodeId]) {
+    return null;
+  }
+
+  const finalizedTools = finalizeRunningTools(
+    stream.toolActivities.length > 0
+      ? stream.toolActivities
+      : sess.nodes[stream.assistantNodeId]?.toolActivities,
+    completion.aborted ? "error" : "done",
+  );
+
+  const nextSess = updateNode(sess, stream.assistantNodeId, (node) => ({
+    ...node,
+    parts: withMarkdownText(node.parts, completion.finalText),
+    reasoning: stream.reasoning || node.reasoning,
+    citations:
+      completion.citations && completion.citations.length > 0
+        ? completion.citations
+        : node.citations,
+    model: completion.model || node.model,
+    reasoningEffort: stream.reasoningEffort ?? node.reasoningEffort,
+    usage: completion.usage ?? node.usage,
+    reasoningDurationMs: completion.reasoningDurationMs ?? node.reasoningDurationMs,
+    toolActivities: finalizedTools,
+    proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+    ephemeralImages:
+      stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
+    ephemeralAudios:
+      stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
+    updatedAt: now,
+  }));
+
+  return {
+    ...store,
+    updatedAt: now,
+    sessions: {
+      ...store.sessions,
+      [stream.sessionId]: nextSess,
+    },
+  };
+}
+
+export function applyFailedStreamToStore(
+  store: PaperChatStore,
+  stream: ActiveStreamState,
+  failure: {
+    error: string;
+    code?: ProviderErrorCode;
+    action?: ProviderErrorAction;
+  },
+  now = Date.now(),
+): PaperChatStore | null {
+  if (store.paperItemKey !== stream.storeKey) {
+    return null;
+  }
+  const sess = store.sessions[stream.sessionId];
+  if (!sess || !sess.nodes[stream.assistantNodeId]) {
+    return null;
+  }
+
+  const finalizedTools = finalizeRunningTools(
+    stream.toolActivities.length > 0
+      ? stream.toolActivities
+      : sess.nodes[stream.assistantNodeId]?.toolActivities,
+    "error",
+  );
+
+  const nextSess = updateNode(sess, stream.assistantNodeId, (node) => ({
+    ...node,
+    parts: stream.text ? withMarkdownText(node.parts, stream.text) : node.parts,
+    reasoning: stream.reasoning || node.reasoning,
+    error: failure.error,
+    errorCode: failure.code,
+    errorAction: failure.action,
+    toolActivities: finalizedTools,
+    proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+    updatedAt: now,
+  }));
+
+  return {
+    ...store,
+    updatedAt: now,
+    sessions: {
+      ...store.sessions,
+      [stream.sessionId]: nextSess,
+    },
+  };
+}

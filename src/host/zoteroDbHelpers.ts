@@ -16,17 +16,133 @@ function getIoUtils(): GlobalIoUtils | null {
 }
 
 /**
+ * Resolves Zotero's strictly device-local Profile directory (never synced via WebDAV/Zotero Sync).
+ * Never falls back to `Zotero.DataDirectory.dir`, keeping local caches & vector indices off sync storage.
+ */
+export function getLocalProfileDir(): string | null {
+  try {
+    const pathUtils = (globalThis as unknown as { PathUtils?: { profileDir?: string } }).PathUtils;
+    if (typeof pathUtils?.profileDir === "string" && pathUtils.profileDir.trim()) {
+      return pathUtils.profileDir;
+    }
+  } catch {
+    // Fall through to Zotero profile helpers
+  }
+
+  if (typeof Zotero !== "undefined") {
+    try {
+      const z = Zotero as unknown as {
+        getProfileDirectory?: () => { path?: string } | null;
+        Profile?: { dir?: string };
+      };
+      const viaFn = z.getProfileDirectory?.()?.path;
+      if (typeof viaFn === "string" && viaFn.trim()) {
+        return viaFn;
+      }
+      if (typeof z.Profile?.dir === "string" && z.Profile.dir.trim()) {
+        return z.Profile.dir;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Detects loopback / local-network endpoints (e.g. Ollama, LM Studio, vLLM, local MCP servers)
+ * so host requests can bypass Zotero's offline block when appropriate.
+ */
+export function isLocalEndpointUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host === "127.0.0.1" ||
+      host.startsWith("127.") ||
+      host === "::1" ||
+      host === "0.0.0.0"
+    );
+  } catch {
+    return false;
+  }
+}
+
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/**
+ * Safe Base64 encoder that works even if `btoa` is unavailable in a subscript scope.
+ */
+export function encodeBase64(bytes: Uint8Array): string {
+  if (typeof btoa === "function") {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const slice = bytes.subarray(i, i + chunkSize);
+      binary += String.fromCharCode(...slice);
+    }
+    return btoa(binary);
+  }
+
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]!;
+    const b1 = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += B64_CHARS[(triple >> 18) & 0x3f];
+    out += B64_CHARS[(triple >> 12) & 0x3f];
+    out += i + 1 < bytes.length ? B64_CHARS[(triple >> 6) & 0x3f] : "=";
+    out += i + 2 < bytes.length ? B64_CHARS[triple & 0x3f] : "=";
+  }
+  return out;
+}
+
+/**
+ * Safe Base64 decoder that works even if `atob` is unavailable in a subscript scope.
+ */
+export function decodeBase64(base64: string): Uint8Array {
+  if (typeof atob === "function") {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
+  const out: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_CHARS.indexOf(clean[i] ?? "A");
+    const c1 = B64_CHARS.indexOf(clean[i + 1] ?? "A");
+    const c2 = clean[i + 2] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 2] ?? "=");
+    const c3 = clean[i + 3] === "=" ? -1 : B64_CHARS.indexOf(clean[i + 3] ?? "=");
+    if (c0 < 0 || c1 < 0) break;
+    out.push((c0 << 2) | (c1 >> 4));
+    if (c2 >= 0) {
+      out.push(((c1 & 0x0f) << 4) | (c2 >> 2));
+      if (c3 >= 0) {
+        out.push(((c2 & 0x03) << 6) | c3);
+      }
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/**
  * Extracts a clean, human-readable message from JS Errors, Gecko SqliteError objects
- * (`err.errors[0].message`), and XPCOM exceptions, appending an actionable hint when
- * SQLite hits `disk I/O error` (commonly caused by hosting a Zotero profile/data dir
- * inside a cloud-synced folder such as Google Drive, iCloud Drive, or OneDrive).
+ * (`err.errors[0].message` — note Gecko `SqliteError` inherits from `Error`!), and XPCOM
+ * exceptions, appending an actionable hint when SQLite hits `disk I/O error`.
  */
 export function formatZoteroError(err: unknown): string {
   let raw = "";
   if (typeof err === "string") {
     raw = err;
-  } else if (err instanceof Error && err.message) {
-    raw = err.message;
   } else if (err && typeof err === "object") {
     const obj = err as {
       message?: unknown;
@@ -34,15 +150,22 @@ export function formatZoteroError(err: unknown): string {
       name?: unknown;
       result?: unknown;
     };
-    if (typeof obj.message === "string" && obj.message.trim()) {
-      raw = obj.message;
-    } else if (Array.isArray(obj.errors) && obj.errors.length > 0) {
-      const inner = obj.errors
-        .map((e) => (typeof e?.message === "string" ? e.message : ""))
-        .filter(Boolean)
-        .join("; ");
-      if (inner) raw = inner;
+    const primaryMsg = typeof obj.message === "string" ? obj.message.trim() : "";
+    const innerMessages = Array.isArray(obj.errors)
+      ? obj.errors
+          .map((e) => (typeof e?.message === "string" ? e.message.trim() : ""))
+          .filter(Boolean)
+      : [];
+
+    if (primaryMsg && innerMessages.length > 0) {
+      const extra = innerMessages.filter((m) => !primaryMsg.includes(m));
+      raw = extra.length > 0 ? `${primaryMsg}: ${extra.join("; ")}` : primaryMsg;
+    } else if (primaryMsg) {
+      raw = primaryMsg;
+    } else if (innerMessages.length > 0) {
+      raw = innerMessages.join("; ");
     }
+
     if (!raw) {
       const str = String(err);
       if (str && str !== "[object Object]") {
@@ -70,17 +193,19 @@ export function formatZoteroError(err: unknown): string {
 
 /**
  * Detects Zotero's stale in-memory `Zotero.Tags` cache foreign-key violation (`itemTags`)
- * that can occur after an earlier transaction rollback left an uncommitted `tagID` cached.
+ * that can occur after an earlier transaction rollback or `Zotero.Tags.purge()` left an
+ * uncommitted/deleted `tagID` cached.
  */
-export function isStaleTagForeignKeyError(err: unknown): boolean {
+export function isStaleTagForeignKeyError(err: unknown, hasTags = false): boolean {
   const msg = formatZoteroError(err);
-  return /FOREIGN KEY constraint failed/i.test(msg) && /itemTags/i.test(msg);
+  if (!/FOREIGN KEY constraint failed/i.test(msg)) return false;
+  return hasTags || /itemTags/i.test(msg);
 }
 
 /**
  * Verifies that every tag name cached in `Zotero.Tags` actually exists in SQLite's `tags`
- * table, reloading `Zotero.Tags.init()` automatically if a previous rolled-back transaction
- * poisoned Zotero's in-memory tag cache.
+ * table with a matching name, reloading `Zotero.Tags.init()` automatically if a previous
+ * rolled-back transaction or purge poisoned Zotero's in-memory tag cache.
  */
 export async function ensureTagCacheFreshForTags(tags: string[]): Promise<void> {
   if (typeof Zotero === "undefined" || tags.length === 0) return;
@@ -102,10 +227,17 @@ export async function ensureTagCacheFreshForTags(tags: string[]): Promise<void> 
 
     let staleDetected = false;
     for (const tag of uniqueTags) {
-      const cachedId = tagsApi.getID(tag);
+      let cachedId: number | false;
+      try {
+        cachedId = tagsApi.getID(tag);
+      } catch {
+        // e.g. UnloadedDataException when Zotero.Tags cache isn't loaded yet
+        staleDetected = true;
+        break;
+      }
       if (typeof cachedId === "number" && cachedId > 0) {
-        const dbRow = await dbApi.valueQueryAsync("SELECT tagID FROM tags WHERE tagID=?", [cachedId]);
-        if (!dbRow) {
+        const dbName = await dbApi.valueQueryAsync("SELECT name FROM tags WHERE tagID=?", [cachedId]);
+        if (typeof dbName !== "string" || dbName !== tag) {
           staleDetected = true;
           break;
         }
@@ -113,7 +245,7 @@ export async function ensureTagCacheFreshForTags(tags: string[]): Promise<void> 
     }
 
     if (staleDetected && typeof tagsApi.init === "function") {
-      logger.debug("Detected stale Zotero.Tags cache after prior rollback; reloading Zotero.Tags.");
+      logger.debug("Detected stale Zotero.Tags cache; reloading Zotero.Tags.");
       await tagsApi.init();
     }
   } catch (err) {
@@ -124,8 +256,9 @@ export async function ensureTagCacheFreshForTags(tags: string[]): Promise<void> 
 /**
  * Executes a Zotero atomic database transaction with automatic stale-tag-cache recovery:
  * 1. Verifies `Zotero.Tags` cache consistency before beginning the transaction.
- * 2. If `itemTags` still throws a stale-cache FOREIGN KEY error, reloads `Zotero.Tags.init()`
- *    and retries once cleanly.
+ * 2. On ANY rollback when `tags.length > 0`, reloads `Zotero.Tags.init()` so tags created
+ *    inside the rolled-back transaction cannot poison future saves.
+ * 3. If the error was a stale-cache FOREIGN KEY violation, retries once cleanly.
  */
 export async function runTransactionWithTagRetry(
   tags: string[],
@@ -134,6 +267,8 @@ export async function runTransactionWithTagRetry(
   const dbApi = Zotero.DB as unknown as {
     executeTransaction?: (cb: () => Promise<void>) => Promise<void>;
   };
+  const tagsApi = Zotero.Tags as unknown as { init?: () => Promise<void> };
+  const hasTags = tags.some((t) => Boolean(t.trim()));
 
   const execute = async () => {
     if (typeof dbApi?.executeTransaction === "function") {
@@ -148,14 +283,18 @@ export async function runTransactionWithTagRetry(
   try {
     await execute();
   } catch (err) {
-    if (isStaleTagForeignKeyError(err)) {
-      const tagsApi = Zotero.Tags as unknown as { init?: () => Promise<void> };
-      if (typeof tagsApi?.init === "function") {
-        logger.debug("Retrying Zotero transaction after reloading stale Zotero.Tags cache.");
+    const staleFk = isStaleTagForeignKeyError(err, hasTags);
+    if (hasTags && typeof tagsApi?.init === "function") {
+      try {
         await tagsApi.init();
-        await execute();
-        return;
+      } catch (reloadErr) {
+        logger.debug(`Zotero.Tags.init() after rollback failed: ${formatZoteroError(reloadErr)}`);
       }
+    }
+    if (staleFk && typeof tagsApi?.init === "function") {
+      logger.debug("Retrying Zotero transaction after reloading stale Zotero.Tags cache.");
+      await execute();
+      return;
     }
     throw err;
   }

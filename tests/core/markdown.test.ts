@@ -391,4 +391,34 @@ describe("Off-the-shelf markdown-it + KaTeX + highlight.js engine", () => {
     const katexOut = renderLatexWithKatex("\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}", "block");
     expect(katexOut).toContain("katex-display");
   });
+
+  it("guards bare numeric brackets when no citations exist, supports Unicode/particle citations, chained Mermaid edges, and hardened SVG sanitization", () => {
+    // Without citations, array indexing like `arr[1]` must stay plain text
+    const plain = renderMarkdownDocument("Index arr[1] and matrix[1, 2] stay text.", []);
+    expect(plain.html).not.toContain("data-prism-citation-idx");
+
+    // Unicode / CJK and particle surnames match as interactive citation chips
+    const intl = renderMarkdownDocument("As shown in [张 2024, p. 4] and [van der Maaten 2008, p. 3].", [
+      { id: "c1", itemKey: "K1", pageNumber: 4, pageIndex: 3, quoteSnippet: "q1" },
+      { id: "c2", itemKey: "K2", pageNumber: 3, pageIndex: 2, quoteSnippet: "q2" },
+    ]);
+    expect(intl.citations).toHaveLength(2);
+
+    // Parser allows zotero:// links for exports
+    const zLinks = parseMarkdownInline("See [Source](zotero://open-pdf/library/items/ABC12345?page=2)");
+    expect(zLinks.some((n) => n.type === "link" && n.href.startsWith("zotero://open-pdf/"))).toBe(true);
+
+    // Chained Mermaid flowchart edges `A --> B --> C`
+    const chained = parseMermaidDiagram("flowchart LR\nA[Start] --> B[Middle] --> C[End]");
+    expect(chained?.edges).toHaveLength(2);
+
+    // SVG sanitizer blocks <style>, <animate>, <use>, and HTML-entity-obfuscated javascript:
+    const evilSvg =
+      '<svg width="80" height="40"><style>body{display:none}</style><animate onbegin="alert(1)"/><use href="&#106;avascript:alert(2)"/><rect width="10" height="10"/></svg>';
+    const cleanSvg = sanitizeInlineSvg(evilSvg);
+    expect(cleanSvg).not.toContain("<style");
+    expect(cleanSvg).not.toContain("<animate");
+    expect(cleanSvg).not.toContain("<use");
+    expect(cleanSvg).toContain("<rect");
+  });
 });

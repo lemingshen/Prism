@@ -227,7 +227,7 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(fallbackRes.summary).toBe("Fallback summary.");
   });
 
-  it("prioritizes Anthropic native compact-2026-01-12 context management for Claude profiles", async () => {
+  it("prioritizes Anthropic native compact-2026-01-12 for long Claude histories (>=45k tokens) and skips it on short threads", async () => {
     const claudeProfile: ProviderProfile = {
       id: "cl-1",
       name: "Claude",
@@ -246,11 +246,12 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       ),
     );
 
+    const longBody = "Transformer architecture experimental analysis. ".repeat(4_500);
     const res = await compactConversationWithProvider({
       profile: claudeProfile,
       apiKey: "sk-ant-test",
       messages: [
-        { role: "user", parts: [{ type: "text", text: "Summarize section 2" }] },
+        { role: "user", parts: [{ type: "text", text: longBody }] },
         { role: "assistant", parts: [{ type: "text", text: "Section 2 describes the dataset." }] },
       ],
       fetchImpl: fetchMock,
@@ -264,6 +265,26 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       context_management?: { edits?: Array<{ trigger?: { value?: number } }> };
     };
     expect(sentBody.context_management?.edits?.[0]?.trigger?.value).toBeGreaterThanOrEqual(50000);
+
+    // Short threads (<45k tokens) skip the paid no-op Anthropic beta call and go directly to prompt-fallback
+    const shortFetch = vi.fn<FetchLike>().mockResolvedValueOnce(
+      makeStreamResponse([
+        `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Short fallback summary." } })}\n\n`,
+        `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+      ]),
+    );
+    const shortRes = await compactConversationWithProvider({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Summarize section 2" }] },
+        { role: "assistant", parts: [{ type: "text", text: "Section 2 describes the dataset." }] },
+      ],
+      fetchImpl: shortFetch,
+    });
+    expect(shortFetch).toHaveBeenCalledTimes(1);
+    expect(shortRes.method).toBe("prompt-fallback");
+    expect(shortRes.summary).toBe("Short fallback summary.");
   });
 
   it("preserves OpenAI native /responses/compact encrypted_content items for continuation", async () => {
@@ -380,5 +401,703 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(sorted[0]).toBe("gpt-6.2-astra");
     expect(sorted[1]).toBe("gpt-6.2-sol");
     expect(sorted[sorted.length - 1]).toMatch(/whisper|babbage/);
+  });
+
+  it("caps fetched models to the 5 most recently published models using created / created_at timestamps and requires an API key", async () => {
+    const oaiRecent = parseListModelsResponse(
+      "openai",
+      {
+        data: [
+          { id: "gpt-4o", created: 1715367049 },
+          { id: "gpt-4.1", created: 1744000000 },
+          { id: "o3", created: 1745000000 },
+          { id: "gpt-5.4", created: 1750000000 },
+          { id: "gpt-5.4-mini", created: 1751000000 },
+          { id: "gpt-6.1-terra", created: 1760000000 },
+          { id: "gpt-6.2-sol", created: 1765000000 },
+          { id: "gpt-6.2-astra", created: 1766000000 },
+          { id: "whisper-1", created: 1799999999 },
+          { id: "ft:gpt-4o:my-org", created: 1799999998 },
+        ],
+      },
+      "openai",
+    );
+    expect(oaiRecent).toEqual([
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6.1-terra",
+      "gpt-5.4-mini",
+      "gpt-5.4",
+    ]);
+
+    const claudeRecent = parseListModelsResponse(
+      "claude",
+      {
+        data: [
+          { id: "claude-3-5-sonnet-20241022", created_at: "2024-10-22T00:00:00Z" },
+          { id: "claude-3-7-sonnet-20250219", created_at: "2025-02-19T00:00:00Z" },
+          { id: "claude-haiku-4-5", created_at: "2025-10-15T00:00:00Z" },
+          { id: "claude-sonnet-4-6", created_at: "2026-02-17T00:00:00Z" },
+          { id: "claude-opus-4-7", created_at: "2026-04-16T00:00:00Z" },
+          { id: "claude-sonnet-5-5", created_at: "2026-08-01T00:00:00Z" },
+          { id: "claude-opus-5-5", created_at: "2026-09-29T00:00:00Z" },
+        ],
+      },
+      "claude",
+    );
+    expect(claudeRecent).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-opus-4-7",
+      "claude-sonnet-4-6",
+      "claude-haiku-4-5",
+    ]);
+
+    const { fetchProviderModels } = await import("../../src/core/providers/client");
+    let called = false;
+    const blocked = await fetchProviderModels({
+      profile: {
+        id: "p-no-key",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "",
+        apiKeyRequired: true,
+      },
+      apiKey: "",
+      fetchImpl: async () => {
+        called = true;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    expect(called).toBe(false);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.models).toEqual([]);
+  });
+
+  it("re-fires onReasoningStart and accumulates reasoningDurationMs across interleaved thinking blocks", async () => {
+    const { streamChatCompletion } = await import("../../src/core/providers/client");
+    const encoder = new TextEncoder();
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const events: Array<{ delayMs: number; payload: string }> = [
+      {
+        delayMs: 0,
+        payload:
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+      },
+      {
+        delayMs: 30,
+        payload:
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1 reasoning."}}\n\n',
+      },
+      {
+        delayMs: 25,
+        payload:
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      },
+      {
+        delayMs: 15,
+        payload:
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Checking sources..."}}\n\n',
+      },
+      {
+        delayMs: 20,
+        payload:
+          'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}\n\n',
+      },
+      {
+        delayMs: 40,
+        payload:
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"Step 2 reasoning."}}\n\n',
+      },
+      {
+        delayMs: 25,
+        payload:
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+      },
+      {
+        delayMs: 15,
+        payload:
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":3,"delta":{"type":"text_delta","text":" Done."}}\n\n',
+      },
+      {
+        delayMs: 0,
+        payload: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      },
+    ];
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        for (const ev of events) {
+          if (ev.delayMs > 0) await sleep(ev.delayMs);
+          controller.enqueue(encoder.encode(ev.payload));
+        }
+        controller.close();
+      },
+    });
+
+    let reasoningStartCount = 0;
+    let reasoningEndCount = 0;
+    const res = await streamChatCompletion({
+      profile: {
+        id: "p-cl",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Analyze methodology" }] }],
+      fetchImpl: async () => new Response(stream, { status: 200 }),
+      callbacks: {
+        onReasoningStart: () => {
+          reasoningStartCount += 1;
+        },
+        onReasoningEnd: () => {
+          reasoningEndCount += 1;
+        },
+      },
+    });
+
+    expect(reasoningStartCount).toBe(2);
+    expect(reasoningEndCount).toBe(2);
+    expect(res.reasoning).toContain("Step 1 reasoning.");
+    expect(res.reasoning).toContain("Step 2 reasoning.");
+    expect(res.reasoningDurationMs).toBeGreaterThanOrEqual(100);
+  });
+
+  it("accumulates reasoningDurationMs and fires start/end events across multi-step tool rounds with interim text", async () => {
+    const encoder = new TextEncoder();
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const makeDelayedStream = (events: Array<{ delayMs: number; payload: string }>) =>
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          for (const ev of events) {
+            if (ev.delayMs > 0) await sleep(ev.delayMs);
+            controller.enqueue(encoder.encode(ev.payload));
+          }
+          controller.close();
+        },
+      });
+
+    let round = 0;
+    const lifecycle: string[] = [];
+    let streamedReasoning = "";
+
+    const res = await runChatWithTools({
+      profile: {
+        id: "p-cl-multi",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Analyze methodology" }] }],
+      tools: [
+        {
+          name: "read_paper_pages",
+          description: "Read paper pages",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: "Page text",
+      }),
+      fetchImpl: async () => {
+        round += 1;
+        if (round === 1) {
+          return new Response(
+            makeDelayedStream([
+              {
+                delayMs: 0,
+                payload:
+                  'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+              },
+              {
+                delayMs: 60,
+                payload:
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Round 1 thought."}}\n\n',
+              },
+              {
+                delayMs: 50,
+                payload:
+                  'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+              },
+              {
+                delayMs: 0,
+                payload:
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"I will read the paper first."}}\n\n',
+              },
+              {
+                delayMs: 0,
+                payload:
+                  'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu-1","name":"read_paper_pages","input":{}}}\n\n',
+              },
+              {
+                delayMs: 0,
+                payload: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          makeDelayedStream([
+            {
+              delayMs: 0,
+              payload:
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+            },
+            {
+              delayMs: 60,
+              payload:
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Round 2 thought."}}\n\n',
+            },
+            {
+              delayMs: 50,
+              payload:
+                'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+            },
+            {
+              delayMs: 0,
+              payload:
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Final analysis."}}\n\n',
+            },
+            {
+              delayMs: 0,
+              payload: 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+            },
+          ]),
+          { status: 200 },
+        );
+      },
+      callbacks: {
+        onReasoningStart: () => lifecycle.push("start"),
+        onReasoningEnd: () => lifecycle.push("end"),
+        onReasoningDelta: (delta) => {
+          streamedReasoning += delta;
+        },
+        onToolStart: () => lifecycle.push("tool"),
+      },
+    });
+
+    expect(round).toBe(2);
+    expect(lifecycle).toEqual(["start", "end", "tool", "start", "end"]);
+    expect(streamedReasoning).toBe("Round 1 thought.\n\nRound 2 thought.");
+    expect(res.reasoningDurationMs).toBeGreaterThanOrEqual(200);
+  });
+
+  it("does not impose an artificial timeout signal on long-running LLM requests while honoring manual AbortSignal", async () => {
+    const { streamChatCompletion } = await import("../../src/core/providers/client");
+    const observedSignals: Array<AbortSignal | null | undefined> = [];
+
+    // 1. Without a manual AbortSignal, fetch receives no wrapper timeout signal
+    await streamChatCompletion({
+      profile: {
+        id: "p-no-timeout",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-opus-5-5",
+      },
+      apiKey: "sk-ant-test-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Deep max reasoning" }] }],
+      reasoningEffort: "max",
+      fetchImpl: async (_url, init) => {
+        observedSignals.push(init?.signal);
+        return makeStreamResponse([
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      },
+    });
+    expect(observedSignals[0]).toBeUndefined();
+
+    // 2. With a manual AbortSignal (Stop button), the exact caller signal is forwarded
+    const controller = new AbortController();
+    await streamChatCompletion({
+      profile: {
+        id: "p-manual-abort",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-opus-5-5",
+      },
+      apiKey: "sk-ant-test-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Stoppable request" }] }],
+      signal: controller.signal,
+      fetchImpl: async (_url, init) => {
+        observedSignals.push(init?.signal);
+        return makeStreamResponse([
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      },
+    });
+    expect(observedSignals[1]).toBe(controller.signal);
+  });
+
+  it("preserves exact Anthropic content block order verbatim across interleaved thinking, server web_search, redacted_thinking, and tool_use", async () => {
+    const sentBodies: Array<{
+      messages?: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+      tools?: Array<Record<string, unknown>>;
+      tool_choice?: Record<string, unknown>;
+    }> = [];
+
+    let round = 0;
+    const fetchMock: FetchLike = async (_url, init) => {
+      round += 1;
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")));
+      if (round === 1) {
+        return makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"First thought."}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_block_0"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"I will search online."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"FedConv\\"}"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":3,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","url":"https://arxiv.org/abs/2401.00001","title":"Related Paper","encrypted_content":"enc_123"}]}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":3}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":4,"content_block":{"type":"redacted_thinking","data":"EqoB_redacted_payload"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":4}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":5,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":5,"delta":{"type":"signature_delta","signature":"sig_empty_block_5"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":5}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":6,"content_block":{"type":"tool_use","id":"tu_1","name":"fetch_web_url","input":{}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":6,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"heterogeneous FL\\"}"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":6}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      }
+      return makeStreamResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Found related works."}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]);
+    };
+
+    const res = await runChatWithTools({
+      profile: {
+        id: "p-cl-interleaved",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Find related papers online" }] }],
+      reasoningEffort: "max",
+      maxSteps: 1,
+      tools: [
+        {
+          name: "fetch_web_url",
+          description: "Fetch web URL",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ results: [] }),
+      }),
+      fetchImpl: fetchMock,
+    });
+
+    expect(round).toBe(2);
+    expect(res.text).toContain("Found related works.");
+
+    // Round 2 (synthesis pass at maxSteps=1) must preserve exact block order 0..6 verbatim
+    // AND retain tools + tool_choice: { type: "none" } so Anthropic validates tool_use history
+    const secondReq = sentBodies[1]!;
+    const assistantMsg = secondReq.messages?.[1];
+    expect(assistantMsg?.role).toBe("assistant");
+    expect(assistantMsg?.content.map((b) => b.type)).toEqual([
+      "thinking",
+      "text",
+      "server_tool_use",
+      "web_search_tool_result",
+      "redacted_thinking",
+      "thinking",
+      "tool_use",
+    ]);
+    expect(assistantMsg?.content[0]).toEqual({
+      type: "thinking",
+      thinking: "First thought.",
+      signature: "sig_block_0",
+    });
+    expect(assistantMsg?.content[2]).toMatchObject({
+      type: "server_tool_use",
+      id: "srv_1",
+      name: "web_search",
+      input: { query: "FedConv" },
+    });
+    expect(assistantMsg?.content[4]).toEqual({
+      type: "redacted_thinking",
+      data: "EqoB_redacted_payload",
+    });
+    expect(assistantMsg?.content[5]).toEqual({
+      type: "thinking",
+      thinking: "",
+      signature: "sig_empty_block_5",
+    });
+    expect(assistantMsg?.content[6]).toMatchObject({
+      type: "tool_use",
+      id: "tu_1",
+      name: "fetch_web_url",
+      input: { query: "heterogeneous FL" },
+    });
+    expect(secondReq.tools?.length).toBeGreaterThan(0);
+    expect(secondReq.tool_choice).toEqual({ type: "none" });
+  });
+
+  it("preserves OpenAI Responses encrypted reasoning items, Google Gemini thoughtSignatures, and DeepSeek/OpenRouter reasoning fields across multi-step tool calls", async () => {
+    // 1. OpenAI Responses API (`store: false` + `include: ["reasoning.encrypted_content"]`)
+    const oaiOrderedBodies: Array<{
+      include?: string[];
+      input?: Array<Record<string, unknown>>;
+      tool_choice?: unknown;
+    }> = [];
+    let oaiOrdRound = 0;
+    await runChatWithTools({
+      profile: {
+        id: "p-oai-enc2",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-6.2-sol",
+      },
+      apiKey: "sk-test",
+      reasoningEffort: "max",
+      maxSteps: 1,
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search related papers" }] }],
+      tools: [
+        {
+          name: "fetch_web_url",
+          description: "Fetch web URL",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({ toolCallId: call.id, name: call.name, content: "{}" }),
+      fetchImpl: async (_url, init) => {
+        oaiOrdRound += 1;
+        oaiOrderedBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (oaiOrdRound === 1) {
+          return makeStreamResponse([
+            `event: response.output_item.done\ndata: ${JSON.stringify({
+              type: "response.output_item.done",
+              output_index: 0,
+              item: {
+                type: "reasoning",
+                id: "rs_abc123",
+                summary: [{ type: "summary_text", text: "Planning" }],
+                encrypted_content: "enc_reasoning_blob_xyz",
+              },
+            })}\n\n`,
+            `event: response.output_item.added\ndata: ${JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 1,
+              item: { type: "function_call", id: "fc_1", call_id: "call_oa_1", name: "fetch_web_url" },
+            })}\n\n`,
+            `event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
+              type: "response.function_call_arguments.delta",
+              output_index: 1,
+              delta: '{"query":"FedConv"}',
+            })}\n\n`,
+            `event: response.output_item.done\ndata: ${JSON.stringify({
+              type: "response.output_item.done",
+              output_index: 1,
+              item: {
+                type: "function_call",
+                id: "fc_1",
+                call_id: "call_oa_1",
+                name: "fetch_web_url",
+                arguments: '{"query":"FedConv"}',
+              },
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({
+              type: "response.completed",
+              response: { usage: { input_tokens: 100, output_tokens: 40 } },
+            })}\n\n`,
+          ]);
+        }
+        return makeStreamResponse([
+          'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"OpenAI done."}\n\n',
+          'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+        ]);
+      },
+    });
+    expect(oaiOrdRound).toBe(2);
+    expect(oaiOrderedBodies[0]?.include).toEqual(["reasoning.encrypted_content"]);
+    expect(oaiOrderedBodies[1]?.input?.map((i) => i.type ?? i.role)).toEqual([
+      "user",
+      "reasoning",
+      "function_call",
+      "function_call_output",
+    ]);
+    expect(oaiOrderedBodies[1]?.input?.[1]).toMatchObject({
+      type: "reasoning",
+      id: "rs_abc123",
+      encrypted_content: "enc_reasoning_blob_xyz",
+    });
+    expect(oaiOrderedBodies[1]?.tool_choice).toBe("none");
+
+    // 2. Google Gemini (verbatim thoughtSignature across thought, codeExecution, functionCall, and empty signature part)
+    const gemBodies: Array<{
+      contents?: Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+      toolConfig?: { functionCallingConfig?: { mode?: string } };
+    }> = [];
+    let gemRound = 0;
+    await runChatWithTools({
+      profile: {
+        id: "p-gem-sig",
+        name: "Google Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.8-pro",
+      },
+      apiKey: "AIza-test",
+      reasoningEffort: "high",
+      maxSteps: 1,
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search online" }] }],
+      tools: [
+        {
+          name: "fetch_web_url",
+          description: "Fetch web URL",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({ toolCallId: call.id, name: call.name, content: "{}" }),
+      fetchImpl: async (_url, init) => {
+        gemRound += 1;
+        gemBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (gemRound === 1) {
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: "Thinking ", thoughtSignature: "tsig_thought_1" },
+                      {
+                        functionCall: { name: "fetch_web_url", args: { query: "FedConv" } },
+                        thoughtSignature: "tsig_fc_1",
+                      },
+                      { text: "", thoughtSignature: "tsig_trailing" },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+          ]);
+        }
+        return makeStreamResponse([
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Gemini done." }] } }],
+          })}\n\n`,
+        ]);
+      },
+    });
+    expect(gemRound).toBe(2);
+    expect(gemBodies[1]?.contents?.[1]?.parts).toEqual([
+      { thought: true, text: "Thinking ", thoughtSignature: "tsig_thought_1" },
+      {
+        functionCall: { name: "fetch_web_url", args: { query: "FedConv" } },
+        thoughtSignature: "tsig_fc_1",
+      },
+      { text: "", thoughtSignature: "tsig_trailing" },
+    ]);
+    expect(gemBodies[1]?.toolConfig?.functionCallingConfig?.mode).toBe("NONE");
+
+    // 3. OpenAI-Compatible Chat Completions (DeepSeek `reasoning_content` + OpenRouter `reasoning_details`)
+    const orBodies: Array<{
+      messages?: Array<Record<string, unknown>>;
+      tool_choice?: unknown;
+    }> = [];
+    let orRound = 0;
+    await runChatWithTools({
+      profile: {
+        id: "p-or-reason",
+        name: "OpenRouter",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "deepseek/deepseek-r1",
+      },
+      apiKey: "sk-or-test",
+      reasoningEffort: "high",
+      maxSteps: 1,
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search online" }] }],
+      tools: [
+        {
+          name: "fetch_web_url",
+          description: "Fetch web URL",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({ toolCallId: call.id, name: call.name, content: "{}" }),
+      fetchImpl: async (_url, init) => {
+        orRound += 1;
+        orBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (orRound === 1) {
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    reasoning_content: "Step 1 ",
+                    reasoning_details: [{ type: "reasoning.text", id: "rd1", text: "Step 1 " }],
+                  },
+                },
+              ],
+            })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    reasoning_content: "done.",
+                    reasoning_details: [
+                      { type: "reasoning.text", id: "rd1", text: "done.", signature: "sig_or" },
+                    ],
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_or_1",
+                        function: { name: "fetch_web_url", arguments: '{"query":"FedConv"}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ]);
+        }
+        return makeStreamResponse([
+          'data: {"choices":[{"delta":{"content":"OpenRouter done."}}]}\n\n',
+          "data: [DONE]\n\n",
+        ]);
+      },
+    });
+    expect(orRound).toBe(2);
+    const orAssistant = orBodies[1]?.messages?.[1];
+    expect(orAssistant?.reasoning_content).toBe("Step 1 done.");
+    expect(orAssistant?.reasoning_details).toEqual([
+      { type: "reasoning.text", id: "rd1", text: "Step 1 done.", signature: "sig_or" },
+    ]);
+    expect(orBodies[1]?.tool_choice).toBe("none");
   });
 });

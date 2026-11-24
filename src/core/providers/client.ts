@@ -66,6 +66,7 @@ export class ProviderRequestError extends Error {
 export interface StreamCallbacks {
   onTextDelta?: (delta: string) => void;
   onReasoningStart?: () => void;
+  onReasoningEnd?: () => void;
   onReasoningDelta?: (delta: string) => void;
   onImageOutput?: (image: GeneratedImageOutput) => void;
   onAudioOutput?: (audio: GeneratedAudioOutput) => void;
@@ -77,6 +78,20 @@ export interface StreamResult {
   reasoning: string;
   reasoningDurationMs?: number;
   reasoningSignature?: string;
+  /** Verbatim per-block signed thinking items for lossless Anthropic tool continuation */
+  thinkingBlocks?: Array<{ thinking: string; signature: string }>;
+  /** Exact verbatim Anthropic content blocks in original index order (thinking, redacted_thinking, text, server_tool_use, *_tool_result, tool_use) */
+  rawAnthropicContent?: Array<Record<string, unknown>>;
+  /** Exact verbatim OpenAI Responses API output items for stateless (`store: false`) encrypted reasoning & tool continuation */
+  rawOpenAiOutputItems?: Array<Record<string, unknown>>;
+  /** Exact verbatim Google Gemini `candidates[0].content.parts` preserving all `thoughtSignature`s and code execution blocks */
+  rawGeminiParts?: Array<Record<string, unknown>>;
+  /** Exact upstream reasoning fields emitted by OpenAI-compatible Chat Completions (DeepSeek/Kimi `reasoning_content`, OpenRouter `reasoning_details`) */
+  openAiChatReasoning?: {
+    reasoningContent?: string;
+    reasoning?: string;
+    reasoningDetails?: Array<Record<string, unknown>>;
+  };
   images: GeneratedImageOutput[];
   audios?: GeneratedAudioOutput[];
   toolCalls: ToolCall[];
@@ -90,8 +105,6 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export interface ProviderRuntime {
   fetch?: FetchLike;
   AbortController?: typeof AbortController;
-  setTimeout?: (cb: () => void, ms: number) => unknown;
-  clearTimeout?: (handle: unknown) => void;
 }
 
 export type ToolExecutor = (call: ToolCall) => Promise<ToolResult>;
@@ -216,26 +229,14 @@ export function classifyHttpError(
 }
 
 /**
- * Classifies network/transport failures into actionable offline, local-server, or timeout errors (`NFR-3`).
+ * Classifies network/transport failures into actionable offline or local-server errors (`NFR-3`).
  */
 export function classifyNetworkError(
   err: unknown,
   url: string,
-  options?: { timedOut?: boolean; timeoutMs?: number; navigatorOnline?: boolean },
+  options?: { navigatorOnline?: boolean },
 ): ProviderRequestError {
   const isLocal = isLocalEndpointUrl(url);
-  if (options?.timedOut) {
-    const secs = Math.round((options.timeoutMs ?? 90_000) / 1000);
-    return new ProviderRequestError(
-      isLocal
-        ? `Local model server at ${url} timed out after ${secs}s. Large local models may still be loading into RAM/VRAM—increase timeout in Settings or retry.`
-        : `Request timed out after ${secs}s. Check your connection or increase timeout in Settings.`,
-      "network",
-      undefined,
-      "retry",
-    );
-  }
-
   const rawMsg = redactSecrets(err instanceof Error ? err.message : String(err));
   const onlineFlag =
     typeof options?.navigatorOnline === "boolean"
@@ -275,60 +276,6 @@ export function classifyNetworkError(
   );
 }
 
-function createTimedSignal(
-  timeoutMs: number,
-  externalSignal?: AbortSignal,
-  runtime?: ProviderRuntime,
-): { signal: AbortSignal; cleanup: () => void; didTimeout: () => boolean } {
-  const ControllerCtor = runtime?.AbortController ?? AbortController;
-  const setTimeoutFn =
-    runtime?.setTimeout ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
-  const clearTimeoutFn =
-    runtime?.clearTimeout ??
-    ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
-
-  const controller = new ControllerCtor();
-  let timedOut = false;
-
-  const timer = setTimeoutFn(() => {
-    timedOut = true;
-    try {
-      controller.abort();
-    } catch {
-      // Ignore abort errors on teardown
-    }
-  }, timeoutMs);
-
-  const onExternalAbort = () => {
-    try {
-      controller.abort();
-    } catch {
-      // Ignore abort errors
-    }
-  };
-
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      try {
-        controller.abort();
-      } catch {
-        // Ignore abort errors
-      }
-    } else {
-      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-  }
-
-  return {
-    signal: controller.signal,
-    didTimeout: () => timedOut,
-    cleanup: () => {
-      clearTimeoutFn(timer);
-      externalSignal?.removeEventListener("abort", onExternalAbort);
-    },
-  };
-}
-
 function extractRejectedNativeTools(
   errMessage: string,
   activeNativeTools: NativeServerToolKind[],
@@ -364,15 +311,110 @@ function appendUniqueWebSources(
   }
 }
 
+function isPlainGeminiTextPart(part: Record<string, unknown>): boolean {
+  return (
+    typeof part.text === "string" &&
+    !part.functionCall &&
+    !part.executableCode &&
+    !part.codeExecutionResult &&
+    !part.inlineData
+  );
+}
+
+function mergeGeminiRawParts(
+  acc: Array<Record<string, unknown>>,
+  incoming: Array<Record<string, unknown>>,
+): void {
+  for (const raw of incoming) {
+    const part: Record<string, unknown> = { ...raw };
+    const prev = acc[acc.length - 1];
+    if (
+      prev &&
+      isPlainGeminiTextPart(prev) &&
+      isPlainGeminiTextPart(part) &&
+      Boolean(prev.thought) === Boolean(part.thought) &&
+      !prev.thoughtSignature
+    ) {
+      prev.text = `${String(prev.text ?? "")}${String(part.text ?? "")}`;
+      if (typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0) {
+        prev.thoughtSignature = part.thoughtSignature;
+      }
+    } else {
+      acc.push(part);
+    }
+  }
+}
+
+function sanitizeOpenAiOutputItemsForStatelessReplay(
+  items: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const raw of items) {
+    const itemType = typeof raw.type === "string" ? raw.type : "";
+    if (itemType === "reasoning") {
+      // With `store: false`, only replay reasoning items that carry `encrypted_content`;
+      // replaying a bare `rs_...` ID without encrypted payload causes HTTP 404/400.
+      if (typeof raw.encrypted_content === "string" && raw.encrypted_content.length > 0) {
+        out.push({ ...raw });
+      }
+      continue;
+    }
+    if (itemType === "image_generation_call") {
+      // Avoid echoing megabytes of base64 image output back into the next prompt input
+      continue;
+    }
+    out.push({ ...raw });
+  }
+  return out;
+}
+
+function mergeOpenRouterReasoningDetails(
+  acc: Array<Record<string, unknown>>,
+  incoming: Array<Record<string, unknown>>,
+): void {
+  for (const raw of incoming) {
+    const type = typeof raw.type === "string" ? raw.type : "";
+    const id = typeof raw.id === "string" && raw.id ? raw.id : undefined;
+    const index = typeof raw.index === "number" ? raw.index : undefined;
+    const existing = acc.find(
+      (item) =>
+        item.type === type &&
+        ((id !== undefined && item.id === id) ||
+          (id === undefined && index !== undefined && item.index === index)),
+    );
+    if (!existing) {
+      acc.push({ ...raw });
+      continue;
+    }
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v !== "string") {
+        if (v !== undefined) existing[k] = v;
+        continue;
+      }
+      if (k === "text" || k === "summary" || k === "signature") {
+        existing[k] = `${typeof existing[k] === "string" ? existing[k] : ""}${v}`;
+      } else if (k === "data") {
+        if (existing[k] !== v) {
+          existing[k] = `${typeof existing[k] === "string" ? existing[k] : ""}${v}`;
+        }
+      } else {
+        existing[k] = v;
+      }
+    }
+  }
+}
+
 export async function streamChatCompletion(options: {
   profile: ProviderProfile;
   apiKey: string;
   messages: LlmChatMessage[];
   reasoningEffort?: ReasoningEffort;
   includeReasoningSummary?: boolean;
+  includeEncryptedReasoning?: boolean;
   tools?: ToolDefinition[];
   enableNativeTools?: boolean;
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
+  disableToolCalls?: boolean;
   maxOutputTokens?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
@@ -385,9 +427,11 @@ export async function streamChatCompletion(options: {
     messages,
     reasoningEffort,
     includeReasoningSummary,
+    includeEncryptedReasoning = true,
     tools,
     enableNativeTools = false,
     disabledNativeTools,
+    disableToolCalls = false,
     maxOutputTokens,
     signal,
     callbacks,
@@ -396,7 +440,6 @@ export async function streamChatCompletion(options: {
   } = options;
 
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
-  const timeoutMs = Math.max(5_000, profile.timeoutMs ?? 90_000);
   const built = buildProviderRequest({
     profile,
     apiKey,
@@ -404,19 +447,52 @@ export async function streamChatCompletion(options: {
     stream: true,
     reasoningEffort,
     includeReasoningSummary,
+    includeEncryptedReasoning,
     tools,
     enableNativeTools,
     disabledNativeTools,
+    disableToolCalls,
     maxOutputTokens,
   });
-
-  const timed = createTimedSignal(timeoutMs, signal, runtime);
 
   let text = "";
   let reasoning = "";
   let reasoningSignature = "";
-  let reasoningStartAt: number | null = null;
-  let reasoningEndAt: number | null = null;
+  const thinkingBlocksMap = new Map<number, { thinking: string; signature: string }>();
+  const rawAnthropicBlocks = new Map<number, Record<string, unknown>>();
+  const rawAnthropicInputJson = new Map<number, string>();
+  const rawOpenAiOutputItemsMap = new Map<number, Record<string, unknown>>();
+  let openAiCompletedOutput: Array<Record<string, unknown>> | null = null;
+  const rawGeminiParts: Array<Record<string, unknown>> = [];
+  let openAiReasoningContent: string | undefined;
+  let openAiReasoningFieldText: string | undefined;
+  const openAiReasoningDetails: Array<Record<string, unknown>> = [];
+  const activeReasoningBlockIndices = new Set<number>();
+  let lastReasoningBlockIdx: number | null = null;
+  let accumulatedReasoningMs = 0;
+  let activeReasoningSegmentStartAt: number | null = null;
+  let hadReasoning = false;
+
+  const startReasoningSegment = () => {
+    hadReasoning = true;
+    if (activeReasoningSegmentStartAt === null) {
+      activeReasoningSegmentStartAt = Date.now();
+      callbacks?.onReasoningStart?.();
+    }
+  };
+
+  const closeReasoningSegment = () => {
+    if (activeReasoningSegmentStartAt !== null) {
+      accumulatedReasoningMs += Math.max(0, Date.now() - activeReasoningSegmentStartAt);
+      activeReasoningSegmentStartAt = null;
+      callbacks?.onReasoningEnd?.();
+    }
+  };
+
+  const computeTotalReasoningMs = (): number | undefined => {
+    closeReasoningSegment();
+    return hadReasoning ? Math.max(100, accumulatedReasoningMs) : undefined;
+  };
   const images: GeneratedImageOutput[] = [];
   const audios: GeneratedAudioOutput[] = [];
   const webSources: ProviderWebSource[] = [];
@@ -436,16 +512,13 @@ export async function streamChatCompletion(options: {
         method: "POST",
         headers: built.headers,
         body: JSON.stringify(built.body),
-        signal: timed.signal,
+        signal,
       });
     } catch (err) {
       if (signal?.aborted) {
         return { text, reasoning, images, toolCalls: [], aborted: true };
       }
-      throw classifyNetworkError(err, built.url, {
-        timedOut: timed.didTimeout(),
-        timeoutMs,
-      });
+      throw classifyNetworkError(err, built.url);
     }
 
     if (!response.ok) {
@@ -460,12 +533,83 @@ export async function streamChatCompletion(options: {
 
     for await (const evt of parseSseStream(response.body)) {
       if (signal?.aborted) {
-        return { text, reasoning, images, toolCalls: [], aborted: true };
+        return {
+          text,
+          reasoning,
+          reasoningDurationMs: computeTotalReasoningMs(),
+          images,
+          toolCalls: [],
+          aborted: true,
+        };
       }
 
       const chunk = parseProviderSseEvent(apiStyle, evt);
       if (!chunk) {
         continue;
+      }
+      if (chunk.streamError) {
+        throw new ProviderRequestError(chunk.streamError, "unknown");
+      }
+
+      // Lossless Anthropic block recorder: preserves exact index order and every block type
+      // (thinking, redacted_thinking, text + citations, server_tool_use, *_tool_result, tool_use)
+      if (chunk.anthropicBlockStart) {
+        rawAnthropicBlocks.set(chunk.anthropicBlockStart.index, {
+          ...chunk.anthropicBlockStart.block,
+        });
+      }
+      if (chunk.anthropicBlockDelta) {
+        const { index: bIdx, delta } = chunk.anthropicBlockDelta;
+        const deltaType = typeof delta.type === "string" ? delta.type : "";
+        let blk = rawAnthropicBlocks.get(bIdx);
+        if (!blk) {
+          if (deltaType === "thinking_delta" || deltaType === "signature_delta") {
+            blk = { type: "thinking", thinking: "", signature: "" };
+          } else if (deltaType === "text_delta" || deltaType === "citations_delta") {
+            blk = { type: "text", text: "" };
+          }
+          if (blk) rawAnthropicBlocks.set(bIdx, blk);
+        }
+        if (blk) {
+          if (deltaType === "thinking_delta" && typeof delta.thinking === "string") {
+            blk.thinking = `${typeof blk.thinking === "string" ? blk.thinking : ""}${delta.thinking}`;
+          } else if (deltaType === "signature_delta" && typeof delta.signature === "string") {
+            blk.signature = `${typeof blk.signature === "string" ? blk.signature : ""}${delta.signature}`;
+          } else if (deltaType === "text_delta" && typeof delta.text === "string") {
+            blk.text = `${typeof blk.text === "string" ? blk.text : ""}${delta.text}`;
+          } else if (deltaType === "citations_delta" && delta.citation) {
+            const existingCitations = Array.isArray(blk.citations) ? blk.citations : [];
+            blk.citations = [...existingCitations, delta.citation];
+          } else if (deltaType === "input_json_delta" && typeof delta.partial_json === "string") {
+            rawAnthropicInputJson.set(
+              bIdx,
+              `${rawAnthropicInputJson.get(bIdx) ?? ""}${delta.partial_json}`,
+            );
+          }
+        }
+      }
+
+      // Lossless Google Gemini parts recorder (preserves all thoughtSignatures & code execution parts)
+      if (chunk.geminiRawParts && chunk.geminiRawParts.length > 0) {
+        mergeGeminiRawParts(rawGeminiParts, chunk.geminiRawParts);
+      }
+
+      // Lossless OpenAI Responses API output items recorder (preserves encrypted reasoning & tool order)
+      if (chunk.openAiOutputItem) {
+        rawOpenAiOutputItemsMap.set(chunk.openAiOutputItem.index, chunk.openAiOutputItem.item);
+      }
+      if (chunk.openAiCompletedOutput && chunk.openAiCompletedOutput.length > 0) {
+        openAiCompletedOutput = chunk.openAiCompletedOutput;
+      }
+
+      // Lossless OpenAI-compatible Chat Completions reasoning fields (DeepSeek/Kimi/OpenRouter)
+      if (chunk.openAiReasoningField === "reasoning_content" && chunk.reasoningDelta) {
+        openAiReasoningContent = `${openAiReasoningContent ?? ""}${chunk.reasoningDelta}`;
+      } else if (chunk.openAiReasoningField === "reasoning" && chunk.reasoningDelta) {
+        openAiReasoningFieldText = `${openAiReasoningFieldText ?? ""}${chunk.reasoningDelta}`;
+      }
+      if (chunk.openAiReasoningDetailsDelta && chunk.openAiReasoningDetailsDelta.length > 0) {
+        mergeOpenRouterReasoningDetails(openAiReasoningDetails, chunk.openAiReasoningDetailsDelta);
       }
 
       if (typeof chunk.serverToolBlockIndex === "number") {
@@ -473,6 +617,9 @@ export async function streamChatCompletion(options: {
       }
       if (chunk.serverToolActivities) {
         for (const activity of chunk.serverToolActivities) {
+          if (activity.status === "running") {
+            closeReasoningSegment();
+          }
           callbacks?.onServerToolActivity?.(activity);
         }
       }
@@ -480,26 +627,61 @@ export async function streamChatCompletion(options: {
         appendUniqueWebSources(webSources, chunk.webSources);
       }
       if (chunk.reasoningStarted) {
-        if (reasoningStartAt === null) {
-          reasoningStartAt = Date.now();
-          callbacks?.onReasoningStart?.();
+        startReasoningSegment();
+        if (typeof chunk.reasoningBlockIndex === "number") {
+          activeReasoningBlockIndices.add(chunk.reasoningBlockIndex);
+          if (
+            lastReasoningBlockIdx !== null &&
+            chunk.reasoningBlockIndex !== lastReasoningBlockIdx &&
+            reasoning.length > 0 &&
+            !reasoning.endsWith("\n")
+          ) {
+            reasoning += "\n\n";
+            callbacks?.onReasoningDelta?.("\n\n");
+          }
+          lastReasoningBlockIdx = chunk.reasoningBlockIndex;
+          if (!thinkingBlocksMap.has(chunk.reasoningBlockIndex)) {
+            thinkingBlocksMap.set(chunk.reasoningBlockIndex, { thinking: "", signature: "" });
+          }
         }
       }
       if (chunk.reasoningDelta) {
-        if (reasoningStartAt === null) {
-          reasoningStartAt = Date.now();
-          callbacks?.onReasoningStart?.();
+        startReasoningSegment();
+        if (typeof chunk.reasoningBlockIndex === "number") {
+          activeReasoningBlockIndices.add(chunk.reasoningBlockIndex);
+          const entry = thinkingBlocksMap.get(chunk.reasoningBlockIndex) ?? {
+            thinking: "",
+            signature: "",
+          };
+          entry.thinking += chunk.reasoningDelta;
+          thinkingBlocksMap.set(chunk.reasoningBlockIndex, entry);
         }
         reasoning += chunk.reasoningDelta;
         callbacks?.onReasoningDelta?.(chunk.reasoningDelta);
       }
+      if (chunk.reasoningEnded) {
+        closeReasoningSegment();
+      }
+      if (
+        typeof chunk.stoppedBlockIndex === "number" &&
+        activeReasoningBlockIndices.has(chunk.stoppedBlockIndex)
+      ) {
+        activeReasoningBlockIndices.delete(chunk.stoppedBlockIndex);
+        closeReasoningSegment();
+      }
       if (chunk.reasoningSignatureDelta) {
+        if (typeof chunk.reasoningBlockIndex === "number") {
+          const entry = thinkingBlocksMap.get(chunk.reasoningBlockIndex) ?? {
+            thinking: "",
+            signature: "",
+          };
+          entry.signature += chunk.reasoningSignatureDelta;
+          thinkingBlocksMap.set(chunk.reasoningBlockIndex, entry);
+        }
         reasoningSignature += chunk.reasoningSignatureDelta;
       }
       if (chunk.textDelta) {
-        if (reasoningStartAt !== null && reasoningEndAt === null) {
-          reasoningEndAt = Date.now();
-        }
+        closeReasoningSegment();
         text += chunk.textDelta;
         callbacks?.onTextDelta?.(chunk.textDelta);
       }
@@ -512,9 +694,11 @@ export async function streamChatCompletion(options: {
         callbacks?.onAudioOutput?.(chunk.audio);
       }
       if (chunk.completedToolCalls) {
+        closeReasoningSegment();
         completedToolCalls.push(...chunk.completedToolCalls);
       }
       if (chunk.toolCallDeltas) {
+        closeReasoningSegment();
         for (const delta of chunk.toolCallDeltas) {
           // Never treat server-side tool input_json_delta (e.g. Claude server_tool_use) as a client tool call
           if (serverToolIndices.has(delta.index)) {
@@ -579,16 +763,84 @@ export async function streamChatCompletion(options: {
       };
     }
 
-    const reasoningDurationMs =
-      reasoningStartAt !== null
-        ? Math.max(100, (reasoningEndAt ?? Date.now()) - reasoningStartAt)
-        : undefined;
+    const reasoningDurationMs = computeTotalReasoningMs();
+
+    const signedThinkingBlocks = Array.from(thinkingBlocksMap.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, block]) => block)
+      .filter((block) => block.signature.length > 0);
+
+    const assembledAnthropicContent: Array<Record<string, unknown>> = [];
+    if (apiStyle === "claude" && rawAnthropicBlocks.size > 0) {
+      for (const [idx, rawBlock] of Array.from(rawAnthropicBlocks.entries()).sort(
+        ([a], [b]) => a - b,
+      )) {
+        const block: Record<string, unknown> = { ...rawBlock };
+        const rawJson = rawAnthropicInputJson.get(idx);
+        if (typeof rawJson === "string" && rawJson.trim().length > 0) {
+          block.input = safeParseToolArguments(rawJson);
+        }
+        if (block.type === "thinking") {
+          const sig = typeof block.signature === "string" ? block.signature : "";
+          if (!sig) continue;
+          block.thinking = typeof block.thinking === "string" ? block.thinking : "";
+          block.signature = sig;
+          assembledAnthropicContent.push(block);
+        } else if (block.type === "redacted_thinking") {
+          if (typeof block.data === "string" && block.data.length > 0) {
+            assembledAnthropicContent.push(block);
+          }
+        } else if (block.type === "text") {
+          const txt = typeof block.text === "string" ? block.text : "";
+          const hasCitations = Array.isArray(block.citations) && block.citations.length > 0;
+          if (txt.length > 0 || hasCitations) {
+            assembledAnthropicContent.push(block);
+          }
+        } else {
+          assembledAnthropicContent.push(block);
+        }
+      }
+    }
+
+    const rawOpenAiOutputItems =
+      profile.category === "openai"
+        ? sanitizeOpenAiOutputItemsForStatelessReplay(
+            openAiCompletedOutput ??
+              Array.from(rawOpenAiOutputItemsMap.entries())
+                .sort(([a], [b]) => a - b)
+                .map(([, item]) => item),
+          )
+        : [];
+
+    const hasOpenAiChatReasoning =
+      openAiReasoningContent !== undefined ||
+      openAiReasoningFieldText !== undefined ||
+      openAiReasoningDetails.length > 0;
 
     return {
       text,
       reasoning,
       reasoningDurationMs,
       reasoningSignature: reasoningSignature || undefined,
+      thinkingBlocks: signedThinkingBlocks.length > 0 ? signedThinkingBlocks : undefined,
+      rawAnthropicContent:
+        assembledAnthropicContent.length > 0 ? assembledAnthropicContent : undefined,
+      rawOpenAiOutputItems: rawOpenAiOutputItems.length > 0 ? rawOpenAiOutputItems : undefined,
+      rawGeminiParts:
+        apiStyle === "google" && rawGeminiParts.length > 0 ? rawGeminiParts : undefined,
+      openAiChatReasoning: hasOpenAiChatReasoning
+        ? {
+            ...(openAiReasoningContent !== undefined
+              ? { reasoningContent: openAiReasoningContent }
+              : {}),
+            ...(openAiReasoningFieldText !== undefined
+              ? { reasoning: openAiReasoningFieldText }
+              : {}),
+            ...(openAiReasoningDetails.length > 0
+              ? { reasoningDetails: openAiReasoningDetails }
+              : {}),
+          }
+        : undefined,
       images,
       audios: audios.length > 0 ? audios : undefined,
       toolCalls: assembledToolCalls,
@@ -598,21 +850,20 @@ export async function streamChatCompletion(options: {
     };
   } catch (err) {
     if (signal?.aborted) {
-      return { text, reasoning, images, toolCalls: [], aborted: true };
-    }
-    if (timed.didTimeout()) {
-      throw new ProviderRequestError(
-        `Stream timed out after ${Math.round(timeoutMs / 1000)}s.`,
-        "network",
-      );
+      return {
+        text,
+        reasoning,
+        reasoningDurationMs: computeTotalReasoningMs(),
+        images,
+        toolCalls: [],
+        aborted: true,
+      };
     }
     if (err instanceof ProviderRequestError) {
       throw err;
     }
     const message = err instanceof Error ? err.message : String(err);
     throw new ProviderRequestError(message, "unknown");
-  } finally {
-    timed.cleanup();
   }
 }
 
@@ -681,6 +932,7 @@ export async function runChatWithTools(options: {
   let totalReasoning = "";
   let totalReasoningDurationMs = 0;
   const totalImages: GeneratedImageOutput[] = [];
+  const totalAudios: GeneratedAudioOutput[] = [];
   const totalWebSources: ProviderWebSource[] = [];
   let totalInput = 0;
   let totalOutput = 0;
@@ -690,6 +942,7 @@ export async function runChatWithTools(options: {
   let nativeToolsEnabled = enableNativeTools;
   const disabledNativeTools = new Set<NativeServerToolKind>();
   let includeReasoningSummary = true;
+  let includeEncryptedReasoning = true;
   let effectiveReasoningEffort: ReasoningEffort | undefined = reasoningEffort;
 
   const buildFinalUsage = (): TokenUsage | undefined =>
@@ -704,9 +957,23 @@ export async function runChatWithTools(options: {
 
   for (let step = 0; step < maxSteps; step += 1) {
     let emittedSeparator = false;
+    let emittedReasoningSeparator = false;
     const stepCallbacks: StreamCallbacks = {
       onReasoningStart: callbacks?.onReasoningStart,
-      onReasoningDelta: callbacks?.onReasoningDelta,
+      onReasoningEnd: callbacks?.onReasoningEnd,
+      onReasoningDelta: (delta) => {
+        if (
+          !emittedReasoningSeparator &&
+          step > 0 &&
+          totalReasoning.length > 0 &&
+          !totalReasoning.endsWith("\n") &&
+          !delta.startsWith("\n")
+        ) {
+          callbacks?.onReasoningDelta?.("\n\n");
+        }
+        emittedReasoningSeparator = true;
+        callbacks?.onReasoningDelta?.(delta);
+      },
       onImageOutput: callbacks?.onImageOutput,
       onAudioOutput: callbacks?.onAudioOutput,
       onServerToolActivity: callbacks?.onServerToolActivity,
@@ -731,6 +998,7 @@ export async function runChatWithTools(options: {
           messages: conversation,
           reasoningEffort: effectiveReasoningEffort,
           includeReasoningSummary,
+          includeEncryptedReasoning,
           tools: toolsEnabled ? tools : undefined,
           enableNativeTools: nativeToolsEnabled,
           disabledNativeTools,
@@ -741,7 +1009,21 @@ export async function runChatWithTools(options: {
         });
         break;
       } catch (err) {
-        // 1. Graceful fallback if an unverified OpenAI org rejects `reasoning.summary: "auto"`
+        // 1a. Graceful fallback if an endpoint/tier rejects `include: ["reasoning.encrypted_content"]`
+        if (
+          includeEncryptedReasoning &&
+          effectiveReasoningEffort &&
+          effectiveReasoningEffort !== "off" &&
+          profile.category === "openai" &&
+          err instanceof ProviderRequestError &&
+          (err.code === "bad_request" || err.code === "unsupported_reasoning") &&
+          /encrypted_content|include/i.test(err.message)
+        ) {
+          includeEncryptedReasoning = false;
+          continue;
+        }
+
+        // 1b. Graceful fallback if an unverified OpenAI org rejects `reasoning.summary: "auto"`
         if (
           includeReasoningSummary &&
           effectiveReasoningEffort &&
@@ -778,7 +1060,7 @@ export async function runChatWithTools(options: {
         );
         if (
           activeNative.length > 0 &&
-          nativeFallbackRetries < 2 &&
+          nativeFallbackRetries < 3 &&
           err instanceof ProviderRequestError &&
           err.code === "bad_request" &&
           /tool|function|web[_ -]?search|web[_ -]?fetch|code[_ -]?execution|code[_ -]?interpreter|image[_ -]?generation|google[_ -]?search|url[_ -]?context|container|beta|grounding|unsupported|not supported/i.test(
@@ -825,6 +1107,9 @@ export async function runChatWithTools(options: {
       totalReasoningDurationMs += stepResult.reasoningDurationMs;
     }
     totalImages.push(...stepResult.images);
+    if (stepResult.audios) {
+      totalAudios.push(...stepResult.audios);
+    }
     if (stepResult.webSources) {
       appendUniqueWebSources(totalWebSources, stepResult.webSources);
     }
@@ -841,6 +1126,7 @@ export async function runChatWithTools(options: {
         reasoning: totalReasoning,
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
+        audios: totalAudios.length > 0 ? totalAudios : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -854,6 +1140,7 @@ export async function runChatWithTools(options: {
         reasoning: totalReasoning,
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
+        audios: totalAudios.length > 0 ? totalAudios : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: stepResult.toolCalls,
         usage: buildFinalUsage(),
@@ -862,18 +1149,65 @@ export async function runChatWithTools(options: {
     }
 
     const assistantParts: LlmChatMessage["parts"] = [];
-    if (stepResult.reasoning && stepResult.reasoningSignature) {
-      assistantParts.push({
-        type: "thinking",
-        thinking: stepResult.reasoning,
-        signature: stepResult.reasoningSignature,
-      });
-    }
-    if (stepResult.text) {
-      assistantParts.push({ type: "text", text: stepResult.text });
-    }
-    for (const tc of stepResult.toolCalls) {
-      assistantParts.push({ type: "tool_call", toolCall: tc });
+    if (
+      apiStyle === "claude" &&
+      stepResult.rawAnthropicContent &&
+      stepResult.rawAnthropicContent.length > 0
+    ) {
+      // 1. Anthropic / Claude: echo exact content blocks verbatim in original index order
+      //    (thinking incl. empty-text signed, redacted_thinking, text + citations, server_tool_use, *_tool_result, tool_use).
+      for (const block of stepResult.rawAnthropicContent) {
+        assistantParts.push({ type: "raw_anthropic_block", block });
+      }
+    } else if (
+      profile.category === "openai" &&
+      stepResult.rawOpenAiOutputItems &&
+      stepResult.rawOpenAiOutputItems.some((item) => item.type === "function_call")
+    ) {
+      // 2. OpenAI Responses API (`store: false`): echo exact output items verbatim in chronological
+      //    order (reasoning with encrypted_content, web_search_call, code_interpreter_call, message, function_call).
+      for (const item of stepResult.rawOpenAiOutputItems) {
+        assistantParts.push({ type: "raw_openai_output_item", item });
+      }
+    } else if (
+      apiStyle === "google" &&
+      stepResult.rawGeminiParts &&
+      stepResult.rawGeminiParts.some((part) => Boolean(part.functionCall))
+    ) {
+      // 3. Google Gemini: echo exact candidate parts verbatim in original order so every
+      //    thoughtSignature (on thought, text, or functionCall parts) and code execution block is preserved.
+      for (const part of stepResult.rawGeminiParts) {
+        assistantParts.push({ type: "raw_gemini_part", part });
+      }
+    } else {
+      // 4. OpenAI-compatible Chat Completions (DeepSeek, Kimi, Qwen, GLM, OpenRouter, Ollama, LM Studio) & fallbacks
+      if (stepResult.openAiChatReasoning) {
+        assistantParts.push({
+          type: "openai_chat_reasoning",
+          ...stepResult.openAiChatReasoning,
+        });
+      }
+      if (stepResult.thinkingBlocks && stepResult.thinkingBlocks.length > 0) {
+        for (const block of stepResult.thinkingBlocks) {
+          assistantParts.push({
+            type: "thinking",
+            thinking: block.thinking,
+            signature: block.signature,
+          });
+        }
+      } else if (stepResult.reasoning && stepResult.reasoningSignature) {
+        assistantParts.push({
+          type: "thinking",
+          thinking: stepResult.reasoning,
+          signature: stepResult.reasoningSignature,
+        });
+      }
+      if (stepResult.text) {
+        assistantParts.push({ type: "text", text: stepResult.text });
+      }
+      for (const tc of stepResult.toolCalls) {
+        assistantParts.push({ type: "tool_call", toolCall: tc });
+      }
     }
     conversation.push({ role: "assistant", parts: assistantParts });
 
@@ -881,6 +1215,7 @@ export async function runChatWithTools(options: {
       return {
         text: totalText,
         reasoning: totalReasoning,
+        reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -912,6 +1247,7 @@ export async function runChatWithTools(options: {
       return {
         text: totalText,
         reasoning: totalReasoning,
+        reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -924,22 +1260,47 @@ export async function runChatWithTools(options: {
       parts: toolResults.map((toolResult) => ({ type: "tool_result", toolResult })),
     });
 
-    // If this was the final allowed tool step, run one tool-less synthesis pass
+    // If this was the final allowed tool step, run one synthesis pass with tool calling disabled.
+    // Cloud providers (Claude, OpenAI, Gemini, DeepSeek, OpenRouter) require `tools` to stay
+    // defined when prior tool-call messages are in history (using `tool_choice: none` / `mode: NONE`),
+    // while local Ollama/LM Studio endpoints expect a clean tool-less synthesis pass.
     if (step === maxSteps - 1) {
       let synthSeparator = false;
+      let synthReasoningSeparator = false;
+      const keepToolsWithChoiceNone =
+        apiStyle === "claude" ||
+        apiStyle === "google" ||
+        profile.category === "openai" ||
+        !isLocalEndpointUrl(profile.baseUrl);
       const synthResult = await streamChatCompletion({
         profile,
         apiKey,
         messages: conversation,
         reasoningEffort: effectiveReasoningEffort,
         includeReasoningSummary,
-        tools: undefined,
-        enableNativeTools: false,
+        includeEncryptedReasoning,
+        tools: keepToolsWithChoiceNone && toolsEnabled ? tools : undefined,
+        enableNativeTools: keepToolsWithChoiceNone ? nativeToolsEnabled : false,
+        disabledNativeTools: keepToolsWithChoiceNone ? disabledNativeTools : undefined,
+        disableToolCalls: keepToolsWithChoiceNone,
         signal,
         fetchImpl,
         runtime,
         callbacks: {
-          onReasoningDelta: callbacks?.onReasoningDelta,
+          onReasoningStart: callbacks?.onReasoningStart,
+          onReasoningEnd: callbacks?.onReasoningEnd,
+          onReasoningDelta: (delta) => {
+            if (
+              !synthReasoningSeparator &&
+              totalReasoning.length > 0 &&
+              !totalReasoning.endsWith("\n") &&
+              !delta.startsWith("\n")
+            ) {
+              callbacks?.onReasoningDelta?.("\n\n");
+            }
+            synthReasoningSeparator = true;
+            callbacks?.onReasoningDelta?.(delta);
+          },
           onImageOutput: callbacks?.onImageOutput,
           onAudioOutput: callbacks?.onAudioOutput,
           onTextDelta: (delta) => {
@@ -963,6 +1324,9 @@ export async function runChatWithTools(options: {
         totalReasoningDurationMs += synthResult.reasoningDurationMs;
       }
       totalImages.push(...synthResult.images);
+      if (synthResult.audios) {
+        totalAudios.push(...synthResult.audios);
+      }
       if (synthResult.webSources) {
         appendUniqueWebSources(totalWebSources, synthResult.webSources);
       }
@@ -977,6 +1341,7 @@ export async function runChatWithTools(options: {
         reasoning: totalReasoning,
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
+        audios: totalAudios.length > 0 ? totalAudios : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -990,6 +1355,7 @@ export async function runChatWithTools(options: {
     reasoning: totalReasoning,
     reasoningDurationMs: totalReasoningDurationMs || undefined,
     images: totalImages,
+    audios: totalAudios.length > 0 ? totalAudios : undefined,
     webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
     toolCalls: [],
     usage: buildFinalUsage(),
@@ -1010,16 +1376,14 @@ export async function generateEmbeddings(options: {
 }): Promise<EmbeddingResult> {
   const { profile, apiKey, inputs, signal, runtime, fetchImpl = runtime?.fetch ?? fetch } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
-  const timeoutMs = Math.max(5_000, profile.timeoutMs ?? 60_000);
   const built = buildEmbeddingRequest({ profile, apiKey, inputs });
-  const timed = createTimedSignal(timeoutMs, signal, runtime);
 
   try {
     const response = await fetchImpl(built.url, {
       method: "POST",
       headers: built.headers,
       body: JSON.stringify(built.body),
-      signal: timed.signal,
+      signal,
     });
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
@@ -1028,12 +1392,6 @@ export async function generateEmbeddings(options: {
     const json = (await response.json()) as unknown;
     return parseEmbeddingResponse(apiStyle, profile.model, json);
   } catch (err) {
-    if (timed.didTimeout()) {
-      throw new ProviderRequestError(
-        `Embedding request timed out after ${Math.round(timeoutMs / 1000)}s.`,
-        "network",
-      );
-    }
     if (err instanceof ProviderRequestError) {
       throw err;
     }
@@ -1041,8 +1399,6 @@ export async function generateEmbeddings(options: {
       redactSecrets(err instanceof Error ? err.message : String(err)),
       "network",
     );
-  } finally {
-    timed.cleanup();
   }
 }
 
@@ -1054,9 +1410,6 @@ export async function testProviderConnection(options: {
 }): Promise<ConnectionTestResult> {
   const { profile, apiKey, runtime, fetchImpl = runtime?.fetch ?? fetch } = options;
   const startedAt = Date.now();
-  const timeoutMs = Math.min(20_000, Math.max(5_000, profile.timeoutMs ?? 15_000));
-
-  let timed: ReturnType<typeof createTimedSignal> | null = null;
 
   try {
     const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -1105,13 +1458,10 @@ export async function testProviderConnection(options: {
       maxOutputTokens: testEffort && testEffort !== "off" ? 2048 : 64,
     });
 
-    timed = createTimedSignal(timeoutMs, undefined, runtime);
-
     const response = await fetchImpl(built.url, {
       method: "POST",
       headers: built.headers,
       body: JSON.stringify(built.body),
-      signal: timed.signal,
     });
     const latencyMs = Date.now() - startedAt;
 
@@ -1136,9 +1486,7 @@ export async function testProviderConnection(options: {
     };
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
-    const message = timed?.didTimeout()
-      ? `Connection timed out after ${Math.round(timeoutMs / 1000)}s`
-      : redactSecrets(err instanceof Error ? err.message : String(err));
+    const message = redactSecrets(err instanceof Error ? err.message : String(err));
     return {
       profileId: profile.id,
       ok: false,
@@ -1146,8 +1494,6 @@ export async function testProviderConnection(options: {
       statusCode: err instanceof ProviderRequestError ? err.statusCode : undefined,
       message,
     };
-  } finally {
-    timed?.cleanup();
   }
 }
 
@@ -1162,17 +1508,22 @@ export async function fetchProviderModels(options: {
   runtime?: ProviderRuntime;
 }): Promise<ModelsListResult> {
   const { profile, apiKey, runtime, fetchImpl = runtime?.fetch ?? fetch } = options;
-  let timed: ReturnType<typeof createTimedSignal> | null = null;
+  if (profile.apiKeyRequired !== false && !apiKey.trim()) {
+    return {
+      profileId: profile.id,
+      ok: false,
+      models: [],
+      error: "Enter an API key first to fetch available models.",
+    };
+  }
 
   try {
     const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
     const built = buildListModelsRequest({ profile, apiKey });
-    timed = createTimedSignal(15_000, undefined, runtime);
 
     const response = await fetchImpl(built.url, {
       method: "GET",
       headers: built.headers,
-      signal: timed.signal,
     });
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
@@ -1196,12 +1547,8 @@ export async function fetchProviderModels(options: {
       profileId: profile.id,
       ok: false,
       models: [],
-      error: timed?.didTimeout()
-        ? "Timed out fetching model list."
-        : redactSecrets(err instanceof Error ? err.message : String(err)),
+      error: redactSecrets(err instanceof Error ? err.message : String(err)),
     };
-  } finally {
-    timed?.cleanup();
   }
 }
 
@@ -1228,18 +1575,16 @@ export async function compactConversationWithProvider(options: {
   runtime?: ProviderRuntime;
 }): Promise<CompactionResult> {
   const { profile, apiKey, messages, signal, runtime, fetchImpl = runtime?.fetch ?? fetch } = options;
-  const timeoutMs = Math.max(15_000, profile.timeoutMs ?? 60_000);
 
   // 1. Prioritize OpenAI's inherent `/responses/compact` API when using official OpenAI series
   if (profile.category === "openai") {
-    const timed = createTimedSignal(timeoutMs, signal, runtime);
     try {
       const built = buildOpenAiNativeCompactRequest({ profile, apiKey, messages });
       const resp = await fetchImpl(built.url, {
         method: "POST",
         headers: built.headers,
         body: JSON.stringify(built.body),
-        signal: timed.signal,
+        signal,
       });
       if (resp.ok) {
         const json = (await resp.json().catch(() => null)) as unknown;
@@ -1259,21 +1604,27 @@ export async function compactConversationWithProvider(options: {
         return { summary: "", model: profile.model, method: "native-openai", aborted: true };
       }
       // Fall through cleanly to prompt fallback when `/responses/compact` is unavailable
-    } finally {
-      timed.cleanup();
     }
   }
 
   // 2. Prioritize Anthropic's inherent Context Management Compaction (`compact-2026-01-12`) for Claude series
-  if (profile.category === "claude") {
-    const timed = createTimedSignal(timeoutMs, signal, runtime);
+  //    Anthropic enforces a 50,000-token minimum trigger; skip calling it on short histories to avoid
+  //    paying for a no-op request before falling back to structured summarization.
+  const estimatedHistoryChars = messages.reduce(
+    (sum, m) =>
+      sum +
+      m.parts.reduce((ps, p) => ps + (p.type === "text" ? p.text.length : 0), 0),
+    0,
+  );
+  const approxInputTokens = Math.ceil(estimatedHistoryChars / 4);
+  if (profile.category === "claude" && approxInputTokens >= 45_000) {
     try {
       const built = buildClaudeNativeCompactRequest({ profile, apiKey, messages });
       const resp = await fetchImpl(built.url, {
         method: "POST",
         headers: built.headers,
         body: JSON.stringify(built.body),
-        signal: timed.signal,
+        signal,
       });
       if (resp.ok) {
         const json = (await resp.json().catch(() => null)) as unknown;
@@ -1292,8 +1643,6 @@ export async function compactConversationWithProvider(options: {
         return { summary: "", model: profile.model, method: "native-claude", aborted: true };
       }
       // Fall through cleanly to prompt fallback when native beta compaction is unavailable
-    } finally {
-      timed.cleanup();
     }
   }
 

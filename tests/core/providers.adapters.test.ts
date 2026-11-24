@@ -1168,4 +1168,138 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
     );
     expect(gemRes.text).toBe("Fallback preserved Zotero tools.");
   });
+
+  it("preserves verbatim Anthropic multi-block thinking signatures, catches mid-stream SSE errors, and normalizes cross-provider compaction checkpoints", async () => {
+    // 1. Mid-stream SSE error throws ProviderRequestError instead of silently succeeding
+    const claudeProfile: ProviderProfile = {
+      id: "p-cl-err",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-5-5",
+    };
+    await expect(
+      streamChatCompletion({
+        profile: claudeProfile,
+        apiKey: "sk-ant-test",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+        fetchImpl: async () =>
+          sseResponse([
+            `event: error\ndata: ${JSON.stringify({ type: "error", error: { message: "overloaded_error: Overloaded" } })}\n\n`,
+          ]),
+      }),
+    ).rejects.toThrow(/Overloaded/);
+
+    // 2. Verbatim multi-block thinking signatures are preserved untouched during Claude tool continuation
+    const seenClaudeBodies: Array<Record<string, unknown>> = [];
+    const claudeToolRes = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      reasoningEffort: "medium",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Inspect paper" }] }],
+      tools: [SAMPLE_TOOL],
+      enableNativeTools: false,
+      executeTool: async (c) => ({ toolCallId: c.id, name: c.name, content: '{"ok":true}' }),
+      fetchImpl: async (_url, init) => {
+        seenClaudeBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (seenClaudeBodies.length === 1) {
+          return sseResponse([
+            `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "thinking" } })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Step A." } })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig_0" } })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 1, content_block: { type: "thinking" } })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 1, delta: { type: "thinking_delta", thinking: "Step B." } })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 1, delta: { type: "signature_delta", signature: "sig_1" } })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "toolu_1", name: "get_active_paper_metadata" } })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "{}" } })}\n\n`,
+            `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+          ]);
+        }
+        return sseResponse([
+          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } })}\n\n`,
+          `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+        ]);
+      },
+    });
+    expect(claudeToolRes.text).toBe("Done.");
+    const secondMsgs = seenClaudeBodies[1]?.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    const assistantMsg = secondMsgs.find((m) => m.role === "assistant");
+    const thinkingBlocks = assistantMsg?.content.filter((b) => b.type === "thinking") ?? [];
+    expect(thinkingBlocks).toEqual([
+      { type: "thinking", thinking: "Step A.", signature: "sig_0" },
+      { type: "thinking", thinking: "Step B.", signature: "sig_1" },
+    ]);
+
+    // 3. Switching from OpenAI native compaction checkpoint to Claude/Gemini never sends a leading assistant turn
+    const crossProviderMsgs = [
+      {
+        role: "assistant" as const,
+        parts: [
+          { type: "compaction" as const, encryptedContent: "enc_blob", summary: "Earlier paper summary" },
+        ],
+      },
+      { role: "user" as const, parts: [{ type: "text" as const, text: "Next question" }] },
+    ];
+    const claudeCrossReq = buildProviderRequest({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: crossProviderMsgs,
+      stream: true,
+    });
+    const claudeSentMsgs = claudeCrossReq.body.messages as Array<{ role: string }>;
+    expect(claudeSentMsgs[0]?.role).toBe("user");
+
+    // 4. Embedding adapter strips Google `models/` prefix and supports native Ollama `/api/embed`
+    const googleEmbed = buildEmbeddingRequest({
+      profile: {
+        id: "g-emb",
+        name: "Gemini Embed",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "models/gemini-embedding-2",
+      },
+      apiKey: "AIzaTest",
+      inputs: ["attention"],
+    });
+    expect(googleEmbed.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent",
+    );
+    const googleBatchEmbed = buildEmbeddingRequest({
+      profile: {
+        id: "g-emb",
+        name: "Gemini Embed",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "models/gemini-embedding-2",
+      },
+      apiKey: "AIzaTest",
+      inputs: ["attention", "transformers"],
+    });
+    expect(googleBatchEmbed.url).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:batchEmbedContents",
+    );
+
+    const ollamaEmbed = buildEmbeddingRequest({
+      profile: {
+        id: "ol-emb",
+        name: "Ollama Local",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "http://127.0.0.1:11434",
+        model: "nomic-embed-text",
+        apiKeyRequired: false,
+      },
+      apiKey: "",
+      inputs: ["attention"],
+    });
+    expect(ollamaEmbed.url).toBe("http://127.0.0.1:11434/api/embed");
+    const parsedOllama = parseEmbeddingResponse("openai", "nomic-embed-text", {
+      embeddings: [[0.1, 0.2, 0.3]],
+    });
+    expect(parsedOllama.vectors).toEqual([[0.1, 0.2, 0.3]]);
+    expect(parsedOllama.dimensions).toBe(3);
+  });
 });

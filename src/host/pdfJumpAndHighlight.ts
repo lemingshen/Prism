@@ -6,12 +6,12 @@
  */
 
 import {
-  matchQuoteToTextSpans,
   mergeLineRects,
   type RectBox,
   type TextLayerSpan,
 } from "../core/pdfHighlightMatch";
 import type { CitationAnchor } from "../core/types";
+import { computeWorkerClient } from "./computeWorkerClient";
 import { logger } from "./logger";
 import {
   getReaderPdfViewerApp,
@@ -89,7 +89,7 @@ function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | nu
 }
 
 async function resolveAttachmentForCitation(citation: CitationAnchor): Promise<Zotero.Item | null> {
-  const libraryId = Zotero.Libraries.userLibraryID;
+  const libraryId = citation.libraryID ?? Zotero.Libraries.userLibraryID;
   const candidateKeys = [citation.attachmentKey, citation.itemKey].filter(
     (k): k is string => Boolean(k && k.trim()),
   );
@@ -242,42 +242,58 @@ export async function jumpToCitationAndHighlight(
       return true; // Page open succeeded even if viewer is non-PDF (e.g. EPUB)
     }
 
-    if (textLayer && citation.quoteSnippet?.trim()) {
-      const { elements, spans } = collectLeafTextSpans(textLayer);
-      const match = matchQuoteToTextSpans(citation.quoteSnippet, spans);
+    if (citation.quoteSnippet?.trim()) {
+      const doc = iframeWin.document;
+      const candidatePages: number[] = [pageNumber];
+      if (pageNumber > 1) candidatePages.push(pageNumber - 1);
+      candidatePages.push(pageNumber + 1);
 
-      if (match && match.matchedSpanIndices.length > 0) {
-        const pageRect = pageEl.getBoundingClientRect();
-        const rawRects: RectBox[] = [];
-        let firstSpanEl: HTMLElement | null = null;
+      for (const candidatePageNum of candidatePages) {
+        const candPageEl =
+          candidatePageNum === pageNumber
+            ? pageEl
+            : (doc.querySelector<HTMLElement>(`.page[data-page-number="${candidatePageNum}"]`) ??
+              doc.querySelector<HTMLElement>(`[data-page-number="${candidatePageNum}"]`));
+        const candTextLayer = candPageEl?.querySelector<HTMLElement>(".textLayer") ?? null;
+        if (!candPageEl || !candTextLayer) continue;
 
-        for (const spanIdx of match.matchedSpanIndices) {
-          const el = elements[spanIdx];
-          if (!el) continue;
-          if (!firstSpanEl) firstSpanEl = el;
-          const r = el.getBoundingClientRect();
-          if (r.width > 0.5 && r.height > 0.5) {
-            rawRects.push({
-              left: r.left - pageRect.left,
-              top: r.top - pageRect.top,
-              width: r.width,
-              height: r.height,
-            });
+        const { elements, spans } = collectLeafTextSpans(candTextLayer);
+        if (spans.length === 0) continue;
+
+        const match = await computeWorkerClient.matchQuoteSpans(citation.quoteSnippet, spans);
+        if (match && match.matchedSpanIndices.length > 0) {
+          const pageRect = candPageEl.getBoundingClientRect();
+          const rawRects: RectBox[] = [];
+          let firstSpanEl: HTMLElement | null = null;
+
+          for (const spanIdx of match.matchedSpanIndices) {
+            const el = elements[spanIdx];
+            if (!el) continue;
+            if (!firstSpanEl) firstSpanEl = el;
+            const r = el.getBoundingClientRect();
+            if (r.width > 0.5 && r.height > 0.5) {
+              rawRects.push({
+                left: r.left - pageRect.left,
+                top: r.top - pageRect.top,
+                width: r.width,
+                height: r.height,
+              });
+            }
           }
-        }
 
-        if (firstSpanEl) {
-          firstSpanEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-        const mergedRects = mergeLineRects(rawRects);
-        if (mergedRects.length > 0) {
-          flashHighlightOverlayOnPage(
-            iframeWin,
-            pageEl,
-            mergedRects,
-            citation.label ? `Cited · ${citation.label}` : `Cited · p. ${pageNumber}`,
-          );
-          return true;
+          if (firstSpanEl) {
+            firstSpanEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+          const mergedRects = mergeLineRects(rawRects);
+          if (mergedRects.length > 0) {
+            flashHighlightOverlayOnPage(
+              iframeWin,
+              candPageEl,
+              mergedRects,
+              citation.label ? `Cited · ${citation.label}` : `Cited · p. ${candidatePageNum}`,
+            );
+            return true;
+          }
         }
       }
     }

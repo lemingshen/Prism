@@ -57,8 +57,9 @@ function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | nu
 
 async function resolvePdfAttachment(
   itemKey: string,
+  libraryIDOverride?: number,
 ): Promise<{ paper: Zotero.Item; attachment: Zotero.Item } | null> {
-  const libraryID = Zotero.Libraries.userLibraryID;
+  const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
   const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
   if (!item || item.deleted) return null;
 
@@ -185,6 +186,7 @@ class AnnotationManager {
     win: Window,
     input: {
       itemKey: string;
+      libraryID?: number;
       summary?: string;
       annotations: ProposeAnnotationSpec[];
     },
@@ -196,7 +198,7 @@ class AnnotationManager {
       return { error: "No annotations were specified to propose." };
     }
 
-    const resolved = await resolvePdfAttachment(input.itemKey);
+    const resolved = await resolvePdfAttachment(input.itemKey, input.libraryID);
     if (!resolved) {
       return {
         error: "Could not find a PDF attachment for this paper to annotate.",
@@ -288,6 +290,7 @@ class AnnotationManager {
         id: `ann-${createUuid().slice(0, 10)}`,
         itemKey: paper.key,
         attachmentKey: attachment.key,
+        libraryID: attachment.libraryID,
         paperTitle,
         annotationType,
         color: hex,
@@ -357,7 +360,7 @@ class AnnotationManager {
       return updated;
     }
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const defaultLibraryID = Zotero.Libraries.userLibraryID;
     const createdIds: number[] = [];
     const createdKeys: string[] = [];
 
@@ -365,12 +368,14 @@ class AnnotationManager {
       // Pre-resolve attachment items outside transaction
       const attByKey = new Map<string, Zotero.Item>();
       for (const item of toCreate) {
-        if (!attByKey.has(item.attachmentKey)) {
-          const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, item.attachmentKey);
+        const itemLibId = item.libraryID ?? defaultLibraryID;
+        const mapKey = `${itemLibId}:${item.attachmentKey}`;
+        if (!attByKey.has(mapKey)) {
+          const att = await Zotero.Items.getByLibraryAndKeyAsync(itemLibId, item.attachmentKey);
           if (!att || att.deleted) {
             throw new Error(`PDF attachment "${item.attachmentKey}" not found in Zotero library.`);
           }
-          attByKey.set(item.attachmentKey, att);
+          attByKey.set(mapKey, att);
         }
       }
 
@@ -383,7 +388,8 @@ class AnnotationManager {
         createdIds.length = 0;
         createdKeys.length = 0;
         for (const item of toCreate) {
-          const att = attByKey.get(item.attachmentKey);
+          const itemLibId = item.libraryID ?? defaultLibraryID;
+          const att = attByKey.get(`${itemLibId}:${item.attachmentKey}`);
           if (!att) continue;
 
           const ann = new Zotero.Item("annotation") as Zotero.Item & {
@@ -395,10 +401,10 @@ class AnnotationManager {
             annotationPageLabel?: string;
             annotationSortIndex?: string;
             annotationPosition?: string;
-            save?: () => Promise<number>;
+            save?: (opts?: { skipSelect?: boolean }) => Promise<number>;
           };
 
-          ann.libraryID = att.libraryID || libraryID;
+          ann.libraryID = att.libraryID || itemLibId;
           ann.parentID = att.id;
           ann.annotationType = item.annotationType;
           ann.annotationColor = item.color;
@@ -416,7 +422,7 @@ class AnnotationManager {
           }
 
           if (typeof dbApi?.executeTransaction === "function" && typeof ann.save === "function") {
-            await ann.save();
+            await ann.save({ skipSelect: true });
           } else {
             await ann.saveTx();
           }
@@ -482,7 +488,7 @@ class AnnotationManager {
     const existing = this.proposals.get(proposalId) ?? fallbackProposal;
     if (!existing) return null;
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = existing.items[0]?.libraryID ?? Zotero.Libraries.userLibraryID;
     const idsToErase = new Set<number>(existing.createdAnnotationIds ?? []);
 
     if (idsToErase.size === 0 && existing.createdAnnotationKeys?.length) {
@@ -530,7 +536,7 @@ class AnnotationManager {
       logger.error(err, `Failed undoing annotation proposal ${proposalId}`);
       const errored: ApprovalProposal = {
         ...existing,
-        error: err instanceof Error ? err.message : String(err),
+        error: formatZoteroError(err),
         updatedAt: Date.now(),
       };
       this.proposals.set(errored.id, errored);
@@ -543,7 +549,10 @@ class AnnotationManager {
    * Leverages Zotero 8+ native `Zotero.Search` annotation conditions where supported,
    * with seamless Zotero 7 fallback and full multi-dimension filtering.
    */
-  public async searchLibraryAnnotations(query: AnnotationSearchQuery): Promise<{
+  public async searchLibraryAnnotations(
+    query: AnnotationSearchQuery,
+    libraryIDOverride?: number,
+  ): Promise<{
     results: AnnotationSearchResult[];
     collections: Array<{ key: string; name: string }>;
     tags: string[];
@@ -552,7 +561,7 @@ class AnnotationManager {
       return { results: [], collections: [], tags: [] };
     }
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
     const annotationItems: Zotero.Item[] = [];
 
     // Path A: Try Zotero 8+ native `Zotero.Search` with `itemType = "annotation"`
@@ -565,15 +574,25 @@ class AnnotationManager {
         search.addCondition("tag", "contains", query.tag.trim().replace(/^#/, ""));
       }
       const ids = await search.search();
-      for (const id of ids) {
-        const it = Zotero.Items.get(id);
-        if (it && !it.deleted && it.isAnnotation?.()) {
-          annotationItems.push(it);
+      if (ids.length > 0 || Boolean(query.tag?.trim())) {
+        const itemsApi = Zotero.Items as unknown as {
+          getAsync?: (itemIds: number[]) => Promise<Zotero.Item[]>;
+        };
+        const hydrated =
+          typeof itemsApi.getAsync === "function" && ids.length > 0
+            ? await itemsApi.getAsync(ids)
+            : ids
+                .map((id) => Zotero.Items.get(id))
+                .filter((it): it is Zotero.Item => Boolean(it));
+        for (const it of hydrated) {
+          if (it && !it.deleted && it.isAnnotation?.()) {
+            annotationItems.push(it);
+          }
         }
+        usedNativeSearch = ids.length > 0;
       }
-      usedNativeSearch = true;
     } catch (err) {
-      logger.debug(`Native annotation search fallback triggered: ${String(err)}`);
+      logger.debug(`Native annotation search fallback triggered: ${formatZoteroError(err)}`);
     }
 
     // Path B: Universal fallback across Zotero 7–10 via `Zotero.Items.getAll`

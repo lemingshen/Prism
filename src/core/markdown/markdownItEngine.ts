@@ -269,7 +269,7 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     const citIndex = env.citationIndex ?? new Map<string, CitationAnchor>();
     const collected = env.collectedCitations;
 
-    const multiNumMatch = rest.match(/^\[(\d+(?:\s*,\s*\d+)+)\]/);
+    const multiNumMatch = anchors.length > 0 ? rest.match(/^\[(\d+(?:\s*,\s*\d+)+)\]/) : null;
     if (multiNumMatch) {
       if (!silent) {
         const parts = multiNumMatch[1]!.split(",").map((s) => s.trim()).filter(Boolean);
@@ -287,13 +287,17 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     }
 
     const citMatch = rest.match(
-      /^\[(\d+|S\d+|pp?\.\s*\d+(?:[-–]\d+)?|[A-Z][A-Za-zÀ-ÿ.'-]+(?:\s+(?:et\s+al\.?|&\s+[A-Z][A-Za-zÀ-ÿ.'-]+))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*pp?\.\s*\d+(?:[-–]\d+)?)?)\]/i,
+      /^\[(\d+|S\d+|pp?\.\s*\d+(?:[-–]\d+)?|[\p{L}][\p{L}.'-]*(?:\s+(?:(?:van|von|de|del|der|la|le|da|di|el)\s+)*[\p{L}][\p{L}.'-]*)*(?:\s+(?:et\s+al\.?|&\s+[\p{L}][\p{L}.'-]*))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*pp?\.\s*\d+(?:[-–]\d+)?)?)\]/iu,
     );
     if (!citMatch) {
       return false;
     }
+    const inner = citMatch[1]!.trim();
+    // Avoid hijacking plain numeric array indices (`arr[1]`) when no citation anchors exist
+    if (/^\d+$/.test(inner) && anchors.length === 0) {
+      return false;
+    }
     if (!silent) {
-      const inner = citMatch[1]!.trim();
       const lowerInner = inner.toLowerCase();
       const pageNumFromInner = inner.match(/pp?\.\s*(\d+)/i)?.[1];
       const matched =
@@ -303,7 +307,7 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
           ? anchors.find((c) => {
               const samePage = c.pageNumber === Number(pageNumFromInner);
               if (!samePage) return false;
-              const surname = inner.match(/^([A-Z][A-Za-zÀ-ÿ.'-]+)/)?.[1]?.toLowerCase();
+              const surname = inner.match(/^([\p{L}][\p{L}.'-]*)/u)?.[1]?.toLowerCase();
               if (!surname || surname === "p" || surname === "pp") return true;
               return (
                 (c.label ?? "").toLowerCase().includes(surname) ||

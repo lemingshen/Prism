@@ -159,4 +159,40 @@ describe("Export Pipelines: CSV, Excel .xlsx, Markdown, and citation-aware Word 
     expect(docXml).toContain("<w:hyperlink");
     expect(relsXml).toContain("zotero://open-pdf/library/items/PDF1?page=3");
   });
+
+  it("strips XML 1.0 illegal control characters from extracted PDF text in .xlsx and .docx exports", () => {
+    const dirtyTable: ExtractionTableState = {
+      ...SAMPLE_TABLE,
+      title: "Dirty\u0000\u0007Title\u000BTest",
+      rows: [
+        {
+          ...SAMPLE_TABLE.rows[0]!,
+          paperTitle: "PDF\u0008Ligature\u001FTitle",
+        },
+      ],
+    };
+    const hasIllegalControl = (s: string) =>
+      Array.from(s).some((ch) => {
+        const code = ch.charCodeAt(0);
+        return (
+          (code >= 0x00 && code <= 0x08) ||
+          code === 0x0b ||
+          code === 0x0c ||
+          (code >= 0x0e && code <= 0x1f)
+        );
+      });
+
+    const xlsx = exportExtractionTableToXlsx(dirtyTable);
+    const sheetXml = readZipEntryTexts(xlsx).get("xl/worksheets/sheet1.xml")!;
+    expect(sheetXml).toContain("PDFLigatureTitle");
+    expect(hasIllegalControl(sheetXml)).toBe(false);
+
+    const docx = exportLiteratureReviewToDocx("Summary with \u0007bell\u0000 and [link](zotero://open-pdf/library/items/PDF1?page=2)", {
+      title: dirtyTable.title,
+    });
+    const docXml = readZipEntryTexts(docx).get("word/document.xml")!;
+    const relsXml = readZipEntryTexts(docx).get("word/_rels/document.xml.rels")!;
+    expect(hasIllegalControl(docXml)).toBe(false);
+    expect(relsXml).toContain("zotero://open-pdf/library/items/PDF1?page=2");
+  });
 });

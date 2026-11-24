@@ -31,8 +31,12 @@ export function watchZoteroTheme(
   onThemeChange: (theme: ThemeSnapshot) => void,
 ): () => void {
   let lastSerialized = "";
+  let disposed = false;
+  let pendingTimer: number | null = null;
 
   const emitIfChanged = () => {
+    pendingTimer = null;
+    if (disposed || win.closed) return;
     const next = readZoteroTheme(win);
     const serialized = JSON.stringify(next);
     if (serialized === lastSerialized) {
@@ -42,23 +46,28 @@ export function watchZoteroTheme(
     onThemeChange(next);
   };
 
+  const scheduleEmit = () => {
+    if (disposed || win.closed) return;
+    if (pendingTimer !== null) {
+      win.clearTimeout(pendingTimer);
+    }
+    // Wait a tick for Zotero's stylesheets to settle after color-scheme switch
+    pendingTimer = win.setTimeout(emitIfChanged, 20);
+  };
+
   const disposers: Array<() => void> = [];
 
   if (typeof win.matchMedia === "function") {
     const mediaQuery = win.matchMedia("(prefers-color-scheme: dark)");
     if (mediaQuery) {
-      const onMediaChange = () => {
-        // Wait a tick for Zotero's stylesheets to settle after color-scheme switch
-        win.setTimeout(emitIfChanged, 20);
-      };
-      mediaQuery.addEventListener("change", onMediaChange);
-      disposers.push(() => mediaQuery.removeEventListener("change", onMediaChange));
+      mediaQuery.addEventListener("change", scheduleEmit);
+      disposers.push(() => mediaQuery.removeEventListener("change", scheduleEmit));
     }
   }
 
   if (typeof MutationObserver !== "undefined" && win.document.documentElement) {
     const observer = new MutationObserver(() => {
-      win.setTimeout(emitIfChanged, 20);
+      scheduleEmit();
     });
     observer.observe(win.document.documentElement, {
       attributes: true,
@@ -68,6 +77,15 @@ export function watchZoteroTheme(
   }
 
   return () => {
+    disposed = true;
+    if (pendingTimer !== null) {
+      try {
+        win.clearTimeout(pendingTimer);
+      } catch {
+        // Ignore teardown timer clear errors
+      }
+      pendingTimer = null;
+    }
     for (const dispose of disposers) {
       try {
         dispose();

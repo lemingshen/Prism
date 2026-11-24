@@ -12,6 +12,7 @@ declare namespace _ZoteroTypes {
       "maxContextTokens": number;
       "sidebarWidth": number;
       "fontSize": number;
+      "uiFontSize": number;
       "maxToolSteps": number;
       "showCostEstimates": boolean;
       "autoCompactEnabled": boolean;

@@ -18,9 +18,10 @@ import {
   MCP_PROTOCOL_VERSION,
   type JsonRpcRequest,
 } from "../core/mcpProtocol";
-import type { InboundMcpMode, InboundMcpStatus } from "../core/types";
+import type { AnnotationKind, InboundMcpMode, InboundMcpStatus } from "../core/types";
 import { getPref, setPref } from "../utils/prefs";
 import { annotationManager } from "./annotationManager";
+import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { logger } from "./logger";
@@ -130,6 +131,20 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         startPage: { type: "integer" },
         endPage: { type: "integer" },
         query: { type: "string" },
+      },
+      required: ["itemKey"],
+    },
+    annotations: { readOnlyHint: true },
+    minMode: "read-only",
+  },
+  {
+    name: "get_paper_notes",
+    description: "List user-authored child Zotero notes attached to a paper by itemKey.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemKey: { type: "string" },
+        maxNotes: { type: "integer" },
       },
       required: ["itemKey"],
     },
@@ -254,10 +269,16 @@ class InboundMcpServer {
   public getStatus(): InboundMcpStatus {
     const mode = this.getMode();
     const endpointUrl = this.getEndpointUrl();
+    const serverApi =
+      typeof Zotero !== "undefined"
+        ? (Zotero as unknown as { Server?: { isEnabled?: boolean; Endpoints?: Record<string, unknown> } })
+            .Server
+        : undefined;
+    const serverReady = Boolean(serverApi?.Endpoints && serverApi.isEnabled !== false);
     return {
       mode,
       endpointUrl,
-      listening: this.registered && mode !== "disabled",
+      listening: this.registered && serverReady && mode !== "disabled",
       clientConfigSnippet: buildInboundMcpConfigSnippet(endpointUrl),
     };
   }
@@ -353,6 +374,9 @@ class InboundMcpServer {
     }
 
     const method = String(req.method ?? "POST").toUpperCase();
+    if (method === "OPTIONS") {
+      return [204, "text/plain", ""];
+    }
     if (method === "GET") {
       return [
         200,
@@ -404,6 +428,11 @@ class InboundMcpServer {
       ];
     }
 
+    // JSON-RPC 2.0 notifications have no `id` and expect HTTP 204/202 with empty body per Streamable HTTP MCP spec
+    if (rpc.method.startsWith("notifications/") && rpc.id === undefined) {
+      return [204, "text/plain", ""];
+    }
+
     if (rpc.method === "notifications/initialized" || rpc.method === "ping") {
       return [200, "application/json", JSON.stringify(buildMcpJsonRpcSuccess(id, {}))];
     }
@@ -439,13 +468,14 @@ class InboundMcpServer {
 
       try {
         const resultObj = await this.executeInboundTool(toolName, args, mode);
+        const rec = resultObj && typeof resultObj === "object" ? (resultObj as { error?: unknown; ok?: unknown }) : {};
         return [
           200,
           "application/json",
           JSON.stringify(
             buildMcpJsonRpcSuccess(id, {
               content: [{ type: "text", text: JSON.stringify(resultObj, null, 2) }],
-              isError: Boolean((resultObj as { error?: unknown }).error),
+              isError: Boolean(rec.error || rec.ok === false),
             }),
           ),
         ];
@@ -513,16 +543,44 @@ class InboundMcpServer {
     }
 
     if (toolName === "search_annotations") {
+      const rawType = typeof args.annotationType === "string" ? args.annotationType : "all";
       const { results } = await annotationManager.searchLibraryAnnotations({
         text: typeof args.text === "string" ? args.text : undefined,
         comment: typeof args.comment === "string" ? args.comment : undefined,
         tag: typeof args.tag === "string" ? args.tag : undefined,
         color: typeof args.color === "string" ? args.color : undefined,
+        annotationType: rawType as "all" | AnnotationKind,
         author: typeof args.author === "string" ? args.author : undefined,
         collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
         limit: Number(args.limit) || 25,
       });
       return { count: results.length, annotations: results };
+    }
+
+    if (toolName === "get_paper_notes") {
+      const itemKey = String(args.itemKey ?? "").trim();
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, itemKey);
+      if (!item || item.deleted || !item.isRegularItem?.()) {
+        return { error: `Paper item "${itemKey}" not found.` };
+      }
+      const maxNotes = Math.min(25, Math.max(1, Number(args.maxNotes) || 10));
+      const notes = (item.getNotes?.() ?? [])
+        .slice(0, maxNotes)
+        .map((id) => Zotero.Items.get(id))
+        .filter((n): n is Zotero.Item => {
+          if (!n || n.deleted) return false;
+          if (n.hasTag?.(PRISM_CHAT_STORE_TAG) || n.hasTag?.(PRISM_WORKSPACE_TAG)) return false;
+          return !String(n.getNote?.() ?? "").includes('data-prism-chat-store="1"');
+        })
+        .map((n) => ({
+          noteKey: n.key,
+          text: String(n.getNote?.() ?? "")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 4000),
+        }));
+      return { count: notes.length, notes };
     }
 
     if (toolName === "read_paper_pages") {

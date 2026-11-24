@@ -16,6 +16,7 @@ import {
 import { resolveApiStyle, resolveModelCapabilities } from "../core/providers/catalog";
 import { streamChatCompletion, type ProviderRuntime } from "../core/providers/client";
 import { resolveProviderForTask } from "../core/providers/routing";
+import { redactSecrets } from "../core/redact";
 import type {
   CitationAnchor,
   ExtractionColumn,
@@ -245,13 +246,25 @@ class ExtractionManager {
           break;
         }
       }
+      let venue: string | undefined;
+      for (const field of ["publicationTitle", "proceedingsTitle", "conferenceName", "bookTitle", "publisher"]) {
+        try {
+          const val = String(paper.getField?.(field) ?? "").trim();
+          if (val) {
+            venue = val;
+            break;
+          }
+        } catch {
+          // Field not valid on this Zotero itemType
+        }
+      }
       return {
         itemKey: paper.key,
         attachmentKey,
         paperTitle: String(paper.getField?.("title") ?? "Untitled").trim(),
         authorsSummary: summarizeAuthors(paper),
         year,
-        venue: String(paper.getField?.("publicationTitle") ?? "").trim() || undefined,
+        venue,
         doi: String(paper.getField?.("DOI") ?? "").trim() || undefined,
         status: "pending",
         cells: {},
@@ -360,7 +373,7 @@ class ExtractionManager {
               { role: "user", parts: [{ type: "text", text: prompt.user }] },
             ],
             reasoningEffort: effort,
-            maxOutputTokens: 1600,
+            maxOutputTokens: 4096,
             signal: controller.signal,
             runtime,
           });
@@ -377,7 +390,7 @@ class ExtractionManager {
           }
         } catch (err) {
           row.status = "error";
-          row.error = err instanceof Error ? err.message : String(err);
+          row.error = redactSecrets(err instanceof Error ? err.message : String(err));
         }
 
         table.completedCount += 1;
@@ -486,6 +499,25 @@ class ExtractionManager {
       data: docxBytes,
     });
     return { ...res, format: "docx" };
+  }
+
+  /**
+   * Exports a single assistant reply or literature draft as a standalone `.md` file.
+   */
+  public async exportReviewDraftMarkdown(
+    win: Window,
+    input: { title: string; markdown: string },
+  ): Promise<{ ok: boolean; format: ExtractionExportFormat; message: string }> {
+    const slug = sanitizeSlug(input.title || "prism-response");
+    const res = await promptSaveFile(win, {
+      title: "Export Response as Markdown (.md)",
+      defaultFileName: `${slug}.md`,
+      defaultExtension: "md",
+      filterLabel: "Markdown (*.md)",
+      filterPattern: "*.md",
+      data: input.markdown,
+    });
+    return { ...res, format: "markdown" };
   }
 }
 

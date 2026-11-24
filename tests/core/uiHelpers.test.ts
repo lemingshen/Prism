@@ -19,6 +19,8 @@ describe("uiHelpers", () => {
     expect(formatTokenCount(420)).toBe("420");
     expect(formatTokenCount(4250)).toBe("4.3k");
     expect(formatTokenCount(14200)).toBe("14k");
+    expect(formatTokenCount(1_000_000)).toBe("1M");
+    expect(formatTokenCount(1_050_000)).toBe("1.05M");
   });
 
   it("derives concise thread titles", () => {

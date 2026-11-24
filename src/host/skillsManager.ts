@@ -23,6 +23,11 @@ import type {
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import { logger } from "./logger";
+import {
+  formatZoteroError,
+  getLocalProfileDir,
+  promptSaveFileCrossVersion,
+} from "./zoteroDbHelpers";
 
 const SKILLS_BACKUP_TAG = "_ai_prism_skills_backup";
 
@@ -55,11 +60,8 @@ class SkillsManager {
 
   private getSkillsDirPath(): string | null {
     const pathUtils = getPathUtils();
-    if (!pathUtils || typeof Zotero === "undefined") return null;
-    const profileDir =
-      (Zotero as unknown as { Profile?: { dir?: string } }).Profile?.dir ??
-      (Zotero as unknown as { DataDirectory?: { dir?: string } }).DataDirectory?.dir;
-    if (!profileDir) return null;
+    const profileDir = getLocalProfileDir();
+    if (!pathUtils || !profileDir) return null;
     return pathUtils.join(profileDir, "prism-cache", "skills");
   }
 
@@ -163,10 +165,23 @@ class SkillsManager {
     };
 
     const idx = list.findIndex((s) => s.id === clean.id);
+    const oldSlug = idx >= 0 ? list[idx]?.slug : undefined;
     if (idx >= 0) list[idx] = clean;
     else list.push(clean);
     this.skills = [...list];
     await this.persistToDisk();
+
+    // Remove stale `<oldSlug>.SKILL.md` file when a user skill's trigger/slug was renamed
+    if (oldSlug && oldSlug !== clean.slug && clean.source === "user") {
+      const io = getIoUtils();
+      const pathUtils = getPathUtils();
+      const dir = this.getSkillsDirPath();
+      if (io && pathUtils && dir) {
+        await io
+          .remove(pathUtils.join(dir, `${oldSlug}.SKILL.md`), { ignoreAbsent: true })
+          .catch(() => {});
+      }
+    }
     return this.listSkills();
   }
 
@@ -250,9 +265,112 @@ class SkillsManager {
     } catch (err) {
       return {
         ok: false,
-        message: err instanceof Error ? err.message : "Failed to back up skills.",
+        message: formatZoteroError(err),
       };
     }
+  }
+
+  /**
+   * Restores user skills from a previously synced "Prism Skills Backup" Zotero Note (`FR-8.5`).
+   */
+  public async restoreSkillsFromZoteroNote(): Promise<{
+    ok: boolean;
+    message: string;
+    restoredCount?: number;
+  }> {
+    if (typeof Zotero === "undefined") {
+      return { ok: false, message: "Zotero host unavailable." };
+    }
+    try {
+      const libraryID = Zotero.Libraries.userLibraryID;
+      const search = new Zotero.Search({ libraryID });
+      search.addCondition("tag", "is", SKILLS_BACKUP_TAG);
+      search.addCondition("deleted", "false");
+      const ids = await search.search();
+      let note: Zotero.Item | null = null;
+      for (const id of ids) {
+        const it = Zotero.Items.get(id);
+        if (it && !it.deleted && it.isNote?.()) {
+          note = it;
+          break;
+        }
+      }
+      if (!note) {
+        return {
+          ok: false,
+          message: 'No "Prism Skills Backup" Zotero note was found in this library.',
+        };
+      }
+      const html = String(note.getNote?.() ?? "");
+      const unescape = (s: string) =>
+        s
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, "&");
+      const matches = Array.from(html.matchAll(/<pre[^>]*>([\s\S]*?)<\/pre>/gi));
+      if (matches.length === 0) {
+        return { ok: false, message: "Backup note does not contain any SKILL.md blocks." };
+      }
+
+      const list = await this.ensureLoaded();
+      const bySlug = new Map(list.map((s) => [s.slug, s]));
+      let restoredCount = 0;
+
+      for (const m of matches) {
+        const md = unescape(m[1] ?? "").trim();
+        if (!md) continue;
+        const parsed = parseSkillMarkdown(md, { source: "user" });
+        const existing = bySlug.get(parsed.slug);
+        if (existing) {
+          // Preserve builtin id/source if restoring edits onto a built-in skill; otherwise update in place
+          await this.saveSkill({
+            ...parsed,
+            id: existing.id,
+            source: existing.source,
+          });
+        } else {
+          await this.saveSkill(parsed);
+        }
+        restoredCount += 1;
+      }
+
+      return {
+        ok: true,
+        restoredCount,
+        message: `Restored ${restoredCount} skill${restoredCount === 1 ? "" : "s"} from Zotero Note backup.`,
+      };
+    } catch (err) {
+      return { ok: false, message: formatZoteroError(err) };
+    }
+  }
+
+  /**
+   * Exports a single skill as a portable `<slug>.SKILL.md` file via cross-version FilePicker (`FR-8.5`).
+   */
+  public async exportSkillToFile(
+    win: Window,
+    skillId: string,
+  ): Promise<{ ok: boolean; message: string }> {
+    const list = await this.listSkills();
+    const skill = list.find((s) => s.id === skillId);
+    if (!skill) {
+      return { ok: false, message: "Skill not found." };
+    }
+    const res = await promptSaveFileCrossVersion(win, {
+      title: `Export Skill — ${skill.name}`,
+      defaultFileName: `${skill.slug}.SKILL.md`,
+      defaultExtension: "md",
+      filterLabel: "Markdown Skill (*.md)",
+      filterPattern: "*.md",
+      data: serializeSkillToMarkdown(skill),
+    });
+    return { ok: res.ok, message: res.message };
+  }
+
+  public destroy(): void {
+    this.skills = null;
+    this.loadPromise = null;
   }
 
   /**

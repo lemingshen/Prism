@@ -39,7 +39,26 @@ export interface ParsedStreamChunk {
   textDelta?: string;
   reasoningDelta?: string;
   reasoningStarted?: boolean;
+  reasoningEnded?: boolean;
   reasoningSignatureDelta?: string;
+  /** Content block index for thinking blocks (preserves per-block cryptographic signatures on Claude) */
+  reasoningBlockIndex?: number;
+  /** Content block index closed by `content_block_stop` on Claude streams */
+  stoppedBlockIndex?: number;
+  /** Verbatim Anthropic `content_block_start` payload for lossless multi-turn tool continuation */
+  anthropicBlockStart?: { index: number; block: Record<string, unknown> };
+  /** Verbatim Anthropic `content_block_delta` payload for lossless multi-turn tool continuation */
+  anthropicBlockDelta?: { index: number; delta: Record<string, unknown> };
+  /** Verbatim Gemini `candidates[0].content.parts` items (preserves all thoughtSignatures and code execution blocks) */
+  geminiRawParts?: Array<Record<string, unknown>>;
+  /** Verbatim OpenAI Responses API `response.output_item.done` item for stateless encrypted reasoning replay */
+  openAiOutputItem?: { index: number; item: Record<string, unknown> };
+  /** Full authoritative `response.output` array from OpenAI Responses API `response.completed` */
+  openAiCompletedOutput?: Array<Record<string, unknown>>;
+  /** Identifies whether an OpenAI-compatible Chat Completions endpoint streamed `reasoning_content` (DeepSeek/Kimi/Qwen) or `reasoning` (OpenRouter) */
+  openAiReasoningField?: "reasoning_content" | "reasoning";
+  /** Verbatim OpenRouter `delta.reasoning_details` objects for lossless multi-turn reasoning replay */
+  openAiReasoningDetailsDelta?: Array<Record<string, unknown>>;
   image?: GeneratedImageOutput;
   audio?: GeneratedAudioOutput;
   toolCallDeltas?: ToolCallDelta[];
@@ -50,6 +69,10 @@ export interface ParsedStreamChunk {
   serverToolBlockIndex?: number;
   /** Grounded web sources/citations returned by provider built-in search/fetch tools */
   webSources?: ProviderWebSource[];
+  /** Provider stop / finish reason (e.g., Anthropic `end_turn`, `pause_turn`, `max_tokens`, `tool_use`) */
+  stopReason?: string;
+  /** Mid-stream upstream error payload (e.g. Anthropic `error` or OpenAI `response.failed`) */
+  streamError?: string;
   usage?: Partial<TokenUsage>;
   done?: boolean;
 }
@@ -75,7 +98,11 @@ export function resolveEffectiveNativeServerTools(
   return supported.filter((tool) => !disabledNativeTools.has(tool));
 }
 
-function normalizeWebSource(url: unknown, title?: unknown): ProviderWebSource | null {
+function normalizeWebSource(
+  url: unknown,
+  title?: unknown,
+  cited?: boolean,
+): ProviderWebSource | null {
   if (typeof url !== "string") return null;
   const trimmedUrl = url.trim();
   if (!/^https?:\/\//i.test(trimmedUrl)) return null;
@@ -87,7 +114,7 @@ function normalizeWebSource(url: unknown, title?: unknown): ProviderWebSource | 
       cleanTitle = trimmedUrl;
     }
   }
-  return { title: cleanTitle, url: trimmedUrl };
+  return cited ? { title: cleanTitle, url: trimmedUrl, cited: true } : { title: cleanTitle, url: trimmedUrl };
 }
 
 function formatClaudeServerToolLabel(rawName: unknown): string {
@@ -222,6 +249,16 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
     );
 
     if (msg.role === "assistant") {
+      const rawOutputItems = msg.parts.filter(
+        (p): p is Extract<LlmChatMessage["parts"][number], { type: "raw_openai_output_item" }> =>
+          p.type === "raw_openai_output_item",
+      );
+      if (rawOutputItems.length > 0) {
+        for (const rawPart of rawOutputItems) {
+          input.push(rawPart.item);
+        }
+        continue;
+      }
       const assistantText = textParts.map((p) => p.text).join("\n").trim();
       if (assistantText) {
         input.push({
@@ -299,7 +336,11 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
 
     if (msg.role === "assistant" && toolCalls.length > 0) {
       const text = textParts.map((p) => p.text).join("\n");
-      out.push({
+      const chatReasoning = msg.parts.find(
+        (p): p is Extract<LlmChatMessage["parts"][number], { type: "openai_chat_reasoning" }> =>
+          p.type === "openai_chat_reasoning",
+      );
+      const assistantMsg: Record<string, unknown> = {
         role: "assistant",
         content: text || null,
         tool_calls: toolCalls.map((tc) => ({
@@ -310,7 +351,16 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
             arguments: tc.toolCall.argumentsJson || JSON.stringify(tc.toolCall.parsedArguments),
           },
         })),
-      });
+      };
+      if (chatReasoning?.reasoningContent !== undefined) {
+        assistantMsg.reasoning_content = chatReasoning.reasoningContent;
+      } else if (chatReasoning?.reasoning !== undefined) {
+        assistantMsg.reasoning = chatReasoning.reasoning;
+      }
+      if (chatReasoning?.reasoningDetails && chatReasoning.reasoningDetails.length > 0) {
+        assistantMsg.reasoning_details = chatReasoning.reasoningDetails;
+      }
+      out.push(assistantMsg);
       continue;
     }
 
@@ -361,7 +411,9 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
 
     const contentBlocks: Array<Record<string, unknown>> = [];
     for (const part of msg.parts) {
-      if (part.type === "thinking") {
+      if (part.type === "raw_anthropic_block") {
+        contentBlocks.push(part.block);
+      } else if (part.type === "thinking") {
         contentBlocks.push({
           type: "thinking",
           thinking: part.thinking,
@@ -398,7 +450,32 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
     }
 
     if (contentBlocks.length > 0) {
-      chatMessages.push({ role: msg.role, content: contentBlocks });
+      // Cross-provider safety: Anthropic requires the first message to use role "user"
+      // (e.g. when continuing a conversation compacted natively on OpenAI).
+      if (chatMessages.length === 0 && msg.role === "assistant") {
+        const textOnly = contentBlocks
+          .filter((b) => b.type === "text" && typeof b.text === "string")
+          .map((b) => String(b.text))
+          .join("\n")
+          .trim();
+        if (textOnly) {
+          chatMessages.push({
+            role: "user",
+            content: [{ type: "text", text: `[Compacted conversation summary from earlier turns]\n${textOnly}` }],
+          });
+          chatMessages.push({
+            role: "assistant",
+            content: [{ type: "text", text: "Understood. Continuing from the compacted context." }],
+          });
+        }
+      } else {
+        const prev = chatMessages[chatMessages.length - 1];
+        if (prev && prev.role === msg.role && Array.isArray(prev.content)) {
+          prev.content = [...prev.content, ...contentBlocks];
+        } else {
+          chatMessages.push({ role: msg.role, content: contentBlocks });
+        }
+      }
     }
   }
 
@@ -415,6 +492,7 @@ function buildGeminiPayload(
   tools?: ToolDefinition[],
   maxOutputTokens?: number,
   nativeServerTools: NativeServerToolKind[] = [],
+  disableToolCalls = false,
 ): Record<string, unknown> {
   const systemParts: Array<{ text: string }> = [];
   const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
@@ -431,7 +509,9 @@ function buildGeminiPayload(
 
     const parts: Array<Record<string, unknown>> = [];
     for (const part of msg.parts) {
-      if (part.type === "text") {
+      if (part.type === "raw_gemini_part") {
+        parts.push(part.part);
+      } else if (part.type === "text") {
         if (part.text.length > 0) {
           parts.push({ text: part.text });
         }
@@ -472,10 +552,29 @@ function buildGeminiPayload(
     }
 
     if (parts.length > 0) {
-      contents.push({
-        role: msg.role === "assistant" ? "model" : "user",
-        parts,
-      });
+      // Cross-provider safety: ensure Gemini history starts with a "user" turn
+      if (contents.length === 0 && msg.role === "assistant") {
+        const textOnly = parts
+          .filter((p) => typeof p.text === "string")
+          .map((p) => String(p.text))
+          .join("\n")
+          .trim();
+        if (textOnly) {
+          contents.push({
+            role: "user",
+            parts: [{ text: `[Compacted conversation summary from earlier turns]\n${textOnly}` }],
+          });
+          contents.push({
+            role: "model",
+            parts: [{ text: "Understood. Continuing from the compacted context." }],
+          });
+        }
+      } else {
+        contents.push({
+          role: msg.role === "assistant" ? "model" : "user",
+          parts,
+        });
+      }
     }
   }
 
@@ -540,6 +639,13 @@ function buildGeminiPayload(
   if (Object.keys(unifiedTool).length > 0) {
     body.tools = [unifiedTool];
   }
+  if (disableToolCalls && filteredClientTools.length > 0) {
+    body.toolConfig = {
+      functionCallingConfig: {
+        mode: "NONE",
+      },
+    };
+  }
   return body;
 }
 
@@ -550,9 +656,13 @@ export function buildProviderRequest(options: {
   stream: boolean;
   reasoningEffort?: ReasoningEffort;
   includeReasoningSummary?: boolean;
+  /** When true on OpenAI Responses API (`store: false`), requests `include: ["reasoning.encrypted_content"]` for lossless multi-turn tool continuation. */
+  includeEncryptedReasoning?: boolean;
   tools?: ToolDefinition[];
   enableNativeTools?: boolean;
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
+  /** When true, keeps tool definitions in requests for multi-turn tool-history validation while forbidding further tool calls (`tool_choice: none` / `mode: NONE`). */
+  disableToolCalls?: boolean;
   maxOutputTokens?: number;
 }): BuiltProviderRequest {
   const {
@@ -562,9 +672,11 @@ export function buildProviderRequest(options: {
     stream,
     reasoningEffort,
     includeReasoningSummary = stream,
+    includeEncryptedReasoning = true,
     tools,
     enableNativeTools = false,
     disabledNativeTools,
+    disableToolCalls = false,
     maxOutputTokens,
   } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -632,6 +744,9 @@ export function buildProviderRequest(options: {
     const combinedClaudeTools = [...claudeServerTools, ...clientTools];
     if (combinedClaudeTools.length > 0) {
       body.tools = combinedClaudeTools;
+      if (disableToolCalls) {
+        body.tool_choice = { type: "none" };
+      }
     }
 
     if (reasoningEffort && reasoningEffort !== "off") {
@@ -640,7 +755,12 @@ export function buildProviderRequest(options: {
         body.thinking = { type: "adaptive", display: "summarized" };
         body.output_config = { effort };
         if (!maxOutputTokens) {
-          body.max_tokens = 16000;
+          body.max_tokens =
+            effort === "max" || effort === "xhigh"
+              ? 64000
+              : effort === "high"
+                ? 32000
+                : 16000;
         }
       } else if (caps.thinkingStrategy === "anthropic-budget") {
         const budget = ANTHROPIC_BUDGET_MAP[reasoningEffort];
@@ -677,6 +797,7 @@ export function buildProviderRequest(options: {
       tools,
       maxOutputTokens,
       activeNativeTools,
+      disableToolCalls,
     );
     const headers = mergeCustomHeaders(
       {
@@ -732,6 +853,9 @@ export function buildProviderRequest(options: {
     const combinedOpenAiTools = [...openAiServerTools, ...clientTools];
     if (combinedOpenAiTools.length > 0) {
       body.tools = combinedOpenAiTools;
+      if (disableToolCalls) {
+        body.tool_choice = "none";
+      }
     }
     if (maxOutputTokens) {
       body.max_output_tokens = maxOutputTokens;
@@ -752,6 +876,9 @@ export function buildProviderRequest(options: {
         body.reasoning = includeReasoningSummary
           ? { effort: mapped, summary: "auto" }
           : { effort: mapped };
+        if (includeEncryptedReasoning) {
+          body.include = ["reasoning.encrypted_content"];
+        }
       }
     }
 
@@ -790,7 +917,7 @@ export function buildProviderRequest(options: {
         parameters: tool.parameters,
       },
     }));
-    body.tool_choice = "auto";
+    body.tool_choice = disableToolCalls ? "none" : "auto";
   }
 
   if (maxOutputTokens) {
@@ -876,7 +1003,12 @@ export function parseProviderSseEvent(
     }
     if (eventType === "content_block_start") {
       const idx = typeof parsed.index === "number" ? parsed.index : 0;
-      const block = parsed.content_block as
+      const rawBlock = parsed.content_block as Record<string, unknown> | undefined;
+      const anthropicBlockStart =
+        rawBlock && typeof rawBlock === "object"
+          ? { index: idx, block: { ...rawBlock } }
+          : undefined;
+      const block = rawBlock as
         | {
             type?: string;
             id?: string;
@@ -889,7 +1021,8 @@ export function parseProviderSseEvent(
       if (block?.type === "thinking") {
         return {
           reasoningStarted: true,
-          ...(idx > 0 ? { reasoningDelta: "\n\n" } : {}),
+          reasoningBlockIndex: idx,
+          anthropicBlockStart,
         };
       }
       if (block?.type === "tool_use" && block.name) {
@@ -901,6 +1034,7 @@ export function parseProviderSseEvent(
               name: block.name,
             },
           ],
+          anthropicBlockStart,
         };
       }
       if (block?.type === "server_tool_use") {
@@ -921,14 +1055,12 @@ export function parseProviderSseEvent(
               ...(query ? { summary: query.slice(0, 140) } : {}),
             },
           ],
+          anthropicBlockStart,
         };
       }
       if (
-        block?.type === "web_search_tool_result" ||
-        block?.type === "web_fetch_tool_result" ||
-        block?.type === "code_execution_tool_result" ||
-        block?.type === "bash_code_execution_tool_result" ||
-        block?.type === "text_editor_code_execution_tool_result"
+        typeof block?.type === "string" &&
+        (block.type.endsWith("_tool_result") || block.type === "server_tool_result")
       ) {
         const label = formatClaudeServerToolLabel(block.type.replace(/_tool_result$/, ""));
         const activityId = block.tool_use_id || `claude-srv-${idx}`;
@@ -987,13 +1119,19 @@ export function parseProviderSseEvent(
             },
           ],
           ...(webSources.length > 0 ? { webSources } : {}),
+          anthropicBlockStart,
         };
       }
-      return null;
+      return anthropicBlockStart ? { anthropicBlockStart } : null;
     }
     if (eventType === "content_block_delta") {
       const idx = typeof parsed.index === "number" ? parsed.index : 0;
-      const delta = parsed.delta as
+      const rawDelta = parsed.delta as Record<string, unknown> | undefined;
+      const anthropicBlockDelta =
+        rawDelta && typeof rawDelta === "object"
+          ? { index: idx, delta: { ...rawDelta } }
+          : undefined;
+      const delta = rawDelta as
         | {
             type?: string;
             text?: string;
@@ -1004,30 +1142,55 @@ export function parseProviderSseEvent(
           }
         | undefined;
       if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
-        return { reasoningDelta: delta.thinking };
+        return { reasoningDelta: delta.thinking, reasoningBlockIndex: idx, anthropicBlockDelta };
       }
       if (delta?.type === "signature_delta" && typeof delta.signature === "string") {
-        return { reasoningSignatureDelta: delta.signature };
+        return {
+          reasoningSignatureDelta: delta.signature,
+          reasoningBlockIndex: idx,
+          anthropicBlockDelta,
+        };
       }
       if (delta?.type === "text_delta" && typeof delta.text === "string") {
-        return { textDelta: delta.text };
+        return { textDelta: delta.text, anthropicBlockDelta };
       }
       if (delta?.type === "citations_delta" && delta.citation) {
-        const src = normalizeWebSource(delta.citation.url, delta.citation.title);
-        return src ? { webSources: [src] } : null;
+        const src = normalizeWebSource(delta.citation.url, delta.citation.title, true);
+        return src ? { webSources: [src], anthropicBlockDelta } : anthropicBlockDelta ? { anthropicBlockDelta } : null;
       }
       if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
         return {
           toolCallDeltas: [{ index: idx, argumentsDelta: delta.partial_json }],
+          anthropicBlockDelta,
         };
       }
-      return null;
+      return anthropicBlockDelta ? { anthropicBlockDelta } : null;
+    }
+    if (eventType === "content_block_stop") {
+      const idx = typeof parsed.index === "number" ? parsed.index : 0;
+      return { stoppedBlockIndex: idx };
     }
     if (eventType === "message_delta") {
+      const delta = parsed.delta as { stop_reason?: string } | undefined;
+      const stopReason =
+        typeof delta?.stop_reason === "string" && delta.stop_reason.trim().length > 0
+          ? delta.stop_reason.trim()
+          : undefined;
       const usage = parsed.usage as { output_tokens?: number } | undefined;
-      return typeof usage?.output_tokens === "number"
-        ? { usage: { outputTokens: usage.output_tokens } }
-        : null;
+      const hasOutputTokens = typeof usage?.output_tokens === "number";
+      if (!stopReason && !hasOutputTokens) {
+        return null;
+      }
+      return {
+        ...(stopReason ? { stopReason } : {}),
+        ...(hasOutputTokens ? { usage: { outputTokens: usage.output_tokens } } : {}),
+      };
+    }
+    if (eventType === "error") {
+      const errObj = parsed.error as { message?: string; type?: string } | undefined;
+      return {
+        streamError: errObj?.message || errObj?.type || "Anthropic upstream stream error.",
+      };
     }
     if (eventType === "message_stop") {
       return { done: true };
@@ -1055,6 +1218,9 @@ export function parseProviderSseEvent(
             groundingChunks?: Array<{
               web?: { uri?: string; title?: string };
             }>;
+            groundingSupports?: Array<{
+              groundingChunkIndices?: number[];
+            }>;
           };
           urlContextMetadata?: {
             urlMetadata?: Array<{
@@ -1070,8 +1236,12 @@ export function parseProviderSseEvent(
     let toolCounter = 0;
     const serverToolActivities: ToolActivityRecord[] = [];
     const webSources: ProviderWebSource[] = [];
+    const geminiRawParts: Array<Record<string, unknown>> = [];
 
     for (const part of parts) {
+      if (part && typeof part === "object") {
+        geminiRawParts.push({ ...(part as Record<string, unknown>) });
+      }
       if (part.functionCall?.name) {
         const args = part.functionCall.args ?? {};
         const call: ToolCall = {
@@ -1128,8 +1298,23 @@ export function parseProviderSseEvent(
         ? grounding.webSearchQueries.filter((q): q is string => typeof q === "string" && q.trim().length > 0)
         : [];
       const chunks = Array.isArray(grounding.groundingChunks) ? grounding.groundingChunks : [];
-      for (const gc of chunks) {
-        const src = normalizeWebSource(gc.web?.uri, gc.web?.title);
+      const citedChunkIndices = new Set<number>();
+      if (Array.isArray(grounding.groundingSupports)) {
+        for (const support of grounding.groundingSupports) {
+          if (Array.isArray(support?.groundingChunkIndices)) {
+            for (const idx of support.groundingChunkIndices) {
+              if (typeof idx === "number") citedChunkIndices.add(idx);
+            }
+          }
+        }
+      }
+      for (let i = 0; i < chunks.length; i += 1) {
+        const gc = chunks[i];
+        const src = normalizeWebSource(
+          gc?.web?.uri,
+          gc?.web?.title,
+          citedChunkIndices.has(i) ? true : undefined,
+        );
         if (src) webSources.push(src);
       }
       if (queries.length > 0 || webSources.length > 0) {
@@ -1162,6 +1347,9 @@ export function parseProviderSseEvent(
       }
     }
 
+    if (geminiRawParts.length > 0) {
+      out.geminiRawParts = geminiRawParts;
+    }
     if (serverToolActivities.length > 0) {
       out.serverToolActivities = serverToolActivities;
     }
@@ -1186,6 +1374,7 @@ export function parseProviderSseEvent(
 
     return out.textDelta ||
       out.reasoningDelta ||
+      out.geminiRawParts ||
       out.image ||
       out.audio ||
       out.completedToolCalls ||
@@ -1198,14 +1387,30 @@ export function parseProviderSseEvent(
 
   // OpenAI Responses API SSE events (`POST /v1/responses`)
   const responseEventType = typeof parsed.type === "string" ? parsed.type : evt.event;
+  if (responseEventType === "error" || responseEventType === "response.failed") {
+    const errObj =
+      (parsed.error as { message?: string } | undefined) ??
+      ((parsed.response as { error?: { message?: string } } | undefined)?.error);
+    return {
+      streamError: errObj?.message || "OpenAI response stream failed.",
+    };
+  }
   if (responseEventType.startsWith("response.")) {
+    if (responseEventType === "response.audio.delta" && typeof parsed.delta === "string" && parsed.delta) {
+      return {
+        audio: {
+          mimeType: "audio/wav",
+          dataBase64: parsed.delta,
+        },
+      };
+    }
     if (responseEventType === "response.output_text.delta" && typeof parsed.delta === "string") {
       return parsed.delta.length > 0 ? { textDelta: parsed.delta } : null;
     }
     if (responseEventType === "response.output_text.annotation.added") {
       const ann = parsed.annotation as { type?: string; url?: string; title?: string } | undefined;
       if (ann?.type === "url_citation") {
-        const src = normalizeWebSource(ann.url, ann.title);
+        const src = normalizeWebSource(ann.url, ann.title, true);
         return src ? { webSources: [src] } : null;
       }
       return null;
@@ -1279,7 +1484,10 @@ export function parseProviderSseEvent(
     }
     if (responseEventType === "response.output_item.done") {
       const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
-      const item = parsed.item as
+      const rawItem = parsed.item as Record<string, unknown> | undefined;
+      const openAiOutputItem =
+        rawItem && typeof rawItem === "object" ? { index: idx, item: { ...rawItem } } : undefined;
+      const item = rawItem as
         | {
             type?: string;
             id?: string;
@@ -1295,6 +1503,9 @@ export function parseProviderSseEvent(
             outputs?: Array<{ type?: string; logs?: string; url?: string }>;
           }
         | undefined;
+      if (item?.type === "reasoning") {
+        return { reasoningEnded: true, openAiOutputItem };
+      }
       if (item?.type === "web_search_call") {
         const webSources: ProviderWebSource[] = [];
         if (Array.isArray(item.action?.sources)) {
@@ -1321,6 +1532,7 @@ export function parseProviderSseEvent(
             },
           ],
           ...(webSources.length > 0 ? { webSources } : {}),
+          openAiOutputItem,
         };
       }
       if (item?.type === "code_interpreter_call") {
@@ -1346,6 +1558,7 @@ export function parseProviderSseEvent(
             },
           ],
           ...(outImage ? { image: outImage } : {}),
+          openAiOutputItem,
         };
       }
       if (item?.type === "image_generation_call") {
@@ -1369,9 +1582,10 @@ export function parseProviderSseEvent(
             },
           ],
           ...(generatedImg ? { image: generatedImg } : {}),
+          openAiOutputItem,
         };
       }
-      return null;
+      return openAiOutputItem ? { openAiOutputItem } : null;
     }
     if (
       responseEventType === "response.function_call_arguments.delta" &&
@@ -1385,6 +1599,7 @@ export function parseProviderSseEvent(
     if (responseEventType === "response.completed") {
       const responseObj = parsed.response as
         | {
+            output?: unknown[];
             usage?: {
               input_tokens?: number;
               output_tokens?: number;
@@ -1393,8 +1608,16 @@ export function parseProviderSseEvent(
           }
         | undefined;
       const usage = responseObj?.usage;
+      const completedOutput = Array.isArray(responseObj?.output)
+        ? responseObj.output.filter(
+            (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"),
+          )
+        : undefined;
       return {
         done: true,
+        ...(completedOutput && completedOutput.length > 0
+          ? { openAiCompletedOutput: completedOutput.map((entry) => ({ ...entry })) }
+          : {}),
         ...(usage
           ? {
               usage: {
@@ -1417,6 +1640,8 @@ export function parseProviderSseEvent(
           content?: string | null;
           reasoning_content?: string | null;
           reasoning?: string | null;
+          reasoning_details?: unknown[];
+          audio?: { data?: string; transcript?: string; format?: string };
           tool_calls?: Array<{
             index?: number;
             id?: string;
@@ -1430,11 +1655,29 @@ export function parseProviderSseEvent(
   const delta = choices?.[0]?.delta;
   if (typeof delta?.reasoning_content === "string" && delta.reasoning_content.length > 0) {
     out.reasoningDelta = delta.reasoning_content;
+    out.openAiReasoningField = "reasoning_content";
   } else if (typeof delta?.reasoning === "string" && delta.reasoning.length > 0) {
     out.reasoningDelta = delta.reasoning;
+    out.openAiReasoningField = "reasoning";
+  }
+  if (Array.isArray(delta?.reasoning_details) && delta.reasoning_details.length > 0) {
+    const validDetails = delta.reasoning_details.filter(
+      (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"),
+    );
+    if (validDetails.length > 0) {
+      out.openAiReasoningDetailsDelta = validDetails.map((entry) => ({ ...entry }));
+    }
   }
   if (typeof delta?.content === "string" && delta.content.length > 0) {
     out.textDelta = delta.content;
+  }
+  if (delta?.audio?.data) {
+    const fmt = (delta.audio.format || "wav").toLowerCase();
+    out.audio = {
+      mimeType: fmt === "mp3" ? "audio/mpeg" : fmt === "opus" ? "audio/ogg" : `audio/${fmt}`,
+      dataBase64: delta.audio.data,
+      transcript: delta.audio.transcript,
+    };
   }
   if (Array.isArray(delta?.tool_calls) && delta.tool_calls.length > 0) {
     out.toolCallDeltas = delta.tool_calls.map((tc, i) => ({
@@ -1460,7 +1703,14 @@ export function parseProviderSseEvent(
     };
   }
 
-  return out.textDelta || out.reasoningDelta || out.toolCallDeltas || out.usage ? out : null;
+  return out.textDelta ||
+    out.reasoningDelta ||
+    out.openAiReasoningDetailsDelta ||
+    out.audio ||
+    out.toolCallDeltas ||
+    out.usage
+    ? out
+    : null;
 }
 
 /**
@@ -1483,7 +1733,8 @@ export function buildEmbeddingRequest(options: {
   }
 
   if (apiStyle === "google") {
-    const encodedModel = encodeURIComponent(profile.model);
+    const cleanModel = profile.model.trim().replace(/^models\//i, "");
+    const encodedModel = encodeURIComponent(cleanModel);
     const headers = mergeCustomHeaders(
       {
         "Content-Type": "application/json",
@@ -1507,20 +1758,38 @@ export function buildEmbeddingRequest(options: {
       headers,
       body: {
         requests: inputs.map((text) => ({
-          model: `models/${profile.model}`,
+          model: `models/${cleanModel}`,
           content: { parts: [{ text }] },
         })),
       },
     };
   }
 
-  // OpenAI-style /embeddings (OpenAI, Ollama, LM Studio, OpenRouter, custom)
+  // Native Ollama `/api/embed` when user configures bare Ollama host (e.g. `http://localhost:11434` without `/v1`)
+  const isNativeOllama =
+    profile.category === "other" &&
+    /:11434(?:\/api)?$/i.test(baseUrl) &&
+    !/\/v1$/i.test(baseUrl);
   const baseHeaders: Record<string, string> = {
     "Content-Type": "application/json",
   };
   if (apiKey.trim()) {
     baseHeaders.Authorization = `Bearer ${apiKey.trim()}`;
   }
+
+  if (isNativeOllama) {
+    const root = baseUrl.replace(/\/api$/i, "");
+    return {
+      url: `${root}/api/embed`,
+      headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
+      body: {
+        model: profile.model,
+        input: inputs.length === 1 ? inputs[0] : inputs,
+      },
+    };
+  }
+
+  // OpenAI-style /embeddings (OpenAI, Ollama `/v1`, LM Studio, OpenRouter, custom)
   return {
     url: `${baseUrl}/embeddings`,
     headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
@@ -1560,12 +1829,21 @@ export function parseEmbeddingResponse(
   }
 
   const data = obj.data as Array<{ index?: number; embedding?: number[] }> | undefined;
-  const sorted = Array.isArray(data)
-    ? [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-    : [];
-  const vectors = sorted
-    .map((entry) => entry.embedding)
-    .filter((vec): vec is number[] => Array.isArray(vec));
+  let vectors: number[][] = [];
+  if (Array.isArray(data)) {
+    const sorted = [...data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    vectors = sorted
+      .map((entry) => entry.embedding)
+      .filter((vec): vec is number[] => Array.isArray(vec));
+  } else if (Array.isArray(obj.embeddings)) {
+    // Ollama native `/api/embed` returns `{ embeddings: number[][] }`
+    vectors = (obj.embeddings as unknown[]).filter(
+      (vec): vec is number[] => Array.isArray(vec) && (vec.length === 0 || typeof vec[0] === "number"),
+    );
+  } else if (Array.isArray(obj.embedding)) {
+    // Legacy Ollama `/api/embeddings` returns `{ embedding: number[] }`
+    vectors = [obj.embedding as number[]];
+  }
   const usage = obj.usage as { prompt_tokens?: number; total_tokens?: number } | undefined;
 
   return {
@@ -1621,26 +1899,72 @@ export function buildListModelsRequest(options: {
   };
 }
 
+export const MAX_RECENT_MODELS = 5;
+
+function parseModelTimestampMs(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    // OpenAI / OpenRouter / Ollama return Unix seconds (< 1e12); handle ms too
+    return value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const num = Number(value);
+    if (Number.isFinite(num) && num > 0) {
+      return num < 1e12 ? num * 1000 : num;
+    }
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
+function extractEmbeddedModelDateMs(modelId: string): number {
+  const iso = modelId.match(/(?:^|[-_@])(20\d{2})-(\d{2})-(\d{2})(?:$|[-_])/);
+  if (iso) {
+    const ms = Date.parse(`${iso[1]}-${iso[2]}-${iso[3]}T00:00:00Z`);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const compact = modelId.match(/(?:^|[-_@])(20\d{2})(\d{2})(\d{2})(?:$|[-_])/);
+  if (compact) {
+    const ms = Date.parse(`${compact[1]}-${compact[2]}-${compact[3]}T00:00:00Z`);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return 0;
+}
+
 export function parseListModelsResponse(
   apiStyle: ApiWireStyle,
   rawJson: unknown,
   category?: ProviderProfile["category"],
+  limit: number = MAX_RECENT_MODELS,
 ): string[] {
   const obj = (rawJson ?? {}) as Record<string, unknown>;
   const seen = new Set<string>();
-  const ids: string[] = [];
+  const entries: Array<{ id: string; publishedAtMs: number; embeddedDateMs: number }> = [];
 
-  const push = (id: unknown) => {
+  const push = (id: unknown, publishedAtMs = 0) => {
     if (typeof id !== "string") return;
     const cleaned = id.trim().replace(/^models\//, "");
     if (cleaned && !seen.has(cleaned)) {
       seen.add(cleaned);
-      ids.push(cleaned);
+      entries.push({
+        id: cleaned,
+        publishedAtMs,
+        embeddedDateMs: extractEmbeddedModelDateMs(cleaned),
+      });
     }
   };
 
   if (apiStyle === "google") {
-    const models = obj.models as Array<{ name?: string; supportedGenerationMethods?: string[] }> | undefined;
+    const models = obj.models as
+      | Array<{
+          name?: string;
+          supportedGenerationMethods?: string[];
+          createTime?: string;
+          updateTime?: string;
+        }>
+      | undefined;
     if (Array.isArray(models)) {
       for (const m of models) {
         if (
@@ -1650,29 +1974,69 @@ export function parseListModelsResponse(
         ) {
           continue;
         }
-        push(m?.name);
+        const ts = parseModelTimestampMs(m?.createTime ?? m?.updateTime);
+        push(m?.name, ts);
       }
     }
-    return sortModelsBySotaPriority(ids, category ?? "google");
+  } else {
+    const data = obj.data as
+      | Array<{
+          id?: string;
+          created?: number | string;
+          created_at?: string | number;
+          published_at?: string | number;
+          release_date?: string | number;
+          modified_at?: string | number;
+        }>
+      | undefined;
+    if (Array.isArray(data)) {
+      for (const m of data) {
+        const id = typeof m?.id === "string" ? m.id.trim() : "";
+        // Exclude non-chat audio/moderation/legacy-completion/fine-tune endpoints from OpenAI model lists
+        if (
+          category === "openai" &&
+          (/(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
+            id,
+          ) ||
+            /^ft:/i.test(id))
+        ) {
+          continue;
+        }
+        const ts = parseModelTimestampMs(
+          m?.created_at ?? m?.created ?? m?.published_at ?? m?.release_date ?? m?.modified_at,
+        );
+        push(id, ts);
+      }
+    }
   }
 
-  const data = obj.data as Array<{ id?: string }> | undefined;
-  if (Array.isArray(data)) {
-    for (const m of data) {
-      const id = typeof m?.id === "string" ? m.id.trim() : "";
-      // Exclude non-chat audio/moderation/legacy-completion endpoints from OpenAI chat model lists
-      if (
-        category === "openai" &&
-        /(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
-          id,
-        )
-      ) {
-        continue;
-      }
-      push(id);
-    }
+  if (entries.length === 0) {
+    return [];
   }
-  return sortModelsBySotaPriority(ids, category);
+
+  const effectiveCategory = category ?? (apiStyle === "google" ? "google" : undefined);
+  const sotaOrder = sortModelsBySotaPriority(
+    entries.map((e) => e.id),
+    effectiveCategory,
+  );
+  const sotaRank = new Map<string, number>();
+  sotaOrder.forEach((id, idx) => sotaRank.set(id, idx));
+
+  entries.sort((a, b) => {
+    // 1. Most recently published timestamp from provider API first (`created` / `created_at`)
+    if (a.publishedAtMs !== b.publishedAtMs) {
+      return b.publishedAtMs - a.publishedAtMs;
+    }
+    // 2. Fallback to embedded release date in model ID (e.g. `-2026-03-01` / `-20260929`)
+    if (a.embeddedDateMs !== b.embeddedDateMs) {
+      return b.embeddedDateMs - a.embeddedDateMs;
+    }
+    // 3. Tie-break by newest generation / SOTA priority
+    return (sotaRank.get(a.id) ?? 9999) - (sotaRank.get(b.id) ?? 9999);
+  });
+
+  const maxCount = Math.max(1, Math.round(limit));
+  return entries.slice(0, maxCount).map((e) => e.id);
 }
 
 /**

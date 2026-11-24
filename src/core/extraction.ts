@@ -51,8 +51,12 @@ export const DEFAULT_EXTRACTION_COLUMNS: ExtractionColumn[] = [
   },
 ];
 
+// eslint-disable-next-line no-control-regex
+const XML_ILLEGAL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
 function escapeXml(raw: string): string {
   return raw
+    .replace(XML_ILLEGAL_CHARS_RE, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

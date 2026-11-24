@@ -1,4 +1,5 @@
-import type { ChatExportScope, ChatNode, ChatSession, PaperChatStore } from "../types";
+import { renderMarkdownToZoteroNoteHtml } from "../libraryMutations";
+import type { ChatExportScope, ChatNode, ChatSession, CitationAnchor, PaperChatStore } from "../types";
 import {
   getActivePath,
   getNodeMarkdownText,
@@ -258,74 +259,45 @@ export function exportSessionToMarkdown(
   return lines.join("\n").trim() + "\n";
 }
 
-function markdownToSimpleNoteHtml(md: string): string {
-  const blocks: string[] = [];
-  const lines = md.split("\n");
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i] ?? "";
-    if (line.trim().startsWith("```")) {
-      const codeLines: string[] = [];
-      i += 1;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
-        codeLines.push(lines[i] ?? "");
-        i += 1;
-      }
-      i += 1;
-      blocks.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-      continue;
-    }
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-    if (line.trim() === "---") {
-      blocks.push("<hr/>");
-      i += 1;
-      continue;
-    }
-    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (hMatch) {
-      const level = hMatch[1]!.length;
-      blocks.push(`<h${level}>${escapeHtml(hMatch[2]!)}</h${level}>`);
-      i += 1;
-      continue;
-    }
-    if (line.startsWith("> ")) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && (lines[i] ?? "").startsWith("> ")) {
-        quoteLines.push((lines[i] ?? "").slice(2));
-        i += 1;
-      }
-      blocks.push(`<blockquote><p>${escapeHtml(quoteLines.join(" "))}</p></blockquote>`);
-      continue;
-    }
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i] ?? "")) {
-        items.push((lines[i] ?? "").replace(/^\s*[-*]\s+/, ""));
-        i += 1;
-      }
-      blocks.push(
-        `<ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`,
-      );
-      continue;
-    }
-    blocks.push(`<p>${escapeHtml(line)}</p>`);
-    i += 1;
-  }
-
-  return blocks.join("\n");
-}
-
 /**
  * Exports a session into a clean, readable Zotero Note HTML body (FR-2.7).
+ * Uses `renderMarkdownToZoteroNoteHtml` so bold, tables, LaTeX math, reasoning quotes,
+ * and `zotero://` citation links render natively inside Zotero's note editor.
  */
 export function exportSessionToZoteroNoteHtml(
   session: ChatSession,
   options: { exportScope: ChatExportScope; paperTitle?: string },
 ): string {
-  const markdown = exportSessionToMarkdown(session, options);
-  return `<div data-prism-export="1">\n${markdownToSimpleNoteHtml(markdown)}\n</div>`;
+  const markdown = exportSessionToMarkdown(session, options).replace(
+    /<details>\s*<summary>Thought process<\/summary>\s*([\s\S]*?)\s*<\/details>/gi,
+    (_m, inner: string) => {
+      const quoted = inner
+        .trim()
+        .split("\n")
+        .map((l) => `> ${l}`)
+        .join("\n");
+      return `> **Thought process**\n>\n${quoted}`;
+    },
+  );
+
+  // Collect all unique citations from the exported session so Zotero notes preserve clickable links
+  const citations: CitationAnchor[] = [];
+  const seen = new Set<string>();
+  const sourceNodes =
+    options.exportScope === "active-branch" ? getActivePath(session) : Object.values(session.nodes);
+  for (const node of sourceNodes) {
+    for (const cit of node.citations ?? []) {
+      const key = `${cit.itemKey}:${cit.pageNumber}:${cit.id}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        citations.push(cit);
+      }
+    }
+  }
+
+  const noteHtml = renderMarkdownToZoteroNoteHtml(markdown, {
+    title: session.title,
+    citations: citations.length > 0 ? citations : undefined,
+  });
+  return noteHtml.replace('<div data-schema-version="9">', '<div data-schema-version="9" data-prism-export="1">');
 }
