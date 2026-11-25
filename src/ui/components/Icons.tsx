@@ -176,6 +176,26 @@ export function FileTextIcon({ size = 14, class: className }: IconProps): JSX.El
   );
 }
 
+export function BookIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M3.2 12.6C3.2 11.8 3.85 11.2 4.65 11.2H12.8V2.2H4.65C3.85 2.2 3.2 2.85 3.2 3.65V12.6ZM3.2 12.6C3.2 13.35 3.85 13.8 4.65 13.8H12.8"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M5.8 5.4H10.4M5.8 7.8H9.2"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}
+
 export function QuoteIcon({ size = 13, class: className }: IconProps): JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>

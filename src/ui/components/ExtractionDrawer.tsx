@@ -12,6 +12,7 @@ import type {
   ExtractionTableState,
 } from "../../core/types";
 import { createUuid } from "../../core/uiHelpers";
+import { useI18n } from "../i18nContext";
 import {
   CloseIcon,
   DownloadIcon,
@@ -27,6 +28,7 @@ import { PrismSelect } from "./PrismSelect";
 
 interface ExtractionDrawerProps {
   sources: ExtractionSourceOption[];
+  preferredSourceId?: string | null;
   table: ExtractionTableState | null;
   hasActiveProvider: boolean;
   onRefreshSources: () => void;
@@ -50,6 +52,7 @@ interface ExtractionDrawerProps {
 
 export function ExtractionDrawer({
   sources,
+  preferredSourceId,
   table,
   hasActiveProvider,
   onRefreshSources,
@@ -60,13 +63,20 @@ export function ExtractionDrawer({
   onJumpToCitation,
   onClose,
 }: ExtractionDrawerProps): JSX.Element {
-  const [selectedSourceId, setSelectedSourceId] = useState<string>("");
+  const { t } = useI18n();
+  const [selectedSourceId, setSelectedSourceId] = useState<string>(preferredSourceId ?? "");
   const [columns, setColumns] = useState<ExtractionColumn[]>(() =>
     DEFAULT_EXTRACTION_COLUMNS.map((c) => ({ ...c })),
   );
   const [showColumnEditor, setShowColumnEditor] = useState(false);
   const [newColName, setNewColName] = useState("");
   const [newColInstruction, setNewColInstruction] = useState("");
+
+  useEffect(() => {
+    if (preferredSourceId && sources.some((s) => s.id === preferredSourceId)) {
+      setSelectedSourceId(preferredSourceId);
+    }
+  }, [preferredSourceId, sources]);
 
   useEffect(() => {
     if (sources.length > 0 && !sources.some((s) => s.id === selectedSourceId)) {
@@ -109,11 +119,11 @@ export function ExtractionDrawer({
   };
 
   return (
-    <section class="prism-ext-drawer" aria-label="Research extraction table">
+    <section class="prism-ext-drawer" aria-label={t("extraction.aria")}>
       <div class="prism-ann-head">
         <span class="prism-ann-head-title">
           <TableIcon size={13} />
-          <span>Extraction Matrix</span>
+          <span>{t("extraction.title")}</span>
           {table && (
             <span class="prism-ann-count">
               {table.completedCount}/{table.totalCount}
@@ -124,7 +134,7 @@ export function ExtractionDrawer({
           <button
             type="button"
             class="prism-icon-btn prism-ann-close"
-            title="Refresh Zotero collections & selection"
+            title={t("extraction.refreshTooltip")}
             onClick={onRefreshSources}
           >
             <RefreshIcon size={12} />
@@ -132,7 +142,7 @@ export function ExtractionDrawer({
           <button
             type="button"
             class="prism-icon-btn prism-ann-close"
-            title="Close extraction drawer"
+            title={t("extraction.closeTooltip")}
             onClick={onClose}
           >
             <CloseIcon size={13} />
@@ -146,12 +156,12 @@ export function ExtractionDrawer({
             size="sm"
             class="prism-ext-source-select"
             value={selectedSourceId}
-            ariaLabel="Paper source for extraction"
+            ariaLabel={t("extraction.sourceAria")}
             disabled={isRunning}
-            placeholder="Select papers or a collection in Zotero…"
+            placeholder={t("extraction.sourcePh")}
             options={
               sources.length === 0
-                ? [{ value: "", label: "Select papers or a collection in Zotero…" }]
+                ? [{ value: "", label: t("extraction.sourcePh") }]
                 : sources.map((src) => ({
                     value: src.id,
                     label: src.label,
@@ -167,7 +177,7 @@ export function ExtractionDrawer({
               onClick={onCancelExtraction}
             >
               <StopIcon size={11} />
-              <span>Stop</span>
+              <span>{t("common.stop")}</span>
             </button>
           ) : (
             <button
@@ -177,7 +187,7 @@ export function ExtractionDrawer({
               onClick={handleRun}
             >
               <SparklesIcon size={11} />
-              <span>Extract</span>
+              <span>{t("extraction.extract")}</span>
             </button>
           )}
         </div>
@@ -191,7 +201,7 @@ export function ExtractionDrawer({
                   <button
                     type="button"
                     class="prism-pill-remove"
-                    title={`Remove ${col.name}`}
+                    title={t("composer.removeItem", { name: col.name })}
                     onClick={() => setColumns((prev) => prev.filter((c) => c.id !== col.id))}
                   >
                     <CloseIcon size={9} />
@@ -206,7 +216,7 @@ export function ExtractionDrawer({
             disabled={isRunning}
             onClick={() => setShowColumnEditor((v) => !v)}
           >
-            {showColumnEditor ? "Done" : "+ Columns"}
+            {showColumnEditor ? t("common.done") : t("extraction.addColumns")}
           </button>
         </div>
 
@@ -216,7 +226,7 @@ export function ExtractionDrawer({
               <input
                 type="text"
                 class="prism-ann-input"
-                placeholder="Column name (e.g., Sample Size)"
+                placeholder={t("extraction.columnNamePh")}
                 value={newColName}
                 onInput={(e) => setNewColName((e.currentTarget as HTMLInputElement).value)}
                 onKeyDown={(e) => {
@@ -233,13 +243,13 @@ export function ExtractionDrawer({
                 onClick={handleAddColumn}
               >
                 <PlusIcon size={11} />
-                <span>Add</span>
+                <span>{t("common.add")}</span>
               </button>
             </div>
             <input
               type="text"
               class="prism-ann-input"
-              placeholder="Optional extraction prompt / criteria…"
+              placeholder={t("extraction.columnInstPh")}
               value={newColInstruction}
               onInput={(e) => setNewColInstruction((e.currentTarget as HTMLInputElement).value)}
             />
@@ -272,7 +282,7 @@ export function ExtractionDrawer({
                     <button
                       type="button"
                       class="prism-btn-mini is-danger"
-                      title="Delete column"
+                      title={t("extraction.deleteColumn")}
                       onClick={() => setColumns((prev) => prev.filter((c) => c.id !== col.id))}
                     >
                       <TrashIcon size={10} />
@@ -306,7 +316,7 @@ export function ExtractionDrawer({
             <table class="prism-ext-table">
               <thead>
                 <tr>
-                  <th class="is-paper-col">Paper</th>
+                  <th class="is-paper-col">{t("extraction.paperCol")}</th>
                   {table.columns.map((col) => (
                     <th key={col.id}>{col.name}</th>
                   ))}
@@ -323,12 +333,12 @@ export function ExtractionDrawer({
                         {row.year ? `${row.year} · ` : ""}
                         <span class={`prism-ext-status status-${row.status}`}>
                           {row.status === "extracting"
-                            ? "Extracting…"
+                            ? t("extraction.statusExtracting")
                             : row.status === "done"
-                              ? "Done"
+                              ? t("extraction.statusDone")
                               : row.status === "error"
-                                ? row.error || "Error"
-                                : "Queued"}
+                                ? row.error || t("common.error")
+                                : t("extraction.statusQueued")}
                         </span>
                       </div>
                     </td>
@@ -345,8 +355,11 @@ export function ExtractionDrawer({
                                   class="prism-ext-cit-btn"
                                   title={
                                     cell.quoteSnippet
-                                      ? `Jump to p. ${cell.pageNumber}: “${cell.quoteSnippet}”`
-                                      : `Jump to p. ${cell.pageNumber}`
+                                      ? t("extraction.jumpToPageQuote", {
+                                          page: cell.pageNumber,
+                                          quote: cell.quoteSnippet,
+                                        })
+                                      : t("extraction.jumpToPage", { page: cell.pageNumber })
                                   }
                                   onClick={() =>
                                     onJumpToCitation({
@@ -380,7 +393,7 @@ export function ExtractionDrawer({
           </div>
 
           <div class="prism-ext-export-bar">
-            <span class="prism-ext-export-label">Export:</span>
+            <span class="prism-ext-export-label">{t("extraction.exportLabel")}</span>
             <button
               type="button"
               class="prism-ann-action-btn"
@@ -421,7 +434,7 @@ export function ExtractionDrawer({
               type="button"
               class="prism-ann-action-btn"
               disabled={isRunning}
-              title="Save extraction table as a standalone Zotero note with zotero:// links"
+              title={t("extraction.zoteroNoteTooltip")}
               onClick={() => {
                 const { markdown, citations } = exportExtractionTableToMarkdown(table);
                 onSaveTableAsNote({
@@ -433,15 +446,12 @@ export function ExtractionDrawer({
               }}
             >
               <NoteIcon size={10} />
-              <span>Zotero Note</span>
+              <span>{t("extraction.zoteroNote")}</span>
             </button>
           </div>
         </>
       ) : (
-        <div class="prism-ann-empty">
-          Choose a collection or selected papers, customize columns above, and click{" "}
-          <strong>Extract</strong> to build a citation-backed research matrix.
-        </div>
+        <div class="prism-ann-empty">{t("extraction.emptyHint")}</div>
       )}
     </section>
   );

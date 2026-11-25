@@ -1,11 +1,13 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ZOTERO_ANNOTATION_COLORS } from "../../core/annotations";
+import type { I18nKey } from "../../core/i18n";
 import type {
   AnnotationKind,
   AnnotationSearchQuery,
   AnnotationSearchResult,
 } from "../../core/types";
+import { useI18n } from "../i18nContext";
 import {
   CloseIcon,
   EyeIcon,
@@ -30,12 +32,12 @@ interface AnnotationSearchDrawerProps {
   onClose: () => void;
 }
 
-const ANNOTATION_TYPE_OPTIONS: Array<{ value: "all" | AnnotationKind; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "highlight", label: "Highlight" },
-  { value: "underline", label: "Underline" },
-  { value: "image", label: "Image" },
-  { value: "note", label: "Note" },
+const ANNOTATION_TYPE_OPTIONS: Array<{ value: "all" | AnnotationKind; labelKey: I18nKey }> = [
+  { value: "all", labelKey: "common.all" },
+  { value: "highlight", labelKey: "annSearch.typeHighlight" },
+  { value: "underline", labelKey: "annSearch.typeUnderline" },
+  { value: "image", labelKey: "annSearch.typeImage" },
+  { value: "note", labelKey: "annSearch.typeNote" },
 ];
 
 function formatShortDate(iso: string): string {
@@ -56,6 +58,7 @@ export function AnnotationSearchDrawer({
   onAttachQuote,
   onClose,
 }: AnnotationSearchDrawerProps): JSX.Element {
+  const { t } = useI18n();
   const [text, setText] = useState("");
   const [comment, setComment] = useState("");
   const [tag, setTag] = useState("");
@@ -138,11 +141,11 @@ export function AnnotationSearchDrawer({
   };
 
   return (
-    <section class="prism-ann-drawer" aria-label="Library annotation search">
+    <section class="prism-ann-drawer" aria-label={t("annSearch.aria")}>
       <div class="prism-ann-head">
         <span class="prism-ann-head-title">
           <HighlighterIcon size={13} />
-          <span>Annotations Search</span>
+          <span>{t("annSearch.title")}</span>
           <span class="prism-ann-count">
             {loading ? "…" : `${results.length}`}
           </span>
@@ -150,13 +153,13 @@ export function AnnotationSearchDrawer({
         <div class="prism-ann-head-actions">
           {hasAnyFilter && (
             <button type="button" class="prism-link-btn" onClick={handleResetFilters}>
-              Reset
+              {t("common.reset")}
             </button>
           )}
           <button
             type="button"
             class="prism-icon-btn prism-ann-close"
-            title="Close annotation search"
+            title={t("annSearch.closeTooltip")}
             onClick={onClose}
           >
             <CloseIcon size={13} />
@@ -171,7 +174,7 @@ export function AnnotationSearchDrawer({
             ref={searchInputRef}
             type="text"
             class="prism-ann-search-input"
-            placeholder="Search highlights, comments, titles…"
+            placeholder={t("annSearch.placeholder")}
             value={text}
             onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)}
             onKeyDown={(e) => {
@@ -188,7 +191,7 @@ export function AnnotationSearchDrawer({
             <button
               type="button"
               class="prism-ann-clear-btn"
-              title="Clear search text"
+              title={t("annSearch.clearSearch")}
               onClick={() => setText("")}
             >
               <CloseIcon size={11} />
@@ -198,11 +201,11 @@ export function AnnotationSearchDrawer({
         <button
           type="button"
           class={`prism-ann-filter-toggle ${showMoreFilters || activeFilterCount > 0 ? "is-active" : ""}`}
-          title="Filter by comment, tag, author, collection, or date"
+          title={t("annSearch.filtersTooltip")}
           onClick={() => setShowMoreFilters((v) => !v)}
         >
           <FilterIcon size={12} />
-          <span>Filters</span>
+          <span>{t("annSearch.filtersBtn")}</span>
           {activeFilterCount > 0 && (
             <span class="prism-ann-filter-badge">{activeFilterCount}</span>
           )}
@@ -210,14 +213,14 @@ export function AnnotationSearchDrawer({
       </div>
 
       <div class="prism-ann-quick-filters">
-        <div class="prism-ann-color-row" role="group" aria-label="Filter by highlight color">
+        <div class="prism-ann-color-row" role="group" aria-label={t("annSearch.colorGroupAria")}>
           <button
             type="button"
             class={`prism-ann-color-all ${color === "" ? "is-active" : ""}`}
-            title="All colors"
+            title={t("annSearch.allColors")}
             onClick={() => setColor("")}
           >
-            All
+            {t("common.all")}
           </button>
           {ZOTERO_ANNOTATION_COLORS.map((c) => (
             <button
@@ -226,14 +229,14 @@ export function AnnotationSearchDrawer({
               class={`prism-ann-color-dot ${color === c.hex ? "is-active" : ""}`}
               style={{ backgroundColor: c.hex }}
               title={c.name}
-              aria-label={`Filter by ${c.name}`}
+              aria-label={t("annSearch.filterByColor", { color: c.name })}
               aria-pressed={color === c.hex}
               onClick={() => setColor((prev) => (prev === c.hex ? "" : c.hex))}
             />
           ))}
         </div>
 
-        <div class="prism-ann-type-row" role="group" aria-label="Filter by annotation type">
+        <div class="prism-ann-type-row" role="group" aria-label={t("annSearch.typeGroupAria")}>
           {ANNOTATION_TYPE_OPTIONS.map((opt) => (
             <button
               key={opt.value}
@@ -241,7 +244,7 @@ export function AnnotationSearchDrawer({
               class={`prism-ann-type-chip ${annotationType === opt.value ? "is-active" : ""}`}
               onClick={() => setAnnotationType(opt.value)}
             >
-              {opt.label}
+              {t(opt.labelKey)}
             </button>
           ))}
         </div>
@@ -251,49 +254,49 @@ export function AnnotationSearchDrawer({
         <div class="prism-ann-more-filters">
           <div class="prism-ann-filters-grid">
             <label class="prism-ann-field">
-              <span>Comment</span>
+              <span>{t("annSearch.commentLabel")}</span>
               <input
                 type="text"
                 class="prism-ann-input"
-                placeholder="Note text…"
+                placeholder={t("annSearch.commentPh")}
                 value={comment}
                 onInput={(e) => setComment((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
             <label class="prism-ann-field">
-              <span>Tag</span>
+              <span>{t("annSearch.tagLabel")}</span>
               <input
                 type="text"
                 class="prism-ann-input"
                 list="prism-ann-tag-list"
-                placeholder="#method, todo…"
+                placeholder={t("annSearch.tagPh")}
                 value={tag}
                 onInput={(e) => setTag((e.currentTarget as HTMLInputElement).value)}
               />
               <datalist id="prism-ann-tag-list">
-                {tags.map((t) => (
-                  <option key={t} value={t} />
+                {tags.map((tg) => (
+                  <option key={tg} value={tg} />
                 ))}
               </datalist>
             </label>
             <label class="prism-ann-field">
-              <span>Author</span>
+              <span>{t("annSearch.authorLabel")}</span>
               <input
                 type="text"
                 class="prism-ann-input"
-                placeholder="Last name…"
+                placeholder={t("annSearch.authorPh")}
                 value={author}
                 onInput={(e) => setAuthor((e.currentTarget as HTMLInputElement).value)}
               />
             </label>
             <div class="prism-ann-field">
-              <span>Collection</span>
+              <span>{t("annSearch.collectionLabel")}</span>
               <PrismSelect
                 size="sm"
                 value={collectionKey}
-                ariaLabel="Filter annotations by collection"
+                ariaLabel={t("annSearch.collectionAria")}
                 options={[
-                  { value: "", label: "All collections" },
+                  { value: "", label: t("annSearch.allCollections") },
                   ...collections.map((col) => ({
                     value: col.key,
                     label: col.name,
@@ -303,7 +306,7 @@ export function AnnotationSearchDrawer({
               />
             </div>
             <label class="prism-ann-field">
-              <span>From date</span>
+              <span>{t("annSearch.fromDate")}</span>
               <input
                 type="date"
                 class="prism-ann-input"
@@ -312,7 +315,7 @@ export function AnnotationSearchDrawer({
               />
             </label>
             <label class="prism-ann-field">
-              <span>To date</span>
+              <span>{t("annSearch.toDate")}</span>
               <input
                 type="date"
                 class="prism-ann-input"
@@ -332,7 +335,7 @@ export function AnnotationSearchDrawer({
                 }
               />
               <span>
-                Only in current paper
+                {t("annSearch.onlyCurrentPaper")}
                 {activePaperTitle ? ` (“${activePaperTitle.slice(0, 30)}${activePaperTitle.length > 30 ? "…" : ""}”)` : ""}
               </span>
             </label>
@@ -342,11 +345,9 @@ export function AnnotationSearchDrawer({
 
       <div class="prism-ann-results">
         {loading && results.length === 0 ? (
-          <div class="prism-ann-empty">Searching library annotations…</div>
+          <div class="prism-ann-empty">{t("annSearch.searching")}</div>
         ) : results.length === 0 ? (
-          <div class="prism-ann-empty">
-            No matching annotations found. Try broadening your filters or highlight text in any PDF.
-          </div>
+          <div class="prism-ann-empty">{t("annSearch.empty")}</div>
         ) : (
           results.map((ann) => (
             <article
@@ -354,23 +355,28 @@ export function AnnotationSearchDrawer({
               class="prism-ann-card"
               style={{ borderLeftColor: ann.color }}
               draggable
-              title="Drag into chat input to attach as context"
+              title={t("annSearch.dragTooltip")}
               onDragStart={(e) => {
                 const quote = [ann.text, ann.comment ? `[Note: ${ann.comment}]` : ""]
                   .filter(Boolean)
                   .join(" ");
+                const isImage = ann.annotationType === "image";
                 e.dataTransfer?.setData(
                   "application/x-prism-annotation",
                   JSON.stringify({
+                    kind: isImage ? "image_crop" : "text",
+                    annotationKey: ann.annotationKey,
+                    attachmentKey: ann.attachmentKey,
                     text: quote,
+                    comment: ann.comment || undefined,
                     pageNumber: ann.pageNumber,
                     paperTitle: ann.paperTitle,
                     itemKey: ann.itemKey,
                   }),
                 );
-                e.dataTransfer?.setData("text/plain", quote);
+                e.dataTransfer?.setData("text/plain", quote || `${ann.paperTitle} (p. ${ann.pageNumber})`);
                 if (e.dataTransfer) {
-                  e.dataTransfer.effectAllowed = "copy";
+                  e.dataTransfer.effectAllowed = "copyMove";
                 }
               }}
             >
@@ -387,7 +393,15 @@ export function AnnotationSearchDrawer({
                   style={{ backgroundColor: ann.color }}
                   title={ann.colorName}
                 />
-                <span>{ann.annotationType}</span>
+                <span>
+                  {ann.annotationType === "underline"
+                    ? t("annSearch.typeUnderline")
+                    : ann.annotationType === "image"
+                      ? t("annSearch.typeImage")
+                      : ann.annotationType === "note"
+                        ? t("annSearch.typeNote")
+                        : t("annSearch.typeHighlight")}
+                </span>
                 {ann.authorsSummary && (
                   <span class="prism-ann-card-author" title={ann.authorsSummary}>
                     · {ann.authorsSummary}
@@ -402,16 +416,17 @@ export function AnnotationSearchDrawer({
 
               {ann.comment && (
                 <div class="prism-ann-card-comment">
-                  <span class="prism-approval-comment-label">Note:</span> {ann.comment}
+                  <span class="prism-approval-comment-label">{t("annSearch.noteLabel")}</span>{" "}
+                  {ann.comment}
                 </div>
               )}
 
               {ann.tags.length > 0 && (
                 <div class="prism-approval-tags">
-                  {ann.tags.map((t) => (
-                    <span key={t} class="prism-approval-tag">
+                  {ann.tags.map((tg) => (
+                    <span key={tg} class="prism-approval-tag">
                       <TagIcon size={9} />
-                      <span>{t}</span>
+                      <span>{tg}</span>
                     </span>
                   ))}
                 </div>
@@ -421,20 +436,20 @@ export function AnnotationSearchDrawer({
                 <button
                   type="button"
                   class="prism-ann-action-btn"
-                  title={`Open PDF & highlight p. ${ann.pageNumber}`}
+                  title={t("annSearch.jumpTooltip", { page: ann.pageNumber })}
                   onClick={() => onJump(ann)}
                 >
                   <EyeIcon size={11} />
-                  <span>Jump to PDF</span>
+                  <span>{t("annSearch.jumpToPdf")}</span>
                 </button>
                 <button
                   type="button"
                   class="prism-ann-action-btn"
-                  title="Attach this annotation quote to the chat composer"
+                  title={t("annSearch.addToChatTooltip")}
                   onClick={() => onAttachQuote(ann)}
                 >
                   <QuoteIcon size={11} />
-                  <span>Add to Chat</span>
+                  <span>{t("annSearch.addToChat")}</span>
                 </button>
               </div>
             </article>

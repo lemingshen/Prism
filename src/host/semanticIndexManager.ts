@@ -10,6 +10,7 @@
  *   and updates changed items asynchronously in debounced background batches without freezing UI.
  */
 
+import { isLocalEndpointUrl, isPrivacyGuardActive } from "../core/privacyGuard";
 import { generateEmbeddings, type FetchLike, type ProviderRuntime } from "../core/providers/client";
 import { resolveProviderForTask } from "../core/providers/routing";
 import {
@@ -33,12 +34,14 @@ import { getPref, setPref } from "../utils/prefs";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { extractPaperBundle } from "./pdfTextIndex";
-import { providerStore } from "./providerStore";
 import {
-  formatZoteroError,
-  getLocalProfileDir,
-  isLocalEndpointUrl,
-} from "./zoteroDbHelpers";
+  getPrivacyGuardConfig,
+  isZoteroItemBlockedForCloudProvider,
+  listLibraryCollectionsWithHierarchyStrict,
+} from "./privacyGuardHost";
+import { providerStore } from "./providerStore";
+import { usageLedgerManager } from "./usageLedgerManager";
+import { formatZoteroError, getLocalProfileDir } from "./zoteroDbHelpers";
 
 const INDEX_FILENAME = "semantic-index.v1.json";
 const EMBED_BATCH_SIZE = 12;
@@ -289,6 +292,7 @@ class SemanticIndexManager {
   private progressTotal = 0;
   private progressLabel = "";
   private lastError: string | undefined;
+  private skippedProtectedCount = 0;
 
   private notifierId: string | null = null;
   private dirtyItemIds = new Set<number>();
@@ -456,6 +460,7 @@ class SemanticIndexManager {
       progressLabel: this.isIndexing ? this.progressLabel : undefined,
       lastIndexedAt: chunks.length > 0 ? data.updatedAt : undefined,
       lastError: this.lastError,
+      skippedProtectedCount: this.skippedProtectedCount > 0 ? this.skippedProtectedCount : undefined,
     };
   }
 
@@ -481,6 +486,16 @@ class SemanticIndexManager {
       signal,
       fetchImpl: runtime.fetch,
       runtime,
+    });
+    const estimatedInputTokens = Math.max(
+      1,
+      Math.round(texts.reduce((sum, txt) => sum + txt.length, 0) / 4),
+    );
+    void usageLedgerManager.recordUsage({
+      profile,
+      inputTokens: estimatedInputTokens,
+      outputTokens: 0,
+      kind: "embedding",
     });
     return {
       vectors: res.vectors.map((v) => normalizeVector(v)),
@@ -537,12 +552,12 @@ class SemanticIndexManager {
           libId: number,
           onlyTopLevel?: boolean,
           includeDeleted?: boolean,
-          excludeAnnotations?: boolean,
+          asIDs?: boolean,
         ) => Promise<Zotero.Item[]>;
       };
       const allTop =
         typeof itemsApi.getAll === "function"
-          ? await itemsApi.getAll(libraryID, true, false, true)
+          ? await itemsApi.getAll(libraryID, true, false, false)
           : [];
       const papers = allTop.filter(
         (it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it),
@@ -564,7 +579,36 @@ class SemanticIndexManager {
         contentHash: string;
       }> = [];
 
+      const privacyConfig = getPrivacyGuardConfig();
+      const enforceCloudPrivacy =
+        isPrivacyGuardActive(privacyConfig) &&
+        privacyConfig.blockCloudEmbeddings &&
+        !isLocalEndpointUrl(resolved.profile.baseUrl);
+      const hierarchy = enforceCloudPrivacy
+        ? listLibraryCollectionsWithHierarchyStrict(libraryID)
+        : undefined;
+      this.skippedProtectedCount = 0;
+
       for (const paper of papers) {
+        if (
+          enforceCloudPrivacy &&
+          isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {
+            config: privacyConfig,
+            allCollections: hierarchy?.collections,
+            hierarchyFailed: hierarchy?.failed,
+            forEmbedding: true,
+          })
+        ) {
+          this.skippedProtectedCount += 1;
+          // Ensure protected items have no stale chunks from an earlier cloud embedding run
+          for (const [cid, chunk] of Object.entries(data.chunks)) {
+            if (chunk.itemKey === paper.key) {
+              delete data.chunks[cid];
+            }
+          }
+          data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter((k) => k !== paper.key);
+          continue;
+        }
         const meta = getPaperMetadataSnapshot(paper);
         const docText = buildTier1DocumentText({
           title: meta.paperTitle,
@@ -669,6 +713,28 @@ class SemanticIndexManager {
     const regular = resolveRegularParentFromAnyItem(paper);
     if (!regular) return this.getStatusSync();
 
+    // FR-14.2 & NFR-8: Never transmit privacy-protected items to a cloud embedding API
+    const privacyConfig = getPrivacyGuardConfig();
+    if (
+      isPrivacyGuardActive(privacyConfig) &&
+      privacyConfig.blockCloudEmbeddings &&
+      !isLocalEndpointUrl(resolved.profile.baseUrl)
+    ) {
+      const hierarchy = listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID);
+      if (
+        isZoteroItemBlockedForCloudProvider(regular, resolved.profile.baseUrl, {
+          config: privacyConfig,
+          allCollections: hierarchy.collections,
+          hierarchyFailed: hierarchy.failed,
+          forEmbedding: true,
+        })
+      ) {
+        this.skippedProtectedCount = Math.max(1, this.skippedProtectedCount);
+        this.emitStatus();
+        return this.getStatusSync();
+      }
+    }
+
     this.isIndexing = true;
     this.cancelRequested = false;
     this.lastError = undefined;
@@ -719,17 +785,51 @@ class SemanticIndexManager {
       (it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it),
     );
 
+    const privacyConfig = getPrivacyGuardConfig();
+    const enforceCloudPrivacy =
+      isPrivacyGuardActive(privacyConfig) &&
+      privacyConfig.blockCloudEmbeddings &&
+      !isLocalEndpointUrl(resolved.profile.baseUrl);
+    const hierarchy = enforceCloudPrivacy
+      ? listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID)
+      : undefined;
+
+    const allowedPapers: Zotero.Item[] = [];
+    let skippedHere = 0;
+    for (const paper of papers) {
+      if (
+        enforceCloudPrivacy &&
+        isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {
+          config: privacyConfig,
+          allCollections: hierarchy?.collections,
+          hierarchyFailed: hierarchy?.failed,
+          forEmbedding: true,
+        })
+      ) {
+        skippedHere += 1;
+        continue;
+      }
+      allowedPapers.push(paper);
+    }
+    if (skippedHere > 0) {
+      this.skippedProtectedCount = Math.max(this.skippedProtectedCount, skippedHere);
+    }
+    if (allowedPapers.length === 0) {
+      this.emitStatus();
+      return this.getStatusSync();
+    }
+
     this.isIndexing = true;
     this.cancelRequested = false;
     this.lastError = undefined;
     this.activeAbortController = typeof AbortController === "function" ? new AbortController() : null;
 
     try {
-      this.progressTotal = papers.length;
+      this.progressTotal = allowedPapers.length;
       this.progressCurrent = 0;
-      for (let i = 0; i < papers.length; i += 1) {
+      for (let i = 0; i < allowedPapers.length; i += 1) {
         if (this.cancelRequested) break;
-        const paper = papers[i]!;
+        const paper = allowedPapers[i]!;
         this.progressLabel = `Tier 2 PDF: ${String(paper.getField?.("title") ?? "").slice(0, 38)}…`;
         this.progressCurrent = i;
         this.emitStatus();
@@ -1055,7 +1155,37 @@ class SemanticIndexManager {
         contentHash: string;
       }> = [];
 
+      const privacyConfig = getPrivacyGuardConfig();
+      const enforceCloudPrivacy =
+        isPrivacyGuardActive(privacyConfig) &&
+        privacyConfig.blockCloudEmbeddings &&
+        !isLocalEndpointUrl(resolved.profile.baseUrl);
+      const hierarchy = enforceCloudPrivacy
+        ? listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID)
+        : undefined;
+
       for (const paper of affectedPapers.values()) {
+        if (
+          enforceCloudPrivacy &&
+          isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {
+            config: privacyConfig,
+            allCollections: hierarchy?.collections,
+            hierarchyFailed: hierarchy?.failed,
+            forEmbedding: true,
+          })
+        ) {
+          for (const [cid, chunk] of Object.entries(data.chunks)) {
+            if (chunk.itemKey === paper.key) {
+              delete data.chunks[cid];
+              mutated = true;
+            }
+          }
+          const beforeT2 = data.tier2IndexedItemKeys.length;
+          data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter((k) => k !== paper.key);
+          if (data.tier2IndexedItemKeys.length !== beforeT2) mutated = true;
+          this.skippedProtectedCount = Math.max(1, this.skippedProtectedCount);
+          continue;
+        }
         const meta = getPaperMetadataSnapshot(paper);
         const docText = buildTier1DocumentText({
           title: meta.paperTitle,

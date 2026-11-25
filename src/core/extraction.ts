@@ -209,7 +209,7 @@ export function buildExtractionPromptForPaper(input: {
   ].join("\n");
 
   const pageBlocks = input.pages
-    .map((p) => `--- PAGE ${p.pageNumber} ---\n${p.text.slice(0, 2200)}`)
+    .map((p) => `--- PAGE ${p.pageNumber} ---\n${p.text.slice(0, 6000)}`)
     .join("\n\n");
 
   const user = [

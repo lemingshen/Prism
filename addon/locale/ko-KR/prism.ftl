@@ -1,0 +1,23 @@
+prism-name = Prism
+prism-description = Zotero용 로컬 우선·BYOK 멀티모달 AI 연구 어시스턴트
+prism-toggle-sidebar = Prism AI 사이드바 토글
+prism-toolbar-tooltip = Prism AI 연구 어시스턴트
+prism-menu-ask-selection = 선택한 내용 Prism에게 질문
+prism-menu-translate-selection = Prism으로 번역
+prism-prefs-title = Prism AI 설정
+prism-prefs-intro = 로컬 또는 클라우드 LLM 공급자(BYOK), 기록 동기화 모드 및 읽기 어시스턴트 기본값을 구성합니다.
+prism-prefs-storage-mode = 채팅 기록 동기화 모드
+prism-prefs-storage-attachment = 하위 첨부 파일 (WebDAV / Zotero 스토리지)
+prism-prefs-storage-note = 하위 노트 (Zotero 데이터 동기화 / 그룹 라이브러리)
+prism-prefs-font-size = 채팅 글꼴 크기
+prism-prefs-ui-font-size = 플러그인 UI 글꼴 크기
+prism-prefs-default-size = 13px (기본값)
+prism-prefs-open-settings =
+    .label = Prism 설정 창 열기…
+prism-prefs-window-desc = 전용 Prism 설정 창에서 OpenAI, Claude, Google 및 기타(사용자 지정 URL / 로컬) 공급자, 작업별 모델 라우팅, 표시 언어, 글꼴 크기, 에이전트 가드레일을 구성할 수 있습니다. API 키는 로컬 Zotero 로그인 관리자에 암호화 저장되며 동기화되지 않습니다.
+
+prism-menu-ask-item = 이 항목에 대해 Prism에게 질문
+prism-menu-add-to-chat = Prism 채팅에 추가
+prism-menu-compare-papers = 선택한 논문 Prism에서 비교
+prism-menu-extract-selected = Prism에서 비교표 추출
+prism-menu-ask-collection = 이 컬렉션에 대해 Prism에게 질문

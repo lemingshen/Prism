@@ -183,6 +183,13 @@ function buildDefaultLabel(
   return id;
 }
 
+export interface DefaultActivePaperAnchor {
+  itemKey: string;
+  attachmentKey?: string;
+  paperTitle?: string;
+  authorYear?: string;
+}
+
 /**
  * Extracts structured `CitationAnchor[]` from an LLM response (combining the structured
  * `<!--prism-citations [...] -->` payload with automatic fallback grounding for inline
@@ -191,9 +198,10 @@ function buildDefaultLabel(
 export function extractStructuredCitations(
   rawMarkdown: string,
   evidenceCatalog: EvidenceSource[],
-  options?: { crossPaper?: boolean },
+  options?: { crossPaper?: boolean; defaultActivePaper?: DefaultActivePaperAnchor },
 ): { cleanMarkdown: string; citations: CitationAnchor[] } {
   const crossPaper = Boolean(options?.crossPaper);
+  const defaultPaper = options?.defaultActivePaper;
   const blockMatch = rawMarkdown.match(CITATION_BLOCK_REGEX);
   const cleanMarkdown = stripStreamingCitationsBlock(rawMarkdown);
   const anchors: CitationAnchor[] = [];
@@ -219,7 +227,9 @@ export function extractStructuredCitations(
       list.forEach((raw, idx) => {
         if (!raw || typeof raw !== "object") return;
         const matchedSource = findMatchingSource(raw, evidenceCatalog);
-        const itemKey = String(raw.itemKey || matchedSource?.itemKey || "").trim();
+        const itemKey = String(
+          raw.itemKey || matchedSource?.itemKey || defaultPaper?.itemKey || "",
+        ).trim();
         if (!itemKey) return;
 
         const pageNumber =
@@ -245,16 +255,16 @@ export function extractStructuredCitations(
             ? raw.label.trim()
             : matchedSource
               ? buildDefaultLabel(matchedSource, id, crossPaper)
-              : id;
+              : `p. ${pageNumber}`;
 
         pushAnchor({
           id,
           itemKey,
-          attachmentKey: raw.attachmentKey || matchedSource?.attachmentKey,
+          attachmentKey: raw.attachmentKey || matchedSource?.attachmentKey || defaultPaper?.attachmentKey,
           pageNumber,
           pageIndex,
           quoteSnippet: quoteSnippet || `Cited passage on page ${pageNumber}.`,
-          paperTitle: raw.paperTitle || matchedSource?.paperTitle,
+          paperTitle: raw.paperTitle || matchedSource?.paperTitle || defaultPaper?.paperTitle,
           label,
         });
       });
@@ -264,8 +274,8 @@ export function extractStructuredCitations(
   }
 
   // Fallback grounding: resolve any inline `[1]`, `[p. 4]`, `[Author 2024, p. 4]` tokens
-  // that aren't already anchored so smaller/local models still produce working citations.
-  if (evidenceCatalog.length > 0) {
+  // that aren't already anchored so both native-PDF and local models produce clickable citations.
+  if (evidenceCatalog.length > 0 || defaultPaper?.itemKey) {
     const existingIds = new Set(anchors.map((a) => a.id.toLowerCase()));
     const existingLabels = new Set(anchors.map((a) => (a.label ?? "").toLowerCase()));
 
@@ -317,6 +327,19 @@ export function extractStructuredCitations(
             pageIndex: Math.max(0, pageNum - 1),
             quoteSnippet: pickBestSentenceFromExcerpt(src.excerpt, claimContext),
             paperTitle: src.paperTitle,
+            label: `p. ${pageNum}`,
+          });
+          existingIds.add(lower);
+          existingLabels.add(`p. ${pageNum}`);
+        } else if (defaultPaper?.itemKey) {
+          pushAnchor({
+            id: inner,
+            itemKey: defaultPaper.itemKey,
+            attachmentKey: defaultPaper.attachmentKey,
+            pageNumber: pageNum,
+            pageIndex: Math.max(0, pageNum - 1),
+            quoteSnippet: `Cited passage on page ${pageNum}.`,
+            paperTitle: defaultPaper.paperTitle,
             label: `p. ${pageNum}`,
           });
           existingIds.add(lower);
@@ -403,7 +426,7 @@ export function buildCitationGroundingPrompt(
     options.crossPaper
       ? `## Grounded Evidence Catalog — Cross-Paper Synthesis${options.scopeLabel ? ` (${options.scopeLabel})` : ""}`
       : "## Grounded Evidence Catalog (Verifiable Page Passages)",
-    "Use ONLY the passages below (or passages retrieved via `read_paper_pages` / `search_library_papers`) when making factual claims about the papers.",
+    "Ground factual claims about the papers in the user's local passages below (or full pages retrieved via `read_paper_pages` / `search_library_papers`). When the user asks to quote, repeat, or translate passages from their open paper, you may quote sentences or full paragraphs verbatim directly from the provided text.",
   ];
 
   if (options.crossPaper) {
@@ -423,10 +446,11 @@ export function buildCitationGroundingPrompt(
       ? '[{"id":"Shen 2024, p. 4","sourceId":"S1","itemKey":"ITEMKEY","pageNumber":4,"label":"Shen 2024, p. 4","quoteSnippet":"exact verbatim sentence from source"}]'
       : '[{"id":"1","sourceId":"S1","itemKey":"ITEMKEY","pageNumber":4,"label":"p. 4","quoteSnippet":"exact verbatim sentence from source"}]',
     "-->",
-    "Rules: copy `quoteSnippet` verbatim (10–35 words) from the source passage so Prism can highlight the exact sentence in Zotero's PDF reader. Never fabricate quotes or page numbers.",
+    "Rules: for the hidden JSON manifest only, keep each `quoteSnippet` verbatim (10–35 words) from the source passage so Prism can highlight the exact sentence in Zotero's PDF reader (this does not restrict quoting full paragraphs in your visible answer when asked). Never fabricate quotes or page numbers.",
     "",
   );
 
+  const excerptCap = options.crossPaper ? 2600 : 12000;
   for (const src of sources) {
     const header = [
       `[${src.sourceId}]`,
@@ -437,9 +461,27 @@ export function buildCitationGroundingPrompt(
       .filter(Boolean)
       .join(" · ");
     lines.push(header);
-    lines.push(src.excerpt.slice(0, 1400));
+    lines.push(src.excerpt.slice(0, excerptCap));
     lines.push("");
   }
 
   return lines.join("\n");
+}
+
+/**
+ * Lightweight citation instructions used when the complete raw PDF binary is attached
+ * natively via the provider's Files / Document API (zero text pre-processing).
+ */
+export function buildNativePdfCitationPrompt(paper: DefaultActivePaperAnchor): string {
+  return [
+    "",
+    "## Native Attached PDF Document (Full Unprocessed PDF)",
+    `The complete, unprocessed raw PDF of "${paper.paperTitle ?? "the active paper"}" (itemKey: ${paper.itemKey}) is attached directly to this conversation via your native file/document interface.`,
+    "Read text, paragraphs, figures, tables, equations, and page numbers directly from the attached PDF—you do NOT need to call `read_paper_pages` for this paper.",
+    "Anchor factual claims with inline markers like `[p. N]` or `[1]`, and append the hidden citation manifest at the VERY END of your response so Prism can jump & highlight exact sentences in Zotero's PDF reader:",
+    "<!--prism-citations",
+    `[{"id":"1","itemKey":"${paper.itemKey}","pageNumber":4,"label":"p. 4","quoteSnippet":"exact verbatim sentence from the attached PDF"}]`,
+    "-->",
+    "Rules: for the hidden JSON manifest only, keep each `quoteSnippet` to 10–35 verbatim words from the PDF page (this does not restrict quoting full paragraphs in your visible answer when asked). Never fabricate quotes or page numbers.",
+  ].join("\n");
 }

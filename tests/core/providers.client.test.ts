@@ -403,8 +403,8 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(sorted[sorted.length - 1]).toMatch(/whisper|babbage/);
   });
 
-  it("caps fetched models to the 5 most recently published models using created / created_at timestamps and requires an API key", async () => {
-    const oaiRecent = parseListModelsResponse(
+  it("sorts all fetched models by SOTA priority across families and requires an API key when configured", async () => {
+    const oaiAll = parseListModelsResponse(
       "openai",
       {
         data: [
@@ -422,15 +422,18 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       },
       "openai",
     );
-    expect(oaiRecent).toEqual([
+    expect(oaiAll).toEqual([
       "gpt-6.2-astra",
       "gpt-6.2-sol",
       "gpt-6.1-terra",
-      "gpt-5.4-mini",
       "gpt-5.4",
+      "gpt-5.4-mini",
+      "o3",
+      "gpt-4.1",
+      "gpt-4o",
     ]);
 
-    const claudeRecent = parseListModelsResponse(
+    const claudeAll = parseListModelsResponse(
       "claude",
       {
         data: [
@@ -445,13 +448,14 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       },
       "claude",
     );
-    expect(claudeRecent).toEqual([
+    expect(claudeAll.slice(0, 5)).toEqual([
       "claude-opus-5-5",
       "claude-sonnet-5-5",
       "claude-opus-4-7",
       "claude-sonnet-4-6",
       "claude-haiku-4-5",
     ]);
+    expect(claudeAll).toHaveLength(7);
 
     const { fetchProviderModels } = await import("../../src/core/providers/client");
     let called = false;
@@ -1099,5 +1103,305 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       { type: "reasoning.text", id: "rd1", text: "Step 1 done.", signature: "sig_or" },
     ]);
     expect(orBodies[1]?.tool_choice).toBe("none");
+  });
+
+  it("deduplicates duplicate paper mirrors (arXiv abs/pdf, OpenReview, blogs, truncated titles) while preserving distinct papers and cited status", async () => {
+    const { deduplicateWebSources } = await import("../../src/core/providers/client");
+    const rawSources = [
+      {
+        title:
+          "2010.01264 HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://arxiv.org/abs/2010.01264",
+      },
+      {
+        title:
+          "HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://openreview.net/forum?id=Tn7w1e2s0s",
+      },
+      {
+        title:
+          "HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://www.semanticscholar.org/paper/heterofl-1234",
+      },
+      {
+        title:
+          "PDF HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://arxiv.org/pdf/2010.01264",
+      },
+      {
+        title:
+          "HeteroFL: Computation And Communication Efficient Federated Learning For Heterogeneous Clients - Flower Baselines 1.42.0",
+        url: "https://flower.ai/docs/baselines/heterofl.html",
+      },
+      {
+        title:
+          "Quick Review HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://medium.com/@ml/quick-review-heterofl",
+        cited: true,
+      },
+      {
+        title: "HeteroFL: Computation and Communication Efficient",
+        url: "https://iclr.cc/virtual/2021/poster/3024",
+      },
+      {
+        title: "FedRolex: Model-Heterogeneous Federated Learning with Rolling Sub-Model Extraction",
+        url: "https://arxiv.org/abs/2212.01548",
+      },
+      {
+        title: "Federated Learning for Heterogeneous Clients",
+        url: "https://example.org/fl-heterogeneous-paper",
+      },
+      {
+        title: "Federated Learning for Heterogeneous Clients: A Survey",
+        url: "https://example.org/fl-heterogeneous-survey",
+      },
+    ];
+
+    const deduped = deduplicateWebSources(rawSources);
+    expect(deduped).toHaveLength(4);
+    expect(deduped[0]).toEqual({
+      title:
+        "HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+      url: "https://arxiv.org/abs/2010.01264",
+      cited: true,
+    });
+    expect(deduped[1]?.url).toBe("https://arxiv.org/abs/2212.01548");
+    expect(deduped[2]?.url).toBe("https://example.org/fl-heterogeneous-paper");
+    expect(deduped[3]?.url).toBe("https://example.org/fl-heterogeneous-survey");
+  });
+
+  it("scales Claude adaptive max_tokens for high/max effort and automatically resumes stop_reason pause_turn until final answer", async () => {
+    const sentBodies: Array<{
+      max_tokens?: number;
+      messages?: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    }> = [];
+    let round = 0;
+
+    const result = await runChatWithTools({
+      profile: {
+        id: "p-claude-pause",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test",
+      reasoningEffort: "max",
+      enableNativeTools: true,
+      maxSteps: 4,
+      messages: [{ role: "user", parts: [{ type: "text", text: "Find related papers online." }] }],
+      fetchImpl: async (_url, init) => {
+        round += 1;
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (round === 1) {
+          return makeStreamResponse([
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "thinking", thinking: "" },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "thinking_delta", thinking: "Searching for FL papers." },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "signature_delta", signature: "sig_pause_1" },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 1,
+              content_block: { type: "text", text: "" },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 1,
+              delta: { type: "text_delta", text: "I'll search the web for related work." },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 2,
+              content_block: {
+                type: "server_tool_use",
+                id: "srvtoolu_pause_1",
+                name: "web_search",
+                input: { query: "HeteroFL" },
+              },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 3,
+              content_block: {
+                type: "web_search_tool_result",
+                tool_use_id: "srvtoolu_pause_1",
+                content: [
+                  {
+                    type: "web_search_result",
+                    title: "2010.01264 HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+                    url: "https://arxiv.org/abs/2010.01264",
+                  },
+                  {
+                    type: "web_search_result",
+                    title: "PDF HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+                    url: "https://arxiv.org/pdf/2010.01264",
+                  },
+                ],
+              },
+            })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({
+              type: "message_delta",
+              delta: { stop_reason: "pause_turn" },
+              usage: { output_tokens: 450 },
+            })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ]);
+        }
+        return makeStreamResponse([
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: {
+              type: "text_delta",
+              text: "1. **HeteroFL** (ICLR 2021) — width-scaled heterogeneous sub-models.",
+            },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: {
+              type: "citations_delta",
+              citation: {
+                title: "HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+                url: "https://arxiv.org/abs/2010.01264",
+              },
+            },
+          })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 120 },
+          })}\n\n`,
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      },
+    });
+
+    expect(round).toBe(2);
+    expect(sentBodies[0]?.max_tokens).toBe(64000);
+    // Turn 2 echoes the paused assistant content verbatim with no extra user turn
+    expect(sentBodies[1]?.messages?.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(sentBodies[1]?.messages?.[1]?.content?.map((b) => b.type)).toEqual([
+      "thinking",
+      "text",
+      "server_tool_use",
+      "web_search_tool_result",
+    ]);
+    expect(result.text).toContain("I'll search the web for related work.");
+    expect(result.text).toContain("1. **HeteroFL** (ICLR 2021)");
+    // Raw arXiv abs + pdf search hits + citation deduplicate into 1 cited canonical source
+    expect(result.webSources).toEqual([
+      {
+        title: "HeteroFL: Computation and Communication Efficient Federated Learning for Heterogeneous Clients",
+        url: "https://arxiv.org/abs/2010.01264",
+        cited: true,
+      },
+    ]);
+  });
+
+  it("never inserts stray paragraph breaks between consecutive text deltas on step > 0 when step 0 only invoked a tool", async () => {
+    const profile: ProviderProfile = {
+      id: "claude-tool-stream",
+      name: "Anthropic",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com",
+      model: "claude-sonnet-4-6",
+      apiKeyRequired: true,
+      maxContextTokens: 200000,
+    };
+
+    let round = 0;
+    const streamedDeltas: string[] = [];
+
+    const result = await runChatWithTools({
+      profile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "How many paragraphs are in the intro?" }] }],
+      tools: [
+        {
+          name: "read_paper_pages",
+          description: "Read pages",
+          parameters: { type: "object", properties: { startPage: { type: "integer" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ pages: [{ pageNumber: 1, text: "1 INTRODUCTION\n\nPara 1.\n\nPara 2." }] }),
+      }),
+      callbacks: {
+        onTextDelta: (delta) => streamedDeltas.push(delta),
+      },
+      fetchImpl: async () => {
+        round += 1;
+        if (round === 1) {
+          // Step 0 emits ONLY a tool_use block (zero text)
+          return makeStreamResponse([
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "tool_use", id: "toolu_1", name: "read_paper_pages", input: {} },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "input_json_delta", partial_json: '{"startPage":1}' },
+            })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({
+              type: "message_delta",
+              delta: { stop_reason: "tool_use" },
+              usage: { output_tokens: 20 },
+            })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ]);
+        }
+        // Step 1 streams a word split across chunk 1 ("ex") and chunk 2 ("act")
+        return makeStreamResponse([
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "There is an ex" },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "act count of 2 paragraphs." },
+          })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 15 },
+          })}\n\n`,
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      },
+    });
+
+    expect(round).toBe(2);
+    expect(result.text).toBe("There is an exact count of 2 paragraphs.");
+    expect(streamedDeltas.join("")).toBe("There is an exact count of 2 paragraphs.");
   });
 });

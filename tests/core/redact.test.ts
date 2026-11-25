@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { redactSecrets } from "../../src/core/redact";
+import { redactSecrets, stripUrlSecrets } from "../../src/core/redact";
 
-describe("redactSecrets (FR-1.2 no-leak guarantee)", () => {
+describe("redactSecrets & stripUrlSecrets (FR-1.2 & NFR-6 no-leak guarantee)", () => {
   it("redacts OpenAI, Anthropic, Google, Groq, HuggingFace keys and auth headers", () => {
     const raw = [
       "Authorization: Bearer sk-proj-abc1234567890xyz",
@@ -23,13 +23,38 @@ describe("redactSecrets (FR-1.2 no-leak guarantee)", () => {
     expect(cleaned).toContain("[REDACTED]");
   });
 
-  it("redacts Tavily, Brave Search, and x-subscription-token headers", () => {
-    const raw =
-      "tavily=tvly-dev-abcdef123456 | brave=BSA1234567890abcdef | x-subscription-token: my_brave_secret_999";
+  it("redacts Tavily, Brave Search, GitHub, Slack, Basic auth, cookies, and URL secrets", () => {
+    const raw = [
+      "tavily=tvly-dev-abcdef123456",
+      "brave=BSA1234567890abcdef",
+      "x-subscription-token: my_brave_secret_999",
+      "gh=ghp_1234567890abcdef1234",
+      "slack=xoxb-1234567890-abcdef",
+      "Proxy-Authorization: Basic dXNlcjpzZWNyZXRwYXNz",
+      "x-auth-token: mcp-secret-token-777",
+      "Cookie: session=super_secret_cookie_value",
+      "https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecretQuery1234567890",
+      "https://researcher:superpass123@proxy.lab.edu:8080/v1",
+    ].join("\n");
+
     const cleaned = redactSecrets(raw);
     expect(cleaned).not.toContain("tvly-dev-abcdef123456");
     expect(cleaned).not.toContain("BSA1234567890abcdef");
     expect(cleaned).not.toContain("my_brave_secret_999");
+    expect(cleaned).not.toContain("ghp_1234567890abcdef1234");
+    expect(cleaned).not.toContain("xoxb-1234567890-abcdef");
+    expect(cleaned).not.toContain("dXNlcjpzZWNyZXRwYXNz");
+    expect(cleaned).not.toContain("mcp-secret-token-777");
+    expect(cleaned).not.toContain("super_secret_cookie_value");
+    expect(cleaned).not.toContain("AIzaSySecretQuery1234567890");
+    expect(cleaned).not.toContain("superpass123");
+  });
+
+  it("strips embedded credentials and secret query parameters from exported URLs", () => {
+    expect(
+      stripUrlSecrets("https://alice:topsecret@gateway.lab.org/v1?api_key=sk-1234567890&model=fast"),
+    ).toBe("https://gateway.lab.org/v1?model=fast");
+    expect(stripUrlSecrets("http://127.0.0.1:11434/v1/")).toBe("http://127.0.0.1:11434/v1");
   });
 
   it("leaves non-secret research text untouched", () => {

@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useI18n } from "../i18nContext";
 import { CheckIcon } from "./Icons";
 
 export interface PrismSelectOption {
@@ -7,6 +8,7 @@ export interface PrismSelectOption {
   label: string;
   description?: string;
   badge?: string;
+  icon?: JSX.Element;
   disabled?: boolean;
 }
 
@@ -59,13 +61,15 @@ function ChevronDownSvg({ rotated }: { rotated: boolean }): JSX.Element {
 export function PrismSelect({
   value,
   options,
-  placeholder = "Select…",
+  placeholder,
   ariaLabel,
   disabled = false,
   size = "md",
   class: extraClass,
   onChange,
 }: PrismSelectProps): JSX.Element {
+  const { t } = useI18n();
+  const effectivePlaceholder = placeholder ?? t("common.selectPlaceholder");
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
   const [coords, setCoords] = useState<MenuCoords | null>(null);
@@ -251,7 +255,7 @@ export function PrismSelect({
     }
   };
 
-  const displayLabel = selectedOption?.label ?? placeholder;
+  const displayLabel = selectedOption?.label ?? effectivePlaceholder;
   const isPlaceholder = !selectedOption || selectedOption.value === "";
 
   return (
@@ -270,7 +274,7 @@ export function PrismSelect({
             ? selectedOption.description
               ? `${selectedOption.label} — ${selectedOption.description}`
               : selectedOption.label
-            : placeholder
+            : effectivePlaceholder
         }
         onClick={() => {
           if (!disabled) setOpen((prev) => !prev);
@@ -278,6 +282,11 @@ export function PrismSelect({
         onKeyDown={handleKeyDown}
       >
         <span class="prism-select-value-col">
+          {selectedOption?.icon && (
+            <span class="prism-select-icon" aria-hidden="true">
+              {selectedOption.icon}
+            </span>
+          )}
           <span class="prism-select-label">{displayLabel}</span>
           {selectedOption?.badge && (
             <span class="prism-select-trigger-badge">{selectedOption.badge}</span>
@@ -290,7 +299,7 @@ export function PrismSelect({
         <div
           ref={menuRef}
           role="listbox"
-          aria-label={ariaLabel ?? "Options"}
+          aria-label={ariaLabel ?? t("common.options")}
           class={`prism-select-menu placement-${coords.placement}`}
           style={{
             top: `${coords.top}px`,
@@ -304,7 +313,7 @@ export function PrismSelect({
           }}
         >
           {options.length === 0 ? (
-            <div class="prism-select-empty">No options available</div>
+            <div class="prism-select-empty">{t("common.noOptions")}</div>
           ) : (
             options.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -327,6 +336,11 @@ export function PrismSelect({
                 >
                   <span class="prism-select-opt-main">
                     <span class="prism-select-opt-row">
+                      {opt.icon && (
+                        <span class="prism-select-icon" aria-hidden="true">
+                          {opt.icon}
+                        </span>
+                      )}
                       <span class="prism-select-opt-label">{opt.label}</span>
                       {opt.badge && <span class="prism-select-opt-badge">{opt.badge}</span>}
                     </span>

@@ -54,11 +54,17 @@ export interface ProviderWebSource {
   cited?: boolean;
 }
 
+export type PdfUploadStrategy = "claude-files" | "openai-files" | "gemini-files" | "none";
+
 export interface ModelCapabilities {
   contextWindow: number;
   supportsVision: boolean;
   supportsImageOutput: boolean;
   supportsTools: boolean;
+  /** True when the provider/model natively accepts raw PDF binaries via its API (no text pre-processing needed) */
+  supportsNativePdf?: boolean;
+  /** Provider-specific native raw PDF upload protocol */
+  pdfUploadStrategy?: PdfUploadStrategy;
   /** Built-in provider-hosted server tools supported by this model (enabled by default in chat) */
   nativeServerTools?: NativeServerToolKind[];
   isEmbeddingModel?: boolean;
@@ -128,20 +134,252 @@ export interface ModelsListResult {
 }
 
 export type StorageMode = "attachment" | "note";
+
+export type ResponseLanguagePreset =
+  | "auto"
+  | "en"
+  | "zh-CN"
+  | "zh-TW"
+  | "ja"
+  | "de"
+  | "fr"
+  | "es"
+  | "custom";
+
+export interface ResearchPersonaConfig {
+  /** Master toggle to enable/disable custom global & per-collection persona instructions (FR-11.1) */
+  enabled: boolean;
+  /** Persistent global custom system instructions injected into every chat */
+  globalInstructions: string;
+  /** Optional per-collection custom instructions keyed by Zotero collectionKey */
+  collectionInstructions: Record<string, string>;
+  /** Preferred response language preset (FR-11.2) */
+  responseLanguage: ResponseLanguagePreset;
+  /** Free-form language string when responseLanguage === "custom" */
+  customResponseLanguage?: string;
+}
+
+export interface LibraryCollectionOption {
+  key: string;
+  name: string;
+  path: string;
+}
+
+export interface StarterPromptItem {
+  id: string;
+  title: string;
+  prompt: string;
+  /** Optional linked skill ID when pinned from a `/` research skill (FR-13.4) */
+  skillId?: string;
+}
+
+export type UiLocalePreference =
+  | "auto"
+  | "en-US"
+  | "en-GB"
+  | "zh-CN"
+  | "zh-HK"
+  | "ja-JP"
+  | "ko-KR";
+
+export type SettingsTabId =
+  | "providers"
+  | "routing"
+  | "index"
+  | "mcp"
+  | "skills"
+  | "usage"
+  | "general";
+
+export type UsageLedgerKind = "chat" | "compaction" | "extraction" | "embedding";
+
+export interface UsageLedgerEntry {
+  id: string;
+  timestamp: number;
+  providerId: string;
+  providerName: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd?: number;
+  kind: UsageLedgerKind;
+}
+
+export interface UsageLedgerData {
+  schemaVersion: 1;
+  updatedAt: number;
+  entries: UsageLedgerEntry[];
+}
+
+export type SpendPeriodKey = "today" | "week" | "month";
+
+export interface SpendProviderBreakdown {
+  providerId: string;
+  providerName: string;
+  model: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
+}
+
+export interface SpendPeriodSummary {
+  period: SpendPeriodKey;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  estimatedCostUsd: number;
+  cacheSavingsUsd: number;
+  byModel: SpendProviderBreakdown[];
+}
+
+export interface SpendDashboardSnapshot {
+  today: SpendPeriodSummary;
+  week: SpendPeriodSummary;
+  month: SpendPeriodSummary;
+  totalEntries: number;
+  monthlyAlertUsd: number;
+  alertTriggered: boolean;
+  updatedAt: number;
+}
+
+export interface PrivacyGuardConfig {
+  enabled: boolean;
+  protectedTags: string[];
+  protectedCollectionKeys: string[];
+  blockCloudEmbeddings: boolean;
+}
+
+export interface PrivacyInspectableItem {
+  itemKey: string;
+  title?: string;
+  tags?: string[];
+  collectionKeys?: string[];
+  metadataAmbiguous?: boolean;
+  metadataError?: string;
+}
+
+export interface PrivacyMatchDetail {
+  itemKey: string;
+  title: string;
+  matchedTags: string[];
+  matchedCollectionKeys: string[];
+  matchedCollectionNames?: string[];
+  ambiguous?: boolean;
+  reason?: string;
+}
+
+export interface PrivacyGuardDecision {
+  allowed: boolean;
+  isLocalEndpoint: boolean;
+  reason?: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+}
+
+export interface PrivacyBlockedEvent {
+  operation: "chat" | "extraction" | "compaction";
+  requestId?: string;
+  providerId: string;
+  providerName: string;
+  reason: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+  retryContext?: {
+    extractionRequest?: {
+      sourceKind: "collection" | "selected" | "active";
+      sourceKey?: string;
+      sourceLabel?: string;
+      columns: ExtractionColumn[];
+    };
+  };
+}
+
+export interface UpdateCheckState {
+  status: "idle" | "checking" | "up-to-date" | "update-available" | "error";
+  currentVersion: string;
+  latestVersion?: string;
+  downloadUrl?: string;
+  releasePageUrl: string;
+  checkedAt?: number;
+  error?: string;
+  autoCheckEnabled: boolean;
+}
+
+export interface SettingsBackupImportPreview {
+  exportedAt: string;
+  version: string;
+  providersToAdd: number;
+  providersToUpdate: number;
+  providersNeedingKeys: number;
+  skillsToAdd: number;
+  skillsToUpdate: number;
+  mcpToAdd: number;
+  mcpToUpdate: number;
+  starterPromptsCount: number;
+  hasPersona: boolean;
+  uiLocale: UiLocalePreference;
+}
 export type ChatScope = "paper" | "collection" | "library";
+
+export type ReaderDocumentType = "pdf" | "epub" | "snapshot";
+
+export type AcademicCopyFormat = "latex" | "obsidian" | "bibtex";
+
+export type ChatSearchScopeFilter = "all" | "paper" | "workspace";
+
+export interface ChatSearchMatch {
+  nodeId: string;
+  role: "user" | "assistant";
+  snippet: string;
+  matchStart: number;
+  matchLength: number;
+  timestamp: number;
+  isOnActiveBranch: boolean;
+}
+
+export interface ChatSearchHitGroup {
+  storeKey: string;
+  paperTitle: string;
+  authorsYear?: string;
+  isWorkspace: boolean;
+  sessionId: string;
+  sessionTitle: string;
+  updatedAt: number;
+  score: number;
+  matches: ChatSearchMatch[];
+}
+
+export interface ChatSearchStats {
+  storeCount: number;
+  sessionCount: number;
+  messageCount: number;
+  updatedAt: number;
+}
 
 export interface CitationAnchor {
   id: string;
   itemKey: string;
   libraryID?: number;
   attachmentKey?: string;
-  /** 1-based page number displayed to the user */
+  /** 1-based page or section number displayed to the user */
   pageNumber: number;
-  /** 0-based page index for PDF.js / Zotero Reader */
+  /** 0-based page/section index for PDF.js / Zotero Reader */
   pageIndex: number;
   quoteSnippet: string;
   paperTitle?: string;
   label?: string;
+  /** Optional EPUB CFI or HTML section anchor for non-PDF Zotero readers (FR-12.3) */
+  cfi?: string;
+  sectionTitle?: string;
+  readerType?: ReaderDocumentType;
 }
 
 export type MentionKind = "item" | "pdf" | "snapshot" | "note" | "collection" | "tag";
@@ -167,6 +405,19 @@ export interface AttachedMentionContext {
   estimatedTokens: number;
 }
 
+export interface AttachedExternalFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: "pdf" | "text";
+  byteSize: number;
+  estimatedTokens: number;
+  /** Raw base64 bytes for external PDFs (uploaded natively on Claude/OpenAI/Gemini or converted via pdf2md) */
+  dataBase64?: string;
+  /** UTF-8 text content for external text, Markdown, code, CSV, JSON, LaTeX, or BibTeX files */
+  textContent?: string;
+}
+
 export interface AttachedContextItem {
   id: string;
   kind:
@@ -179,7 +430,8 @@ export interface AttachedContextItem {
     | "snapshot"
     | "note"
     | "tag"
-    | "media";
+    | "media"
+    | "file";
   key?: string;
   label: string;
   detail?: string;
@@ -193,6 +445,10 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   reasoningTokens?: number;
+  /** Input tokens served from provider prompt/context cache at discounted rates (FR-10.4) */
+  cacheReadTokens?: number;
+  /** Input tokens written into provider prompt cache (e.g., Anthropic ephemeral cache write, FR-10.4) */
+  cacheWriteTokens?: number;
   estimatedCostUsd?: number;
 }
 
@@ -215,6 +471,8 @@ export interface ToolResult {
   toolCallId: string;
   name: string;
   content: string;
+  /** Optional rendered images returned by multimodal tools (e.g. `view_paper_pages`) */
+  images?: GeneratedImageOutput[];
   isError?: boolean;
 }
 
@@ -333,6 +591,16 @@ export interface ProposedNoteEdit {
   diffLines: DiffLine[];
 }
 
+export interface ProposedImportCollectionTarget {
+  key?: string;
+  name: string;
+  /** Full hierarchical display path (e.g. "AIoT / Sensing") */
+  path?: string;
+  /** Optional parent collection key when creating a new nested subcollection */
+  parentKey?: string;
+  isNew?: boolean;
+}
+
 export interface ProposedPaperImport {
   id: string;
   doi?: string;
@@ -344,6 +612,14 @@ export interface ProposedPaperImport {
   citedByCount?: number;
   url?: string;
   openAccessPdfUrl?: string;
+  /** Best direct PDF URL resolved during proposal/enrichment */
+  resolvedPdfUrl?: string;
+  /** PDF download & attachment state across preview and commit */
+  pdfImportStatus?: "available" | "lookup_on_import" | "attached" | "unavailable";
+  /** Human-readable PDF source or fallback note */
+  pdfImportDetail?: string;
+  /** Target Zotero collection(s) proposed from the paper's content */
+  collections?: ProposedImportCollectionTarget[];
   collectionKey?: string;
   collectionName?: string;
   isNewCollection?: boolean;
@@ -390,6 +666,7 @@ export type ProposalUndoSnapshot =
       kind: "import_paper";
       createdItemIds: number[];
       createdItemKeys: string[];
+      createdAttachmentIds?: number[];
       createdCollectionIds?: number[];
       createdCollectionKeys?: string[];
     };
@@ -412,6 +689,8 @@ export interface ApprovalProposal {
   createdAnnotationKeys?: string[];
   createdAnnotationIds?: number[];
   appliedCount?: number;
+  /** Optional live progress label while `status === "applying"` (e.g. PDF download progress) */
+  applyingProgress?: string;
   error?: string;
   createdAt: number;
   updatedAt: number;
@@ -465,19 +744,48 @@ export interface ExternalMcpSaveInput {
   authToken?: string;
 }
 
-export type WebSearchProviderKind = "none" | "tavily" | "brave" | "serper";
+export type WebSearchProviderKind =
+  | "free"
+  | "none"
+  | "tavily"
+  | "brave"
+  | "serper"
+  | "searxng";
+
+export type FreeSearchEngineId =
+  | "duckduckgo"
+  | "wikipedia"
+  | "openalex"
+  | "arxiv"
+  | "crossref"
+  | "semantic_scholar"
+  | "pubmed";
 
 export interface WebSearchConfigSummary {
   provider: WebSearchProviderKind;
   hasApiKey: boolean;
   maxResults: number;
+  /** Optional base URL for self-hosted SearXNG instance (when provider === "searxng") */
+  searxngUrl?: string;
+  /** Enabled zero-key free search engines (used when provider lacks native web search) */
+  enabledFreeEngines?: FreeSearchEngineId[];
 }
 
 export interface WebSearchSaveInput {
   provider: WebSearchProviderKind;
   apiKey?: string;
   maxResults?: number;
+  searxngUrl?: string;
+  enabledFreeEngines?: FreeSearchEngineId[];
 }
+
+export type SkillCategory =
+  | "reading"
+  | "annotate"
+  | "write"
+  | "organize"
+  | "research"
+  | "custom";
 
 export interface PrismSkill {
   id: string;
@@ -486,7 +794,10 @@ export interface PrismSkill {
   description: string;
   trigger: string;
   instructions: string;
+  category?: SkillCategory;
   allowedTools?: string[];
+  /** When true (e.g. `/quick`), suppresses tool declarations for fast direct answers. */
+  disableTools?: boolean;
   enabled: boolean;
   source: "builtin" | "user";
   updatedAt: number;
@@ -644,6 +955,8 @@ export interface SemanticIndexStatus {
   progressLabel?: string;
   lastIndexedAt?: number;
   lastError?: string;
+  /** Number of local-only privacy-protected items skipped when using a cloud embedding API (FR-14.2) */
+  skippedProtectedCount?: number;
 }
 
 export interface StructuredLibraryQuery {
@@ -703,9 +1016,27 @@ export interface ToolActivityRecord {
 }
 
 export type LlmMessagePart =
-  | { type: "text"; text: string }
+  | {
+      type: "text";
+      text: string;
+      /** Marks a stable text segment (e.g., static system prompt prefix) eligible for prompt caching */
+      cacheControl?: boolean;
+    }
   | { type: "image"; mimeType: string; dataBase64: string }
   | { type: "thinking"; thinking: string; signature: string }
+  | {
+      type: "pdf_document";
+      filename: string;
+      title?: string;
+      /** Provider-hosted file ID returned by Anthropic or OpenAI Files API */
+      fileId?: string;
+      /** Provider-hosted file URI returned by Gemini Files API */
+      fileUri?: string;
+      /** Optional raw base64 PDF data when inline document input is used as fallback */
+      dataBase64?: string;
+      /** Enables Anthropic ephemeral prompt caching on the document block */
+      cacheControl?: boolean;
+    }
   | { type: "raw_anthropic_block"; block: Record<string, unknown> }
   | { type: "raw_openai_output_item"; item: Record<string, unknown> }
   | { type: "raw_gemini_part"; part: Record<string, unknown> }
@@ -876,11 +1207,21 @@ export interface ReadingContextSnapshot {
   authorsSummary: string | null;
   year: string | null;
   collectionName: string | null;
+  /** Key of the currently selected Zotero collection, if any */
+  collectionKey?: string | null;
+  /** Collection keys that contain the currently active paper item (for per-collection persona rules, FR-11.1) */
+  itemCollectionKeys?: string[];
   currentPage: number | null;
   totalPages: number | null;
+  /** Active Zotero reader document format when `source === "reader"` (FR-12.3) */
+  readerType?: ReaderDocumentType | null;
+  /** Current EPUB chapter or Web Snapshot section heading when available (FR-12.3) */
+  sectionLabel?: string | null;
+  /** Current EPUB CFI / reader anchor string when exposed by Zotero Reader (FR-12.3) */
+  locationCfi?: string | null;
   estimatedPaperTokens: number;
   selectedText: string | null;
-  /** Visible text passage extracted from the current PDF reader page viewport (FR-3.2) */
+  /** Visible text passage extracted from the current reader viewport (FR-3.2 & FR-12.3) */
   viewportPassage?: string | null;
 }
 
@@ -912,8 +1253,9 @@ export interface ChatStreamRequest {
   assistantNodeId?: string;
   reasoningEffort?: ReasoningEffort;
   includeActivePaper: boolean;
-  attachedQuotes: Array<{ text: string; pageNumber?: number }>;
+  attachedQuotes: Array<{ text: string; pageNumber?: number; itemKey?: string }>;
   attachedMentions?: AttachedMentionContext[];
+  attachedFiles?: AttachedExternalFile[];
   activeSkillIds?: string[];
   preferredToolNames?: string[];
   messages: LlmChatMessage[];
@@ -939,6 +1281,16 @@ export type HostToUiMessage =
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
       enableProviderNativeTools?: boolean;
+      enablePromptCaching?: boolean;
+      researchPersona?: ResearchPersonaConfig;
+      libraryCollections?: LibraryCollectionOption[];
+      uiLocale?: UiLocalePreference;
+      zoteroLocale?: string;
+      starterPrompts?: StarterPromptItem[];
+      monthlySpendAlertUsd?: number;
+      privacyGuard?: PrivacyGuardConfig;
+      spendDashboard?: SpendDashboardSnapshot;
+      updateState?: UpdateCheckState;
       toggleShortcut?: string;
       providers: ProviderProfileSummary[];
       activeProviderId: string | null;
@@ -963,6 +1315,16 @@ export type HostToUiMessage =
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
       enableProviderNativeTools?: boolean;
+      enablePromptCaching?: boolean;
+      researchPersona?: ResearchPersonaConfig;
+      libraryCollections?: LibraryCollectionOption[];
+      uiLocale?: UiLocalePreference;
+      zoteroLocale?: string;
+      starterPrompts?: StarterPromptItem[];
+      monthlySpendAlertUsd?: number;
+      privacyGuard?: PrivacyGuardConfig;
+      spendDashboard?: SpendDashboardSnapshot;
+      updateState?: UpdateCheckState;
       toggleShortcut?: string;
     }
   | {
@@ -1044,6 +1406,7 @@ export type HostToUiMessage =
       attachmentKey: string | null;
       autoPrompt?: string;
       focusInput?: boolean;
+      sendImmediately?: boolean;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1066,6 +1429,12 @@ export type HostToUiMessage =
       };
       autoPrompt?: string;
       sendImmediately?: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:attachExternalFile";
+      file: AttachedExternalFile;
+      notice?: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1154,6 +1523,84 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:academicCopyResult";
+      ok: boolean;
+      format: AcademicCopyFormat;
+      text?: string;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:startMultiPaperCompare";
+      mentions: MentionCandidate[];
+      totalSelected: number;
+      cappedAt: number;
+      suggestedPrompt: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openExtractionDrawer";
+      preferredSourceId?: string;
+      sources?: ExtractionSourceOption[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:globalChatSearchResults";
+      requestId: string;
+      query: string;
+      groups: ChatSearchHitGroup[];
+      stats: ChatSearchStats;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:navigateToChatNode";
+      storeKey: string;
+      sessionId: string;
+      nodeId?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:settingsBackupExportResult";
+      ok: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:settingsBackupPreview";
+      ok: boolean;
+      rawJson?: string;
+      preview?: SettingsBackupImportPreview;
+      message?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:settingsBackupImportResult";
+      ok: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:spendDashboardUpdated";
+      dashboard: SpendDashboardSnapshot;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:privacyBlocked";
+      blocked: PrivacyBlockedEvent;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:updateStatus";
+      state: UpdateCheckState;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openSettingsPreset";
+      tab?: SettingsTabId;
+      newProviderCategory?: ProviderCategory;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:focusInput";
     };
 
@@ -1171,7 +1618,11 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:requestContext" }
     | { type: "ui:closeSidebar" }
     | { type: "ui:toggleSidebar" }
-    | { type: "ui:openSettings" }
+    | {
+        type: "ui:openSettings";
+        initialTab?: SettingsTabId;
+        newProviderCategory?: ProviderCategory;
+      }
     | { type: "ui:setStorageMode"; storageMode: StorageMode }
     | { type: "ui:setFontSize"; fontSize: number }
     | { type: "ui:setUiFontSize"; uiFontSize: number }
@@ -1180,11 +1631,34 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
     | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
+    | { type: "ui:setEnablePromptCaching"; enabled: boolean }
+    | { type: "ui:setResearchPersona"; persona: ResearchPersonaConfig }
+    | { type: "ui:setUiLocale"; uiLocale: UiLocalePreference }
+    | { type: "ui:setStarterPrompts"; starterPrompts: StarterPromptItem[] }
+    | { type: "ui:getSpendDashboard" }
+    | { type: "ui:resetUsageStats" }
+    | { type: "ui:setMonthlySpendAlertUsd"; thresholdUsd: number }
+    | { type: "ui:setPrivacyGuard"; privacyGuard: PrivacyGuardConfig }
+    | { type: "ui:checkForUpdates" }
+    | { type: "ui:setAutoCheckUpdates"; enabled: boolean }
+    | { type: "ui:openAddonsManager" }
+    | { type: "ui:openExternalUrl"; url: string }
+    | { type: "ui:exportSettingsBackup" }
+    | { type: "ui:pickSettingsBackupFile" }
+    | { type: "ui:applySettingsBackup"; rawJson: string }
     | { type: "ui:searchMentions"; requestId: string; query: string }
     | {
         type: "ui:resolveDroppedItems";
         rawData: string;
         mimeType?: string;
+        html?: string;
+        plainText?: string;
+        zoteroHtmlAnnotations?: unknown[];
+        fallbackInspectActiveDrag?: boolean;
+      }
+    | {
+        type: "ui:resolveDroppedFilePaths";
+        paths: string[];
       }
     | { type: "ui:capturePdfViewport"; prompt?: string }
     | { type: "ui:saveImageToNote"; dataUrl: string; caption?: string; itemKey?: string | null }
@@ -1290,6 +1764,31 @@ export type UiToHostMessage = UiBridgeEnvelope &
         deletedSessionId: string;
       }
     | { type: "ui:exportChat"; request: ChatExportRequest }
+    | {
+        type: "ui:copyAcademicFormat";
+        format: AcademicCopyFormat;
+        markdown: string;
+        citations?: CitationAnchor[];
+        fallbackItemKeys?: string[];
+      }
+    | {
+        type: "ui:searchAllChats";
+        requestId: string;
+        query: string;
+        scopeFilter?: ChatSearchScopeFilter;
+      }
+    | {
+        type: "ui:rebuildChatSearchIndex";
+        requestId: string;
+        query?: string;
+        scopeFilter?: ChatSearchScopeFilter;
+      }
+    | {
+        type: "ui:openChatSearchResult";
+        storeKey: string;
+        sessionId: string;
+        nodeId?: string;
+      }
     | { type: "ui:jumpToCitation"; citation: CitationAnchor }
     | { type: "ui:openUrl"; url: string }
     | { type: "ui:copyText"; text: string }

@@ -1,24 +1,37 @@
-import { Editor, InputRule } from "@tiptap/core";
-import TipTapImage from "@tiptap/extension-image";
-import { BlockMath, InlineMath } from "@tiptap/extension-mathematics";
-import Placeholder from "@tiptap/extension-placeholder";
-import { TableKit } from "@tiptap/extension-table";
-import TaskItem from "@tiptap/extension-task-item";
-import TaskList from "@tiptap/extension-task-list";
-import { Markdown } from "@tiptap/markdown";
-import StarterKit from "@tiptap/starter-kit";
+import { Editor } from "@tiptap/core";
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { PRISM_KATEX_OPTIONS } from "../../core/markdown/katexRenderer";
-import { hasRichMarkdownPreviewContent } from "../../core/markdown/parser";
-import { extractAtMentionQuery } from "../../core/mentions";
+import {
+  classifyDropSnapshot,
+  classifyExternalFile,
+  combineAnnotationTextAndComment,
+  isLikelyTextBytes,
+  resolveAllowedDropEffect,
+  type DropDataSnapshot,
+  type ParsedZoteroHtmlAnnotation,
+} from "../../core/dropParser";
+import {
+  createPrismTipTapExtensions,
+  performMarkdownNewline,
+  preprocessMarkdownForTipTap,
+  shouldParseClipboardAsMarkdown,
+  tryExitCodeBlockOnClosingFence,
+  tryLiveBlockTransformOnNewline,
+} from "../../core/markdown/tiptapMarkdownKit";
+import { extractAtMentionQuery, filterMentionCandidatesByTab } from "../../core/mentions";
 import { extractSlashCommandQuery, scoreAndFilterSlashCommands } from "../../core/skills";
-import type { CitationAnchor, MentionCandidate, SlashCommandCandidate } from "../../core/types";
-import { createUuid } from "../../core/uiHelpers";
+import type {
+  AttachedExternalFile,
+  CitationAnchor,
+  MentionCandidate,
+  SlashCommandCandidate,
+} from "../../core/types";
+import { createUuid, estimateTokens } from "../../core/uiHelpers";
+import { useI18n } from "../i18nContext";
 import { CloseIcon } from "./Icons";
 import { MathFormula } from "./MarkdownRenderer";
 import { MentionPicker, type MentionFilterTab } from "./MentionPicker";
-import { SlashPicker, type SlashFilterTab } from "./SlashPicker";
+import { SlashPicker } from "./SlashPicker";
 
 export interface DraftMediaAttachment {
   id: string;
@@ -40,6 +53,34 @@ export interface ComposerFocusHandle {
 
 const MAX_IMAGE_DIM = 1600;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB raw guardrail (FR-2.4)
+const MAX_EXTERNAL_PDF_BYTES = 25 * 1024 * 1024; // 25 MB external PDF guardrail
+const MAX_EXTERNAL_TEXT_BYTES = 2 * 1024 * 1024; // 2 MB external text/code file guardrail
+
+/** Tracks drop events already handled by an inner drop zone so outer handlers never double-attach. */
+export const handledDropEvents = new WeakSet<Event>();
+
+/** Tracks drags originating inside a TipTap editor so internal text reordering works normally. */
+let activeInternalTipTapDrag = false;
+
+export function isInternalTipTapDragActive(): boolean {
+  return activeInternalTipTapDrag;
+}
+
+export interface DropZoteroPayload {
+  rawData: string;
+  mimeType?: string;
+  html?: string;
+  plainText?: string;
+  zoteroHtmlAnnotations?: ParsedZoteroHtmlAnnotation[];
+  fallbackInspectActiveDrag?: boolean;
+}
+
+export interface ProcessedExternalFilesResult {
+  images: DraftMediaAttachment[];
+  files: AttachedExternalFile[];
+  skippedNames: string[];
+  oversizedNames: string[];
+}
 
 /**
  * Compresses/normalizes pasted or dropped images cleanly using an offscreen canvas when oversized,
@@ -48,7 +89,8 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB raw guardrail (FR-2.4)
 export async function processImageFileToAttachment(
   file: File,
 ): Promise<DraftMediaAttachment | null> {
-  if (!file.type.startsWith("image/")) {
+  const classified = classifyExternalFile(file.name || "image.png", file.type);
+  if (classified.category !== "image") {
     return null;
   }
 
@@ -59,13 +101,16 @@ export async function processImageFileToAttachment(
     reader.readAsDataURL(file);
   });
 
-  const mimeType = file.type || "image/png";
-  const match = rawDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  const mimeType = file.type || classified.resolvedMime || "image/png";
+  const match = rawDataUrl.match(/^data:([^;]*);base64,(.+)$/);
   if (!match) return null;
 
-  let finalMime = match[1] ?? mimeType;
+  let finalMime = match[1] && match[1].startsWith("image/") ? match[1] : mimeType;
   let finalBase64 = match[2] ?? "";
-  let finalDataUrl = rawDataUrl;
+  let finalDataUrl =
+    match[1] && match[1].startsWith("image/")
+      ? rawDataUrl
+      : `data:${finalMime};base64,${finalBase64}`;
 
   if (file.size > 600_000 && finalMime !== "image/gif") {
     try {
@@ -140,128 +185,282 @@ export async function processImageFileToAttachment(
 }
 
 /**
- * Standard single-dollar (`$E=mc^2$`) and `\(...\)` inline LaTeX input rules and Markdown
- * tokenizer for TipTap's KaTeX-powered `InlineMath` node, rejecting currency pairs like
- * `$10 and $20` both when typing AND when toggling Source <-> WYSIWYG.
+ * Processes dropped or picked external files from the PC into images, raw PDFs, or text/code
+ * document attachments so every common research file type attaches cleanly.
  */
-const PrismInlineMath = InlineMath.extend({
-  markdownTokenizer: {
-    name: "inlineMath",
-    level: "inline",
-    start(src: string) {
-      const idx = src.indexOf("$");
-      return idx >= 0 ? idx : -1;
-    },
-    tokenize(src: string) {
-      // Do not consume display math `$$...$$`
-      if (src.startsWith("$$")) return undefined;
-      const match = src.match(/^\$([^$\n]+?)\$(?!\$)/);
-      if (!match) return undefined;
-      const inner = match[1] ?? "";
-      if (!inner || /^\s|\s$/.test(inner)) return undefined;
-      if (/^\d[\d,.]*\s+[A-Za-z]/.test(inner)) return undefined;
-      return {
-        type: "inlineMath",
-        raw: match[0],
-        latex: inner.trim(),
-      };
-    },
-  },
-  addInputRules() {
-    return [
-      new InputRule({
-        find: (text: string) => {
-          // Standard single-dollar inline math: `$...$` (not `$$...$$`, no outer spaces, not currency)
-          const dollarRe = /(?:^|[^$\\])\$([^$\n]+?)\$(?!\$)/g;
-          let m: RegExpExecArray | null;
-          while ((m = dollarRe.exec(text)) !== null) {
-            const full = m[0];
-            const inner = m[1] ?? "";
-            const leadingOffset = full.startsWith("$") ? 0 : 1;
-            const matchText = full.slice(leadingOffset);
-            const matchIndex = m.index + leadingOffset;
-            if (!inner || /^\s|\s$/.test(inner)) continue;
-            if (/^\d[\d,.]*\s+[A-Za-z]/.test(inner)) continue;
-            return {
-              index: matchIndex,
-              text: matchText,
-              data: { latex: inner.trim() },
-            };
-          }
-          // Standard LaTeX inline paren syntax: `\(...\)`
-          const parenRe = /\\\(([^)\n]+?)\\\)/g;
-          const pm = parenRe.exec(text);
-          if (pm && pm[1]?.trim()) {
-            return {
-              index: pm.index,
-              text: pm[0],
-              data: { latex: pm[1].trim() },
-            };
-          }
-          return null;
-        },
-        handler: ({ state, range, match }) => {
-          const latex = (match.data as { latex?: string } | undefined)?.latex;
-          if (!latex) return null;
-          state.tr.replaceWith(range.from, range.to, this.type.create({ latex }));
-        },
-      }),
-    ];
-  },
-});
+export async function processExternalFiles(
+  files: FileList | File[],
+): Promise<ProcessedExternalFilesResult> {
+  const images: DraftMediaAttachment[] = [];
+  const attachedFiles: AttachedExternalFile[] = [];
+  const skippedNames: string[] = [];
+  const oversizedNames: string[] = [];
+
+  for (const file of Array.from(files)) {
+    const name = file.name || "Untitled file";
+    const { category, resolvedMime } = classifyExternalFile(name, file.type);
+
+    if (category === "image") {
+      try {
+        const img = await processImageFileToAttachment(file);
+        if (img) {
+          images.push(img);
+        } else {
+          oversizedNames.push(name);
+        }
+      } catch {
+        skippedNames.push(name);
+      }
+      continue;
+    }
+
+    if (category === "pdf") {
+      if (file.size > MAX_EXTERNAL_PDF_BYTES) {
+        oversizedNames.push(name);
+        continue;
+      }
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(new Error("Failed to read PDF file"));
+          reader.readAsDataURL(file);
+        });
+        const base64 = dataUrl.split(",")[1] ?? "";
+        if (!base64) {
+          skippedNames.push(name);
+          continue;
+        }
+        attachedFiles.push({
+          id: `file-${createUuid().slice(0, 12)}`,
+          name,
+          mimeType: "application/pdf",
+          kind: "pdf",
+          byteSize: file.size || Math.round((base64.length * 3) / 4),
+          estimatedTokens: Math.max(400, Math.min(48_000, Math.round((file.size || 2400) / 6))),
+          dataBase64: base64,
+        });
+      } catch {
+        skippedNames.push(name);
+      }
+      continue;
+    }
+
+    if (category === "text") {
+      if (file.size > MAX_EXTERNAL_TEXT_BYTES) {
+        oversizedNames.push(name);
+        continue;
+      }
+      try {
+        const textContent = await file.text();
+        attachedFiles.push({
+          id: `file-${createUuid().slice(0, 12)}`,
+          name,
+          mimeType: resolvedMime,
+          kind: "text",
+          byteSize: file.size || textContent.length,
+          estimatedTokens: Math.max(20, estimateTokens(textContent)),
+          textContent,
+        });
+      } catch {
+        skippedNames.push(name);
+      }
+      continue;
+    }
+
+    // Fallback for unrecognized extensions: if <= 2 MB and bytes look like readable UTF-8 text,
+    // attach cleanly as a text document (supports .dat, .fasta, .vcf, .out, .slurm, etc.).
+    if (file.size <= MAX_EXTERNAL_TEXT_BYTES) {
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (isLikelyTextBytes(bytes)) {
+          const textContent = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+          attachedFiles.push({
+            id: `file-${createUuid().slice(0, 12)}`,
+            name,
+            mimeType: "text/plain",
+            kind: "text",
+            byteSize: bytes.byteLength || textContent.length,
+            estimatedTokens: Math.max(20, estimateTokens(textContent)),
+            textContent,
+          });
+          continue;
+        }
+      } catch {
+        // Fall through to skipped
+      }
+    }
+
+    skippedNames.push(name);
+  }
+
+  return { images, files: attachedFiles, skippedNames, oversizedNames };
+}
+
+interface GeckoDataTransferCompat {
+  mozItemCount?: number;
+  mozTypesAt?: (index: number) => DOMStringList | string[];
+  mozGetDataAt?: (format: string, index: number) => unknown;
+}
 
 /**
- * Standard double-dollar (`$$...$$`) and `\[...\]` display LaTeX input rules for TipTap's
- * KaTeX-powered `BlockMath` node.
+ * Extracts all browser `File` objects from `dt.files` and `dt.items` (deduplicated).
  */
-const PrismBlockMath = BlockMath.extend({
-  addInputRules() {
-    return [
-      new InputRule({
-        find: /^\$\$([^$\n]+)\$\$$/,
-        handler: ({ state, range, match }) => {
-          const latex = match[1]?.trim();
-          if (!latex) return null;
-          const { tr } = state;
-          const $from = state.doc.resolve(range.from);
-          const node = this.type.create({ latex });
-          if (
-            $from.depth > 0 &&
-            $from.parent.isTextblock &&
-            range.from === $from.start() &&
-            range.to === $from.end() &&
-            $from.node(-1).canReplaceWith($from.index(-1), $from.indexAfter(-1), this.type)
-          ) {
-            tr.replaceWith($from.before(), $from.after(), node);
+export function extractBrowserFilesFromDataTransfer(dt: DataTransfer | null): File[] {
+  if (!dt) return [];
+  const out: File[] = [];
+  const seen = new Set<string>();
+  const addFile = (f: File | null | undefined) => {
+    if (!f) return;
+    const sig = `${f.name}|${f.size}|${f.lastModified}|${f.type}`;
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      out.push(f);
+    }
+  };
+  try {
+    if (dt.files) {
+      for (const f of Array.from(dt.files)) {
+        addFile(f);
+      }
+    }
+  } catch {
+    // Ignore inaccessible FileList
+  }
+  try {
+    if (dt.items) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind === "file") {
+          addFile(item.getAsFile());
+        }
+      }
+    }
+  } catch {
+    // Ignore inaccessible DataTransferItemList
+  }
+  return out;
+}
+
+function coerceGeckoFlavorToString(val: unknown): string {
+  if (typeof val === "string") return val;
+  if (val && typeof val === "object") {
+    const obj = val as { data?: unknown; toString?: () => string };
+    if (typeof obj.data === "string") return obj.data;
+  }
+  return "";
+}
+
+/**
+ * Reads all standard HTML5 `DataTransfer` flavors AND Gecko-privileged `mozTypesAt`/`mozGetDataAt`
+ * flavors (including native `application/x-moz-file` `nsIFile` paths and multi-item Zotero drags).
+ */
+export function readDataTransferSnapshot(dt: DataTransfer): DropDataSnapshot {
+  const typesSet = new Set<string>();
+  const dataByType: Record<string, string> = {};
+  const mozFilePaths: string[] = [];
+  const seenPaths = new Set<string>();
+
+  const appendData = (rawType: string, value: string) => {
+    const key = rawType.toLowerCase();
+    if (!value) return;
+    const prev = dataByType[key];
+    if (!prev) {
+      dataByType[key] = value;
+    } else if (prev !== value && !prev.includes(value)) {
+      dataByType[key] = `${prev}\n${value}`;
+    }
+  };
+
+  try {
+    for (const t of Array.from(dt.types ?? [])) {
+      typesSet.add(t);
+      try {
+        const val = dt.getData(t);
+        if (val) appendData(t, val);
+      } catch {
+        // Ignore restricted/binary types
+      }
+    }
+  } catch {
+    // Ignore inaccessible dt.types
+  }
+
+  // Probe well-known Zotero/Gecko flavors explicitly even if hidden from `dt.types`
+  for (const probe of [
+    "application/x-prism-annotation",
+    "zotero/annotation",
+    "zotero/annotations",
+    "application/x-zotero-annotations",
+    "zotero/item",
+    "zotero/items",
+    "application/x-zotero-items",
+    "application/zoteroitems",
+    "zotero/collection",
+    "text/html",
+    "text/plain",
+    "text/unicode",
+    "text/uri-list",
+    "text/x-moz-url",
+    "text/x-moz-custom-clipdata",
+  ]) {
+    if (!dataByType[probe]) {
+      try {
+        const val = dt.getData(probe);
+        if (val) {
+          typesSet.add(probe);
+          appendData(probe, val);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  // Gecko chrome-privileged multi-item & nsIFile extraction (`mozItemCount`, `mozTypesAt`, `mozGetDataAt`)
+  const mozDt = dt as unknown as GeckoDataTransferCompat;
+  try {
+    const count = typeof mozDt.mozItemCount === "number" ? mozDt.mozItemCount : 0;
+    for (let i = 0; i < count; i += 1) {
+      let itemTypes: string[] = [];
+      try {
+        itemTypes = Array.from(mozDt.mozTypesAt?.(i) ?? []);
+      } catch {
+        itemTypes = [];
+      }
+      for (const rawType of itemTypes) {
+        typesSet.add(rawType);
+        const lower = rawType.toLowerCase();
+        try {
+          const val = mozDt.mozGetDataAt?.(rawType, i);
+          if (lower === "application/x-moz-file" && val && typeof val === "object") {
+            const path = (val as { path?: unknown }).path;
+            if (typeof path === "string" && path.trim() && !seenPaths.has(path.trim())) {
+              seenPaths.add(path.trim());
+              mozFilePaths.push(path.trim());
+            }
           } else {
-            tr.replaceWith(range.from, range.to, node);
+            const str = coerceGeckoFlavorToString(val);
+            if (str) appendData(rawType, str);
           }
-        },
-      }),
-      new InputRule({
-        find: /^\\\[([^\n]+)\\\]$/,
-        handler: ({ state, range, match }) => {
-          const latex = match[1]?.trim();
-          if (!latex) return null;
-          const { tr } = state;
-          const $from = state.doc.resolve(range.from);
-          const node = this.type.create({ latex });
-          if (
-            $from.depth > 0 &&
-            $from.parent.isTextblock &&
-            range.from === $from.start() &&
-            range.to === $from.end() &&
-            $from.node(-1).canReplaceWith($from.index(-1), $from.indexAfter(-1), this.type)
-          ) {
-            tr.replaceWith($from.before(), $from.after(), node);
-          } else {
-            tr.replaceWith(range.from, range.to, node);
-          }
-        },
-      }),
-    ];
-  },
-});
+        } catch {
+          // Ignore unreadable XPCOM flavor
+        }
+      }
+    }
+  } catch {
+    // Non-Gecko browser (e.g. standalone preview / tests)
+  }
+
+  const browserFiles = extractBrowserFilesFromDataTransfer(dt);
+
+  return {
+    types: Array.from(typesSet),
+    dataByType,
+    mozFilePaths,
+    hasBrowserFiles: browserFiles.length > 0,
+  };
+}
 
 interface ActiveMathEdit {
   pos: number;
@@ -274,13 +473,11 @@ interface TriggerPopupState {
   query: string;
   from: number;
   to: number;
-  mode: "tiptap" | "source";
 }
 
 export interface MarkdownComposerProps {
   value: string;
   placeholder: string;
-  liveMode: boolean;
   images?: DraftMediaAttachment[];
   maxHeightPx?: number;
   resizable?: boolean;
@@ -295,8 +492,11 @@ export interface MarkdownComposerProps {
   onChange: (next: string) => void;
   onSubmit: () => void;
   onEscape?: () => void;
-  onToggleLiveMode?: () => void;
+  onRecallPrompt?: (direction: "prev" | "next") => boolean;
   onAddImages?: (items: DraftMediaAttachment[]) => void;
+  onAddFiles?: (files: AttachedExternalFile[]) => void;
+  onDropLocalFilePaths?: (paths: string[]) => void;
+  onDropNotice?: (kind: "info" | "err", text: string) => void;
   onRemoveImage?: (id: string) => void;
   onOpenImage?: (src: string, alt: string) => void;
   onOpenUrl?: (url: string) => void;
@@ -309,7 +509,9 @@ export interface MarkdownComposerProps {
     pageNumber?: number;
     paperTitle?: string;
   }) => void;
-  onDropZoteroData?: (rawData: string, mimeType?: string) => void;
+  onDropZoteroData?: (payload: DropZoteroPayload) => void;
+  /** Optional ref to allow an outer container (e.g. `.prism-composer-dock`) to route drops here */
+  dropHandlerRef?: { current: ((dt: DataTransfer | null) => boolean) | null };
 }
 
 const MIN_COMPOSER_HEIGHT_PX = 36;
@@ -357,12 +559,11 @@ function normalizeEditorMarkdown(raw: string): string {
  * Off-the-shelf TipTap v3 (ProseMirror) + KaTeX real-time WYSIWYG Markdown input composer
  * with full Markdown input rules (headings, bold, italic, strikethrough, inline/fenced code,
  * lists, task checkboxes, tables, blockquotes, links, images, and inline/block LaTeX math),
- * `@` object mentions, `/` tool/MCP/skill commands, Source Code toggle, and rich drag-and-drop.
+ * `@` object mentions, `/` skill commands, and rich drag-and-drop.
  */
 export function MarkdownComposer({
   value,
   placeholder,
-  liveMode,
   images = [],
   maxHeightPx = 180,
   resizable = false,
@@ -377,22 +578,29 @@ export function MarkdownComposer({
   onChange,
   onSubmit,
   onEscape,
-  onToggleLiveMode,
+  onRecallPrompt,
   onAddImages,
+  onAddFiles,
+  onDropLocalFilePaths,
+  onDropNotice,
   onRemoveImage,
   onOpenImage,
+  onOpenUrl,
   slashCommands = [],
   onSelectSlashCommand,
   onDropTextContext,
   onDropZoteroData,
+  dropHandlerRef,
 }: MarkdownComposerProps): JSX.Element {
+  const { t } = useI18n();
+  const composerRootRef = useRef<HTMLDivElement>(null);
   const editorHostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
-  const sourceRef = useRef<HTMLTextAreaElement>(null);
   const mathInputRef = useRef<HTMLInputElement>(null);
 
   const lastSyncedMdRef = useRef<string>(value);
   const mentionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragDepthRef = useRef<number>(0);
 
   const [isDragOver, setIsDragOver] = useState(false);
   const [activeMathEdit, setActiveMathEdit] = useState<ActiveMathEdit | null>(null);
@@ -400,38 +608,35 @@ export function MarkdownComposer({
   const [mentionFilter, setMentionFilter] = useState<MentionFilterTab>("all");
   const [mentionIndex, setMentionIndex] = useState<number>(0);
   const [slashState, setSlashState] = useState<TriggerPopupState | null>(null);
-  const [slashFilter, setSlashFilter] = useState<SlashFilterTab>("all");
   const [slashIndex, setSlashIndex] = useState<number>(0);
   const [customHeightPx, setCustomHeightPx] = useState<number | null>(() =>
     readPersistedHeight(persistHeightKey),
   );
   const [isResizing, setIsResizing] = useState(false);
 
-  const visibleMentionCandidates = useMemo(() => {
-    if (mentionFilter === "all") return mentionCandidates;
-    if (mentionFilter === "pdf") {
-      return mentionCandidates.filter((c) => c.kind === "pdf" || c.kind === "snapshot");
-    }
-    return mentionCandidates.filter((c) => c.kind === mentionFilter);
-  }, [mentionCandidates, mentionFilter]);
+  const visibleMentionCandidates = useMemo(
+    () => filterMentionCandidatesByTab(mentionCandidates, mentionFilter),
+    [mentionCandidates, mentionFilter],
+  );
 
   const visibleSlashCandidates = useMemo(() => {
-    const filtered =
-      slashFilter === "all"
-        ? slashCommands
-        : slashCommands.filter((c) => c.kind === slashFilter);
-    return scoreAndFilterSlashCommands(filtered, slashState?.query ?? "", 16);
-  }, [slashCommands, slashFilter, slashState?.query]);
+    const skillOnly = slashCommands.filter((c) => c.kind === "skill");
+    return scoreAndFilterSlashCommands(skillOnly, slashState?.query ?? "", 32);
+  }, [slashCommands, slashState?.query]);
 
-  // Keep latest callbacks/state accessible inside stable ProseMirror event handlers
+  // Keep latest callbacks/state accessible inside stable ProseMirror and native DOM event handlers
   const latestRef = useRef({
     placeholder,
     onChange,
     onSubmit,
     onEscape,
-    onToggleLiveMode,
+    onRecallPrompt,
     onAddImages,
+    onAddFiles,
+    onDropLocalFilePaths,
+    onDropNotice,
     onOpenImage,
+    onOpenUrl,
     onSearchMentions,
     onSelectMention,
     onSelectSlashCommand,
@@ -452,9 +657,13 @@ export function MarkdownComposer({
     onChange,
     onSubmit,
     onEscape,
-    onToggleLiveMode,
+    onRecallPrompt,
     onAddImages,
+    onAddFiles,
+    onDropLocalFilePaths,
+    onDropNotice,
     onOpenImage,
+    onOpenUrl,
     onSearchMentions,
     onSelectMention,
     onSelectSlashCommand,
@@ -477,7 +686,7 @@ export function MarkdownComposer({
 
   useEffect(() => {
     setSlashIndex(0);
-  }, [slashState?.query, slashFilter, slashCommands.length]);
+  }, [slashState?.query, slashCommands.length]);
 
   useEffect(() => {
     return () => {
@@ -488,54 +697,72 @@ export function MarkdownComposer({
   }, []);
 
   const handleFiles = useCallback(async (files: FileList | File[]) => {
-    const addCb = latestRef.current.onAddImages;
-    if (!addCb) return;
-    const processed: DraftMediaAttachment[] = [];
-    for (const file of Array.from(files)) {
-      const att = await processImageFileToAttachment(file);
-      if (att) processed.push(att);
+    const {
+      onAddImages: addImg,
+      onAddFiles: addExtFiles,
+      onDropNotice: notify,
+    } = latestRef.current;
+    if (!addImg && !addExtFiles) return;
+
+    const result = await processExternalFiles(files);
+    if (result.images.length > 0 && addImg) {
+      addImg(result.images);
     }
-    if (processed.length > 0) {
-      addCb(processed);
+    if (result.files.length > 0 && addExtFiles) {
+      addExtFiles(result.files);
+    }
+    if (result.oversizedNames.length > 0 && notify) {
+      notify(
+        "err",
+        `Skipped oversized file${result.oversizedNames.length === 1 ? "" : "s"}: ${result.oversizedNames.join(", ")}`,
+      );
+    } else if (result.skippedNames.length > 0 && result.images.length === 0 && result.files.length === 0 && notify) {
+      notify(
+        "err",
+        `Unsupported file format (${result.skippedNames.join(", ")}). Drop images, PDFs, or text/code documents.`,
+      );
     }
   }, []);
 
   /**
-   * Unified rich drop handler for both the TipTap editor and the outer composer wrapper:
-   * handles image files, Prism annotation/figure crops, Zotero annotations (`zotero/annotation`),
-   * Zotero items (`zotero/item` / `zotero://`), HTML inline data images, and plain selected text.
+   * Unified rich drop handler for TipTap, outer composer, and sidebar dock:
+   * handles external PC files (images, PDFs, text/code documents via `dt.files`, `dt.items`,
+   * `application/x-moz-file`, or `file://` URIs), Prism annotation/figure crops, Zotero Reader
+   * annotations (`data-annotation` HTML, `zotero/annotation`, `zotero/annotations`,
+   * `application/x-zotero-annotations`, highlights, area crops, added text, sticky notes),
+   * Zotero library items/collections (`zotero/item`, `zotero://`), inline data images, and
+   * selected PDF text.
    */
   const handleDroppedDataTransfer = useCallback(
     (dt: DataTransfer | null): boolean => {
       if (!dt) return false;
       const {
         onAddImages: addImg,
+        onAddFiles: addExtFiles,
+        onDropLocalFilePaths: dropPaths,
         onDropTextContext: dropText,
         onDropZoteroData: dropZotero,
       } = latestRef.current;
 
-      // 1. Dropped image files
-      if (dt.files?.length && addImg) {
-        void handleFiles(dt.files);
+      const browserFiles = extractBrowserFilesFromDataTransfer(dt);
+      if (browserFiles.length > 0 && (addImg || addExtFiles)) {
+        void handleFiles(browserFiles);
         return true;
       }
 
-      // 2. Dropped Prism annotation card or Reader selection/framed-crop chip
-      const prismAnn = dt.getData("application/x-prism-annotation");
-      if (prismAnn) {
-        try {
-          const parsed = JSON.parse(prismAnn) as {
-            kind?: "text" | "image_crop";
-            text?: string;
-            pageNumber?: number;
-            paperTitle?: string;
-            mimeType?: string;
-            dataBase64?: string;
-            name?: string;
-            annotationKey?: string;
-            itemKey?: string;
-            attachmentKey?: string;
-          };
+      const snapshot = readDataTransferSnapshot(dt);
+      const classified = classifyDropSnapshot(snapshot);
+
+      // 1. Native Gecko local file paths (`application/x-moz-file` or `file://` URI list/HTML image)
+      if (classified.localFilePaths.length > 0 && dropPaths && classified.zoteroHtmlAnnotations.length === 0) {
+        dropPaths(classified.localFilePaths);
+        return true;
+      }
+
+      // 2. Prism internal annotation / framed-crop drag payload (`application/x-prism-annotation`)
+      if (classified.prismAnnotations.length > 0) {
+        let handledAny = false;
+        for (const parsed of classified.prismAnnotations) {
           if (parsed.kind === "image_crop") {
             if (parsed.dataBase64 && parsed.mimeType && addImg) {
               const approxBytes = Math.round((parsed.dataBase64.length * 3) / 4);
@@ -546,93 +773,134 @@ export function MarkdownComposer({
                     mimeType: parsed.mimeType,
                     dataBase64: parsed.dataBase64,
                     dataUrl: `data:${parsed.mimeType};base64,${parsed.dataBase64}`,
-                    name: parsed.name || "Framed figure",
+                    name: parsed.caption || parsed.name || "Framed figure",
                     byteSize: approxBytes,
+                    pdfCropRef: parsed.pdfCropRef,
                   },
                 ]);
-                return true;
+                handledAny = true;
+                continue;
               }
             }
             if (dropZotero) {
-              dropZotero(prismAnn, "application/x-prism-annotation");
-              return true;
+              dropZotero({
+                rawData: JSON.stringify(parsed),
+                mimeType: "application/x-prism-annotation",
+              });
+              handledAny = true;
+              continue;
             }
           }
-          if (parsed.text?.trim() && dropText) {
+          const combined = combineAnnotationTextAndComment(parsed.text, parsed.comment);
+          if (combined && dropText) {
             dropText({
-              text: parsed.text.trim(),
+              text: combined,
               pageNumber: parsed.pageNumber,
               paperTitle: parsed.paperTitle,
             });
-            return true;
+            handledAny = true;
+          } else if ((parsed.annotationKey || parsed.itemKey) && dropZotero) {
+            dropZotero({
+              rawData: JSON.stringify(parsed),
+              mimeType: "application/x-prism-annotation",
+            });
+            handledAny = true;
           }
-        } catch {
-          // Fall through
         }
+        if (handledAny) return true;
       }
 
-      // 3. Dropped Zotero Reader annotation (`zotero/annotation`) or Zotero item (`zotero/item` / `zotero://`)
-      const zoteroAnn = dt.getData("zotero/annotation");
-      if (zoteroAnn && dropZotero) {
-        dropZotero(zoteroAnn, "zotero/annotation");
-        return true;
-      }
-      const zoteroPayload =
-        dt.getData("zotero/item") ||
-        dt.getData("text/x-moz-url") ||
-        dt.getData("text/uri-list");
+      // 3. Zotero Reader annotations (`data-annotation` HTML, `zotero/annotation`, `zotero/annotations`,
+      //    `application/x-zotero-annotations`, `zotero/item`, `zotero://` deep-links)
+      const hasZoteroUri =
+        classified.zoteroUris.annotationKeys.length > 0 ||
+        classified.zoteroUris.itemKeys.length > 0 ||
+        classified.zoteroUris.collectionKeys.length > 0;
       if (
-        zoteroPayload &&
         dropZotero &&
-        (dt.types.includes("zotero/item") || /zotero:\/\//i.test(zoteroPayload))
+        (classified.zoteroPayloads.length > 0 ||
+          classified.zoteroHtmlAnnotations.length > 0 ||
+          hasZoteroUri)
       ) {
-        dropZotero(
-          zoteroPayload,
-          dt.types.includes("zotero/item") ? "zotero/item" : "text/uri-list",
-        );
+        const primary = classified.zoteroPayloads[0];
+        dropZotero({
+          rawData:
+            primary?.rawData ||
+            classified.rawHtml ||
+            classified.rawPlainText ||
+            "",
+          mimeType:
+            primary?.mimeType ||
+            (classified.zoteroHtmlAnnotations.length > 0 ? "text/html" : "text/uri-list"),
+          html: classified.rawHtml,
+          plainText: classified.rawPlainText,
+          zoteroHtmlAnnotations:
+            classified.zoteroHtmlAnnotations.length > 0
+              ? classified.zoteroHtmlAnnotations
+              : undefined,
+        });
         return true;
       }
 
-      // 4. Dropped framed/cropped inline `data:image/...` HTML element
-      const htmlData = dt.getData("text/html");
-      if (htmlData && addImg) {
-        const imgMatch = htmlData.match(
-          /<img[^>]+src=["'](data:(image\/[^;]+);base64,([^"']+))["']/i,
-        );
-        if (imgMatch && imgMatch[1] && imgMatch[2] && imgMatch[3]) {
-          const approxBytes = Math.round((imgMatch[3].length * 3) / 4);
+      // 4. Inline `<img src="data:image/...;base64,...">` in HTML
+      if (classified.inlineDataImages.length > 0 && addImg) {
+        const attachments: DraftMediaAttachment[] = [];
+        for (const img of classified.inlineDataImages) {
+          const approxBytes = Math.round((img.dataBase64.length * 3) / 4);
           if (approxBytes <= MAX_IMAGE_BYTES) {
-            addImg([
-              {
-                id: `img-${createUuid().slice(0, 12)}`,
-                mimeType: imgMatch[2],
-                dataBase64: imgMatch[3],
-                dataUrl: imgMatch[1],
-                name: "Dropped figure",
-                byteSize: approxBytes,
-              },
-            ]);
-            return true;
+            attachments.push({
+              id: `img-${createUuid().slice(0, 12)}`,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+              dataUrl: img.dataUrl,
+              name: img.name,
+              byteSize: approxBytes,
+            });
           }
+        }
+        if (attachments.length > 0) {
+          addImg(attachments);
+          return true;
         }
       }
 
-      // 5. Dropped selected / highlighted text from PDF reader, Zotero notes, or browser -> attach as context quote
-      const plainText = dt.getData("text/plain")?.trim();
-      if (plainText) {
-        if (/zotero:\/\//i.test(plainText) && dropZotero) {
-          dropZotero(plainText, "text/plain");
-          return true;
-        }
-        if (dropText) {
-          dropText({ text: plainText });
-          return true;
-        }
+      // 5. Plain selected text dragged from PDF reader, Zotero notes, or browser -> attach as context quote
+      if (classified.plainText && dropText) {
+        dropText({
+          text: classified.plainText.text,
+          pageNumber: classified.plainText.pageNumber,
+        });
+        return true;
       }
+
+      // 6. Cross-principal Gecko fallback: if a drag originated from Zotero Reader and Gecko
+      //    stripped flavors across `resource://` -> `chrome://`, let the host inspect the active reader.
+      if (!classified.hasActionablePayload && dropZotero) {
+        dropZotero({
+          rawData: "",
+          mimeType: snapshot.types.join(","),
+          html: classified.rawHtml,
+          plainText: classified.rawPlainText,
+          fallbackInspectActiveDrag: true,
+        });
+        return true;
+      }
+
       return false;
     },
     [handleFiles],
   );
+
+  useEffect(() => {
+    if (dropHandlerRef) {
+      dropHandlerRef.current = handleDroppedDataTransfer;
+    }
+    return () => {
+      if (dropHandlerRef) {
+        dropHandlerRef.current = null;
+      }
+    };
+  }, [dropHandlerRef, handleDroppedDataTransfer]);
 
   const scheduleMentionSearch = useCallback((query: string) => {
     const searchCb = latestRef.current.onSearchMentions;
@@ -673,7 +941,6 @@ export function MarkdownComposer({
             query: mention.query,
             from: Math.max(blockStart, selection.from - matchLen),
             to: selection.from,
-            mode: "tiptap",
           });
           scheduleMentionSearch(mention.query);
           return;
@@ -689,43 +956,6 @@ export function MarkdownComposer({
             query: slash.query,
             from: Math.max(blockStart, selection.from - matchLen),
             to: selection.from,
-            mode: "tiptap",
-          });
-          return;
-        }
-      }
-      setSlashState(null);
-    },
-    [scheduleMentionSearch],
-  );
-
-  const updateTriggersFromSource = useCallback(
-    (text: string, caret: number) => {
-      const beforeCaret = text.slice(0, caret);
-      if (latestRef.current.onSearchMentions) {
-        const mention = extractAtMentionQuery(beforeCaret);
-        if (mention) {
-          setSlashState(null);
-          setMentionState({
-            query: mention.query,
-            from: mention.startOffset,
-            to: caret,
-            mode: "source",
-          });
-          scheduleMentionSearch(mention.query);
-          return;
-        }
-      }
-      setMentionState(null);
-
-      if (latestRef.current.slashCommands.length > 0 && latestRef.current.onSelectSlashCommand) {
-        const slash = extractSlashCommandQuery(beforeCaret);
-        if (slash) {
-          setSlashState({
-            query: slash.query,
-            from: slash.startOffset,
-            to: caret,
-            mode: "source",
           });
           return;
         }
@@ -742,48 +972,21 @@ export function MarkdownComposer({
     latestRef.current.onSelectMention?.(candidate);
 
     if (!cur) return;
-    if (cur.mode === "tiptap") {
-      const editor = editorRef.current;
-      if (editor) {
-        editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
-      }
-    } else {
-      const ta = sourceRef.current;
-      const val = latestRef.current.value;
-      const nextVal = val.slice(0, cur.from) + val.slice(cur.to);
-      latestRef.current.onChange(nextVal);
-      if (ta) {
-        setTimeout(() => {
-          ta.focus();
-          ta.setSelectionRange(cur.from, cur.from);
-        }, 0);
-      }
+    const editor = editorRef.current;
+    if (editor) {
+      editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
     }
   }, []);
 
   const commitSlashSelection = useCallback((cmd: SlashCommandCandidate) => {
     const cur = latestRef.current.slashState;
     setSlashState(null);
-    setSlashFilter("all");
     latestRef.current.onSelectSlashCommand?.(cmd);
 
     if (!cur) return;
-    if (cur.mode === "tiptap") {
-      const editor = editorRef.current;
-      if (editor) {
-        editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
-      }
-    } else {
-      const ta = sourceRef.current;
-      const val = latestRef.current.value;
-      const nextVal = val.slice(0, cur.from) + val.slice(cur.to);
-      latestRef.current.onChange(nextVal);
-      if (ta) {
-        setTimeout(() => {
-          ta.focus();
-          ta.setSelectionRange(cur.from, cur.from);
-        }, 0);
-      }
+    const editor = editorRef.current;
+    if (editor) {
+      editor.chain().focus().deleteRange({ from: cur.from, to: cur.to }).run();
     }
   }, []);
 
@@ -856,72 +1059,33 @@ export function MarkdownComposer({
     }
   }, []);
 
-  // Mount & manage the off-the-shelf TipTap v3 (ProseMirror) editor when `liveMode` is active
+  // Mount & manage the off-the-shelf TipTap v3 (ProseMirror) editor
   useEffect(() => {
-    if (!liveMode) {
-      setActiveMathEdit(null);
-      if (editorRef.current) {
-        editorRef.current.destroy();
-        editorRef.current = null;
-      }
-      return;
-    }
-
     const hostEl = editorHostRef.current;
     if (!hostEl) return;
 
     const editor = new Editor({
       element: hostEl,
-      extensions: [
-        StarterKit.configure({
-          heading: { levels: [1, 2, 3, 4, 5, 6] },
-          link: {
-            openOnClick: false,
-            autolink: true,
-          },
-        }),
-        Markdown.configure({
-          markedOptions: {
-            gfm: true,
-            breaks: true,
-          },
-        }),
-        TaskList,
-        TaskItem.configure({ nested: true }),
-        TableKit.configure({
-          table: { resizable: false },
-        }),
-        TipTapImage.configure({
-          inline: true,
-          allowBase64: true,
-        }),
-        PrismInlineMath.configure({
-          katexOptions: { ...PRISM_KATEX_OPTIONS, displayMode: false },
-          onClick: (node, pos) => {
-            setActiveMathEdit({
-              pos,
-              display: "inline",
-              latex: String(node.attrs.latex ?? ""),
-              isNew: false,
-            });
-          },
-        }),
-        PrismBlockMath.configure({
-          katexOptions: { ...PRISM_KATEX_OPTIONS, displayMode: true },
-          onClick: (node, pos) => {
-            setActiveMathEdit({
-              pos,
-              display: "block",
-              latex: String(node.attrs.latex ?? ""),
-              isNew: false,
-            });
-          },
-        }),
-        Placeholder.configure({
-          placeholder: () => latestRef.current.placeholder,
-        }),
-      ],
-      content: latestRef.current.value || "",
+      extensions: createPrismTipTapExtensions({
+        placeholderGetter: () => latestRef.current.placeholder,
+        onClickInlineMath: (latex, pos) => {
+          setActiveMathEdit({
+            pos,
+            display: "inline",
+            latex,
+            isNew: false,
+          });
+        },
+        onClickBlockMath: (latex, pos) => {
+          setActiveMathEdit({
+            pos,
+            display: "block",
+            latex,
+            isNew: false,
+          });
+        },
+      }),
+      content: preprocessMarkdownForTipTap(latestRef.current.value || ""),
       contentType: "markdown",
       editorProps: {
         attributes: {
@@ -1021,13 +1185,6 @@ export function MarkdownComposer({
             }
           }
 
-          // Toggle WYSIWYG <-> Source Code Mode (`Cmd/Ctrl + /`)
-          if (mod && event.key === "/" && cur.onToggleLiveMode) {
-            event.preventDefault();
-            cur.onToggleLiveMode();
-            return true;
-          }
-
           if (mod && !event.altKey) {
             const lower = event.key.toLowerCase();
             if (lower === "enter") {
@@ -1046,12 +1203,72 @@ export function MarkdownComposer({
             return false;
           }
 
-          // Enter submits chat (unless Shift+Enter or inside code block / bare `$$` math block trigger)
+          // Prompt recall (FR-13.4): ArrowUp when composer is empty (or cycling recalled history)
+          if (
+            !mod &&
+            !event.altKey &&
+            !event.shiftKey &&
+            (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+            cur.onRecallPrompt &&
+            !cur.activeMathEdit
+          ) {
+            const plainText = editor.getText().trim();
+            const sel = editor.state.selection;
+            const atStart = sel.empty && sel.from <= 2;
+            const atEnd = sel.empty && sel.to >= editor.state.doc.content.size - 2;
+            if (event.key === "ArrowUp" && (!plainText || atStart)) {
+              if (cur.onRecallPrompt("prev")) {
+                event.preventDefault();
+                return true;
+              }
+            } else if (event.key === "ArrowDown" && atEnd) {
+              if (cur.onRecallPrompt("next")) {
+                event.preventDefault();
+                return true;
+              }
+            }
+          }
+
+          // Navigate between cells with Tab / Shift+Tab when cursor is inside a GFM table
+          if (event.key === "Tab" && editor.isActive("table")) {
+            event.preventDefault();
+            if (event.shiftKey) {
+              editor.commands.goToPreviousCell();
+            } else {
+              editor.commands.goToNextCell();
+            }
+            return true;
+          }
+
+          // Alt+Enter inserts an explicit inline soft line break (`<br>`) inside the same block
+          if (event.key === "Enter" && event.altKey && !mod && !event.shiftKey) {
+            event.preventDefault();
+            editor.commands.setHardBreak();
+            return true;
+          }
+
+          // Shift+Enter acts as standard Markdown Enter (block split, exits headings into normal
+          // paragraph text, splits/exits lists & blockquotes, transforms live fences/tables/math)
+          if (event.key === "Enter" && event.shiftKey) {
+            event.preventDefault();
+            performMarkdownNewline(editor);
+            return true;
+          }
+
+          // Enter submits chat (unless inside code block, live block transform trigger, or bare `$$` math trigger)
           if (event.key === "Enter" && !event.shiftKey) {
             const { selection } = editor.state;
             const $from = selection.$from;
             if ($from.parent.type.name === "codeBlock") {
+              if (tryExitCodeBlockOnClosingFence(editor)) {
+                event.preventDefault();
+                return true;
+              }
               return false;
+            }
+            if (tryLiveBlockTransformOnNewline(editor)) {
+              event.preventDefault();
+              return true;
             }
             // Bare `$$` + Enter replaces the paragraph with a live KaTeX BlockMath node & opens popover
             const currentLineText = $from.parent.textContent.trim();
@@ -1092,33 +1309,90 @@ export function MarkdownComposer({
         handlePaste: (_view, event) => {
           const dt = event.clipboardData;
           if (!dt) return false;
-          const imageFiles: File[] = [];
-          for (const item of Array.from(dt.items ?? [])) {
-            if (item.kind === "file" && item.type.startsWith("image/")) {
-              const f = item.getAsFile();
-              if (f) imageFiles.push(f);
-            }
-          }
-          if (imageFiles.length > 0 && latestRef.current.onAddImages) {
+          const pastedFiles = extractBrowserFilesFromDataTransfer(dt);
+          if (pastedFiles.length > 0 && (latestRef.current.onAddImages || latestRef.current.onAddFiles)) {
             event.preventDefault();
-            void handleFiles(imageFiles);
+            void handleFiles(pastedFiles);
             return true;
           }
 
-          // When pasting raw Markdown / LaTeX plain text (without rich HTML), parse it via TipTap Markdown!
+          // Parse pasted Markdown / LaTeX into live WYSIWYG nodes — including syntax-colored HTML
+          // clipboards from VS Code, Cursor, terminals, and code viewers!
           const html = dt.getData("text/html");
           const plain = dt.getData("text/plain");
-          if (!html && plain && hasRichMarkdownPreviewContent(plain)) {
+          if (plain && shouldParseClipboardAsMarkdown(plain, html)) {
             event.preventDefault();
-            editor.commands.insertContent(plain, { contentType: "markdown" });
+            editor.commands.insertContent(preprocessMarkdownForTipTap(plain), {
+              contentType: "markdown",
+            });
             return true;
           }
           return false;
         },
+        handleDOMEvents: {
+          dragstart: () => {
+            activeInternalTipTapDrag = true;
+            return false;
+          },
+          dragend: () => {
+            activeInternalTipTapDrag = false;
+            return false;
+          },
+          dragenter: (_view, event) => {
+            if (activeInternalTipTapDrag) return false;
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = resolveAllowedDropEffect(
+                event.dataTransfer.effectAllowed,
+              );
+            }
+            return true;
+          },
+          dragover: (_view, event) => {
+            if (activeInternalTipTapDrag) return false;
+            event.preventDefault();
+            if (event.dataTransfer) {
+              event.dataTransfer.dropEffect = resolveAllowedDropEffect(
+                event.dataTransfer.effectAllowed,
+              );
+            }
+            return true;
+          },
+          drop: (_view, event) => {
+            if (activeInternalTipTapDrag) {
+              activeInternalTipTapDrag = false;
+              return false;
+            }
+            if (handledDropEvents.has(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return true;
+            }
+            handledDropEvents.add(event);
+            dragDepthRef.current = 0;
+            setIsDragOver(false);
+            event.preventDefault();
+            event.stopPropagation();
+            handleDroppedDataTransfer(event.dataTransfer);
+            return true;
+          },
+        },
         handleDrop: (_view, event) => {
+          if (activeInternalTipTapDrag) {
+            activeInternalTipTapDrag = false;
+            return false;
+          }
+          if (handledDropEvents.has(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            return true;
+          }
+          handledDropEvents.add(event);
+          dragDepthRef.current = 0;
           setIsDragOver(false);
           if (handleDroppedDataTransfer(event.dataTransfer)) {
             event.preventDefault();
+            event.stopPropagation();
             return true;
           }
           return false;
@@ -1145,7 +1419,6 @@ export function MarkdownComposer({
       }
     };
   }, [
-    liveMode,
     cancelMathEdit,
     commitMentionSelection,
     commitSlashSelection,
@@ -1158,30 +1431,28 @@ export function MarkdownComposer({
   // Refresh dynamic placeholder & aria-label without tearing down TipTap undo history
   useEffect(() => {
     const editor = editorRef.current;
-    if (!liveMode || !editor) return;
+    if (!editor) return;
     editor.view.dom.setAttribute("aria-label", placeholder);
     // Trigger lightweight decoration refresh for TipTap's Placeholder plugin
     editor.view.dispatch(editor.state.tr.setMeta("prismPlaceholderUpdate", placeholder));
-  }, [placeholder, liveMode]);
+  }, [placeholder]);
 
   // Sync external `value` changes into TipTap without resetting the user's cursor on internal edits
   useEffect(() => {
-    if (!liveMode) return;
     const editor = editorRef.current;
     if (!editor) return;
     if (value !== lastSyncedMdRef.current) {
       lastSyncedMdRef.current = value;
-      editor.commands.setContent(value || "", { contentType: "markdown", emitUpdate: false });
+      editor.commands.setContent(preprocessMarkdownForTipTap(value || ""), {
+        contentType: "markdown",
+        emitUpdate: false,
+      });
     }
-  }, [value, liveMode]);
+  }, [value]);
 
   const focusEditor = useCallback(() => {
-    if (liveMode) {
-      editorRef.current?.commands.focus("end");
-    } else {
-      sourceRef.current?.focus();
-    }
-  }, [liveMode]);
+    editorRef.current?.commands.focus("end");
+  }, []);
 
   useEffect(() => {
     if (focusHandleRef) {
@@ -1209,19 +1480,6 @@ export function MarkdownComposer({
     }
   }, [activeMathEdit?.pos, activeMathEdit?.display]);
 
-  // Auto-size Source Mode textarea when user hasn't pinned a custom height
-  useEffect(() => {
-    if (liveMode) return;
-    const ta = sourceRef.current;
-    if (!ta) return;
-    if (customHeightPx !== null) {
-      ta.style.height = `${customHeightPx}px`;
-      return;
-    }
-    ta.style.height = "auto";
-    ta.style.height = `${Math.min(ta.scrollHeight, maxHeightPx)}px`;
-  }, [value, liveMode, maxHeightPx, customHeightPx]);
-
   const handleResetHeight = useCallback(() => {
     setCustomHeightPx(null);
     writePersistedHeight(persistHeightKey, null);
@@ -1233,7 +1491,7 @@ export function MarkdownComposer({
       event.preventDefault();
       event.stopPropagation();
 
-      const activeSurface = liveMode ? editorHostRef.current : sourceRef.current;
+      const activeSurface = editorHostRef.current;
       const startHeight =
         customHeightPx ?? Math.round(activeSurface?.getBoundingClientRect().height ?? 44);
       const startY = event.clientY;
@@ -1272,7 +1530,7 @@ export function MarkdownComposer({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [customHeightPx, liveMode, persistHeightKey, resizeDirection],
+    [customHeightPx, persistHeightKey, resizeDirection],
   );
 
   const handleResizeKeyDown = useCallback(
@@ -1285,7 +1543,7 @@ export function MarkdownComposer({
         handleResetHeight();
         return;
       }
-      const activeSurface = liveMode ? editorHostRef.current : sourceRef.current;
+      const activeSurface = editorHostRef.current;
       const base =
         customHeightPx ?? Math.round(activeSurface?.getBoundingClientRect().height ?? 44);
       const step = event.key === "ArrowUp" ? 24 : -24;
@@ -1298,38 +1556,88 @@ export function MarkdownComposer({
       setCustomHeightPx(next);
       writePersistedHeight(persistHeightKey, next);
     },
-    [customHeightPx, handleResetHeight, liveMode, persistHeightKey, resizeDirection],
+    [customHeightPx, handleResetHeight, persistHeightKey, resizeDirection],
   );
 
-  const wrapSelectionInSourceMode = (before: string, after: string) => {
-    const ta = sourceRef.current;
-    if (!ta) return;
-    const start = ta.selectionStart ?? value.length;
-    const end = ta.selectionEnd ?? value.length;
-    const selected = value.slice(start, end);
-    const next = value.slice(0, start) + before + selected + after + value.slice(end);
-    onChange(next);
-    setTimeout(() => {
-      ta.focus();
-      ta.setSelectionRange(start + before.length, end + before.length);
-    }, 0);
-  };
+  // Native capture-phase drag-and-drop listeners on the composer root:
+  // - Intercepts external drags BEFORE ProseMirror's `posAtCoords`/`parseFromClipboard`
+  // - Calls `preventDefault()` + `stopPropagation()` so Gecko never rejects drops or bubbles
+  //   them up into Zotero's parent XUL window
+  // - Negotiates a Gecko-valid `dropEffect` matching `effectAllowed` (fixing the strict Firefox
+  //   mismatch that silently blocks drops from Zotero Reader & Finder)
+  useEffect(() => {
+    const root = composerRootRef.current;
+    if (!root) return;
 
-  const handleSourcePaste = (event: ClipboardEvent) => {
-    const dt = event.clipboardData;
-    if (!dt || !onAddImages) return;
-    const imageFiles: File[] = [];
-    for (const item of Array.from(dt.items ?? [])) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) imageFiles.push(file);
+    const canAcceptDrop = () =>
+      Boolean(
+        latestRef.current.onAddImages ||
+          latestRef.current.onAddFiles ||
+          latestRef.current.onDropLocalFilePaths ||
+          latestRef.current.onDropTextContext ||
+          latestRef.current.onDropZoteroData,
+      );
+
+    const onDragEnter = (e: DragEvent) => {
+      if (activeInternalTipTapDrag || !canAcceptDrop()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = resolveAllowedDropEffect(e.dataTransfer.effectAllowed);
       }
-    }
-    if (imageFiles.length > 0) {
-      event.preventDefault();
-      void handleFiles(imageFiles);
-    }
-  };
+      dragDepthRef.current += 1;
+      setIsDragOver(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (activeInternalTipTapDrag || !canAcceptDrop()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = resolveAllowedDropEffect(e.dataTransfer.effectAllowed);
+      }
+      setIsDragOver(true);
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (activeInternalTipTapDrag) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (
+        dragDepthRef.current === 0 ||
+        !e.relatedTarget ||
+        !root.contains(e.relatedTarget as Node)
+      ) {
+        dragDepthRef.current = 0;
+        setIsDragOver(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (activeInternalTipTapDrag) {
+        activeInternalTipTapDrag = false;
+        return;
+      }
+      if (!canAcceptDrop()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (handledDropEvents.has(e)) return;
+      handledDropEvents.add(e);
+      handleDroppedDataTransfer(e.dataTransfer);
+    };
+
+    root.addEventListener("dragenter", onDragEnter, true);
+    root.addEventListener("dragover", onDragOver, true);
+    root.addEventListener("dragleave", onDragLeave, true);
+    root.addEventListener("drop", onDrop, true);
+    return () => {
+      root.removeEventListener("dragenter", onDragEnter, true);
+      root.removeEventListener("dragover", onDragOver, true);
+      root.removeEventListener("dragleave", onDragLeave, true);
+      root.removeEventListener("drop", onDrop, true);
+    };
+  }, [handleDroppedDataTransfer]);
 
   const editorSurfaceStyle =
     customHeightPx !== null
@@ -1345,12 +1653,10 @@ export function MarkdownComposer({
       class={`prism-resize-handle pos-${resizeDirection} ${isResizing ? "is-active" : ""}`}
       role="separator"
       aria-orientation="horizontal"
-      aria-label="Resize input height"
+      aria-label={t("composer.resizeAria")}
       tabIndex={0}
       title={
-        customHeightPx !== null
-          ? "Drag to resize input height · Double-click to reset to auto-fit"
-          : "Drag to adjust input box height"
+        customHeightPx !== null ? t("composer.resizeTitleReset") : t("composer.resizeTitleDrag")
       }
       onPointerDown={handleResizePointerDown}
       onDblClick={handleResetHeight}
@@ -1362,27 +1668,10 @@ export function MarkdownComposer({
 
   return (
     <div
+      ref={composerRootRef}
       class={`prism-live-composer ${isDragOver ? "is-drag-over" : ""} ${
         isResizing ? "is-resizing" : ""
       }`}
-      onDragOver={(e) => {
-        if (!onAddImages && !onDropTextContext && !onDropZoteroData) return;
-        e.preventDefault();
-        if (e.dataTransfer) {
-          e.dataTransfer.dropEffect = "copy";
-        }
-        setIsDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-        setIsDragOver(false);
-      }}
-      onDrop={(e) => {
-        if (!onAddImages && !onDropTextContext && !onDropZoteroData) return;
-        e.preventDefault();
-        setIsDragOver(false);
-        handleDroppedDataTransfer(e.dataTransfer);
-      }}
     >
       {resizeDirection === "top" && resizeHandleEl}
 
@@ -1404,9 +1693,7 @@ export function MarkdownComposer({
         <SlashPicker
           query={slashState.query}
           candidates={visibleSlashCandidates}
-          activeFilter={slashFilter}
           selectedIndex={slashIndex}
-          onChangeFilter={setSlashFilter}
           onHoverIndex={setSlashIndex}
           onSelect={commitSlashSelection}
           onClose={() => setSlashState(null)}
@@ -1421,14 +1708,14 @@ export function MarkdownComposer({
                 src={img.dataUrl}
                 alt={img.name}
                 class="prism-draft-thumb-img"
-                title={`Click to zoom · ${img.name}`}
+                title={t("composer.zoomImage", { name: img.name })}
                 onClick={() => onOpenImage?.(img.dataUrl, img.name)}
               />
               {onRemoveImage && (
                 <button
                   type="button"
                   class="prism-draft-thumb-remove"
-                  aria-label={`Remove ${img.name}`}
+                  aria-label={t("composer.removeItem", { name: img.name })}
                   onClick={() => onRemoveImage(img.id)}
                 >
                   <CloseIcon size={10} />
@@ -1439,8 +1726,8 @@ export function MarkdownComposer({
         </div>
       )}
 
-      {liveMode && activeMathEdit && (
-        <div class="prism-math-popover" role="dialog" aria-label="Edit LaTeX formula">
+      {activeMathEdit && (
+        <div class="prism-math-popover" role="dialog" aria-label={t("composer.editLatexAria")}>
           <div class="prism-math-popover-preview">
             <MathFormula latex={activeMathEdit.latex || "\\;"} display={activeMathEdit.display} />
           </div>
@@ -1474,162 +1761,70 @@ export function MarkdownComposer({
           </div>
           <div class="prism-math-popover-actions">
             <button type="button" class="prism-btn-mini is-danger" onClick={removeMathNode}>
-              Remove
+              {t("common.remove")}
             </button>
             <div class="prism-math-popover-right">
               <button type="button" class="prism-btn-mini" onClick={cancelMathEdit}>
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="button"
                 class="prism-btn-primary prism-btn-xs"
                 onClick={() => commitMathEdit(true)}
               >
-                Done
+                {t("common.done")}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {liveMode ? (
-        <div
-          ref={editorHostRef}
-          class="prism-typora-editor prism-tiptap-host"
-          style={editorSurfaceStyle}
-          onClick={(e) => {
-            const target = e.target as HTMLElement | null;
-            if (target instanceof HTMLImageElement && onOpenImage) {
+      <div
+        ref={editorHostRef}
+        class="prism-typora-editor prism-tiptap-host"
+        style={editorSurfaceStyle}
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (!target) return;
+          const linkedImgAnchor = target.closest<HTMLAnchorElement>("a.prism-linked-image-anchor");
+          if (linkedImgAnchor) {
+            e.preventDefault();
+            const href = linkedImgAnchor.getAttribute("href");
+            if ((e.metaKey || e.ctrlKey) && href && onOpenUrl) {
+              onOpenUrl(href);
+              return;
+            }
+            const img = linkedImgAnchor.querySelector("img");
+            if (img && onOpenImage) {
+              onOpenImage(img.src, img.alt || "Embedded image");
+              return;
+            }
+            if (href && onOpenUrl) {
+              onOpenUrl(href);
+            }
+            return;
+          }
+          const linkEl = target.closest<HTMLAnchorElement>("a[href]");
+          if (linkEl && (e.metaKey || e.ctrlKey) && onOpenUrl) {
+            const href = linkEl.getAttribute("href");
+            if (href && !href.startsWith("#")) {
               e.preventDefault();
-              onOpenImage(target.src, target.alt || "Embedded image");
+              onOpenUrl(href);
             }
-          }}
-        />
-      ) : (
-        <textarea
-          ref={sourceRef}
-          class="prism-textarea prism-source-textarea"
-          rows={1}
-          value={value}
-          placeholder={placeholder}
-          style={editorSurfaceStyle}
-          onPaste={handleSourcePaste}
-          onInput={(event) => {
-            const ta = event.currentTarget as HTMLTextAreaElement;
-            onChange(ta.value);
-            updateTriggersFromSource(ta.value, ta.selectionStart ?? ta.value.length);
-          }}
-          onKeyDown={(event) => {
-            if (mentionState) {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setMentionState(null);
-                return;
-              }
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                if (visibleMentionCandidates.length > 0) {
-                  setMentionIndex((i) => (i + 1) % visibleMentionCandidates.length);
-                }
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                if (visibleMentionCandidates.length > 0) {
-                  setMentionIndex(
-                    (i) =>
-                      (i - 1 + visibleMentionCandidates.length) % visibleMentionCandidates.length,
-                  );
-                }
-                return;
-              }
-              if (
-                (event.key === "Enter" || event.key === "Tab") &&
-                visibleMentionCandidates.length > 0
-              ) {
-                event.preventDefault();
-                const chosen =
-                  visibleMentionCandidates[mentionIndex] ?? visibleMentionCandidates[0];
-                if (chosen) commitMentionSelection(chosen);
-                return;
-              }
-            }
-
-            if (slashState) {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setSlashState(null);
-                return;
-              }
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                if (visibleSlashCandidates.length > 0) {
-                  setSlashIndex((i) => (i + 1) % visibleSlashCandidates.length);
-                }
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                if (visibleSlashCandidates.length > 0) {
-                  setSlashIndex(
-                    (i) =>
-                      (i - 1 + visibleSlashCandidates.length) % visibleSlashCandidates.length,
-                  );
-                }
-                return;
-              }
-              if (
-                (event.key === "Enter" || event.key === "Tab") &&
-                visibleSlashCandidates.length > 0
-              ) {
-                event.preventDefault();
-                const chosen = visibleSlashCandidates[slashIndex] ?? visibleSlashCandidates[0];
-                if (chosen) commitSlashSelection(chosen);
-                return;
-              }
-            }
-
-            const mod = event.metaKey || event.ctrlKey;
-            if (event.key === "Escape" && onEscape) {
-              event.preventDefault();
-              onEscape();
-              return;
-            }
-            if (mod && event.key === "/" && onToggleLiveMode) {
-              event.preventDefault();
-              onToggleLiveMode();
-              return;
-            }
-            if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-              event.preventDefault();
-              onSubmit();
-              return;
-            }
-            if (mod && !event.altKey) {
-              const lower = event.key.toLowerCase();
-              if (lower === "b") {
-                event.preventDefault();
-                wrapSelectionInSourceMode("**", "**");
-              } else if (lower === "i") {
-                event.preventDefault();
-                wrapSelectionInSourceMode("*", "*");
-              } else if (lower === "e") {
-                event.preventDefault();
-                wrapSelectionInSourceMode("`", "`");
-              } else if (lower === "k") {
-                event.preventDefault();
-                wrapSelectionInSourceMode("[", "](https://)");
-              }
-            }
-          }}
-        />
-      )}
+            return;
+          }
+          if (target instanceof HTMLImageElement && onOpenImage) {
+            e.preventDefault();
+            onOpenImage(target.src, target.alt || "Embedded image");
+          }
+        }}
+      />
 
       {resizeDirection === "bottom" && resizeHandleEl}
 
       {isDragOver && (
         <div class="prism-drop-banner">
-          Drop image, highlighted/framed selection, or Zotero item to attach as context
+          Drop annotation, selected text/area, Zotero item, image, PDF, or file
         </div>
       )}
     </div>

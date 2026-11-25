@@ -8,6 +8,7 @@ import {
 } from "../core/chat/activeStream";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
 import {
+  activateNodePath,
   appendCompactionCheckpoint,
   appendNode,
   buildLlmHistoryFromPath,
@@ -27,26 +28,56 @@ import {
 } from "../core/chat/tree";
 import { PLUGIN_NAME } from "../core/config";
 import {
+  deduplicateExternalFiles,
+  deduplicateMediaAttachments,
+  isDuplicateSelection,
+  resolveAllowedDropEffect,
+} from "../core/dropParser";
+import {
+  createTranslator,
+  getReasoningEffortHint,
+  getReasoningEffortLabel,
+  resolveUiLocale,
+  sanitizeUiLocalePreference,
+  type UiLocalePreference,
+} from "../core/i18n";
+import {
+  DEFAULT_RESEARCH_PERSONA,
+  resolveActivePersonaForContext,
+  summarizeActivePersonaTooltip,
+} from "../core/persona";
+import {
+  getDefaultSynthesisStarters,
+  resolveEffectivePaperStarters,
+} from "../core/starterPrompts";
+import { formatSpendUsd } from "../core/spendTracker";
+import {
   clampFontSize,
   clampUiFontSize,
   formatCompactModelName,
   isLocalEndpointUrl,
-  REASONING_EFFORT_LABELS,
   resolveEffectiveContextTokens,
+  resolveSelectorModelsForProfile,
 } from "../core/providers/catalog";
 import {
   BRIDGE_CHANNEL,
   WORKSPACE_STORE_KEY,
+  type AcademicCopyFormat,
   type AnnotationSearchQuery,
   type AnnotationSearchResult,
   type ApprovalProposal,
   type AttachedContextItem,
+  type AttachedExternalFile,
   type AttachedMentionContext,
   type ChatExportFormat,
   type ChatExportScope,
   type ChatNode,
   type ChatScope,
+  type ChatSearchHitGroup,
+  type ChatSearchScopeFilter,
+  type ChatSearchStats,
   type ChatSession,
+  type ChatStreamRequest,
   type ChatSyncStatus,
   type CitationAnchor,
   type ContentPart,
@@ -56,12 +87,19 @@ import {
   type ExtractionSourceOption,
   type ExtractionTableState,
   type HostToUiMessage,
+  type LibraryCollectionOption,
   type MentionCandidate,
   type PaperChatStore,
+  type PrivacyBlockedEvent,
+  type ProviderCategory,
   type ProviderProfileSummary,
   type ReadingContextSnapshot,
   type ReasoningEffort,
+  type ResearchPersonaConfig,
+  type SettingsTabId,
   type SlashCommandCandidate,
+  type SpendDashboardSnapshot,
+  type StarterPromptItem,
   type StorageMode,
   type ThemeSnapshot,
   type UiSourceKind,
@@ -76,23 +114,24 @@ import {
   normalizeShortcutSpec,
 } from "../core/uiHelpers";
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
+import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
 import { ExtractionDrawer } from "./components/ExtractionDrawer";
 import {
   CheckIcon,
   CloseIcon,
   CloudCheckIcon,
-  CodeIcon,
   CropIcon,
   DownloadIcon,
   EditIcon,
   HighlighterIcon,
   HistoryIcon,
-  ImageIcon,
   PlusIcon,
   PrismIcon,
+  SearchIcon,
   SendIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   StopIcon,
   TableIcon,
@@ -101,12 +140,16 @@ import {
 } from "./components/Icons";
 import { ImageLightbox, type LightboxImage } from "./components/ImageLightbox";
 import {
+  handledDropEvents,
+  isInternalTipTapDragActive,
   MarkdownComposer,
-  processImageFileToAttachment,
+  processExternalFiles,
   type ComposerFocusHandle,
   type DraftMediaAttachment,
+  type DropZoteroPayload,
 } from "./components/MarkdownComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { I18nProvider } from "./i18nContext";
 
 const EMPTY_CONTEXT: ReadingContextSnapshot = {
   source: "empty",
@@ -121,60 +164,6 @@ const EMPTY_CONTEXT: ReadingContextSnapshot = {
   estimatedPaperTokens: 0,
   selectedText: null,
 };
-
-const REASONING_EFFORT_HINTS: Record<ReasoningEffort, string> = {
-  off: "Direct answer, no thinking",
-  minimal: "Fastest light check",
-  low: "Fast, brief reasoning",
-  medium: "Balanced speed & depth",
-  high: "Deep multi-step reasoning",
-  xhigh: "Thorough extended thinking",
-  max: "Maximum reasoning depth",
-};
-
-const STARTER_PROMPTS: Array<{ title: string; prompt: string }> = [
-  {
-    title: "Summarize key contributions",
-    prompt:
-      "Summarize the core research question, key contributions, and main findings of this paper with exact page citations.",
-  },
-  {
-    title: "Explain the methodology",
-    prompt: "Walk me through the methodology and experimental setup step by step, citing the exact pages.",
-  },
-  {
-    title: "Limitations & assumptions",
-    prompt:
-      "What are the main limitations, assumptions, and potential threats to validity in this paper? Cite supporting passages.",
-  },
-  {
-    title: "Explain current page",
-    prompt: "Explain the key concepts, figures, or equations on the page I am currently reading.",
-  },
-];
-
-const SYNTHESIS_STARTER_PROMPTS: Array<{ title: string; prompt: string }> = [
-  {
-    title: "Compare methodologies & limitations",
-    prompt:
-      "Compare the methodologies, experimental setups, and key limitations across these papers with per-paper citations.",
-  },
-  {
-    title: "Find consensus vs. contradictions",
-    prompt:
-      "Where do the papers in this scope agree, and where do their results or assumptions contradict each other? Cite exact passages.",
-  },
-  {
-    title: "Synthesize key findings",
-    prompt:
-      "Synthesize the main empirical findings and open research gaps across these papers with clickable per-paper citations.",
-  },
-  {
-    title: "Verify claim against library",
-    prompt:
-      "Does my library support or contradict the main claim of the current paper? Provide cited evidence from each relevant paper.",
-  },
-];
 
 const URL_PARAMS = new URLSearchParams(window.location.search);
 const BRIDGE_SOURCE_KIND: UiSourceKind =
@@ -287,6 +276,25 @@ export function App(): JSX.Element {
   const [maxContextTokens, setMaxContextTokens] = useState<number>(0);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [researchPersona, setResearchPersona] = useState<ResearchPersonaConfig>(
+    DEFAULT_RESEARCH_PERSONA,
+  );
+  const [libraryCollections, setLibraryCollections] = useState<LibraryCollectionOption[]>([]);
+  const [uiLocale, setUiLocale] = useState<UiLocalePreference>("auto");
+  const [zoteroLocale, setZoteroLocale] = useState<string>("en-US");
+  const resolvedLocale = resolveUiLocale(uiLocale, zoteroLocale);
+  const tr = useMemo(() => createTranslator(resolvedLocale), [resolvedLocale]);
+  useEffect(() => {
+    document.title = tr("sidebar.windowTitle");
+    document.documentElement.lang = resolvedLocale;
+  }, [resolvedLocale, tr]);
+  const [starterPrompts, setStarterPrompts] = useState<StarterPromptItem[]>([]);
+  const promptRecallIndexRef = useRef<number>(-1);
+  const [storeReady, setStoreReady] = useState<boolean>(false);
+  const [pendingAutoSelectionSend, setPendingAutoSelectionSend] = useState<{
+    selection: AttachedContextItem;
+    prompt: string;
+  } | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
       ? !navigator.onLine
@@ -311,7 +319,9 @@ export function App(): JSX.Element {
   const [showExportMenu, setShowExportMenu] = useState(false);
 
   const [context, setContext] = useState<ReadingContextSnapshot>(EMPTY_CONTEXT);
-  const scope: ChatScope = context.itemKey ? "paper" : "library";
+  const [pinnedStoreKey, setPinnedStoreKey] = useState<string | null>(null);
+  const targetStoreKey = pinnedStoreKey ?? context.itemKey ?? WORKSPACE_STORE_KEY;
+  const scope: ChatScope = targetStoreKey === WORKSPACE_STORE_KEY ? "library" : "paper";
 
   // Persisted tree-structured store for the active paper or workspace (FR-2.2 & FR-2.5)
   const [chatStore, setChatStore] = useState<PaperChatStore>(() =>
@@ -324,6 +334,30 @@ export function App(): JSX.Element {
   );
 
   const [showHistory, setShowHistory] = useState(false);
+  const [showChatSearch, setShowChatSearch] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [chatSearchScope, setChatSearchScope] = useState<ChatSearchScopeFilter>("all");
+  const [chatSearchGroups, setChatSearchGroups] = useState<ChatSearchHitGroup[]>([]);
+  const [chatSearchStats, setChatSearchStats] = useState<ChatSearchStats | null>(null);
+  const [chatSearchLoading, setChatSearchLoading] = useState(false);
+  const [chatSearchRebuilding, setChatSearchRebuilding] = useState(false);
+  const chatSearchReqRef = useRef<string | null>(null);
+  const chatSearchMenuRef = useRef<HTMLDivElement>(null);
+  const [pendingChatNavigation, setPendingChatNavigation] = useState<{
+    storeKey: string;
+    sessionId: string;
+    nodeId?: string;
+  } | null>(null);
+  const [pendingCompareLaunch, setPendingCompareLaunch] = useState<{
+    mentions: MentionCandidate[];
+    totalSelected: number;
+    cappedAt: number;
+    suggestedPrompt: string;
+  } | null>(null);
+  const [jumpHighlightNodeId, setJumpHighlightNodeId] = useState<string | null>(null);
+  const [preferredExtractionSourceId, setPreferredExtractionSourceId] = useState<string | null>(
+    null,
+  );
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [showExtraction, setShowExtraction] = useState(false);
   const [extractionSources, setExtractionSources] = useState<ExtractionSourceOption[]>([]);
@@ -347,14 +381,25 @@ export function App(): JSX.Element {
   const mentionRequestIdRef = useRef<string | null>(null);
   const [includeActivePaper, setIncludeActivePaper] = useState(true);
   const [input, setInput] = useState("");
-  const [liveMarkdownInput, setLiveMarkdownInput] = useState(true);
   const [draftImages, setDraftImages] = useState<DraftMediaAttachment[]>([]);
+  const [draftFiles, setDraftFiles] = useState<AttachedExternalFile[]>([]);
+  const [isSidebarDragOver, setIsSidebarDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [streamingRequestId, setStreamingRequestId] = useState<string | null>(null);
   const [reasoningActiveNodeId, setReasoningActiveNodeId] = useState<string | null>(null);
   const [reattachedElapsedByNode, setReattachedElapsedByNode] = useState<Record<string, number>>({});
   const [compactingRequestId, setCompactingRequestId] = useState<string | null>(null);
   const [compactError, setCompactError] = useState<string | null>(null);
+  const [spendDashboard, setSpendDashboard] = useState<SpendDashboardSnapshot | null>(null);
+  const [dismissedSpendAlertKey, setDismissedSpendAlertKey] = useState<string | null>(null);
+  const [privacyBlocked, setPrivacyBlocked] = useState<PrivacyBlockedEvent | null>(null);
+
+  const lastDispatchedChatRef = useRef<{
+    storeKey: string;
+    sessionId: string;
+    assistantNodeId: string;
+    request: ChatStreamRequest;
+  } | null>(null);
 
   const storeRef = useRef<PaperChatStore>(chatStore);
   storeRef.current = chatStore;
@@ -381,13 +426,20 @@ export function App(): JSX.Element {
   const lastAutoCompactLeafRef = useRef<string | null>(null);
 
   const composerFocusRef = useRef<ComposerFocusHandle | null>(null);
-  const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const composerDropHandlerRef = useRef<((dt: DataTransfer | null) => boolean) | null>(null);
+  const globalDragDepthRef = useRef<number>(0);
+  const externalFileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const extractionBtnRef = useRef<HTMLButtonElement>(null);
+  const extractionMenuRef = useRef<HTMLDivElement>(null);
+  const annotationsBtnRef = useRef<HTMLButtonElement>(null);
+  const annotationsMenuRef = useRef<HTMLDivElement>(null);
+  const historyBtnRef = useRef<HTMLButtonElement>(null);
+  const historyMenuRef = useRef<HTMLElement>(null);
+  const exportWrapRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = streamingRequestId !== null;
   const isCompacting = compactingRequestId !== null;
-
-  const targetStoreKey = context.itemKey ?? WORKSPACE_STORE_KEY;
 
   const showTransientNotice = useCallback((kind: "info" | "err", text: string) => {
     setNoticeBanner({ kind, text });
@@ -644,6 +696,7 @@ export function App(): JSX.Element {
     setReattachedElapsedByNode({});
 
     loadedStoreKeyRef.current = targetStoreKey;
+    setStoreReady(false);
     setRenamingSessionId(null);
     setShowExportMenu(false);
     setCompactError(null);
@@ -675,6 +728,24 @@ export function App(): JSX.Element {
           setMaxContextTokens(data.maxContextTokens);
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          if (data.researchPersona) {
+            setResearchPersona(data.researchPersona);
+          }
+          if (data.libraryCollections) {
+            setLibraryCollections(data.libraryCollections);
+          }
+          if (data.uiLocale) {
+            setUiLocale(sanitizeUiLocalePreference(data.uiLocale));
+          }
+          if (data.zoteroLocale) {
+            setZoteroLocale(data.zoteroLocale);
+          }
+          if (data.starterPrompts) {
+            setStarterPrompts(data.starterPrompts);
+          }
+          if (data.spendDashboard) {
+            setSpendDashboard(data.spendDashboard);
+          }
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setSelectedEffortByProvider(data.effortByProvider ?? {});
@@ -687,6 +758,7 @@ export function App(): JSX.Element {
 
           const initialKey = data.context.itemKey ?? WORKSPACE_STORE_KEY;
           loadedStoreKeyRef.current = initialKey;
+          setStoreReady(false);
           postToHost({
             channel: BRIDGE_CHANNEL,
             type: "ui:loadChatStore",
@@ -714,6 +786,61 @@ export function App(): JSX.Element {
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
           }
+          if (data.researchPersona) {
+            setResearchPersona(data.researchPersona);
+          }
+          if (data.libraryCollections) {
+            setLibraryCollections(data.libraryCollections);
+          }
+          if (data.uiLocale) {
+            setUiLocale(sanitizeUiLocalePreference(data.uiLocale));
+          }
+          if (data.zoteroLocale) {
+            setZoteroLocale(data.zoteroLocale);
+          }
+          if (data.starterPrompts) {
+            setStarterPrompts(data.starterPrompts);
+          }
+          if (data.spendDashboard) {
+            setSpendDashboard(data.spendDashboard);
+          }
+          break;
+        }
+        case "host:spendDashboardUpdated": {
+          setSpendDashboard(data.dashboard);
+          break;
+        }
+        case "host:privacyBlocked": {
+          const blocked = data.blocked;
+          if (
+            blocked.operation === "chat" &&
+            blocked.requestId &&
+            activeStreamTargetRef.current?.requestId === blocked.requestId
+          ) {
+            const target = activeStreamTargetRef.current;
+            setChatStore((prev) => {
+              if (prev.paperItemKey !== target.storeKey) return prev;
+              const sess = prev.sessions[target.sessionId];
+              if (!sess) return prev;
+              const now = Date.now();
+              const nextSess = updateNode(sess, target.assistantNodeId, (n) => ({
+                ...n,
+                error: tr("privacy.blockedNodeInline", { provider: blocked.providerName }),
+                toolActivities: finalizeRunningTools(n.toolActivities, "error"),
+                updatedAt: now,
+              }));
+              return {
+                ...prev,
+                updatedAt: now,
+                sessions: { ...prev.sessions, [target.sessionId]: nextSess },
+              };
+            });
+            activeStreamTargetRef.current = null;
+            setStreamingRequestId(null);
+            setReasoningActiveNodeId(null);
+            setReattachedElapsedByNode({});
+          }
+          setPrivacyBlocked(blocked);
           break;
         }
         case "host:chatStoreLoaded": {
@@ -721,6 +848,7 @@ export function App(): JSX.Element {
             break;
           }
           setChatStore(data.store);
+          setStoreReady(true);
           setStorageMode(data.storageMode);
           setMediaDataUrls(data.mediaDataUrls ?? {});
           setSyncStatus({
@@ -907,7 +1035,7 @@ export function App(): JSX.Element {
             break;
           }
           if (!data.ok || !data.summary) {
-            setCompactError(data.error ?? "Failed to compact conversation context.");
+            setCompactError(data.error ?? tr("sidebar.noticeCompactFailed"));
             break;
           }
 
@@ -959,6 +1087,7 @@ export function App(): JSX.Element {
           setContext((prev) => {
             if (prev.itemKey !== data.context.itemKey) {
               setIncludeActivePaper(true);
+              setPinnedStoreKey(null);
             }
             return data.context;
           });
@@ -972,24 +1101,31 @@ export function App(): JSX.Element {
           const snippetLabel =
             text.length > 26 ? `“${text.slice(0, 26).trimEnd()}…”` : `“${text}”`;
           const pageSuffix = data.pageNumber ? ` (p. ${data.pageNumber})` : "";
-          setAttachedSelections((prev) => [
-            ...prev,
-            {
-              id: createUuid(),
-              kind: "selection",
-              label: `${snippetLabel}${pageSuffix}`,
-              detail: text,
-              text,
-              pageNumber: data.pageNumber ?? undefined,
-              estimatedTokens: estimateTokens(text),
-              removable: true,
-            },
-          ]);
-          if (data.autoPrompt) {
-            setInput((curr) => (curr.trim() ? curr : data.autoPrompt!));
-          }
-          if (data.focusInput !== false) {
-            setTimeout(() => composerFocusRef.current?.focus(), 40);
+          const selectionItem: AttachedContextItem = {
+            id: createUuid(),
+            kind: "selection",
+            label: `${snippetLabel}${pageSuffix}`,
+            detail: text,
+            text,
+            pageNumber: data.pageNumber ?? undefined,
+            estimatedTokens: estimateTokens(text),
+            removable: true,
+          };
+          setAttachedSelections((prev) => {
+            if (isDuplicateSelection(prev, { text, pageNumber: data.pageNumber ?? undefined })) {
+              return prev;
+            }
+            return [...prev, selectionItem];
+          });
+          if (data.sendImmediately && data.autoPrompt) {
+            setPendingAutoSelectionSend({ selection: selectionItem, prompt: data.autoPrompt });
+          } else {
+            if (data.autoPrompt) {
+              setInput((curr) => (curr.trim() ? curr : data.autoPrompt!));
+            }
+            if (data.focusInput !== false) {
+              setTimeout(() => composerFocusRef.current?.focus(), 40);
+            }
           }
           break;
         }
@@ -1012,9 +1148,23 @@ export function App(): JSX.Element {
             byteSize: Math.round((data.dataBase64.length * 3) / 4),
             pdfCropRef: data.pdfCropRef,
           };
-          setDraftImages((prev) => [...prev, att]);
+          setDraftImages((prev) => {
+            const unique = deduplicateMediaAttachments(prev, [att]);
+            return unique.length > 0 ? [...prev, ...unique] : prev;
+          });
           if (data.autoPrompt) {
             setInput((curr) => (curr.trim() ? curr : data.autoPrompt!));
+          }
+          setTimeout(() => composerFocusRef.current?.focus(), 40);
+          break;
+        }
+        case "host:attachExternalFile": {
+          setDraftFiles((prev) => {
+            const unique = deduplicateExternalFiles(prev, [data.file]);
+            return unique.length > 0 ? [...prev, ...unique] : prev;
+          });
+          if (data.notice) {
+            showTransientNotice("info", data.notice);
           }
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           break;
@@ -1034,7 +1184,7 @@ export function App(): JSX.Element {
           const updated = data.proposal;
           setChatStore((prev) => {
             const { store: nextStore, changed } = replaceProposalInStore(prev, updated);
-            if (changed) {
+            if (changed && updated.status !== "applying") {
               persistStore(nextStore, false);
             }
             return nextStore;
@@ -1053,7 +1203,18 @@ export function App(): JSX.Element {
               assign_collections: `Updated collections for ${count} Zotero item${count === 1 ? "" : "s"}.`,
               create_note: `Created Zotero note "${updated.noteCreate?.title ?? ""}".`,
               edit_note: `Patched note "${updated.noteEdit?.noteTitle ?? ""}" (${count} replacement${count === 1 ? "" : "s"}).`,
-              import_paper: `Imported ${count} scholarly item${count === 1 ? "" : "s"} into Zotero.`,
+              import_paper: (() => {
+                const attachedPdfs = (updated.paperImports ?? []).filter(
+                  (p) => p.selected !== false && p.pdfImportStatus === "attached",
+                ).length;
+                if (attachedPdfs === count && count > 0) {
+                  return `Imported ${count} paper${count === 1 ? "" : "s"} with full-text PDF${count === 1 ? "" : "s"} into Zotero.`;
+                }
+                if (attachedPdfs > 0) {
+                  return `Imported ${count} paper${count === 1 ? "" : "s"} into Zotero (${attachedPdfs} PDF${attachedPdfs === 1 ? "" : "s"} attached).`;
+                }
+                return `Imported ${count} paper${count === 1 ? "" : "s"} into Zotero (metadata saved; no open-access PDF found).`;
+              })(),
               mcp_tool_call: `Executed external MCP tool "${updated.mcpToolCall?.toolName ?? ""}".`,
             };
             showTransientNotice("info", msgByKind[updated.kind]);
@@ -1098,6 +1259,63 @@ export function App(): JSX.Element {
           }
           break;
         }
+        case "host:academicCopyResult": {
+          if (data.ok && data.text && navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(data.text).catch(() => {});
+          }
+          showTransientNotice(data.ok ? "info" : "err", data.message);
+          break;
+        }
+        case "host:startMultiPaperCompare": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExtraction(false);
+          setShowExportMenu(false);
+          setPinnedStoreKey(WORKSPACE_STORE_KEY);
+          setPendingCompareLaunch({
+            mentions: data.mentions,
+            totalSelected: data.totalSelected,
+            cappedAt: data.cappedAt,
+            suggestedPrompt: data.suggestedPrompt,
+          });
+          break;
+        }
+        case "host:openExtractionDrawer": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          if (data.sources) {
+            setExtractionSources(data.sources);
+          }
+          setPreferredExtractionSourceId(data.preferredSourceId ?? "selected");
+          setShowExtraction(true);
+          if (!data.sources) {
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" });
+          }
+          break;
+        }
+        case "host:globalChatSearchResults": {
+          if (data.requestId === chatSearchReqRef.current) {
+            setChatSearchGroups(data.groups);
+            setChatSearchStats(data.stats);
+            setChatSearchLoading(false);
+            setChatSearchRebuilding(false);
+          }
+          break;
+        }
+        case "host:navigateToChatNode": {
+          setShowChatSearch(false);
+          setShowHistory(false);
+          setPinnedStoreKey(data.storeKey);
+          setPendingChatNavigation({
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+          });
+          break;
+        }
         case "host:focusInput": {
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           break;
@@ -1120,30 +1338,136 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopPropagation();
         postToHost({ channel: BRIDGE_CHANNEL, type: "ui:toggleSidebar" });
+        return;
+      }
+      const accel = isMac ? event.metaKey : event.ctrlKey;
+      if (accel && event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        event.stopPropagation();
+        setShowHistory(false);
+        setShowAnnotations(false);
+        setShowExtraction(false);
+        setShowExportMenu(false);
+        setShowChatSearch((v) => !v);
+        return;
+      }
+      // Quick Abort (FR-13.4): Escape while streaming (when no popover/modal/drawer is open)
+      if (
+        event.key === "Escape" &&
+        isStreaming &&
+        !showHistory &&
+        !showChatSearch &&
+        !showAnnotations &&
+        !showExtraction &&
+        !showExportMenu &&
+        !showProviderMenu &&
+        !showEffortMenu &&
+        !pendingDeleteSession &&
+        !lightboxImage &&
+        !document.querySelector(".prism-select-menu, .prism-mention-picker, .prism-slash-picker")
+      ) {
+        event.preventDefault();
+        stopStreaming();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [platform, toggleShortcut]);
+  }, [
+    platform,
+    toggleShortcut,
+    isStreaming,
+    showHistory,
+    showChatSearch,
+    showAnnotations,
+    showExtraction,
+    showExportMenu,
+    showProviderMenu,
+    showEffortMenu,
+    pendingDeleteSession,
+    lightboxImage,
+    stopStreaming,
+  ]);
+
+  // Window-level drag-and-drop safety net across the entire sidebar iframe:
+  // - Accepts drops anywhere over the composer box, toolbar, context bar, or chat viewport
+  // - Prevents Gecko from navigating the sidebar iframe to a dropped `file://` URL
+  // - Stops propagation so Zotero's parent XUL window never steals or rejects drops
+  useEffect(() => {
+    const onCaptureReset = () => {
+      globalDragDepthRef.current = 0;
+      setIsSidebarDragOver(false);
+    };
+
+    const onBubbleDragEnter = (e: DragEvent) => {
+      if (isInternalTipTapDragActive()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = resolveAllowedDropEffect(e.dataTransfer.effectAllowed);
+      }
+      globalDragDepthRef.current += 1;
+      setIsSidebarDragOver(true);
+    };
+
+    const onBubbleDragOver = (e: DragEvent) => {
+      if (isInternalTipTapDragActive()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = resolveAllowedDropEffect(e.dataTransfer.effectAllowed);
+      }
+      setIsSidebarDragOver(true);
+    };
+
+    const onBubbleDragLeave = (e: DragEvent) => {
+      if (isInternalTipTapDragActive()) return;
+      globalDragDepthRef.current = Math.max(0, globalDragDepthRef.current - 1);
+      if (globalDragDepthRef.current === 0 || !e.relatedTarget) {
+        globalDragDepthRef.current = 0;
+        setIsSidebarDragOver(false);
+      }
+    };
+
+    const onBubbleDrop = (e: DragEvent) => {
+      if (isInternalTipTapDragActive()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      globalDragDepthRef.current = 0;
+      setIsSidebarDragOver(false);
+      if (handledDropEvents.has(e)) return;
+      handledDropEvents.add(e);
+      composerDropHandlerRef.current?.(e.dataTransfer);
+    };
+
+    window.addEventListener("drop", onCaptureReset, true);
+    window.addEventListener("dragend", onCaptureReset, true);
+    window.addEventListener("dragenter", onBubbleDragEnter, false);
+    window.addEventListener("dragover", onBubbleDragOver, false);
+    window.addEventListener("dragleave", onBubbleDragLeave, false);
+    window.addEventListener("drop", onBubbleDrop, false);
+
+    return () => {
+      window.removeEventListener("drop", onCaptureReset, true);
+      window.removeEventListener("dragend", onCaptureReset, true);
+      window.removeEventListener("dragenter", onBubbleDragEnter, false);
+      window.removeEventListener("dragover", onBubbleDragOver, false);
+      window.removeEventListener("dragleave", onBubbleDragLeave, false);
+      window.removeEventListener("drop", onBubbleDrop, false);
+    };
+  }, []);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [activePath.length, isStreaming]);
 
+  const implicitPaperTokens = useMemo(() => {
+    if (!includeActivePaper || !context.title) return 0;
+    return context.estimatedPaperTokens || 2400;
+  }, [includeActivePaper, context.title, context.estimatedPaperTokens]);
+
   const contextItems = useMemo<AttachedContextItem[]>(() => {
-    const items: AttachedContextItem[] = [];
-    if (includeActivePaper && context.title) {
-      const shortTitle =
-        context.title.length > 28 ? `${context.title.slice(0, 28).trimEnd()}…` : context.title;
-      items.push({
-        id: "active-paper",
-        kind: "paper",
-        label: context.currentPage ? `${shortTitle} · p.${context.currentPage}` : shortTitle,
-        detail: context.title,
-        estimatedTokens: context.estimatedPaperTokens || 2400,
-        removable: true,
-      });
-    }
+    // Only display explicit external / user-attached items (selections, @mentions, uploaded media);
+    // the active paper is bound implicitly to each paper chat.
     const mentionPills: AttachedContextItem[] = attachedMentions.map((m) => ({
       id: `mention:${m.id}`,
       kind: m.kind,
@@ -1163,8 +1487,17 @@ export function App(): JSX.Element {
       removable: true,
     }));
 
-    return [...items, ...attachedSelections, ...mentionPills, ...mediaPills];
-  }, [includeActivePaper, context, attachedSelections, attachedMentions, draftImages]);
+    const filePills: AttachedContextItem[] = draftFiles.map((f) => ({
+      id: `file:${f.id}`,
+      kind: "file",
+      label: f.name.length > 26 ? `${f.name.slice(0, 26).trimEnd()}…` : f.name,
+      detail: `${f.name} (${f.kind === "pdf" ? "External PDF" : "External file"}, ${Math.max(1, Math.round(f.byteSize / 1024))} KB)`,
+      estimatedTokens: f.estimatedTokens,
+      removable: true,
+    }));
+
+    return [...attachedSelections, ...mentionPills, ...mediaPills, ...filePills];
+  }, [attachedSelections, attachedMentions, draftImages, draftFiles]);
 
   const handleRemoveContextItem = (id: string) => {
     if (id === "active-paper") {
@@ -1179,6 +1512,11 @@ export function App(): JSX.Element {
     if (id.startsWith("media:")) {
       const imgId = id.slice("media:".length);
       setDraftImages((prev) => prev.filter((item) => item.id !== imgId));
+      return;
+    }
+    if (id.startsWith("file:")) {
+      const fileId = id.slice("file:".length);
+      setDraftFiles((prev) => prev.filter((item) => item.id !== fileId));
       return;
     }
     setAttachedSelections((prev) => prev.filter((item) => item.id !== id));
@@ -1203,6 +1541,7 @@ export function App(): JSX.Element {
   }, []);
 
   const handleSelectSlashCommand = useCallback((cmd: SlashCommandCandidate) => {
+    if (cmd.kind !== "skill") return;
     setActiveSlashCommands((prev) =>
       prev.some((c) => c.id === cmd.id) ? prev : [...prev, cmd],
     );
@@ -1338,19 +1677,32 @@ export function App(): JSX.Element {
       if (!combined) return;
       const snippetLabel =
         combined.length > 26 ? `“${combined.slice(0, 26).trimEnd()}…”` : `“${combined}”`;
-      setAttachedSelections((prev) => [
-        ...prev,
-        {
-          id: createUuid(),
-          kind: "selection",
-          label: `${snippetLabel} (p. ${ann.pageNumber})`,
-          detail: `${ann.paperTitle} · p. ${ann.pageNumber}\n${combined}`,
-          text: `${combined} — (${ann.paperTitle}, p. ${ann.pageNumber})`,
-          pageNumber: ann.pageNumber,
-          estimatedTokens: estimateTokens(combined),
-          removable: true,
-        },
-      ]);
+      const quoteText = `${combined} — (${ann.paperTitle}, p. ${ann.pageNumber})`;
+      setAttachedSelections((prev) => {
+        if (
+          isDuplicateSelection(prev, {
+            key: ann.annotationKey,
+            text: quoteText,
+            pageNumber: ann.pageNumber,
+          })
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            id: createUuid(),
+            kind: "selection",
+            key: ann.annotationKey,
+            label: `${snippetLabel} (p. ${ann.pageNumber})`,
+            detail: `${ann.paperTitle} · p. ${ann.pageNumber}\n${combined}`,
+            text: quoteText,
+            pageNumber: ann.pageNumber,
+            estimatedTokens: estimateTokens(combined),
+            removable: true,
+          },
+        ];
+      });
       setShowAnnotations(false);
       showTransientNotice("info", `Attached highlight from p. ${ann.pageNumber} to chat.`);
       setTimeout(() => composerFocusRef.current?.focus(), 40);
@@ -1358,12 +1710,105 @@ export function App(): JSX.Element {
     [showTransientNotice],
   );
 
-  const openSettingsWindow = useCallback(() => {
-    setShowProviderMenu(false);
-    setShowEffortMenu(false);
-    setShowExportMenu(false);
-    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openSettings" });
-  }, []);
+  const openSettingsWindow = useCallback(
+    (preset?: {
+      initialTab?: SettingsTabId;
+      newProviderCategory?: ProviderCategory;
+    }) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      setShowExtraction(false);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openSettings",
+        initialTab: preset?.initialTab,
+        newProviderCategory: preset?.newProviderCategory,
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!showHistory && !showChatSearch && !showAnnotations && !showExtraction && !showExportMenu) {
+      return;
+    }
+    const handlePointerDown = (e: MouseEvent) => {
+      if (pendingDeleteSession) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+
+      if (
+        showHistory &&
+        !historyMenuRef.current?.contains(target) &&
+        !historyBtnRef.current?.contains(target)
+      ) {
+        setRenamingSessionId(null);
+        setShowHistory(false);
+      }
+      if (
+        showChatSearch &&
+        !chatSearchMenuRef.current?.contains(target) &&
+        !historyBtnRef.current?.contains(target)
+      ) {
+        setShowChatSearch(false);
+      }
+      if (
+        showAnnotations &&
+        !annotationsMenuRef.current?.contains(target) &&
+        !annotationsBtnRef.current?.contains(target)
+      ) {
+        setShowAnnotations(false);
+      }
+      if (
+        showExtraction &&
+        !extractionMenuRef.current?.contains(target) &&
+        !extractionBtnRef.current?.contains(target)
+      ) {
+        setShowExtraction(false);
+      }
+      if (showExportMenu && !exportWrapRef.current?.contains(target)) {
+        setShowExportMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || pendingDeleteSession) return;
+      // Let any open inner PrismSelect dropdown dismiss first on Escape
+      if (document.querySelector(".prism-select-menu")) return;
+      if (showHistory && !renamingSessionId) {
+        setShowHistory(false);
+      }
+      if (showChatSearch) {
+        setShowChatSearch(false);
+      }
+      if (showAnnotations) {
+        setShowAnnotations(false);
+      }
+      if (showExtraction) {
+        setShowExtraction(false);
+      }
+      if (showExportMenu) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    showHistory,
+    showChatSearch,
+    showAnnotations,
+    showExtraction,
+    showExportMenu,
+    pendingDeleteSession,
+    renamingSessionId,
+  ]);
 
   const handleNewSession = () => {
     stopStreaming();
@@ -1427,7 +1872,7 @@ export function App(): JSX.Element {
     const totalSessions = Object.keys(chatStore.sessions).length;
     setPendingDeleteSession({
       id: sessionId,
-      title: target.title || "Untitled chat",
+      title: target.title || tr("sidebar.untitledChat"),
       nodeCount: Object.keys(target.nodes).length,
       isLastSession: totalSessions <= 1,
     });
@@ -1438,7 +1883,7 @@ export function App(): JSX.Element {
     const totalNodes = allSessions.reduce((acc, s) => acc + Object.keys(s.nodes).length, 0);
     setPendingDeleteSession({
       id: "__all__",
-      title: `all ${allSessions.length} chat sessions`,
+      title: tr("sidebar.allSessionsLabel", { count: allSessions.length }),
       nodeCount: totalNodes,
       isLastSession: true,
       deleteAll: true,
@@ -1494,10 +1939,11 @@ export function App(): JSX.Element {
       sessionId: string,
       assistantNodeId: string,
       promptPath: ChatNode[],
-      quotesSnapshot: Array<{ text: string; pageNumber?: number }>,
+      quotesSnapshot: Array<{ text: string; pageNumber?: number; itemKey?: string }>,
       extraMediaDataUrls?: Record<string, string>,
       mentionsSnapshot?: AttachedMentionContext[],
       slashSnapshot?: SlashCommandCandidate[],
+      filesSnapshot?: AttachedExternalFile[],
     ) => {
       if (!activeProvider) {
         openSettingsWindow();
@@ -1505,6 +1951,7 @@ export function App(): JSX.Element {
       }
 
       setCompactError(null);
+      setPrivacyBlocked(null);
       // Persist the pending user + assistant nodes immediately so host background stream
       // completion & tab-switch re-attachment always find this turn in the chat store.
       persistStore(storeAfterInsert, false);
@@ -1527,29 +1974,35 @@ export function App(): JSX.Element {
       const activeSkillIds = (slashSnapshot ?? [])
         .filter((c) => c.kind === "skill" && c.skillId)
         .map((c) => c.skillId!);
-      const preferredToolNames = (slashSnapshot ?? [])
-        .filter((c) => (c.kind === "tool" || c.kind === "mcp") && c.toolName)
-        .map((c) => c.toolName!);
+
+      const chatRequest: ChatStreamRequest = {
+        requestId,
+        providerId: activeProvider.id,
+        scope,
+        storeKey: storeAfterInsert.paperItemKey,
+        sessionId,
+        assistantNodeId,
+        reasoningEffort: activeReasoningEffort,
+        includeActivePaper,
+        attachedQuotes: quotesSnapshot,
+        attachedMentions:
+          mentionsSnapshot && mentionsSnapshot.length > 0 ? mentionsSnapshot : undefined,
+        attachedFiles: filesSnapshot && filesSnapshot.length > 0 ? filesSnapshot : undefined,
+        activeSkillIds: activeSkillIds.length > 0 ? activeSkillIds : undefined,
+        messages: buildLlmHistoryFromPath(promptPath, mediaResolver),
+      };
+
+      lastDispatchedChatRef.current = {
+        storeKey: storeAfterInsert.paperItemKey,
+        sessionId,
+        assistantNodeId,
+        request: chatRequest,
+      };
 
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:sendChat",
-        request: {
-          requestId,
-          providerId: activeProvider.id,
-          scope,
-          storeKey: storeAfterInsert.paperItemKey,
-          sessionId,
-          assistantNodeId,
-          reasoningEffort: activeReasoningEffort,
-          includeActivePaper,
-          attachedQuotes: quotesSnapshot,
-          attachedMentions:
-            mentionsSnapshot && mentionsSnapshot.length > 0 ? mentionsSnapshot : undefined,
-          activeSkillIds: activeSkillIds.length > 0 ? activeSkillIds : undefined,
-          preferredToolNames: preferredToolNames.length > 0 ? preferredToolNames : undefined,
-          messages: buildLlmHistoryFromPath(promptPath, mediaResolver),
-        },
+        request: chatRequest,
       });
     },
     [
@@ -1562,25 +2015,70 @@ export function App(): JSX.Element {
     ],
   );
 
-  const handlePickImageFiles = async (files: FileList | null) => {
+  const handlePickExternalFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const added: DraftMediaAttachment[] = [];
-    for (const file of Array.from(files)) {
-      const att = await processImageFileToAttachment(file);
-      if (att) added.push(att);
+    const result = await processExternalFiles(files);
+    if (result.images.length > 0) {
+      setDraftImages((prev) => {
+        const unique = deduplicateMediaAttachments(prev, result.images);
+        return unique.length > 0 ? [...prev, ...unique] : prev;
+      });
     }
-    if (added.length > 0) {
-      setDraftImages((prev) => [...prev, ...added]);
+    if (result.files.length > 0) {
+      setDraftFiles((prev) => {
+        const unique = deduplicateExternalFiles(prev, result.files);
+        return unique.length > 0 ? [...prev, ...unique] : prev;
+      });
+      showTransientNotice(
+        "info",
+        `Attached ${result.files.map((f) => f.name).join(", ")}.`,
+      );
     }
-    if (imageFileInputRef.current) {
-      imageFileInputRef.current.value = "";
+    if (result.oversizedNames.length > 0) {
+      showTransientNotice(
+        "err",
+        `Skipped oversized file${result.oversizedNames.length === 1 ? "" : "s"}: ${result.oversizedNames.join(", ")}`,
+      );
+    } else if (
+      result.skippedNames.length > 0 &&
+      result.images.length === 0 &&
+      result.files.length === 0
+    ) {
+      showTransientNotice(
+        "err",
+        `Unsupported file format (${result.skippedNames.join(", ")}). Attach images, PDFs, or text/code documents.`,
+      );
+    }
+    if (externalFileInputRef.current) {
+      externalFileInputRef.current.value = "";
     }
   };
 
-  const handleSend = (overrideText?: string) => {
-    const text = (overrideText ?? input).trim();
+  const handleSend = (
+    overrideText?: string,
+    overrideQuotes?: Array<{ text: string; pageNumber?: number }>,
+  ) => {
+    const rawText = (overrideText ?? input).trim();
     const imagesToSend = overrideText ? [] : draftImages;
-    if ((!text && imagesToSend.length === 0) || !activeSession || isStreaming || isCompacting) {
+    const filesToSend = overrideText ? [] : draftFiles;
+    const quotesSnapshot =
+      overrideQuotes ??
+      attachedSelections
+        .filter((item) => item.kind === "selection" && item.text)
+        .map((item) => ({
+          text: item.text ?? "",
+          pageNumber: item.pageNumber,
+          itemKey: item.key,
+        }));
+    if (
+      (!rawText &&
+        imagesToSend.length === 0 &&
+        filesToSend.length === 0 &&
+        quotesSnapshot.length === 0) ||
+      !activeSession ||
+      isStreaming ||
+      isCompacting
+    ) {
       return;
     }
     if (!activeProvider) {
@@ -1588,15 +2086,23 @@ export function App(): JSX.Element {
       return;
     }
 
-    const quotesSnapshot = attachedSelections
-      .filter((item) => item.kind === "selection" && item.text)
-      .map((item) => ({ text: item.text ?? "", pageNumber: item.pageNumber }));
+    const text =
+      rawText ||
+      (filesToSend.length > 0
+        ? `Attached external file${filesToSend.length === 1 ? "" : "s"}: ${filesToSend.map((f) => `\`${f.name}\``).join(", ")}`
+        : quotesSnapshot.length > 0 && imagesToSend.length === 0
+          ? "Please explain the attached excerpt."
+          : "");
     const mentionsSnapshot = overrideText ? [] : attachedMentions;
     const slashSnapshot = overrideText ? [] : activeSlashCommands;
 
     const userParts: ContentPart[] = [];
     if (text) {
-      userParts.push({ type: "markdown", text });
+      const fileLabelSuffix =
+        rawText && filesToSend.length > 0
+          ? `\n\n*Attached file${filesToSend.length === 1 ? "" : "s"}: ${filesToSend.map((f) => `\`${f.name}\``).join(", ")}*`
+          : "";
+      userParts.push({ type: "markdown", text: `${text}${fileLabelSuffix}` });
     }
     const newMediaDataUrls: Record<string, string> = {};
     const pendingUserMedia: Array<{ assetId: string; mimeType: string; dataBase64: string }> = [];
@@ -1661,8 +2167,10 @@ export function App(): JSX.Element {
     }
 
     setChatStore(nextStore);
+    promptRecallIndexRef.current = -1;
     setInput("");
     setDraftImages([]);
+    setDraftFiles([]);
     setAttachedSelections([]);
     setAttachedMentions([]);
     setActiveSlashCommands([]);
@@ -1675,8 +2183,274 @@ export function App(): JSX.Element {
       pendingUserMedia.length > 0 ? newMediaDataUrls : undefined,
       mentionsSnapshot,
       slashSnapshot,
+      filesToSend,
     );
   };
+
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+
+  useEffect(() => {
+    if (!pendingAutoSelectionSend || !storeReady || !activeSession) {
+      return;
+    }
+    const { selection, prompt } = pendingAutoSelectionSend;
+    setPendingAutoSelectionSend(null);
+    if (!activeProvider) {
+      setInput((curr) => (curr.trim() ? curr : prompt));
+      openSettingsWindow();
+      return;
+    }
+    if (isStreaming || isCompacting) {
+      setInput((curr) => (curr.trim() ? curr : prompt));
+      showTransientNotice("info", tr("sidebar.noticeTranslatePending"));
+      return;
+    }
+    const quoteText = (selection.text ?? selection.detail ?? "").trim();
+    handleSendRef.current(
+      prompt,
+      quoteText ? [{ text: quoteText, pageNumber: selection.pageNumber }] : [],
+    );
+  }, [
+    pendingAutoSelectionSend,
+    storeReady,
+    activeSession,
+    activeProvider,
+    isStreaming,
+    isCompacting,
+    openSettingsWindow,
+    showTransientNotice,
+  ]);
+
+  const collectionNameByKey = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const col of libraryCollections) {
+      map[col.key] = col.path || col.name;
+    }
+    return map;
+  }, [libraryCollections]);
+
+  const activePersonaIndicator = useMemo(() => {
+    const activeCollectionKeys = [
+      ...(context.itemCollectionKeys ?? []),
+      ...(context.collectionKey ? [context.collectionKey] : []),
+    ];
+    const resolved = resolveActivePersonaForContext(
+      researchPersona,
+      activeCollectionKeys,
+      collectionNameByKey,
+    );
+    const tooltip = summarizeActivePersonaTooltip(
+      researchPersona,
+      activeCollectionKeys,
+      collectionNameByKey,
+    );
+    return {
+      showPersona: resolved.hasConfiguredInstructions,
+      personaActive: resolved.hasActiveInstructions,
+      personaEnabled: researchPersona.enabled,
+      languageShortBadge: resolved.language.isAuto ? null : resolved.language.shortBadge,
+      languageLabel: resolved.language.isAuto ? null : resolved.language.displayLabel,
+      tooltip,
+    };
+  }, [researchPersona, context.itemCollectionKeys, context.collectionKey, collectionNameByKey]);
+
+  const handleTogglePersonaEnabled = useCallback(() => {
+    const nextPersona: ResearchPersonaConfig = {
+      ...researchPersona,
+      enabled: !researchPersona.enabled,
+    };
+    setResearchPersona(nextPersona);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setResearchPersona",
+      persona: nextPersona,
+    });
+    showTransientNotice(
+      "info",
+      nextPersona.enabled ? tr("sidebar.noticePersonaEnabled") : tr("sidebar.noticePersonaPaused"),
+    );
+  }, [researchPersona, showTransientNotice, tr]);
+
+  // Execute queued "Compare Selected Papers in Prism" once Workspace store finishes loading (FR-12.1)
+  useEffect(() => {
+    if (!pendingCompareLaunch || !storeReady || chatStore.paperItemKey !== WORKSPACE_STORE_KEY) {
+      return;
+    }
+    const { mentions, totalSelected, cappedAt, suggestedPrompt } = pendingCompareLaunch;
+    setPendingCompareLaunch(null);
+
+    const compareTitle = `Compare ${mentions.length} Papers`;
+    const now = Date.now();
+    const currentSess = activeSession;
+    const shouldCreateFresh = !currentSess || Object.keys(currentSess.nodes).length > 0;
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", compareTitle, now)
+      : { ...currentSess, title: compareTitle, updatedAt: now };
+
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: {
+        ...chatStore.sessions,
+        [nextSess.id]: nextSess,
+      },
+    };
+    setChatStore(nextStore);
+    setAttachedMentions(mentions);
+    setInput(suggestedPrompt);
+    setTimeout(() => composerFocusRef.current?.focus(), 60);
+
+    if (totalSelected > cappedAt) {
+      showTransientNotice(
+        "info",
+        tr("sidebar.noticeCompareCapped", { capped: cappedAt, total: totalSelected }),
+      );
+    } else {
+      showTransientNotice(
+        "info",
+        tr("sidebar.noticeCompareAttached", { count: mentions.length }),
+      );
+    }
+  }, [pendingCompareLaunch, storeReady, chatStore, activeSession, showTransientNotice, tr]);
+
+  // Execute queued global chat search jump once the target store finishes loading (FR-12.4)
+  useEffect(() => {
+    if (
+      !pendingChatNavigation ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingChatNavigation.storeKey
+    ) {
+      return;
+    }
+    const { sessionId, nodeId } = pendingChatNavigation;
+    setPendingChatNavigation(null);
+
+    const targetSess = chatStore.sessions[sessionId];
+    if (!targetSess) {
+      showTransientNotice("err", tr("sidebar.noticeSearchUnavailable"));
+      return;
+    }
+
+    const updatedSess =
+      nodeId && targetSess.nodes[nodeId] ? activateNodePath(targetSess, nodeId) : targetSess;
+
+    setChatStore((prev) => ({
+      ...prev,
+      activeSessionId: sessionId,
+      sessions: {
+        ...prev.sessions,
+        [sessionId]: updatedSess,
+      },
+    }));
+
+    if (nodeId) {
+      setJumpHighlightNodeId(nodeId);
+      setTimeout(() => {
+        const el = document.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 90);
+      setTimeout(() => {
+        setJumpHighlightNodeId((curr) => (curr === nodeId ? null : curr));
+      }, 2800);
+    }
+  }, [pendingChatNavigation, storeReady, chatStore, showTransientNotice]);
+
+  const handleCopyAcademicFormat = useCallback(
+    (payload: { format: AcademicCopyFormat; markdown: string; citations?: CitationAnchor[] }) => {
+      const fallbackItemKeys = context.itemKey ? [context.itemKey] : [];
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:copyAcademicFormat",
+        format: payload.format,
+        markdown: payload.markdown,
+        citations: payload.citations,
+        fallbackItemKeys,
+      });
+    },
+    [context.itemKey],
+  );
+
+  const handleCopyBranchAcademicFormat = useCallback(
+    (format: AcademicCopyFormat) => {
+      setShowExportMenu(false);
+      if (!activeSession) return;
+      const markdown = exportSessionToMarkdown(activeSession, {
+        exportScope: "active-branch",
+        paperTitle: context.title ?? undefined,
+      });
+      const branchCitations: CitationAnchor[] = [];
+      const seen = new Set<string>();
+      for (const node of activePath) {
+        for (const cit of node.citations ?? []) {
+          const sig = `${cit.itemKey}:${cit.pageNumber}:${cit.id}`;
+          if (!seen.has(sig)) {
+            seen.add(sig);
+            branchCitations.push(cit);
+          }
+        }
+      }
+      const fallbackItemKeys = context.itemKey ? [context.itemKey] : [];
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:copyAcademicFormat",
+        format,
+        markdown,
+        citations: branchCitations,
+        fallbackItemKeys,
+      });
+    },
+    [activePath, activeSession, context.itemKey, context.title],
+  );
+
+  const handleSearchAllChats = useCallback(
+    (query: string, scopeFilter: ChatSearchScopeFilter) => {
+      setChatSearchQuery(query);
+      setChatSearchScope(scopeFilter);
+      const reqId = createUuid();
+      chatSearchReqRef.current = reqId;
+      setChatSearchLoading(true);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:searchAllChats",
+        requestId: reqId,
+        query,
+        scopeFilter,
+      });
+    },
+    [],
+  );
+
+  const handleRebuildChatSearchIndex = useCallback(
+    (query: string, scopeFilter: ChatSearchScopeFilter) => {
+      const reqId = createUuid();
+      chatSearchReqRef.current = reqId;
+      setChatSearchRebuilding(true);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:rebuildChatSearchIndex",
+        requestId: reqId,
+        query,
+        scopeFilter,
+      });
+    },
+    [],
+  );
+
+  const handleSelectChatSearchResult = useCallback(
+    (hit: { storeKey: string; sessionId: string; nodeId: string }) => {
+      setShowChatSearch(false);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openChatSearchResult",
+        storeKey: hit.storeKey,
+        sessionId: hit.sessionId,
+        nodeId: hit.nodeId,
+      });
+    },
+    [],
+  );
 
   /**
    * Non-destructive edit of any previous user message into a sibling branch (FR-2.3).
@@ -1894,30 +2668,75 @@ export function App(): JSX.Element {
       const snippetLabel =
         text.length > 26 ? `“${text.slice(0, 26).trimEnd()}…”` : `“${text}”`;
       const pageSuffix = payload.pageNumber ? ` (p. ${payload.pageNumber})` : "";
-      setAttachedSelections((prev) => [
-        ...prev,
-        {
-          id: createUuid(),
-          kind: "selection",
-          label: `${snippetLabel}${pageSuffix}`,
-          detail: payload.paperTitle ? `${payload.paperTitle}${pageSuffix}\n${text}` : text,
-          text: payload.paperTitle ? `${text} — (${payload.paperTitle}${pageSuffix})` : text,
-          pageNumber: payload.pageNumber,
-          estimatedTokens: estimateTokens(text),
-          removable: true,
-        },
-      ]);
-      showTransientNotice("info", "Attached dropped selection as context.");
+      const fullText = payload.paperTitle ? `${text} — (${payload.paperTitle}${pageSuffix})` : text;
+      let wasDuplicate = false;
+      setAttachedSelections((prev) => {
+        if (isDuplicateSelection(prev, { text: fullText, pageNumber: payload.pageNumber })) {
+          wasDuplicate = true;
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            id: createUuid(),
+            kind: "selection",
+            label: `${snippetLabel}${pageSuffix}`,
+            detail: payload.paperTitle ? `${payload.paperTitle}${pageSuffix}\n${text}` : text,
+            text: fullText,
+            pageNumber: payload.pageNumber,
+            estimatedTokens: estimateTokens(text),
+            removable: true,
+          },
+        ];
+      });
+      showTransientNotice(
+        "info",
+        wasDuplicate
+          ? tr("sidebar.noticeSelectionDuplicate")
+          : tr("sidebar.noticeSelectionAttached"),
+      );
     },
-    [showTransientNotice],
+    [showTransientNotice, tr],
   );
 
-  const handleDropZoteroData = useCallback((rawData: string, mimeType?: string) => {
+  const handleDropZoteroData = useCallback((payload: DropZoteroPayload) => {
     postToHost({
       channel: BRIDGE_CHANNEL,
       type: "ui:resolveDroppedItems",
-      rawData,
-      mimeType,
+      rawData: payload.rawData,
+      mimeType: payload.mimeType,
+      html: payload.html,
+      plainText: payload.plainText,
+      zoteroHtmlAnnotations: payload.zoteroHtmlAnnotations,
+      fallbackInspectActiveDrag: payload.fallbackInspectActiveDrag,
+    });
+  }, []);
+
+  const handleAddExternalFiles = useCallback(
+    (files: AttachedExternalFile[]) => {
+      if (files.length === 0) return;
+      let addedCount = 0;
+      setDraftFiles((prev) => {
+        const unique = deduplicateExternalFiles(prev, files);
+        addedCount = unique.length;
+        return unique.length > 0 ? [...prev, ...unique] : prev;
+      });
+      if (addedCount > 0) {
+        showTransientNotice(
+          "info",
+          tr("sidebar.noticeAttachedFiles", { files: files.map((f) => f.name).join(", ") }),
+        );
+      }
+    },
+    [showTransientNotice, tr],
+  );
+
+  const handleDropLocalFilePaths = useCallback((paths: string[]) => {
+    if (paths.length === 0) return;
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:resolveDroppedFilePaths",
+      paths,
     });
   }, []);
 
@@ -1930,11 +2749,93 @@ export function App(): JSX.Element {
         type: "ui:setActiveProvider",
         profileId: firstLocal.id,
       });
-      showTransientNotice("info", `Switched to offline-ready local model "${firstLocal.name}".`);
+      showTransientNotice("info", tr("sidebar.noticeSwitchedLocal", { name: firstLocal.name }));
     } else {
       openSettingsWindow();
     }
-  }, [localProviders, openSettingsWindow, showTransientNotice]);
+  }, [localProviders, openSettingsWindow, showTransientNotice, tr]);
+
+  const handleSwitchToLocalAndRetryBlocked = useCallback(
+    (localProvider: { id: string; name: string; model: string }) => {
+      const blocked = privacyBlocked;
+      setActiveProviderId(localProvider.id);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:setActiveProvider",
+        profileId: localProvider.id,
+      });
+      setPrivacyBlocked(null);
+
+      if (!blocked) return;
+
+      if (blocked.operation === "chat" && lastDispatchedChatRef.current) {
+        const saved = lastDispatchedChatRef.current;
+        const retryRequestId = createUuid();
+        setChatStore((prev) => {
+          if (prev.paperItemKey !== saved.storeKey) return prev;
+          const sess = prev.sessions[saved.sessionId];
+          if (!sess) return prev;
+          const now = Date.now();
+          const nextSess = updateNode(sess, saved.assistantNodeId, (n) => ({
+            ...n,
+            error: undefined,
+            errorCode: undefined,
+            errorAction: undefined,
+            model: localProvider.model,
+            updatedAt: now,
+          }));
+          return {
+            ...prev,
+            updatedAt: now,
+            sessions: { ...prev.sessions, [saved.sessionId]: nextSess },
+          };
+        });
+        activeStreamTargetRef.current = {
+          requestId: retryRequestId,
+          storeKey: saved.storeKey,
+          sessionId: saved.sessionId,
+          assistantNodeId: saved.assistantNodeId,
+        };
+        setStreamingRequestId(retryRequestId);
+        setReattachedElapsedByNode({});
+
+        const nextReq: ChatStreamRequest = {
+          ...saved.request,
+          requestId: retryRequestId,
+          providerId: localProvider.id,
+        };
+        lastDispatchedChatRef.current = { ...saved, request: nextReq };
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:sendChat",
+          request: nextReq,
+        });
+      } else if (
+        blocked.operation === "extraction" &&
+        blocked.retryContext?.extractionRequest
+      ) {
+        const ext = blocked.retryContext.extractionRequest;
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:runExtraction",
+          targetKind: ext.sourceKind,
+          sourceKey: ext.sourceKey,
+          sourceLabel: ext.sourceLabel,
+          columns: ext.columns,
+          providerId: localProvider.id,
+        });
+      } else {
+        showTransientNotice(
+          "info",
+          tr("sidebar.noticeSwitchedLocal", {
+            name: localProvider.name,
+            model: localProvider.model,
+          }),
+        );
+      }
+    },
+    [privacyBlocked, showTransientNotice, tr],
+  );
 
   const handleExport = (format: ChatExportFormat, exportScope: ChatExportScope) => {
     if (!activeSession) return;
@@ -2020,11 +2921,60 @@ export function App(): JSX.Element {
     }
   };
 
+  const sentUserPrompts = useMemo(
+    () =>
+      activePath
+        .filter((n) => n.role === "user")
+        .map((n) => getNodeMarkdownText(n).trim())
+        .filter(Boolean),
+    [activePath],
+  );
+
+  const handleComposerInputChange = useCallback((next: string) => {
+    promptRecallIndexRef.current = -1;
+    setInput(next);
+  }, []);
+
+  // Prompt Recall (FR-13.4): ArrowUp when composer is empty recalls previous sent prompts
+  const handleRecallPrompt = useCallback(
+    (direction: "prev" | "next"): boolean => {
+      if (sentUserPrompts.length === 0) return false;
+      const curIdx = promptRecallIndexRef.current;
+
+      if (direction === "prev") {
+        if (curIdx === -1) {
+          if (input.trim().length > 0) return false;
+          const nextIdx = sentUserPrompts.length - 1;
+          promptRecallIndexRef.current = nextIdx;
+          setInput(sentUserPrompts[nextIdx]!);
+          return true;
+        }
+        const nextIdx = Math.max(0, curIdx - 1);
+        promptRecallIndexRef.current = nextIdx;
+        setInput(sentUserPrompts[nextIdx]!);
+        return true;
+      }
+
+      // direction === "next"
+      if (curIdx === -1) return false;
+      if (curIdx >= sentUserPrompts.length - 1) {
+        promptRecallIndexRef.current = -1;
+        setInput("");
+        return true;
+      }
+      const nextIdx = curIdx + 1;
+      promptRecallIndexRef.current = nextIdx;
+      setInput(sentUserPrompts[nextIdx]!);
+      return true;
+    },
+    [input, sentUserPrompts],
+  );
+
   const placeholder = !activeProvider
-    ? "Configure an API provider in Settings to start chatting…"
+    ? tr("onboarding.openSettingsBtn")
     : context.title
-      ? "Ask about this paper, or search & organize your library…"
-      : "Ask about your Zotero library, search papers, or organize collections…";
+      ? tr("composer.placeholderPaper")
+      : tr("composer.placeholderDefault");
 
   const shortcutHint = formatShortcutLabel(toggleShortcut, platform === "mac");
   const activeProviderReady = Boolean(
@@ -2032,19 +2982,52 @@ export function App(): JSX.Element {
   );
   const syncLabel =
     syncStatus?.state === "saving"
-      ? "Saving…"
+      ? tr("sidebar.syncSaving")
       : syncStatus?.state === "error"
-        ? "Sync error"
+        ? tr("sidebar.syncError")
         : storageMode === "note"
-          ? "Note sync"
-          : "Attachment sync";
+          ? tr("sidebar.syncNote")
+          : tr("sidebar.syncAttachment");
 
   const isSynthesisMode = attachedMentions.some(
     (m) => m.kind === "collection" || m.kind === "tag" || m.kind === "item" || m.kind === "pdf",
   );
-  const activeStarters = isSynthesisMode ? SYNTHESIS_STARTER_PROMPTS : STARTER_PROMPTS;
+  const activeStarters = isSynthesisMode
+    ? getDefaultSynthesisStarters(resolvedLocale)
+    : resolveEffectivePaperStarters(starterPrompts, resolvedLocale);
+
+  const spendAlertMonthKey = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${d.getMonth() + 1}:${spendDashboard?.monthlyAlertUsd ?? 0}`;
+  }, [spendDashboard?.monthlyAlertUsd]);
+  const showMonthlySpendAlert = Boolean(
+    spendDashboard?.alertTriggered &&
+      spendDashboard.monthlyAlertUsd > 0 &&
+      dismissedSpendAlertKey !== spendAlertMonthKey,
+  );
+
+  const privacyBlockedDetails = useMemo(() => {
+    if (!privacyBlocked) return "";
+    const parts = privacyBlocked.matches.slice(0, 3).map((m) => {
+      if (m.ambiguous) return m.title;
+      const tags = m.matchedTags.map((tg) => `#${tg}`);
+      const cols = (m.matchedCollectionNames ?? m.matchedCollectionKeys).map((c) => `[${c}]`);
+      const labels = [...tags, ...cols].join(", ");
+      return labels ? `"${m.title}" (${labels})` : `"${m.title}"`;
+    });
+    const extra =
+      privacyBlocked.matches.length > 3 ? ` +${privacyBlocked.matches.length - 3}` : "";
+    return `${parts.join("; ")}${extra}`;
+  }, [privacyBlocked]);
+
+  const privacyBlockLocalChoices = useMemo(() => {
+    if (!privacyBlocked) return [];
+    if (privacyBlocked.localProviders.length > 0) return privacyBlocked.localProviders.slice(0, 3);
+    return localProviders.slice(0, 3).map((p) => ({ id: p.id, name: p.name, model: p.model }));
+  }, [localProviders, privacyBlocked]);
 
   return (
+    <I18nProvider locale={resolvedLocale}>
     <div class="prism-app">
       <header class="prism-topbar">
         <div class="prism-topbar-left">
@@ -2054,7 +3037,7 @@ export function App(): JSX.Element {
           <div class="prism-brand-meta">
             <span class="prism-brand-name">{PLUGIN_NAME}</span>
             <span class="prism-thread-subtitle" title={activeSession?.title}>
-              {activeSession?.title ?? "New chat"}
+              {activeSession?.title ?? tr("sidebar.newChatUntitled")}
             </span>
           </div>
         </div>
@@ -2063,18 +3046,22 @@ export function App(): JSX.Element {
           <button
             type="button"
             class="prism-icon-btn"
-            title="New chat session"
+            title={tr("sidebar.newChat")}
             onClick={handleNewSession}
           >
             <PlusIcon size={15} />
           </button>
           <button
+            ref={extractionBtnRef}
             type="button"
             class={`prism-icon-btn ${showExtraction ? "is-active" : ""}`}
-            title="Research Extraction Matrix (CSV / Excel / DOCX)"
+            title={tr("sidebar.extractionMatrix")}
+            aria-expanded={showExtraction}
+            aria-haspopup="true"
             onClick={() => {
               setShowExportMenu(false);
               setShowHistory(false);
+              setShowChatSearch(false);
               setShowAnnotations(false);
               setShowExtraction((prev) => {
                 const next = !prev;
@@ -2088,12 +3075,16 @@ export function App(): JSX.Element {
             <TableIcon size={14} />
           </button>
           <button
+            ref={annotationsBtnRef}
             type="button"
             class={`prism-icon-btn ${showAnnotations ? "is-active" : ""}`}
-            title="Search library annotations"
+            title={tr("sidebar.searchAnnotations")}
+            aria-expanded={showAnnotations}
+            aria-haspopup="true"
             onClick={() => {
               setShowExportMenu(false);
               setShowHistory(false);
+              setShowChatSearch(false);
               setShowExtraction(false);
               setShowAnnotations((v) => !v);
             }}
@@ -2101,11 +3092,15 @@ export function App(): JSX.Element {
             <HighlighterIcon size={14} />
           </button>
           <button
+            ref={historyBtnRef}
             type="button"
-            class={`prism-icon-btn ${showHistory ? "is-active" : ""}`}
-            title="Chat sessions"
+            class={`prism-icon-btn ${showHistory || showChatSearch ? "is-active" : ""}`}
+            title={tr("sidebar.chatSessions")}
+            aria-expanded={showHistory}
+            aria-haspopup="true"
             onClick={() => {
               setShowExportMenu(false);
+              setShowChatSearch(false);
               setShowAnnotations(false);
               setShowExtraction(false);
               setShowHistory((v) => !v);
@@ -2113,14 +3108,15 @@ export function App(): JSX.Element {
           >
             <HistoryIcon size={15} />
           </button>
-          <div class="prism-export-wrap">
+          <div ref={exportWrapRef} class="prism-export-wrap">
             <button
               type="button"
               class={`prism-icon-btn ${showExportMenu ? "is-active" : ""}`}
-              title="Export session"
+              title={tr("sidebar.exportSession")}
               disabled={!activeSession || activePath.length === 0}
               onClick={() => {
                 setShowHistory(false);
+                setShowChatSearch(false);
                 setShowAnnotations(false);
                 setShowExtraction(false);
                 setShowExportMenu((v) => !v);
@@ -2135,24 +3131,49 @@ export function App(): JSX.Element {
                   class="prism-popover-option"
                   onClick={() => handleExport("markdown-file", "active-branch")}
                 >
-                  <span class="prism-popover-opt-name">Export Active Branch (.md)</span>
-                  <span class="prism-popover-opt-model">Current conversation path</span>
+                  <span class="prism-popover-opt-name">{tr("export.activeBranchMd")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.activeBranchDesc")}</span>
                 </button>
                 <button
                   type="button"
                   class="prism-popover-option"
                   onClick={handleExportSessionDocx}
                 >
-                  <span class="prism-popover-opt-name">Export Literature Review (.docx)</span>
-                  <span class="prism-popover-opt-model">Citation-aware Word with zotero:// links</span>
+                  <span class="prism-popover-opt-name">{tr("export.reviewDocx")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.reviewDocxDesc")}</span>
                 </button>
                 <button
                   type="button"
                   class="prism-popover-option"
                   onClick={() => handleExport("markdown-file", "full-session")}
                 >
-                  <span class="prism-popover-opt-name">Export Full Tree (.md)</span>
-                  <span class="prism-popover-opt-model">Includes all edit/retry branches</span>
+                  <span class="prism-popover-opt-name">{tr("export.fullTreeMd")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.fullTreeDesc")}</span>
+                </button>
+                <div class="prism-popover-sep" />
+                <button
+                  type="button"
+                  class="prism-popover-option"
+                  onClick={() => handleCopyBranchAcademicFormat("latex")}
+                >
+                  <span class="prism-popover-opt-name">{tr("export.copyLatex")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.copyLatexDesc")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-popover-option"
+                  onClick={() => handleCopyBranchAcademicFormat("obsidian")}
+                >
+                  <span class="prism-popover-opt-name">{tr("export.copyObsidian")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.copyObsidianDesc")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-popover-option"
+                  onClick={() => handleCopyBranchAcademicFormat("bibtex")}
+                >
+                  <span class="prism-popover-opt-name">{tr("export.copyBibtex")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.copyBibtexDesc")}</span>
                 </button>
                 <div class="prism-popover-sep" />
                 <button
@@ -2160,8 +3181,8 @@ export function App(): JSX.Element {
                   class="prism-popover-option"
                   onClick={() => handleExport("zotero-note", "active-branch")}
                 >
-                  <span class="prism-popover-opt-name">Save as Zotero Note</span>
-                  <span class="prism-popover-opt-model">Clean child note under paper</span>
+                  <span class="prism-popover-opt-name">{tr("export.saveZoteroNote")}</span>
+                  <span class="prism-popover-opt-model">{tr("export.saveZoteroNoteDesc")}</span>
                 </button>
               </div>
             )}
@@ -2169,167 +3190,209 @@ export function App(): JSX.Element {
           <button
             type="button"
             class="prism-icon-btn"
-            title="Open Prism Settings window"
-            onClick={openSettingsWindow}
+            title={tr("sidebar.openSettings")}
+            onClick={() => openSettingsWindow()}
           >
             <SettingsIcon size={15} />
           </button>
           <button
             type="button"
             class="prism-icon-btn"
-            title={`Back to item pane (${shortcutHint})`}
+            title={tr("sidebar.closePanel", { shortcut: shortcutHint })}
             onClick={() => postToHost({ channel: BRIDGE_CHANNEL, type: "ui:closeSidebar" })}
           >
             <CloseIcon size={15} />
           </button>
         </div>
-      </header>
 
-      {showExtraction && (
-        <ExtractionDrawer
-          sources={extractionSources}
-          table={extractionTable}
-          hasActiveProvider={Boolean(activeProvider)}
-          onRefreshSources={() =>
-            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" })
-          }
-          onRunExtraction={handleRunExtraction}
-          onCancelExtraction={() =>
-            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelExtraction" })
-          }
-          onExportTable={handleExportExtraction}
-          onSaveTableAsNote={(payload) => handleSaveReplyAsNote(payload)}
-          onJumpToCitation={(citation) =>
-            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
-          }
-          onClose={() => setShowExtraction(false)}
-        />
-      )}
-
-      {showAnnotations && (
-        <AnnotationSearchDrawer
-          results={annotationResults}
-          collections={annotationCollections}
-          tags={annotationTags}
-          loading={annotationLoading}
-          activeItemKey={context.itemKey}
-          activePaperTitle={context.title}
-          onSearch={handleSearchAnnotations}
-          onJump={handleJumpToAnnotation}
-          onAttachQuote={handleAttachAnnotationQuote}
-          onClose={() => setShowAnnotations(false)}
-        />
-      )}
-
-      {showHistory && (
-        <section class="prism-history-drawer" aria-label="Chat sessions">
-          <div class="prism-history-head">
-            <span class="prism-history-head-title">
-              <span>
-                {chatStore.paperItemKey === WORKSPACE_STORE_KEY ? "Workspace" : "Paper"} Sessions (
-                {sortedSessions.length})
+        {showHistory && (
+          <section
+            ref={historyMenuRef}
+            class="prism-history-drawer"
+            role="dialog"
+            aria-label={tr("sidebar.chatSessions")}
+          >
+            <div class="prism-history-head">
+              <span class="prism-history-head-title">
+                <span>
+                  {chatStore.paperItemKey === WORKSPACE_STORE_KEY
+                    ? tr("sidebar.workspaceSessions", { count: sortedSessions.length })
+                    : tr("sidebar.paperSessions", { count: sortedSessions.length })}
+                </span>
+                <span
+                  class={`prism-sync-pill state-${syncStatus?.state ?? "idle"}`}
+                  title={syncStatus?.detail ?? tr("sidebar.syncTooltip", { mode: syncLabel })}
+                >
+                  <CloudCheckIcon size={11} />
+                  <span>{syncLabel}</span>
+                </span>
               </span>
-              <span
-                class={`prism-sync-pill state-${syncStatus?.state ?? "idle"}`}
-                title={syncStatus?.detail ?? `Persisted via Zotero ${syncLabel}`}
-              >
-                <CloudCheckIcon size={11} />
-                <span>{syncLabel}</span>
-              </span>
-            </span>
-            <div class="prism-history-head-actions">
-              {sortedSessions.length > 1 && (
+              <div class="prism-history-head-actions">
                 <button
                   type="button"
-                  class="prism-link-btn is-danger"
-                  title="Delete all sessions and remove the Zotero JSON history item"
-                  onClick={handleRequestDeleteAllSessions}
+                  class="prism-link-btn prism-btn-inline-icon"
+                  title={tr("sidebar.searchAllTooltip")}
+                  onClick={() => {
+                    setShowHistory(false);
+                    setShowChatSearch(true);
+                  }}
                 >
-                  Clear all
+                  <SearchIcon size={11} />
+                  <span>{tr("sidebar.searchAll")}</span>
                 </button>
-              )}
-              <button type="button" class="prism-link-btn" onClick={handleNewSession}>
-                + New
-              </button>
+                {sortedSessions.length > 1 && (
+                  <button
+                    type="button"
+                    class="prism-link-btn is-danger"
+                    title={tr("sidebar.clearAllTooltip")}
+                    onClick={handleRequestDeleteAllSessions}
+                  >
+                    {tr("sidebar.clearAll")}
+                  </button>
+                )}
+                <button type="button" class="prism-link-btn" onClick={handleNewSession}>
+                  {tr("common.new")}
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="prism-history-list">
-            {sortedSessions.map((session) => {
-              const nodeCount = Object.keys(session.nodes).length;
-              const extraBranches = countSessionBranches(session);
-              const isRenaming = renamingSessionId === session.id;
-              return (
-                <div
-                  key={session.id}
-                  class={`prism-history-item ${session.id === activeSession?.id ? "is-active" : ""}`}
-                >
-                  {isRenaming ? (
-                    <input
-                      type="text"
-                      class="prism-history-rename-input"
-                      value={renameDraft}
-                      autoFocus
-                      onInput={(e) => setRenameDraft((e.currentTarget as HTMLInputElement).value)}
-                      onBlur={() => handleCommitRename(session.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleCommitRename(session.id);
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setRenamingSessionId(null);
-                        }
-                      }}
-                    />
-                  ) : (
+            <div class="prism-history-list">
+              {sortedSessions.map((session) => {
+                const nodeCount = Object.keys(session.nodes).length;
+                const extraBranches = countSessionBranches(session);
+                const isRenaming = renamingSessionId === session.id;
+                return (
+                  <div
+                    key={session.id}
+                    class={`prism-history-item ${session.id === activeSession?.id ? "is-active" : ""}`}
+                  >
+                    {isRenaming ? (
+                      <input
+                        type="text"
+                        class="prism-history-rename-input"
+                        value={renameDraft}
+                        autoFocus
+                        onInput={(e) => setRenameDraft((e.currentTarget as HTMLInputElement).value)}
+                        onBlur={() => handleCommitRename(session.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleCommitRename(session.id);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenamingSessionId(null);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        class="prism-history-select"
+                        onClick={() => handleSelectSession(session.id)}
+                        onDblClick={() => {
+                          setRenamingSessionId(session.id);
+                          setRenameDraft(session.title);
+                        }}
+                      >
+                        <span class="prism-history-title">{session.title}</span>
+                        <span class="prism-history-count">
+                          {tr("sidebar.msgsCount", { count: nodeCount })}
+                          {extraBranches > 0
+                            ? tr("sidebar.branchesSuffix", { count: extraBranches + 1 })
+                            : ""}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      class="prism-history-select"
-                      onClick={() => handleSelectSession(session.id)}
-                      onDblClick={() => {
+                      class="prism-history-icon-btn"
+                      title={tr("sidebar.renameSession")}
+                      onClick={() => {
                         setRenamingSessionId(session.id);
                         setRenameDraft(session.title);
                       }}
                     >
-                      <span class="prism-history-title">{session.title}</span>
-                      <span class="prism-history-count">
-                        {nodeCount} msgs{extraBranches > 0 ? ` · ${extraBranches + 1} br` : ""}
-                      </span>
+                      <EditIcon size={12} />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    class="prism-history-icon-btn"
-                    title="Rename session"
-                    onClick={() => {
-                      setRenamingSessionId(session.id);
-                      setRenameDraft(session.title);
-                    }}
-                  >
-                    <EditIcon size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    class="prism-history-delete"
-                    title="Delete session"
-                    onClick={() => handleRequestDeleteSession(session.id)}
-                  >
-                    <TrashIcon size={12} />
-                  </button>
-                </div>
-              );
-            })}
+                    <button
+                      type="button"
+                      class="prism-history-delete"
+                      title={tr("sidebar.deleteSession")}
+                      onClick={() => handleRequestDeleteSession(session.id)}
+                    >
+                      <TrashIcon size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+        {showChatSearch && (
+          <div ref={chatSearchMenuRef} class="prism-topbar-dropdown-host">
+            <ChatSearchDrawer
+              locale={resolvedLocale}
+              query={chatSearchQuery}
+              scopeFilter={chatSearchScope}
+              groups={chatSearchGroups}
+              stats={chatSearchStats}
+              loading={chatSearchLoading}
+              rebuilding={chatSearchRebuilding}
+              onSearch={handleSearchAllChats}
+              onRebuildIndex={handleRebuildChatSearchIndex}
+              onSelectResult={handleSelectChatSearchResult}
+              onClose={() => setShowChatSearch(false)}
+            />
           </div>
-        </section>
-      )}
+        )}
+        {showExtraction && (
+          <div ref={extractionMenuRef} class="prism-topbar-dropdown-host">
+            <ExtractionDrawer
+              sources={extractionSources}
+              preferredSourceId={preferredExtractionSourceId}
+              table={extractionTable}
+              hasActiveProvider={Boolean(activeProvider)}
+              onRefreshSources={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" })
+              }
+              onRunExtraction={handleRunExtraction}
+              onCancelExtraction={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelExtraction" })
+              }
+              onExportTable={handleExportExtraction}
+              onSaveTableAsNote={(payload) => handleSaveReplyAsNote(payload)}
+              onJumpToCitation={(citation) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
+              }
+              onClose={() => setShowExtraction(false)}
+            />
+          </div>
+        )}
+
+        {showAnnotations && (
+          <div ref={annotationsMenuRef} class="prism-topbar-dropdown-host">
+            <AnnotationSearchDrawer
+              results={annotationResults}
+              collections={annotationCollections}
+              tags={annotationTags}
+              loading={annotationLoading}
+              activeItemKey={context.itemKey}
+              activePaperTitle={context.title}
+              onSearch={handleSearchAnnotations}
+              onJump={handleJumpToAnnotation}
+              onAttachQuote={handleAttachAnnotationQuote}
+              onClose={() => setShowAnnotations(false)}
+            />
+          </div>
+        )}
+      </header>
 
       {isOffline && (
         <div class={`prism-offline-bar ${activeIsLocal ? "is-local" : "is-warn"}`}>
           <span class="prism-offline-dot" aria-hidden="true" />
           <span class="prism-offline-text">
             {activeIsLocal
-              ? `Offline mode · Running locally via ${activeProvider?.name ?? "Local LLM"}`
-              : "You are offline · Cloud endpoints unavailable"}
+              ? tr("sidebar.offlineLocal", { name: activeProvider?.name ?? "Local LLM" })
+              : tr("sidebar.offlineCloud")}
           </span>
           {!activeIsLocal && (
             <button
@@ -2337,9 +3400,39 @@ export function App(): JSX.Element {
               class="prism-offline-action"
               onClick={handleSwitchToLocalProvider}
             >
-              {localProviders[0] ? `Use ${localProviders[0].name}` : "Add Local LLM"}
+              {localProviders[0]
+                ? tr("sidebar.useProvider", { name: localProviders[0].name })
+                : tr("sidebar.addLocalLlm")}
             </button>
           )}
+        </div>
+      )}
+
+      {showMonthlySpendAlert && spendDashboard && (
+        <div class="prism-spend-alert-bar" role="status">
+          <span class="prism-offline-dot" aria-hidden="true" />
+          <span class="prism-spend-alert-text">
+            {tr("spend.sidebarAlertText", {
+              spent: formatSpendUsd(spendDashboard.month.estimatedCostUsd),
+              limit: formatSpendUsd(spendDashboard.monthlyAlertUsd),
+            })}
+          </span>
+          <button
+            type="button"
+            class="prism-offline-action"
+            onClick={() => openSettingsWindow({ initialTab: "usage" })}
+          >
+            {tr("spend.sidebarViewBtn")}
+          </button>
+          <button
+            type="button"
+            class="prism-spend-alert-dismiss"
+            aria-label={tr("common.close")}
+            title={tr("common.close")}
+            onClick={() => setDismissedSpendAlertKey(spendAlertMonthKey)}
+          >
+            <CloseIcon size={11} />
+          </button>
         </div>
       )}
 
@@ -2350,52 +3443,153 @@ export function App(): JSX.Element {
         </div>
       )}
 
+      {pinnedStoreKey && pinnedStoreKey !== (context.itemKey ?? WORKSPACE_STORE_KEY) && (
+        <div class="prism-pinned-store-bar">
+          <span>
+            {pinnedStoreKey === WORKSPACE_STORE_KEY
+              ? tr("sidebar.viewingWorkspace")
+              : tr("sidebar.viewingSearchResult")}
+          </span>
+          <button
+            type="button"
+            class="prism-link-btn"
+            onClick={() => setPinnedStoreKey(null)}
+          >
+            {tr("sidebar.returnToActivePaper")}
+          </button>
+        </div>
+      )}
+
       <ScopeHeader
         context={context}
+        locale={resolvedLocale}
         isSynthesisMode={isSynthesisMode}
+        personaIndicator={activePersonaIndicator}
+        onTogglePersonaEnabled={handleTogglePersonaEnabled}
+        onOpenSettings={() => openSettingsWindow({ initialTab: "general" })}
       />
 
       <main class="prism-chat-scroll">
         {!activeSession || activePath.length === 0 ? (
           <section class="prism-welcome">
-            <div class="prism-welcome-emblem">
-              <PrismIcon size={24} />
-            </div>
-            <h2 class="prism-welcome-title">
-              {isSynthesisMode
-                ? "Cross-paper synthesis"
-                : context.title
-                  ? "Chat with this paper"
-                  : "Your local AI research assistant"}
-            </h2>
-            <p class="prism-welcome-desc">
-              {!activeProvider
-                ? "Add an API key under OpenAI Series, Claude Series, Google Series, or Others (OpenAI- or Claude-style) to begin."
-                : isSynthesisMode
-                  ? "Compare methods, evaluate claims, and synthesize findings across papers with clickable per-paper citations."
-                  : context.title
-                    ? "Ask grounded questions with clickable page citations, use @ to attach library context, and sync sessions automatically with Zotero."
-                    : "Open any PDF or select an item in Zotero to start a paper-synced conversation."}
-            </p>
-
             {!activeProvider ? (
-              <button type="button" class="prism-btn-primary" onClick={openSettingsWindow}>
-                Configure API Provider
-              </button>
-            ) : (
-              <div class="prism-starter-grid">
-                {activeStarters.map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    class="prism-starter-card"
-                    onClick={() => handleSend(item.prompt)}
-                  >
-                    <SparklesIcon size={13} class="prism-starter-icon" />
-                    <span>{item.title}</span>
-                  </button>
-                ))}
+              <div class="prism-onboarding-card">
+                <div class="prism-onboarding-head">
+                  <span class="prism-onboarding-badge">{tr("onboarding.badge")}</span>
+                  <h2 class="prism-onboarding-title">{tr("onboarding.title")}</h2>
+                  <p class="prism-onboarding-sub">{tr("onboarding.subtitle")}</p>
+                </div>
+
+                <div class="prism-onboarding-steps">
+                  <div class="prism-onboarding-step">
+                    <span class="prism-onboarding-step-title">{tr("onboarding.step1Title")}</span>
+                    <div class="prism-onboarding-families">
+                      {(
+                        [
+                          {
+                            cat: "openai" as ProviderCategory,
+                            name: tr("onboarding.familyOpenai"),
+                            sub: tr("onboarding.familyOpenaiSub"),
+                          },
+                          {
+                            cat: "claude" as ProviderCategory,
+                            name: tr("onboarding.familyClaude"),
+                            sub: tr("onboarding.familyClaudeSub"),
+                          },
+                          {
+                            cat: "google" as ProviderCategory,
+                            name: tr("onboarding.familyGoogle"),
+                            sub: tr("onboarding.familyGoogleSub"),
+                          },
+                          {
+                            cat: "other" as ProviderCategory,
+                            name: tr("onboarding.familyOther"),
+                            sub: tr("onboarding.familyOtherSub"),
+                          },
+                        ]
+                      ).map((fam) => (
+                        <button
+                          key={fam.cat}
+                          type="button"
+                          class="prism-onboarding-family-btn"
+                          onClick={() =>
+                            openSettingsWindow({
+                              initialTab: "providers",
+                              newProviderCategory: fam.cat,
+                            })
+                          }
+                        >
+                          <span class="prism-onboarding-family-name">{fam.name}</span>
+                          <span class="prism-onboarding-family-sub">{fam.sub}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div class="prism-onboarding-step">
+                    <span class="prism-onboarding-step-title">{tr("onboarding.step2Title")}</span>
+                    <p class="prism-onboarding-step-desc">{tr("onboarding.step2Desc")}</p>
+                  </div>
+
+                  <div class="prism-onboarding-step">
+                    <span class="prism-onboarding-step-title">{tr("onboarding.step3Title")}</span>
+                    <p class="prism-onboarding-step-desc">{tr("onboarding.step3Desc")}</p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="prism-btn-primary"
+                  onClick={() => openSettingsWindow({ initialTab: "providers" })}
+                >
+                  {tr("onboarding.openSettingsBtn")}
+                </button>
               </div>
+            ) : (
+              <>
+                <div class="prism-welcome-emblem">
+                  <PrismIcon size={24} />
+                </div>
+                <h2 class="prism-welcome-title">
+                  {isSynthesisMode
+                    ? tr("welcome.synthesisTitle")
+                    : context.title
+                      ? tr("welcome.paperTitle")
+                      : tr("welcome.defaultTitle")}
+                </h2>
+                <p class="prism-welcome-desc">
+                  {isSynthesisMode
+                    ? tr("welcome.synthesisDesc")
+                    : context.title
+                      ? tr("welcome.paperDesc")
+                      : tr("welcome.defaultDesc")}
+                </p>
+
+                <div class="prism-starter-grid">
+                  {activeStarters.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      class="prism-starter-card"
+                      onClick={() => handleSend(item.prompt)}
+                    >
+                      <SparklesIcon size={13} class="prism-starter-icon" />
+                      <span>{item.title}</span>
+                    </button>
+                  ))}
+                </div>
+                {!isSynthesisMode && (
+                  <div class="prism-welcome-customize-row">
+                    <button
+                      type="button"
+                      class="prism-link-btn"
+                      onClick={() => openSettingsWindow({ initialTab: "general" })}
+                    >
+                      {tr("welcome.customizeStarters")}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </section>
         ) : (
@@ -2404,72 +3598,79 @@ export function App(): JSX.Element {
               const isLast = idx === activePath.length - 1;
               const siblingInfo = getSiblingInfo(activeSession, node.id);
               return (
-                <MessageBubble
+                <div
                   key={node.id}
-                  node={node}
-                  siblingInfo={siblingInfo}
-                  mediaDataUrls={mediaDataUrls}
-                  liveMarkdownInput={liveMarkdownInput}
-                  isStreaming={
-                    isStreaming &&
-                    (activeStreamTargetRef.current?.assistantNodeId === node.id ||
-                      (isLast && node.role === "assistant"))
-                  }
-                  isReasoningStreaming={reasoningActiveNodeId === node.id}
-                  initialReasoningElapsedMs={reattachedElapsedByNode[node.id]}
-                  disabledActions={isStreaming || isCompacting}
-                  showCostEstimates={showCostEstimates}
-                  onCopy={handleCopy}
-                  onOpenUrl={(url) =>
-                    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })
-                  }
-                  onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
-                  onSaveImageToNote={handleSaveImageToNote}
-                  onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
-                  onEditUserMessage={
-                    node.role === "user"
-                      ? (nextText, addedImages) =>
-                          handleEditUserMessage(node.id, nextText, addedImages)
-                      : undefined
-                  }
-                  onRegenerate={
-                    node.role === "assistant" ? () => handleRegenerate(node.id) : undefined
-                  }
-                  onOpenSettings={openSettingsWindow}
-                  onCompactContext={canCompact ? () => handleCompactContext(false) : undefined}
-                  onSwitchToLocalProvider={handleSwitchToLocalProvider}
-                  onJumpToCitation={(citation) =>
-                    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
-                  }
-                  onApproveProposal={handleApproveProposal}
-                  onRejectProposal={handleRejectProposal}
-                  onUndoProposal={handleUndoProposal}
-                  hasActivePaper={Boolean(context.itemKey)}
-                  onSaveReplyAsNote={node.role === "assistant" ? handleSaveReplyAsNote : undefined}
-                  onExportReplyDocx={
-                    node.role === "assistant"
-                      ? (payload) =>
-                          postToHost({
-                            channel: BRIDGE_CHANNEL,
-                            type: "ui:exportReviewDocx",
-                            title: payload.title,
-                            markdown: payload.markdown,
-                            citations: payload.citations,
-                          })
-                      : undefined
-                  }
-                  onExportReplyMarkdown={
-                    node.role === "assistant"
-                      ? (payload) =>
-                          postToHost({
-                            channel: BRIDGE_CHANNEL,
-                            type: "ui:exportReplyMarkdown",
-                            title: payload.title,
-                            markdown: payload.markdown,
-                          })
-                      : undefined
-                  }
-                />
+                  data-node-id={node.id}
+                  class={jumpHighlightNodeId === node.id ? "prism-msg-jump-highlight" : undefined}
+                >
+                  <MessageBubble
+                    node={node}
+                    siblingInfo={siblingInfo}
+                    mediaDataUrls={mediaDataUrls}
+                    isStreaming={
+                      isStreaming &&
+                      (activeStreamTargetRef.current?.assistantNodeId === node.id ||
+                        (isLast && node.role === "assistant"))
+                    }
+                    isReasoningStreaming={reasoningActiveNodeId === node.id}
+                    initialReasoningElapsedMs={reattachedElapsedByNode[node.id]}
+                    disabledActions={isStreaming || isCompacting}
+                    showCostEstimates={showCostEstimates}
+                    onCopy={handleCopy}
+                    onOpenUrl={(url) =>
+                      postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })
+                    }
+                    onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
+                    onSaveImageToNote={handleSaveImageToNote}
+                    onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
+                    onEditUserMessage={
+                      node.role === "user"
+                        ? (nextText, addedImages) =>
+                            handleEditUserMessage(node.id, nextText, addedImages)
+                        : undefined
+                    }
+                    onRegenerate={
+                      node.role === "assistant" ? () => handleRegenerate(node.id) : undefined
+                    }
+                    onOpenSettings={() => openSettingsWindow()}
+                    onCompactContext={canCompact ? () => handleCompactContext(false) : undefined}
+                    onSwitchToLocalProvider={handleSwitchToLocalProvider}
+                    onJumpToCitation={(citation) =>
+                      postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
+                    }
+                    onApproveProposal={handleApproveProposal}
+                    onRejectProposal={handleRejectProposal}
+                    onUndoProposal={handleUndoProposal}
+                    hasActivePaper={Boolean(context.itemKey)}
+                    onSaveReplyAsNote={node.role === "assistant" ? handleSaveReplyAsNote : undefined}
+                    onCopyAcademicFormat={
+                      node.role === "assistant" ? handleCopyAcademicFormat : undefined
+                    }
+                    onExportReplyDocx={
+                      node.role === "assistant"
+                        ? (payload) =>
+                            postToHost({
+                              channel: BRIDGE_CHANNEL,
+                              type: "ui:exportReviewDocx",
+                              title: payload.title,
+                              markdown: payload.markdown,
+                              citations: payload.citations,
+                            })
+                        : undefined
+                    }
+                    onExportReplyMarkdown={
+                      node.role === "assistant"
+                        ? (payload) =>
+                            postToHost({
+                              channel: BRIDGE_CHANNEL,
+                              type: "ui:exportReplyMarkdown",
+                              title: payload.title,
+                              markdown: payload.markdown,
+                            })
+                        : undefined
+                    }
+                  />
+                </div>
               );
             })}
             <div ref={messagesEndRef} />
@@ -2478,6 +3679,67 @@ export function App(): JSX.Element {
       </main>
 
       <footer class="prism-composer-dock">
+        {privacyBlocked && (
+          <div class="prism-privacy-block-banner" role="alert">
+            <div class="prism-privacy-block-head">
+              <ShieldCheckIcon size={14} class="prism-privacy-block-icon" />
+              <span>{tr("privacy.bannerTitle")}</span>
+            </div>
+            <div class="prism-privacy-block-desc">
+              {privacyBlocked.reason === "metadata_ambiguous"
+                ? tr("privacy.bannerAmbiguousDesc", {
+                    provider: privacyBlocked.providerName,
+                    details: privacyBlockedDetails || privacyBlocked.providerName,
+                  })
+                : tr("privacy.bannerProtectedDesc", {
+                    provider: privacyBlocked.providerName,
+                    details: privacyBlockedDetails || privacyBlocked.providerName,
+                  })}
+            </div>
+            <div class="prism-privacy-block-actions">
+              {privacyBlockLocalChoices.length > 0 ? (
+                privacyBlockLocalChoices.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-primary"
+                    onClick={() => handleSwitchToLocalAndRetryBlocked(lp)}
+                  >
+                    {tr("privacy.switchAndRetry", { name: lp.name })}
+                  </button>
+                ))
+              ) : (
+                <button
+                  type="button"
+                  class="prism-btn-primary"
+                  onClick={() =>
+                    openSettingsWindow({
+                      initialTab: "providers",
+                      newProviderCategory: "other",
+                    })
+                  }
+                >
+                  {tr("privacy.configureLocal")}
+                </button>
+              )}
+              <button
+                type="button"
+                class="prism-btn-secondary"
+                onClick={() => openSettingsWindow({ initialTab: "usage" })}
+              >
+                {tr("privacy.manageRules")}
+              </button>
+              <button
+                type="button"
+                class="prism-btn-secondary"
+                onClick={() => setPrivacyBlocked(null)}
+              >
+                {tr("common.cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
         {compactError && (
           <div class="prism-error-banner">
             <span>{compactError}</span>
@@ -2486,6 +3748,7 @@ export function App(): JSX.Element {
 
         <ContextBudgetBar
           items={contextItems}
+          implicitTokens={implicitPaperTokens}
           conversationTokens={conversationTokens}
           maxContextTokens={effectiveMaxContext}
           sessionTokens={sessionTotals.tokens}
@@ -2498,7 +3761,12 @@ export function App(): JSX.Element {
           onRemove={handleRemoveContextItem}
         />
 
-        <div class="prism-composer-box">
+        <div class={`prism-composer-box ${isSidebarDragOver ? "is-drag-over" : ""}`}>
+          {isSidebarDragOver && (
+            <div class="prism-composer-drop-overlay" aria-hidden="true">
+              {tr("sidebar.dropOverlay")}
+            </div>
+          )}
           {activeSlashCommands.length > 0 && (
             <div class="prism-slash-pills-bar">
               {activeSlashCommands.map((cmd) => (
@@ -2508,7 +3776,7 @@ export function App(): JSX.Element {
                   <button
                     type="button"
                     class="prism-pill-remove"
-                    title={`Remove ${cmd.trigger}`}
+                    title={tr("composer.removeItem", { name: cmd.trigger })}
                     onClick={() =>
                       setActiveSlashCommands((prev) => prev.filter((c) => c.id !== cmd.id))
                     }
@@ -2522,13 +3790,13 @@ export function App(): JSX.Element {
           <MarkdownComposer
             value={input}
             placeholder={placeholder}
-            liveMode={liveMarkdownInput}
             images={draftImages}
-            maxHeightPx={180}
+            maxHeightPx={260}
             resizable
             resizeDirection="top"
             persistHeightKey="prism.composerHeightPx"
             focusHandleRef={composerFocusRef}
+            dropHandlerRef={composerDropHandlerRef}
             mentionCandidates={mentionResults}
             mentionLoading={mentionLoading}
             onSearchMentions={handleSearchMentions}
@@ -2537,10 +3805,19 @@ export function App(): JSX.Element {
             onSelectSlashCommand={handleSelectSlashCommand}
             onDropTextContext={handleDropTextContext}
             onDropZoteroData={handleDropZoteroData}
-            onChange={setInput}
+            onDropLocalFilePaths={handleDropLocalFilePaths}
+            onDropNotice={showTransientNotice}
+            onChange={handleComposerInputChange}
             onSubmit={() => handleSend()}
-            onToggleLiveMode={() => setLiveMarkdownInput((v) => !v)}
-            onAddImages={(items) => setDraftImages((prev) => [...prev, ...items])}
+            onEscape={isStreaming ? stopStreaming : undefined}
+            onRecallPrompt={handleRecallPrompt}
+            onAddImages={(items) =>
+              setDraftImages((prev) => {
+                const unique = deduplicateMediaAttachments(prev, items);
+                return unique.length > 0 ? [...prev, ...unique] : prev;
+              })
+            }
+            onAddFiles={handleAddExternalFiles}
             onRemoveImage={(id) => setDraftImages((prev) => prev.filter((item) => item.id !== id))}
             onOpenImage={(src, alt) => setLightboxImage({ src, alt })}
             onOpenUrl={(url) => postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })}
@@ -2559,7 +3836,7 @@ export function App(): JSX.Element {
                   title={
                     activeProvider
                       ? `${activeProvider.name} · ${activeProvider.model}`
-                      : "Configure BYOK LLM providers"
+                      : tr("sidebar.configureProviders")
                   }
                   onClick={() => {
                     if (providers.length === 0) {
@@ -2572,7 +3849,9 @@ export function App(): JSX.Element {
                 >
                   <span class={`prism-status-dot ${activeProviderReady ? "is-ready" : ""}`} />
                   <span class="prism-model-pill-text">
-                    {activeProvider ? formatCompactModelName(activeProvider.model) : "Add Provider…"}
+                    {activeProvider
+                      ? formatCompactModelName(activeProvider.model)
+                      : tr("sidebar.addProvider")}
                   </span>
                   <span class="prism-pill-caret" aria-hidden="true">
                     ▾
@@ -2582,9 +3861,11 @@ export function App(): JSX.Element {
                 {showProviderMenu && (
                   <div class="prism-provider-popover" role="menu">
                     {(chatProviders.length > 0 ? chatProviders : providers).map((p) => {
-                      const liveSotaModels = (modelsByProvider[p.id] ?? [])
-                        .filter((m) => !/embed/i.test(m))
-                        .slice(0, 5);
+                      const familyModels = resolveSelectorModelsForProfile(
+                        p,
+                        modelsByProvider[p.id],
+                        6,
+                      );
                       return (
                         <div key={p.id} class="prism-popover-provider-group">
                           <button
@@ -2602,16 +3883,23 @@ export function App(): JSX.Element {
                             <span class="prism-popover-opt-name">{p.name}</span>
                             <span class="prism-popover-opt-model">{p.model}</span>
                           </button>
-                          {liveSotaModels.length > 1 && (
-                            <div class="prism-popover-sota-chips" role="group" aria-label={`SOTA models for ${p.name}`}>
-                              {liveSotaModels.map((modelId) => {
+                          {familyModels.length > 1 && (
+                            <div
+                              class="prism-popover-sota-chips"
+                              role="group"
+                              aria-label={tr("sidebar.modelsForProvider", { name: p.name })}
+                            >
+                              {familyModels.map((modelId) => {
                                 const isCur = p.id === activeProvider?.id && p.model === modelId;
                                 return (
                                   <button
                                     key={modelId}
                                     type="button"
                                     class={`prism-popover-sota-chip ${isCur ? "is-active" : ""}`}
-                                    title={`Switch ${p.name} to ${modelId}`}
+                                    title={tr("sidebar.switchProviderModel", {
+                                      name: p.name,
+                                      model: modelId,
+                                    })}
                                     onClick={() => {
                                       postToHost({
                                         channel: BRIDGE_CHANNEL,
@@ -2637,17 +3925,17 @@ export function App(): JSX.Element {
                       class="prism-popover-option"
                       onClick={() => {
                         postToHost({ channel: BRIDGE_CHANNEL, type: "ui:refreshAllModels" });
-                        showTransientNotice("info", "Refreshing live SOTA models across configured providers…");
+                        showTransientNotice("info", tr("sidebar.refreshingModels"));
                       }}
                     >
-                      <span class="prism-popover-opt-name">Refresh SOTA models</span>
+                      <span class="prism-popover-opt-name">{tr("composer.refreshModels")}</span>
                     </button>
                     <button
                       type="button"
                       class="prism-popover-option"
-                      onClick={openSettingsWindow}
+                      onClick={() => openSettingsWindow({ initialTab: "providers" })}
                     >
-                      <span class="prism-popover-opt-name">Manage providers…</span>
+                      <span class="prism-popover-opt-name">{tr("composer.manageProviders")}</span>
                     </button>
                   </div>
                 )}
@@ -2660,7 +3948,9 @@ export function App(): JSX.Element {
                     class={`prism-effort-picker ${showEffortMenu ? "is-open" : ""}`}
                     aria-haspopup="menu"
                     aria-expanded={showEffortMenu}
-                    title={`Reasoning effort: ${REASONING_EFFORT_LABELS[activeReasoningEffort]}`}
+                    title={tr("composer.reasoningEffortTooltip", {
+                      level: getReasoningEffortLabel(activeReasoningEffort, resolvedLocale),
+                    })}
                     onClick={() => {
                       setShowProviderMenu(false);
                       setShowEffortMenu((v) => !v);
@@ -2668,7 +3958,7 @@ export function App(): JSX.Element {
                   >
                     <ZapIcon size={11} class="prism-effort-icon" />
                     <span class="prism-effort-value">
-                      {REASONING_EFFORT_LABELS[activeReasoningEffort]}
+                      {getReasoningEffortLabel(activeReasoningEffort, resolvedLocale)}
                     </span>
                     <span class="prism-pill-caret" aria-hidden="true">
                       ▾
@@ -2676,8 +3966,12 @@ export function App(): JSX.Element {
                   </button>
 
                   {showEffortMenu && (
-                    <div class="prism-effort-popover" role="menu" aria-label="Reasoning effort">
-                      <div class="prism-popover-heading">Reasoning Effort</div>
+                    <div
+                      class="prism-effort-popover"
+                      role="menu"
+                      aria-label={tr("composer.reasoningEffort")}
+                    >
+                      <div class="prism-popover-heading">{tr("composer.reasoningEffort")}</div>
                       {supportedEfforts.map((effort) => {
                         const selected = effort === activeReasoningEffort;
                         return (
@@ -2703,12 +3997,12 @@ export function App(): JSX.Element {
                           >
                             <span class="prism-effort-option-row">
                               <span class="prism-popover-opt-name">
-                                {REASONING_EFFORT_LABELS[effort]}
+                                {getReasoningEffortLabel(effort, resolvedLocale)}
                               </span>
                               {selected && <CheckIcon size={12} class="prism-effort-check" />}
                             </span>
                             <span class="prism-popover-opt-model">
-                              {REASONING_EFFORT_HINTS[effort]}
+                              {getReasoningEffortHint(effort, resolvedLocale)}
                             </span>
                           </button>
                         );
@@ -2721,20 +4015,19 @@ export function App(): JSX.Element {
 
             <div class="prism-composer-right">
               <input
-                ref={imageFileInputRef}
+                ref={externalFileInputRef}
                 type="file"
-                accept="image/*"
                 multiple
                 style={{ display: "none" }}
                 onChange={(e) => {
-                  void handlePickImageFiles((e.currentTarget as HTMLInputElement).files);
+                  void handlePickExternalFiles((e.currentTarget as HTMLInputElement).files);
                 }}
               />
               {context.source === "reader" && (
                 <button
                   type="button"
                   class="prism-composer-tool-btn"
-                  title="Capture current PDF page figure/table as image"
+                  title={tr("sidebar.capturePdfTooltip")}
                   disabled={isStreaming || isCompacting}
                   onClick={() =>
                     postToHost({
@@ -2748,30 +4041,19 @@ export function App(): JSX.Element {
               )}
               <button
                 type="button"
-                class={`prism-composer-tool-btn ${draftImages.length > 0 ? "is-active" : ""}`}
-                title="Attach image (or paste / drag & drop)"
+                class={`prism-composer-tool-btn ${draftImages.length > 0 || draftFiles.length > 0 ? "is-active" : ""}`}
+                title={tr("sidebar.attachFilesTooltip")}
+                aria-label={tr("sidebar.attachFilesAria")}
                 disabled={isStreaming || isCompacting}
-                onClick={() => imageFileInputRef.current?.click()}
+                onClick={() => externalFileInputRef.current?.click()}
               >
-                <ImageIcon size={13} />
-              </button>
-              <button
-                type="button"
-                class={`prism-composer-tool-btn ${!liveMarkdownInput ? "is-active" : ""}`}
-                title={
-                  liveMarkdownInput
-                    ? `Source Code Mode (${platform === "mac" ? "⌘/" : "Ctrl+/"}) — currently Typora live WYSIWYG`
-                    : `Back to Typora live Markdown (${platform === "mac" ? "⌘/" : "Ctrl+/"})`
-                }
-                onClick={() => setLiveMarkdownInput((v) => !v)}
-              >
-                <CodeIcon size={13} />
+                <PlusIcon size={13} />
               </button>
               {isStreaming ? (
                 <button
                   type="button"
                   class="prism-send-btn is-stop"
-                  title="Stop generating"
+                  title={tr("composer.stopHint")}
                   onClick={stopStreaming}
                 >
                   <StopIcon size={13} />
@@ -2781,9 +4063,14 @@ export function App(): JSX.Element {
                   type="button"
                   class="prism-send-btn"
                   disabled={
-                    (!input.trim() && draftImages.length === 0) || !activeProvider || isCompacting
+                    (!input.trim() &&
+                      draftImages.length === 0 &&
+                      draftFiles.length === 0 &&
+                      attachedSelections.length === 0) ||
+                    !activeProvider ||
+                    isCompacting
                   }
-                  title="Send message (Enter)"
+                  title={tr("composer.sendHint")}
                   onClick={() => handleSend()}
                 >
                   <SendIcon size={14} />
@@ -2799,33 +4086,30 @@ export function App(): JSX.Element {
           class="prism-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="Confirm delete chat history"
+          aria-label={tr("modal.deleteAria")}
           onClick={() => setPendingDeleteSession(null)}
         >
           <div class="prism-modal-card" onClick={(e) => e.stopPropagation()}>
             <h3 class="prism-modal-title">
               {pendingDeleteSession.deleteAll
-                ? "Delete All Chat History?"
-                : "Delete Chat History?"}
+                ? tr("modal.deleteAllTitle")
+                : tr("modal.deleteSessionTitle")}
             </h3>
             <p class="prism-modal-desc">
-              {pendingDeleteSession.deleteAll ? (
-                <>
-                  Delete <strong>{pendingDeleteSession.title}</strong> (
-                  {pendingDeleteSession.nodeCount} message
-                  {pendingDeleteSession.nodeCount === 1 ? "" : "s"})? The corresponding Zotero JSON
-                  history item and cached files will also be permanently deleted.
-                </>
-              ) : (
-                <>
-                  Delete <strong>“{pendingDeleteSession.title}”</strong> (
-                  {pendingDeleteSession.nodeCount} message
-                  {pendingDeleteSession.nodeCount === 1 ? "" : "s"})?
-                  {pendingDeleteSession.isLastSession
-                    ? " Because this is the only session for this item, the corresponding Zotero JSON history item and cached files will also be permanently deleted."
-                    : " This session and any unused media attachments will be permanently removed."}
-                </>
-              )}
+              {pendingDeleteSession.deleteAll
+                ? tr("modal.deleteAllDesc", {
+                    title: pendingDeleteSession.title,
+                    count: pendingDeleteSession.nodeCount,
+                  })
+                : pendingDeleteSession.isLastSession
+                  ? tr("modal.deleteSingleLastDesc", {
+                      title: pendingDeleteSession.title,
+                      count: pendingDeleteSession.nodeCount,
+                    })
+                  : tr("modal.deleteSingleDesc", {
+                      title: pendingDeleteSession.title,
+                      count: pendingDeleteSession.nodeCount,
+                    })}
             </p>
             <div class="prism-modal-actions">
               <button
@@ -2833,14 +4117,14 @@ export function App(): JSX.Element {
                 class="prism-btn-mini"
                 onClick={() => setPendingDeleteSession(null)}
               >
-                Cancel
+                {tr("common.cancel")}
               </button>
               <button
                 type="button"
                 class="prism-btn-mini is-danger"
                 onClick={handleConfirmDeleteSession}
               >
-                Delete Permanently
+                {tr("modal.deleteConfirm")}
               </button>
             </div>
           </div>
@@ -2853,5 +4137,6 @@ export function App(): JSX.Element {
         onSaveToNote={handleSaveImageToNote}
       />
     </div>
+    </I18nProvider>
   );
 }

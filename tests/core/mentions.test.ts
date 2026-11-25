@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   extractAtMentionQuery,
+  filterMentionCandidatesByTab,
   fuzzyScore,
   scoreAndFilterMentions,
+  selectBalancedMentionCandidates,
 } from "../../src/core/mentions";
 import type { MentionCandidate } from "../../src/core/types";
 
@@ -99,5 +101,36 @@ describe("`@` mention fuzzy ranking (FR-3.3)", () => {
     const onlyTags = scoreAndFilterMentions(candidates, "fed", { kindFilter: "tag" });
     expect(onlyTags).toHaveLength(1);
     expect(onlyTags[0]?.key).toBe("federated");
+  });
+
+  it("keeps balanced per-category quotas so abundant papers never crowd out PDFs, notes, collections, or tags", () => {
+    const manyPapers: MentionCandidate[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `item:P${i}`,
+      kind: "item",
+      key: `P${i}`,
+      label: `Paper ${i}: Federated Learning`,
+      subtitle: "Author et al. · 2025 · PDF",
+      estimatedTokens: 650,
+    }));
+    const combined = [...manyPapers, ...candidates];
+
+    const balancedEmpty = selectBalancedMentionCandidates(combined, "", {
+      perKindLimit: 10,
+      maxTotal: 60,
+    });
+    // Unified Papers tab includes regular items (10) + standalone PDFs (1) + file snapshots (1)
+    expect(filterMentionCandidatesByTab(balancedEmpty, "item")).toHaveLength(12);
+    expect(filterMentionCandidatesByTab(balancedEmpty, "note")).toHaveLength(1);
+    expect(filterMentionCandidatesByTab(balancedEmpty, "collection")).toHaveLength(1);
+    expect(filterMentionCandidatesByTab(balancedEmpty, "tag")).toHaveLength(1);
+
+    const balancedQuery = selectBalancedMentionCandidates(combined, "federated", {
+      perKindLimit: 5,
+      maxTotal: 30,
+    });
+    // Unified Papers tab includes 5 matching papers + 1 matching PDF attachment
+    expect(filterMentionCandidatesByTab(balancedQuery, "item")).toHaveLength(6);
+    expect(filterMentionCandidatesByTab(balancedQuery, "collection")).toHaveLength(1);
+    expect(filterMentionCandidatesByTab(balancedQuery, "tag")).toHaveLength(1);
   });
 });

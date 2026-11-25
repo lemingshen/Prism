@@ -460,6 +460,8 @@ export function resolveModelCapabilities(
       supportsVision: true,
       supportsImageOutput: false,
       supportsTools: true,
+      supportsNativePdf: true,
+      pdfUploadStrategy: "claude-files",
       nativeServerTools: claudeNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isAdaptive
@@ -535,6 +537,8 @@ export function resolveModelCapabilities(
       supportsVision: true,
       supportsImageOutput: isImageModel,
       supportsTools: !isNonToolGoogleModel,
+      supportsNativePdf: !isImageModel && !isNonToolGoogleModel,
+      pdfUploadStrategy: !isImageModel && !isNonToolGoogleModel ? "gemini-files" : "none",
       nativeServerTools: googleNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGen4Plus || isGen3 ? "gemini-level" : isGen25 ? "gemini-budget" : "none",
@@ -617,6 +621,8 @@ export function resolveModelCapabilities(
       supportsVision: true,
       supportsImageOutput: m.includes("image"),
       supportsTools: !isSpecializedNonChat && !/^o1-(?:mini|preview)$/i.test(m),
+      supportsNativePdf: !isSpecializedNonChat && supportsOpenAiBuiltins,
+      pdfUploadStrategy: !isSpecializedNonChat && supportsOpenAiBuiltins ? "openai-files" : "none",
       nativeServerTools: openAiNativeTools,
       isEmbeddingModel: false,
       thinkingStrategy: isGpt6Plus || isGpt5 || isOSeries ? "openai-effort" : "none",
@@ -705,6 +711,8 @@ export function resolveModelCapabilities(
       supportsVision: !isDeepSeek,
       supportsImageOutput: m.includes("image"),
       supportsTools: !isNonToolOther,
+      supportsNativePdf: false,
+      pdfUploadStrategy: "none",
       nativeServerTools: [],
       isEmbeddingModel: false,
       thinkingStrategy: isDeepSeekReasoner
@@ -768,18 +776,105 @@ export function resolveModelCapabilities(
   return caps;
 }
 
+export interface UsageCacheBreakdown {
+  apiStyle?: ApiWireStyle;
+  category?: ProviderCategory;
+  model?: string;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+/**
+ * Estimates USD turn cost from model pricing, applying provider-accurate cache-read discounts
+ * and cache-write multipliers when prompt/context caching tokens are reported (FR-10.4).
+ *
+ * Expects `inputTokens` to represent total prompt tokens processed (including cached tokens).
+ */
 export function estimateUsageCostUsd(
   caps: ModelCapabilities,
   inputTokens: number,
   outputTokens: number,
+  cacheUsage?: UsageCacheBreakdown,
 ): number | undefined {
   if (typeof caps.inputCostPer1M !== "number" || typeof caps.outputCostPer1M !== "number") {
     return undefined;
   }
+
+  const totalInput = Math.max(0, inputTokens);
+  const totalOutput = Math.max(0, outputTokens);
+  const rawCacheRead = Math.max(0, cacheUsage?.cacheReadTokens ?? 0);
+  const rawCacheWrite = Math.max(0, cacheUsage?.cacheWriteTokens ?? 0);
+
+  // Clamp cache sub-counts so they never exceed totalInput even if an upstream reports odd totals
+  const cacheRead = Math.min(totalInput, rawCacheRead);
+  const cacheWrite = Math.min(Math.max(0, totalInput - cacheRead), rawCacheWrite);
+  const uncachedInput = Math.max(0, totalInput - cacheRead - cacheWrite);
+
+  const apiStyle = cacheUsage?.apiStyle;
+  const category = cacheUsage?.category;
+  const lowerModel = (cacheUsage?.model ?? "").toLowerCase();
+
+  let cacheReadMultiplier = 0.25;
+  let cacheWriteMultiplier = 1.0;
+
+  if (apiStyle === "claude" || category === "claude") {
+    // Anthropic ephemeral 5-minute prompt cache: 0.10x read (90% off), 1.25x write
+    cacheReadMultiplier = 0.1;
+    cacheWriteMultiplier = 1.25;
+  } else if (apiStyle === "google" || category === "google") {
+    // Gemini 2.5 / 3.x / 4.x implicit & explicit context caching: 0.10x read (90% off), no write surcharge
+    cacheReadMultiplier = 0.1;
+    cacheWriteMultiplier = 1.0;
+  } else if (category === "openai") {
+    // OpenAI GPT-5 / GPT-6+: 0.10x read (90% off); GPT-4.1 / GPT-4o / o-series: 0.25x read (75% off)
+    cacheReadMultiplier = /^gpt-[5-9]/.test(lowerModel) ? 0.1 : 0.25;
+    cacheWriteMultiplier = 1.0;
+  } else if (lowerModel.startsWith("deepseek")) {
+    // DeepSeek context cache hit: 0.10x read (90% off)
+    cacheReadMultiplier = 0.1;
+    cacheWriteMultiplier = 1.0;
+  }
+
+  const effectiveInputTokens =
+    uncachedInput + cacheRead * cacheReadMultiplier + cacheWrite * cacheWriteMultiplier;
   const cost =
-    (Math.max(0, inputTokens) / 1_000_000) * caps.inputCostPer1M +
-    (Math.max(0, outputTokens) / 1_000_000) * caps.outputCostPer1M;
+    (effectiveInputTokens / 1_000_000) * caps.inputCostPer1M +
+    (totalOutput / 1_000_000) * caps.outputCostPer1M;
   return Number(cost.toFixed(6));
+}
+
+/**
+ * Generates a deterministic, opaque, secret-free cache routing key (<= 64 ASCII chars)
+ * using dual 32-bit FNV-1a hashes so OpenAI `prompt_cache_key` and Gemini cache display names
+ * never expose paper titles, Zotero item keys, or API credentials (FR-10.2, NFR-6).
+ */
+export function buildPromptCacheKey(seed: string, prefix = "prism-v1"): string {
+  const input = seed.trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code + ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `${prefix}-${hex1}${hex2}`.slice(0, 64);
+}
+
+/**
+ * Returns true when a Google Gemini model supports explicit `POST /v1beta/cachedContents`
+ * resources (Gemini 2.5 and Gemini 3.x chat models). Gemini 4 models use automatic implicit
+ * caching only and explicitly disallow `cachedContents`.
+ */
+export function supportsGeminiExplicitCaching(model: string): boolean {
+  const m = model.trim().toLowerCase().replace(/^models\//, "");
+  if (!m) return false;
+  if (/^gemini-[4-9]/.test(m)) return false;
+  if (/(?:image|banana|imagen|embed|aqa|tts|live|audio)/i.test(m)) return false;
+  return /^gemini-(?:2\.5|3(?:\.\d+)?)/.test(m);
 }
 
 export function normalizeBaseUrl(baseUrl: string, category: ProviderCategory): string {
@@ -871,4 +966,92 @@ export function sortModelsBySotaPriority(
     const diff = scoreModel(b) - scoreModel(a);
     return diff !== 0 ? diff : a.localeCompare(b);
   });
+}
+
+/**
+ * Returns the built-in curated model lineup for a provider family (OpenAI, Claude, Google,
+ * or matching "Others" endpoint template such as DeepSeek, OpenRouter, Ollama, LM Studio).
+ */
+export function getPresetModelsForProfile(
+  category: ProviderCategory,
+  apiStyle: ApiWireStyle,
+  baseUrl?: string,
+): string[] {
+  if (category !== "other") {
+    return PROVIDER_CATEGORY_PRESETS[category].suggestedModels;
+  }
+  const normalizedUrl = (baseUrl ?? "").trim().toLowerCase();
+  const matchedTemplate = OTHER_ENDPOINT_TEMPLATES.find((tpl) =>
+    normalizedUrl.includes(tpl.baseUrl.replace(/^https?:\/\//, "").toLowerCase()),
+  );
+  if (matchedTemplate) {
+    return matchedTemplate.suggestedModels;
+  }
+  if (apiStyle === "claude") {
+    return PROVIDER_CATEGORY_PRESETS.claude.suggestedModels;
+  }
+  return PROVIDER_CATEGORY_PRESETS.other.suggestedModels;
+}
+
+/**
+ * Resolves the selectable chat models shown for a provider family inside the sidebar model
+ * selector popover. Prefers live-fetched SOTA models when available and falls back to the
+ * family's built-in curated lineup so all four model families always offer multiple models.
+ */
+export function resolveSelectorModelsForProfile(
+  profile: {
+    category: ProviderCategory;
+    apiStyle: ApiWireStyle;
+    baseUrl?: string;
+    model: string;
+  },
+  liveModels?: string[],
+  maxCount = 6,
+): string[] {
+  const limit = Math.max(1, Math.round(maxCount));
+  const dedupeChat = (list: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of list) {
+      const id = raw.trim();
+      if (!id || seen.has(id) || isLikelyEmbeddingModel(id)) {
+        continue;
+      }
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+
+  const cleanLive = dedupeChat(liveModels ?? []);
+  const cleanPreset = dedupeChat(
+    getPresetModelsForProfile(profile.category, profile.apiStyle, profile.baseUrl),
+  );
+
+  let combined: string[];
+  if (cleanLive.length >= 2) {
+    combined = cleanLive;
+  } else if (profile.category !== "other") {
+    combined = dedupeChat([...cleanLive, ...cleanPreset]);
+  } else {
+    const normalizedUrl = (profile.baseUrl ?? "").trim().toLowerCase();
+    const hasTemplateMatch = OTHER_ENDPOINT_TEMPLATES.some((tpl) =>
+      normalizedUrl.includes(tpl.baseUrl.replace(/^https?:\/\//, "").toLowerCase()),
+    );
+    combined =
+      cleanLive.length === 0 || hasTemplateMatch
+        ? dedupeChat([...cleanLive, ...cleanPreset])
+        : cleanLive;
+  }
+
+  const sliced = combined.slice(0, limit);
+  const current = profile.model.trim();
+  if (current && !isLikelyEmbeddingModel(current) && !sliced.includes(current)) {
+    if (sliced.length >= limit) {
+      sliced[sliced.length - 1] = current;
+    } else {
+      sliced.push(current);
+    }
+  }
+  return sliced;
 }

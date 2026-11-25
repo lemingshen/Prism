@@ -3,11 +3,18 @@
  * Captures cropped figures/equations directly from Zotero's area annotation cache or PDF.js canvas.
  */
 
+import { getDocumentProxy } from "unpdf";
+import type { GeneratedImageOutput } from "../core/types";
 import { logger } from "./logger";
+import { readPdfAttachmentBytes } from "./pdfTextIndex";
 import {
+  cloneIntoWindow,
+  findReaderForAttachment,
   getReaderPageInfo,
+  getReaderPdfDocument,
   getReaderPdfViewerApp,
   getReaderPdfViewerWindow,
+  readPdfPageDimensions,
   type ZoteroReaderCompat,
 } from "./readerAccess";
 import { encodeBase64, formatZoteroError } from "./zoteroDbHelpers";
@@ -162,7 +169,7 @@ export async function captureAnnotationCropImage(
     const convertRect = pdfPageView?.viewport?.convertToViewportRectangle;
     if (rectTuple && pdfPageView?.viewport && typeof convertRect === "function") {
       const vp = pdfPageView.viewport;
-      const vpRect = convertRect.call(vp, rectTuple);
+      const vpRect = convertRect.call(vp, cloneIntoWindow(rectTuple, iframeWin));
       const cssX1 = Math.min(vpRect[0] ?? 0, vpRect[2] ?? 0);
       const cssY1 = Math.min(vpRect[1] ?? 0, vpRect[3] ?? 0);
       const cssX2 = Math.max(vpRect[0] ?? 0, vpRect[2] ?? 0);
@@ -255,6 +262,231 @@ export function captureCurrentReaderPageImage(win: Window): CapturedPdfCrop | nu
     logger.error(err, "Failed capturing current PDF page");
     return null;
   }
+}
+
+export interface RenderedPageImageEntry {
+  pageNumber: number;
+  image: GeneratedImageOutput;
+}
+
+function encodeCanvasForLlmVision(
+  doc: Document,
+  sourceCanvas: HTMLCanvasElement,
+  maxDim = 1400,
+): GeneratedImageOutput | null {
+  if (sourceCanvas.width === 0 || sourceCanvas.height === 0) return null;
+  const scale = Math.min(1, maxDim / Math.max(sourceCanvas.width, sourceCanvas.height));
+  const outW = Math.max(1, Math.round(sourceCanvas.width * scale));
+  const outH = Math.max(1, Math.round(sourceCanvas.height * scale));
+
+  const outCanvas =
+    typeof doc.createElementNS === "function"
+      ? (doc.createElementNS(XHTML_NS, "canvas") as HTMLCanvasElement)
+      : doc.createElement("canvas");
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const ctx = outCanvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(sourceCanvas, 0, 0, sourceCanvas.width, sourceCanvas.height, 0, 0, outW, outH);
+
+  let dataUrl = outCanvas.toDataURL("image/jpeg", 0.86);
+  if (dataUrl.length > 650_000) {
+    dataUrl = outCanvas.toDataURL("image/jpeg", 0.72);
+  }
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match || !match[1] || !match[2]) return null;
+  return { mimeType: match[1], dataBase64: match[2] };
+}
+
+/**
+ * Renders one or more arbitrary 1-based PDF pages (up to 4) into crisp JPEG images
+ * so vision-capable models can directly inspect figures, charts, diagrams, tables,
+ * and equations on any page — whether the PDF is open in Zotero Reader or unopened on disk.
+ */
+export async function renderPaperPageImages(
+  win: Window,
+  itemKey: string,
+  requestedPages: number[],
+  libraryIDOverride?: number,
+): Promise<{
+  paperTitle: string;
+  totalPages: number;
+  rendered: RenderedPageImageEntry[];
+  error?: string;
+}> {
+  if (typeof Zotero === "undefined") {
+    return { paperTitle: "", totalPages: 0, rendered: [], error: "Zotero host is unavailable." };
+  }
+
+  const uniquePages = Array.from(
+    new Set(
+      requestedPages
+        .map((n) => Math.round(Number(n)))
+        .filter((n) => Number.isFinite(n) && n >= 1),
+    ),
+  ).slice(0, 4);
+  if (uniquePages.length === 0) {
+    return { paperTitle: "", totalPages: 0, rendered: [], error: "No valid 1-based page numbers specified." };
+  }
+
+  const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+  const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
+  if (!item || item.deleted) {
+    return { paperTitle: "", totalPages: 0, rendered: [], error: `Paper "${itemKey}" not found.` };
+  }
+
+  let paper = item;
+  let attachment: Zotero.Item | null = null;
+  if (item.isAttachment?.()) {
+    attachment = item;
+    if (item.parentItem && item.parentItem.isRegularItem?.()) {
+      paper = item.parentItem;
+    }
+  } else {
+    for (const id of item.getAttachments?.() ?? []) {
+      const att = Zotero.Items.get(id);
+      if (att && !att.deleted && (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")) {
+        attachment = att;
+        break;
+      }
+    }
+  }
+
+  const paperTitle = String(paper.getField?.("title") ?? "Untitled paper").trim();
+  if (!attachment) {
+    return { paperTitle, totalPages: 0, rendered: [], error: "No PDF attachment found for this paper." };
+  }
+
+  const rendered: RenderedPageImageEntry[] = [];
+  const remaining = new Set<number>(uniquePages);
+  let totalPages = 0;
+
+  // Path A & B: Open Zotero PDF Reader (already-rendered canvas or off-screen PDF.js page.render)
+  const reader = findReaderForAttachment(win, attachment.id);
+  const viewerWin = getReaderPdfViewerWindow(reader);
+  const pdfApp = getReaderPdfViewerApp(reader);
+  const pdfDoc = getReaderPdfDocument(reader);
+  if (pdfDoc?.numPages) {
+    totalPages = Math.max(totalPages, Number(pdfDoc.numPages));
+  } else if (pdfApp?.pagesCount) {
+    totalPages = Math.max(totalPages, Number(pdfApp.pagesCount));
+  }
+
+  if (viewerWin?.document) {
+    const vDoc = viewerWin.document;
+    for (const pageNum of [...remaining]) {
+      if (totalPages > 0 && pageNum > totalPages) continue;
+      // Path A: Reuse already-rendered PDF.js canvas if present
+      const pageView = pdfApp?.pdfViewer?._pages?.[pageNum - 1];
+      const pageEl = vDoc.querySelector<HTMLElement>(`.page[data-page-number="${pageNum}"]`);
+      const existingCanvas =
+        pageView?.canvas ?? pageEl?.querySelector<HTMLCanvasElement>("canvas") ?? null;
+      if (existingCanvas && existingCanvas.width > 50 && existingCanvas.height > 50) {
+        const encoded = encodeCanvasForLlmVision(vDoc, existingCanvas);
+        if (encoded) {
+          rendered.push({ pageNumber: pageNum, image: encoded });
+          remaining.delete(pageNum);
+          continue;
+        }
+      }
+
+      // Path B: Render off-screen page cleanly inside the viewer compartment via `pdfDoc.getPage`
+      if (pdfDoc && typeof pdfDoc.getPage === "function") {
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          if (typeof page.render === "function" && typeof page.getViewport === "function") {
+            const dims = readPdfPageDimensions(page, viewerWin, pageView);
+            const scale = Math.min(2.0, Math.max(1.2, 1350 / Math.max(dims.width, dims.height, 1)));
+            const vp = page.getViewport(cloneIntoWindow({ scale }, viewerWin));
+            const offCanvas = vDoc.createElement("canvas");
+            offCanvas.width = Math.max(1, Math.round(vp.width));
+            offCanvas.height = Math.max(1, Math.round(vp.height));
+            const offCtx = offCanvas.getContext("2d");
+            if (offCtx) {
+              offCtx.fillStyle = "#ffffff";
+              offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+              const targetScope = (
+                viewerWin as Window & { wrappedJSObject?: { Object?: new () => Record<string, unknown> } }
+              ).wrappedJSObject;
+              const renderParams: Record<string, unknown> = targetScope?.Object
+                ? new targetScope.Object()
+                : {};
+              renderParams.canvasContext =
+                (offCtx as unknown as { wrappedJSObject?: unknown }).wrappedJSObject ?? offCtx;
+              renderParams.viewport = vp;
+              await page.render(renderParams).promise;
+              const encoded = encodeCanvasForLlmVision(vDoc, offCanvas);
+              if (encoded) {
+                rendered.push({ pageNumber: pageNum, image: encoded });
+                remaining.delete(pageNum);
+              }
+            }
+          }
+        } catch (err) {
+          logger.debug(`Open reader off-screen render for p.${pageNum} skipped: ${String(err)}`);
+        }
+      }
+    }
+  }
+
+  // Path C: Unopened PDF (or any remaining pages) rendered via bundled serverless `unpdf`
+  if (remaining.size > 0) {
+    try {
+      const rawData = await readPdfAttachmentBytes(paper.key, libraryID);
+      if (rawData) {
+        const unpdfDoc = await getDocumentProxy(new Uint8Array(rawData.bytes), { verbosity: 0 });
+        try {
+          totalPages = Math.max(totalPages, Number(unpdfDoc.numPages ?? 0));
+          for (const pageNum of [...remaining]) {
+            if (pageNum < 1 || (totalPages > 0 && pageNum > totalPages)) continue;
+            try {
+              const page = await unpdfDoc.getPage(pageNum);
+              const baseVp = page.getViewport({ scale: 1 });
+              const scale = Math.min(2.0, Math.max(1.2, 1350 / Math.max(baseVp.width, baseVp.height, 1)));
+              const vp = page.getViewport({ scale });
+              const offCanvas = win.document.createElementNS(XHTML_NS, "canvas") as HTMLCanvasElement;
+              offCanvas.width = Math.max(1, Math.round(vp.width));
+              offCanvas.height = Math.max(1, Math.round(vp.height));
+              const offCtx = offCanvas.getContext("2d");
+              if (offCtx) {
+                offCtx.fillStyle = "#ffffff";
+                offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+                await page.render({
+                  canvasContext: offCtx as unknown as Record<string, unknown>,
+                  viewport: vp,
+                } as never).promise;
+                const encoded = encodeCanvasForLlmVision(win.document, offCanvas);
+                if (encoded) {
+                  rendered.push({ pageNumber: pageNum, image: encoded });
+                  remaining.delete(pageNum);
+                }
+              }
+            } catch (pageErr) {
+              logger.debug(`unpdf render for p.${pageNum} skipped: ${String(pageErr)}`);
+            }
+          }
+        } finally {
+          try {
+            const cleanable = unpdfDoc as unknown as {
+              loadingTask?: { destroy?: () => Promise<void> };
+              destroy?: () => Promise<void>;
+            };
+            await (cleanable.loadingTask?.destroy?.() ?? cleanable.destroy?.());
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+      }
+    } catch (err) {
+      logger.debug(`unpdf page image rendering skipped: ${String(err)}`);
+    }
+  }
+
+  rendered.sort((a, b) => a.pageNumber - b.pageNumber);
+  return { paperTitle, totalPages, rendered };
 }
 
 function escapeHtml(text: string): string {

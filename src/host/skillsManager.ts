@@ -4,22 +4,20 @@
  *   JSON + individual `SKILL.md` files)
  * - Supports creating, editing, importing `SKILL.md`, toggling, deleting, and optional
  *   one-click backup to a synced Zotero Note
- * - Builds unified `/` SlashCommandCandidate list across Skills, Built-in Tools, and MCP Tools
+ * - Builds `/` SlashCommandCandidate list from enabled Skills (tool selection is determined autonomously by the agent)
  */
 
-import { NATIVE_SERVER_TOOL_LABELS } from "../core/providers/catalog";
 import {
   BUILTIN_RESEARCH_SKILLS,
+  formatSkillCategoryBadge,
+  normalizeSkillCategory,
   parseSkillMarkdown,
   serializeSkillToMarkdown,
   slugifySkillTrigger,
 } from "../core/skills";
 import type {
-  ExternalMcpServerSummary,
-  NativeServerToolKind,
   PrismSkill,
   SlashCommandCandidate,
-  ToolDefinition,
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import { logger } from "./logger";
@@ -90,10 +88,21 @@ class SkillsManager {
               (s): s is PrismSkill =>
                 Boolean(s && typeof s === "object" && typeof (s as PrismSkill).id === "string"),
             );
-            // Ensure any new builtin starter skills are merged if absent
+            // Merge any newly added built-in skills and refresh unedited built-in starters cleanly
             const byId = new Map(loaded.map((s) => [s.id, s]));
             for (const b of defaults) {
-              if (!byId.has(b.id)) byId.set(b.id, b);
+              const existing = byId.get(b.id);
+              if (!existing) {
+                byId.set(b.id, b);
+              } else if (existing.source === "builtin") {
+                if (existing.updatedAt === 1) {
+                  // Unmodified built-in skill: refresh definition while preserving user's enabled toggle
+                  byId.set(b.id, { ...b, enabled: existing.enabled });
+                } else if (!existing.category && b.category) {
+                  // User-edited built-in skill: keep custom edits and only backfill category
+                  byId.set(b.id, { ...existing, category: b.category });
+                }
+              }
             }
             this.skills = Array.from(byId.values());
             return this.skills;
@@ -148,19 +157,22 @@ class SkillsManager {
   public async saveSkill(rawSkill: PrismSkill): Promise<PrismSkill[]> {
     const list = await this.ensureLoaded();
     const slug = slugifySkillTrigger(rawSkill.trigger || rawSkill.slug || rawSkill.name);
+    const source = rawSkill.source === "builtin" ? "builtin" : "user";
     const clean: PrismSkill = {
       id: rawSkill.id?.trim() || `skill-${slug}-${createUuid().slice(0, 6)}`,
       name: rawSkill.name.trim() || "Custom Skill",
       slug,
       trigger: `/${slug}`,
       description: rawSkill.description.trim() || "Custom research skill",
+      category: normalizeSkillCategory(rawSkill.category, source),
       instructions: rawSkill.instructions.trim() || "Follow user instructions carefully.",
       allowedTools:
-        rawSkill.allowedTools && rawSkill.allowedTools.length > 0
+        !rawSkill.disableTools && rawSkill.allowedTools && rawSkill.allowedTools.length > 0
           ? rawSkill.allowedTools.map((t) => t.trim()).filter(Boolean)
           : undefined,
+      ...(rawSkill.disableTools ? { disableTools: true } : {}),
       enabled: rawSkill.enabled !== false,
-      source: rawSkill.source === "builtin" ? "builtin" : "user",
+      source,
       updatedAt: Date.now(),
     };
 
@@ -374,14 +386,10 @@ class SkillsManager {
   }
 
   /**
-   * Builds the unified `/` slash command list combining Enabled Skills, Built-in Zotero Tools,
-   * and Discovered External MCP Server Tools (`FR-8.5` + `/` slash picker).
+   * Builds the `/` slash command list from enabled Skills only (`FR-8.5`).
+   * Built-in Zotero tools, native server tools, and MCP tools are chosen autonomously by the agent.
    */
-  public async buildSlashCommands(
-    builtinTools: ToolDefinition[],
-    mcpServers: ExternalMcpServerSummary[],
-    nativeServerTools: NativeServerToolKind[] = [],
-  ): Promise<SlashCommandCandidate[]> {
+  public async buildSlashCommands(): Promise<SlashCommandCandidate[]> {
     const skills = await this.listSkills();
     const out: SlashCommandCandidate[] = [];
 
@@ -393,51 +401,8 @@ class SkillsManager {
         trigger: s.trigger,
         label: s.name,
         description: s.description,
-        badge: s.source === "builtin" ? "Skill" : "Custom Skill",
+        badge: formatSkillCategoryBadge(s),
         skillId: s.id,
-      });
-    }
-
-    for (const srv of mcpServers) {
-      if (!srv.enabled) continue;
-      for (const tool of srv.tools) {
-        out.push({
-          id: `mcp:${tool.qualifiedName}`,
-          kind: "mcp",
-          trigger: `/${tool.qualifiedName}`,
-          label: tool.name,
-          description: tool.description,
-          badge: `MCP · ${srv.name}`,
-          toolName: tool.qualifiedName,
-          serverName: srv.name,
-        });
-      }
-    }
-
-    const nativeToolNames = new Set<string>();
-    for (const nativeKind of nativeServerTools) {
-      nativeToolNames.add(nativeKind);
-      out.push({
-        id: `native:${nativeKind}`,
-        kind: "tool",
-        trigger: `/${nativeKind}`,
-        label: NATIVE_SERVER_TOOL_LABELS[nativeKind],
-        description: `Provider built-in server tool (${NATIVE_SERVER_TOOL_LABELS[nativeKind]})`,
-        badge: "Native Tool",
-        toolName: nativeKind,
-      });
-    }
-
-    for (const tool of builtinTools) {
-      if (nativeToolNames.has(tool.name)) continue;
-      out.push({
-        id: `tool:${tool.name}`,
-        kind: "tool",
-        trigger: `/${tool.name}`,
-        label: tool.name,
-        description: tool.description.slice(0, 120),
-        badge: "Tool",
-        toolName: tool.name,
       });
     }
 

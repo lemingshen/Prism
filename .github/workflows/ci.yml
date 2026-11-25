@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-build:
+    name: Typecheck, Lint, Test & Build XPI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification suite (typecheck, lint, test, build)
+        run: npm run check
+
+      - name: Verify built XPI and update manifest
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const xpiPath = `.scaffold/build/${pkg.name}-${pkg.version}.xpi`;
+            const updatePath = `.scaffold/build/${pkg.version.includes("-") ? "update-beta.json" : "update.json"}`;
+            if (!fs.existsSync(xpiPath) || fs.statSync(xpiPath).size === 0) {
+              throw new Error(`Missing or empty XPI artifact: ${xpiPath}`);
+            }
+            if (!fs.existsSync(updatePath)) {
+              throw new Error(`Missing update manifest: ${updatePath}`);
+            }
+            const manifest = JSON.parse(fs.readFileSync(updatePath, "utf8"));
+            const updates = manifest?.addons?.[pkg.config.addonID]?.updates ?? [];
+            if (!updates.some((u) => u.version === pkg.version && typeof u.update_hash === "string" && u.update_hash.startsWith("sha512:"))) {
+              throw new Error(`Invalid update manifest entry for ${pkg.config.addonID} v${pkg.version}`);
+            }
+            console.log(`Verified ${xpiPath} (${fs.statSync(xpiPath).size} bytes) and ${updatePath}`);
+          '
+
+      - name: Upload XPI build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zotero-prism-xpi-${{ github.sha }}
+          path: |
+            .scaffold/build/zotero-prism-*.xpi
+            .scaffold/build/update.json
+            .scaffold/build/update-beta.json
+          retention-days: 14
+          if-no-files-found: error

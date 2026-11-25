@@ -1,4 +1,5 @@
 import type { EvidenceSource } from "../core/citations";
+import { isLocalEndpointUrl, isPrivacyGuardActive } from "../core/privacyGuard";
 import type {
   AnnotationKind,
   ApprovalProposal,
@@ -12,16 +13,24 @@ import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import {
   fetchWebUrlContent,
-  runByokWebSearch,
+  runAcademicPaperSearch,
+  runWebSearch,
 } from "./externalDiscovery";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { mcpClientManager } from "./mcpClientManager";
+import { renderPaperPageImages } from "./pdfCropCapture";
 import {
   extractPaperBundle,
   formatAuthorYear,
   selectRelevantPagesFromBundle,
 } from "./pdfTextIndex";
+import {
+  getPrivacyGuardConfig,
+  isZoteroItemBlockedForCloudProvider,
+  listLibraryCollectionsWithHierarchyStrict,
+  type CollectionHierarchyLookupResult,
+} from "./privacyGuardHost";
 import { semanticIndexManager } from "./semanticIndexManager";
 import { skillsManager } from "./skillsManager";
 
@@ -43,7 +52,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "read_paper_pages",
     description:
-      "Read page-numbered text passages from the active paper (or any paper by Zotero itemKey) so you can answer with exact page numbers and verbatim quotes for traceable citations.",
+      "Read full page-numbered text (with paragraph breaks preserved) from the active paper or any paper by Zotero itemKey so you can inspect complete sections, count paragraphs, and quote verbatim passages with exact page numbers.",
     parameters: {
       type: "object",
       properties: {
@@ -57,13 +66,34 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
         },
         endPage: {
           type: "integer",
-          description: "Optional 1-based end page number (max 6 pages per call).",
+          description: "Optional 1-based end page number (max 8 pages per call).",
         },
         query: {
           type: "string",
           description: "Optional search terms to retrieve the most relevant pages from this paper.",
         },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "view_paper_pages",
+    description:
+      "Render up to 4 PDF pages of the active paper (or any paper by Zotero itemKey) as high-clarity images so you can visually inspect figures, charts, diagrams, multi-column tables, visual layout, and complex equations directly.",
+    parameters: {
+      type: "object",
+      properties: {
+        itemKey: {
+          type: "string",
+          description: "Optional Zotero itemKey of the paper to view. Defaults to the currently active paper.",
+        },
+        pages: {
+          type: "array",
+          items: { type: "integer" },
+          description: "1-based PDF page numbers to visually inspect (max 4 pages per call, e.g. [2, 7]).",
+        },
+      },
+      required: ["pages"],
       additionalProperties: false,
     },
   },
@@ -624,11 +654,11 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "propose_import_paper",
     description:
-      "Propose importing one or more externally discovered scholarly works (from web search, arXiv, or DOI) into appropriate collections in the user's Zotero library. Preview-First: renders an Approval Card and writes NOTHING until the user clicks Approve.",
+      "Propose importing one or more externally discovered scholarly papers (from web search, arXiv, or DOI) into the user's Zotero library WITH their full-text PDFs and content-based Zotero collection(s). Always classify each paper into appropriate collection(s) based on its actual research topic/content (preferring matching existing collections or nested subcollections, supporting multiple collections via `collections`, and only proposing a clean reusable new collection or `'Existing Parent / New Subcategory'` when no existing collection fits) and provide `openAccessPdfUrl` whenever a direct PDF link is known. Preview-First: renders an Approval Card and writes NOTHING until the user clicks Approve.",
     parameters: {
       type: "object",
       properties: {
-        summary: { type: "string", description: "Short summary of papers to import and why they fit the user's research." },
+        summary: { type: "string", description: "Short summary of papers to import and how they are categorized." },
         papers: {
           type: "array",
           items: {
@@ -639,22 +669,37 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
               authors: { type: "array", items: { type: "string" } },
               year: { type: "integer" },
               venue: { type: "string" },
-              abstractText: { type: "string" },
+              abstractText: { type: "string", description: "Brief abstract or summary of the paper's content." },
               url: { type: "string", description: "Paper landing page or arXiv URL." },
-              openAccessPdfUrl: { type: "string" },
+              openAccessPdfUrl: {
+                type: "string",
+                description:
+                  "Direct full-text research PAPER PDF download URL when known (e.g. https://arxiv.org/pdf/2403.02727.pdf, https://openreview.net/pdf?id=..., ACL/PMLR/CVF/publisher OA paper PDF). NEVER pass links to presentation slides, posters, talk decks, or supplementary appendices. Prism verifies and attaches the paper PDF to Zotero on approval.",
+              },
+              collections: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "One or more target Zotero collections chosen from the paper's content: pass existing collection keys, exact names, full hierarchical paths (e.g. 'AIoT / Sensing'), or—only if no existing collection fits—a clean reusable new category name or `'Existing Parent / New Subcategory'`.",
+              },
               collectionKey: {
                 type: "string",
-                description: "Existing Zotero collectionKey where this paper belongs.",
+                description: "Primary existing Zotero collectionKey where this paper belongs.",
               },
               collectionName: {
                 type: "string",
                 description:
-                  "Target Zotero collection name (matches an existing collection case-insensitively, or proposes creating a new classified collection if none fits).",
+                  "Primary target Zotero collection name or path (matches an existing collection case-insensitively, or proposes creating a new reusable collection if none fits).",
+              },
+              parentCollectionKey: {
+                type: "string",
+                description:
+                  "Optional existing parent collectionKey if proposing a new nested subcollection.",
               },
               reason: {
                 type: "string",
                 description:
-                  "Concise 1-sentence reason explaining why this paper is relevant and why this collection fits.",
+                  "Concise 1-sentence reason explaining why this paper is relevant and why the proposed collection(s) match its content.",
               },
             },
             additionalProperties: false,
@@ -681,12 +726,59 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "web_search",
     description:
-      "Run a live web query using the user's configured BYOK web search provider (Tavily, Brave Search, or Serper). Use directly whenever the user asks to search the Internet/web for papers or up-to-date information.",
+      "Run a live web or scholarly search using Prism's free off-the-shelf multi-engine search stack (DuckDuckGo, Wikipedia, OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed) or the user's configured BYOK/SearXNG provider. Use directly whenever the user asks for up-to-date web facts, documentation, or external literature.",
     parameters: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Web search query." },
-        limit: { type: "integer", description: "Maximum search results (default 5, max 12)." },
+        query: { type: "string", description: "Search query." },
+        engine: {
+          type: "string",
+          enum: [
+            "auto",
+            "web",
+            "academic",
+            "duckduckgo",
+            "wikipedia",
+            "openalex",
+            "arxiv",
+            "crossref",
+            "semantic_scholar",
+            "pubmed",
+          ],
+          description:
+            "Search routing mode or specific free engine (default 'auto' blends web & academic engines automatically).",
+        },
+        yearFrom: {
+          type: "integer",
+          description: "Optional earliest publication year filter for scholarly results (e.g. 2023).",
+        },
+        limit: { type: "integer", description: "Maximum search results (default 6, max 12)." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_academic_papers",
+    description:
+      "Search free open scholarly databases (OpenAlex, arXiv, Crossref, Semantic Scholar, and PubMed) in parallel with zero API key. Returns verified titles, authors, years, venues, DOIs, citation counts, abstracts, and direct open-access PDF URLs ready for `propose_import_paper`.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Academic paper search query (topic, title, author, or DOI)." },
+        sources: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["openalex", "arxiv", "crossref", "semantic_scholar", "pubmed"],
+          },
+          description: "Optional subset of scholarly databases to query (defaults to best auto-selected engines).",
+        },
+        yearFrom: {
+          type: "integer",
+          description: "Optional earliest publication year filter (e.g. 2022).",
+        },
+        limit: { type: "integer", description: "Maximum merged papers to return (default 6, max 12)." },
       },
       required: ["query"],
       additionalProperties: false,
@@ -729,9 +821,14 @@ function isInternalItem(item: Zotero.Item): boolean {
 export interface BuiltinToolRuntimeOptions {
   /** Snapshot of the reading context captured when the chat turn began so background turns stay bound to their paper even if the user switches tabs/collections. */
   pinnedContext?: ReadingContextSnapshot;
+  /** Target LLM provider base URL for enforcing Local-Only Privacy Guardrails on tool reads (FR-14.2). */
+  providerBaseUrl?: string;
   onEvidenceDiscovered?: (sources: Omit<EvidenceSource, "sourceId">[]) => void;
   onProposalCreated?: (proposal: ApprovalProposal) => void;
 }
+
+const PRIVACY_TOOL_BLOCK_MESSAGE =
+  "Blocked by Local-Only Privacy Guardrail: this item matches a protected tag or collection and cannot be sent to a cloud LLM. Switch to a local provider (e.g., Ollama or LM Studio) to access it.";
 
 export async function executeBuiltinZoteroTool(
   win: Window,
@@ -740,6 +837,39 @@ export async function executeBuiltinZoteroTool(
 ): Promise<ToolResult> {
   const context = options?.pinnedContext ?? detectReadingContext(win);
   const libraryId = context.libraryID ?? Zotero.Libraries.userLibraryID;
+  const privacyConfig = getPrivacyGuardConfig();
+  const providerBaseUrl = options?.providerBaseUrl ?? "";
+  const enforceCloudPrivacy =
+    Boolean(providerBaseUrl) &&
+    isPrivacyGuardActive(privacyConfig) &&
+    !isLocalEndpointUrl(providerBaseUrl);
+  let cachedHierarchy: CollectionHierarchyLookupResult | undefined;
+  const getHierarchy = (): CollectionHierarchyLookupResult => {
+    if (!cachedHierarchy) {
+      cachedHierarchy = listLibraryCollectionsWithHierarchyStrict(libraryId);
+    }
+    return cachedHierarchy;
+  };
+  const isItemProtected = (item: Zotero.Item | null | undefined): boolean => {
+    if (!enforceCloudPrivacy) return false;
+    const h = getHierarchy();
+    return isZoteroItemBlockedForCloudProvider(item, providerBaseUrl, {
+      config: privacyConfig,
+      allCollections: h.collections,
+      hierarchyFailed: h.failed,
+    });
+  };
+  const isItemKeyProtected = async (itemKey: string | null | undefined): Promise<boolean> => {
+    if (!enforceCloudPrivacy) return false;
+    const key = typeof itemKey === "string" ? itemKey.trim() : "";
+    if (!key) return true; // Fail closed (NFR-8)
+    try {
+      const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, key);
+      return isItemProtected(it || null);
+    } catch {
+      return true; // Fail closed (NFR-8)
+    }
+  };
 
   if (call.name === "get_active_paper_metadata") {
     if (!context.itemKey) {
@@ -755,6 +885,14 @@ export async function executeBuiltinZoteroTool(
         toolCallId: call.id,
         name: call.name,
         content: JSON.stringify({ error: "Paper item not found in library." }),
+      };
+    }
+    if (isItemProtected(item)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
       };
     }
     const payload = {
@@ -802,6 +940,14 @@ export async function executeBuiltinZoteroTool(
         content: JSON.stringify({ error: `Paper item "${targetKey}" not found.` }),
       };
     }
+    if (isItemProtected(item)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
 
     const startPage =
       typeof call.parsedArguments.startPage === "number" && call.parsedArguments.startPage > 0
@@ -814,16 +960,29 @@ export async function executeBuiltinZoteroTool(
     const query =
       typeof call.parsedArguments.query === "string" ? call.parsedArguments.query.trim() : "";
 
-    const bundle = await extractPaperBundle(win, item, startPage ?? context.currentPage);
+    const requestedPages: number[] = [];
+    if (startPage !== undefined) {
+      const upper = Math.min(startPage + 7, endPage ?? startPage + 2);
+      for (let p = startPage; p <= upper; p += 1) {
+        requestedPages.push(p);
+      }
+    }
+
+    const bundle = await extractPaperBundle(
+      win,
+      item,
+      startPage ?? context.currentPage,
+      requestedPages.length > 0 ? requestedPages : undefined,
+    );
     let selectedPages: typeof bundle.pages;
 
     if (startPage !== undefined) {
-      const upper = Math.min(startPage + 5, endPage ?? startPage + 2);
+      const upper = Math.min(startPage + 7, endPage ?? startPage + 2);
       selectedPages = bundle.pages.filter((p) => p.pageNumber >= startPage && p.pageNumber <= upper);
     } else if (query) {
-      selectedPages = selectRelevantPagesFromBundle(bundle, query, { maxPages: 4 });
+      selectedPages = selectRelevantPagesFromBundle(bundle, query, { maxPages: 6 });
     } else {
-      selectedPages = bundle.pages.slice(0, 4);
+      selectedPages = bundle.pages.slice(0, 6);
     }
 
     options?.onEvidenceDiscovered?.(
@@ -834,10 +993,11 @@ export async function executeBuiltinZoteroTool(
         authorYear: bundle.authorYear,
         pageNumber: p.pageNumber,
         pageIndex: p.pageIndex,
-        excerpt: p.text.slice(0, 1600),
+        excerpt: p.text.slice(0, 8000),
       })),
     );
 
+    const perPageLimit = 12000;
     return {
       toolCallId: call.id,
       name: call.name,
@@ -846,12 +1006,82 @@ export async function executeBuiltinZoteroTool(
         attachmentKey: bundle.attachmentKey,
         paperTitle: bundle.paperTitle,
         authorYear: bundle.authorYear,
+        totalPages: bundle.totalPages ?? bundle.pages.length,
         totalExtractedPages: bundle.pages.length,
+        extractionSource: bundle.extractionSource ?? "pdfjs",
         pages: selectedPages.map((p) => ({
           pageNumber: p.pageNumber,
-          text: p.text.slice(0, 2200),
+          charCount: p.text.length,
+          truncated: p.text.length > perPageLimit,
+          text: p.text.slice(0, perPageLimit),
         })),
       }),
+    };
+  }
+
+  if (call.name === "view_paper_pages") {
+    const targetKey =
+      typeof call.parsedArguments.itemKey === "string" && call.parsedArguments.itemKey.trim()
+        ? call.parsedArguments.itemKey.trim()
+        : context.itemKey;
+    if (!targetKey) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: "No active paper or itemKey provided." }),
+        isError: true,
+      };
+    }
+
+    const rawPages = Array.isArray(call.parsedArguments.pages)
+      ? call.parsedArguments.pages.map((p) => Number(p))
+      : typeof call.parsedArguments.page === "number"
+        ? [call.parsedArguments.page]
+        : [];
+    if (rawPages.length === 0) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: "Specify at least one 1-based page number in `pages`." }),
+        isError: true,
+      };
+    }
+
+    if (await isItemKeyProtected(targetKey)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
+
+    const result = await renderPaperPageImages(win, targetKey, rawPages, libraryId);
+    if (result.error || result.rendered.length === 0) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          error:
+            result.error ??
+            `Could not render page image(s) for "${result.paperTitle || targetKey}".`,
+          totalPages: result.totalPages,
+        }),
+        isError: true,
+      };
+    }
+
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        itemKey: targetKey,
+        paperTitle: result.paperTitle,
+        totalPages: result.totalPages,
+        renderedPages: result.rendered.map((r) => r.pageNumber),
+        note: `Attached ${result.rendered.length} rendered PDF page image(s) in page order (${result.rendered.map((r) => `p.${r.pageNumber}`).join(", ")}). Inspect all figures, charts, tables, and equations directly from these images.`,
+      }),
+      images: result.rendered.map((r) => r.image),
     };
   }
 
@@ -883,12 +1113,12 @@ export async function executeBuiltinZoteroTool(
           libId: number,
           onlyTopLevel?: boolean,
           includeDeleted?: boolean,
-          excludeAnnotations?: boolean,
+          asIDs?: boolean,
         ) => Promise<Zotero.Item[]>;
       };
       pool =
         typeof itemsApi?.getAll === "function"
-          ? await itemsApi.getAll(libraryId, true, false, true)
+          ? await itemsApi.getAll(libraryId, true, false, false)
           : [];
     }
 
@@ -899,7 +1129,10 @@ export async function executeBuiltinZoteroTool(
       .filter((t) => t.length >= 2);
 
     const ranked = pool
-      .filter((it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it))
+      .filter(
+        (it) =>
+          it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it) && !isItemProtected(it),
+      )
       .map((it) => {
         const title = String(it.getField?.("title") ?? "");
         const abs = String(it.getField?.("abstractNote") ?? "");
@@ -975,6 +1208,14 @@ export async function executeBuiltinZoteroTool(
         content: JSON.stringify({ notes: [] }),
       };
     }
+    if (isItemProtected(item)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
     const maxNotes = Math.min(25, Math.max(1, Number(call.parsedArguments.maxNotes) || 10));
     const noteIds = (item.getNotes?.() ?? []).slice(0, maxNotes);
     const notes = noteIds
@@ -1006,6 +1247,14 @@ export async function executeBuiltinZoteroTool(
         toolCallId: call.id,
         name: call.name,
         content: JSON.stringify({ annotations: [] }),
+      };
+    }
+    if (isItemProtected(att)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
       };
     }
     const maxAnn = Math.min(80, Math.max(1, Number(call.parsedArguments.maxAnnotations) || 30));
@@ -1061,6 +1310,8 @@ export async function executeBuiltinZoteroTool(
       };
     }
 
+    const exactMatchedCount = proposed.proposal.items.filter((it) => it.matchConfidence >= 0.5).length;
+    const fallbackCount = proposed.proposal.items.length - exactMatchedCount;
     options?.onProposalCreated?.(proposed.proposal);
     return {
       toolCallId: call.id,
@@ -1069,8 +1320,12 @@ export async function executeBuiltinZoteroTool(
         status: "pending_user_approval",
         proposalId: proposed.proposal.id,
         proposedCount: proposed.proposal.items.length,
-        exactMatchedCount: proposed.proposal.items.filter((it) => it.matchConfidence >= 0.5).length,
-        note: "An inline Approval Card has been shown to the user. Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.",
+        exactMatchedCount,
+        fallbackCount,
+        note:
+          fallbackCount > 0
+            ? `An inline Approval Card has been shown to the user (${exactMatchedCount}/${proposed.proposal.items.length} exact PDF text matches; ${fallbackCount} fell back to page anchors because the quote did not verbatim-match the PDF text layer). Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.`
+            : "An inline Approval Card has been shown to the user. Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.",
       }),
     };
   }
@@ -1079,7 +1334,7 @@ export async function executeBuiltinZoteroTool(
     const rawType = typeof call.parsedArguments.annotationType === "string"
       ? call.parsedArguments.annotationType
       : "all";
-    const { results } = await annotationManager.searchLibraryAnnotations({
+    const { results: rawResults } = await annotationManager.searchLibraryAnnotations({
       text: typeof call.parsedArguments.text === "string" ? call.parsedArguments.text : undefined,
       comment:
         typeof call.parsedArguments.comment === "string" ? call.parsedArguments.comment : undefined,
@@ -1100,6 +1355,12 @@ export async function executeBuiltinZoteroTool(
         typeof call.parsedArguments.dateTo === "string" ? call.parsedArguments.dateTo : undefined,
       limit: Math.min(80, Math.max(1, Number(call.parsedArguments.limit) || 25)),
     });
+    const results = [];
+    for (const r of rawResults) {
+      if (!(await isItemKeyProtected(r.itemKey))) {
+        results.push(r);
+      }
+    }
 
     options?.onEvidenceDiscovered?.(
       results.slice(0, 12).map((r) => ({
@@ -1138,7 +1399,7 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "search_library_metadata") {
-    const hits = await searchStructuredLibrary(win, {
+    const rawHits = await searchStructuredLibrary(win, {
       query: typeof call.parsedArguments.query === "string" ? call.parsedArguments.query : undefined,
       title: typeof call.parsedArguments.title === "string" ? call.parsedArguments.title : undefined,
       creator:
@@ -1158,6 +1419,12 @@ export async function executeBuiltinZoteroTool(
           : undefined,
       limit: Math.min(30, Math.max(1, Number(call.parsedArguments.limit) || 12)),
     });
+    const hits = [];
+    for (const h of rawHits) {
+      if (!(await isItemKeyProtected(h.itemKey))) {
+        hits.push(h);
+      }
+    }
 
     options?.onEvidenceDiscovered?.(
       hits.slice(0, 10).map((h) => ({
@@ -1198,7 +1465,7 @@ export async function executeBuiltinZoteroTool(
       };
     }
 
-    const hits = await searchStructuredLibrary(win, {
+    const rawHits = await searchStructuredLibrary(win, {
       fulltextQuery,
       creator:
         typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
@@ -1215,6 +1482,12 @@ export async function executeBuiltinZoteroTool(
           : undefined,
       limit: Math.min(20, Math.max(1, Number(call.parsedArguments.limit) || 10)),
     });
+    const hits = [];
+    for (const h of rawHits) {
+      if (!(await isItemKeyProtected(h.itemKey))) {
+        hits.push(h);
+      }
+    }
 
     const discovered: Omit<EvidenceSource, "sourceId">[] = [];
     for (const h of hits.slice(0, 10)) {
@@ -1275,10 +1548,16 @@ export async function executeBuiltinZoteroTool(
         typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
       limit: Math.min(25, Math.max(1, Number(call.parsedArguments.limit) || 10)),
     });
+    const filteredHits = [];
+    for (const h of res.hits) {
+      if (!(await isItemKeyProtected(h.itemKey))) {
+        filteredHits.push(h);
+      }
+    }
 
-    if (res.hits.length > 0) {
+    if (filteredHits.length > 0) {
       options?.onEvidenceDiscovered?.(
-        res.hits.slice(0, 12).map((h) => ({
+        filteredHits.slice(0, 12).map((h) => ({
           itemKey: h.itemKey,
           attachmentKey: h.attachmentKey,
           paperTitle: h.paperTitle,
@@ -1300,8 +1579,8 @@ export async function executeBuiltinZoteroTool(
         embeddingModel: res.embeddingModel,
         indexedPapers: res.indexedPapers,
         note: res.note,
-        count: res.hits.length,
-        hits: res.hits,
+        count: filteredHits.length,
+        hits: filteredHits,
       }),
     };
   }
@@ -1588,8 +1867,10 @@ export async function executeBuiltinZoteroTool(
           abstractText?: string;
           url?: string;
           openAccessPdfUrl?: string;
+          collections?: string[];
           collectionKey?: string;
           collectionName?: string;
+          parentCollectionKey?: string;
           reason?: string;
         }>)
       : [];
@@ -1606,6 +1887,9 @@ export async function executeBuiltinZoteroTool(
       };
     }
     options?.onProposalCreated?.(proposed.proposal);
+    const pdfReadyCount = (proposed.proposal.paperImports ?? []).filter(
+      (p) => p.pdfImportStatus === "available",
+    ).length;
     return {
       toolCallId: call.id,
       name: call.name,
@@ -1613,7 +1897,8 @@ export async function executeBuiltinZoteroTool(
         status: "pending_user_approval",
         proposalId: proposed.proposal.id,
         paperCount: proposed.proposal.paperImports?.length ?? 0,
-        note: "An inline Paper Import Approval Card has been shown to the user. Nothing has been added to Zotero yet until the user clicks Approve.",
+        pdfReadyCount,
+        note: "An inline Paper Import Approval Card has been shown to the user (with proposed collections and automatic PDF download upon approval). Nothing has been added to Zotero yet until the user clicks Approve.",
       }),
     };
   }
@@ -1629,18 +1914,45 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "web_search") {
-    const res = await runByokWebSearch(
-      String(call.parsedArguments.query ?? ""),
-      typeof call.parsedArguments.limit === "number" ? call.parsedArguments.limit : undefined,
-    );
+    const res = await runWebSearch(String(call.parsedArguments.query ?? ""), {
+      engine: typeof call.parsedArguments.engine === "string" ? call.parsedArguments.engine : undefined,
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number" ? call.parsedArguments.yearFrom : undefined,
+      limit: typeof call.parsedArguments.limit === "number" ? call.parsedArguments.limit : undefined,
+    });
     return {
       toolCallId: call.id,
       name: call.name,
       content: JSON.stringify({
         provider: res.provider,
+        enginesUsed: res.enginesUsed ?? [],
         count: res.hits.length,
         error: res.error,
         hits: res.hits,
+      }),
+      isError: Boolean(res.error && res.hits.length === 0),
+    };
+  }
+
+  if (call.name === "search_academic_papers") {
+    const rawSources = Array.isArray(call.parsedArguments.sources)
+      ? call.parsedArguments.sources.map(String)
+      : undefined;
+    const res = await runAcademicPaperSearch(String(call.parsedArguments.query ?? ""), {
+      sources: rawSources,
+      yearFrom:
+        typeof call.parsedArguments.yearFrom === "number" ? call.parsedArguments.yearFrom : undefined,
+      limit: typeof call.parsedArguments.limit === "number" ? call.parsedArguments.limit : undefined,
+    });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify({
+        provider: res.provider,
+        enginesUsed: res.enginesUsed ?? [],
+        count: res.hits.length,
+        error: res.error,
+        papers: res.hits,
       }),
       isError: Boolean(res.error && res.hits.length === 0),
     };

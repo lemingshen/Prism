@@ -7,12 +7,18 @@
 export interface TextLayerSpan {
   index: number;
   text: string;
+  /** True when the next span continues immediately without an inter-word gap (e.g. PDF.js kerning splits) */
+  joinNext?: boolean;
 }
 
 export interface QuoteSpanMatch {
   matchedSpanIndices: number[];
   confidence: number;
   matchedText: string;
+  /** Optional 0-based char start offset inside the first matched span (for sub-span rect trimming) */
+  firstSpanCharStart?: number;
+  /** Optional exclusive char end offset inside the last matched span (for sub-span rect trimming) */
+  lastSpanCharEnd?: number;
 }
 
 export interface RectBox {
@@ -55,7 +61,7 @@ function normalizeSnippet(text: string): string {
 
 /**
  * Builds a single normalized text string across all PDF.js text spans while tracking
- * which span index produced each normalized character.
+ * which span index and character offset produced each normalized character.
  */
 function buildNormalizedSpanMap(
   spans: TextLayerSpan[],
@@ -63,9 +69,11 @@ function buildNormalizedSpanMap(
 ): {
   normalized: string;
   charToSpan: number[];
+  charToLocalOffset: number[];
 } {
   let normalized = "";
   const charToSpan: number[] = [];
+  const charToLocalOffset: number[] = [];
   let prevSpace = true;
 
   for (let sIdx = 0; sIdx < spans.length; sIdx += 1) {
@@ -76,32 +84,66 @@ function buildNormalizedSpanMap(
       raw = raw.replace(/[\u2010-\u2015-]\s*$/, "");
     }
 
-    for (const ch of raw) {
+    for (let chIdx = 0; chIdx < raw.length; chIdx += 1) {
+      const ch = raw[chIdx]!;
       const mapped = normalizeChar(ch);
       if (mapped === " ") {
         if (!prevSpace) {
           normalized += " ";
           charToSpan.push(span.index);
+          charToLocalOffset.push(chIdx);
           prevSpace = true;
         }
       } else {
         for (const c of mapped) {
           normalized += c;
           charToSpan.push(span.index);
+          charToLocalOffset.push(chIdx);
         }
         prevSpace = false;
       }
     }
 
-    // Add word boundary space between spans unless joining a line-wrap hyphenated word
-    if ((!endsWithHyphen || keepHyphenBoundarySpace) && !prevSpace) {
+    // Add word boundary space between spans unless joining a line-wrap hyphenated word or kerning-split word
+    if (!span.joinNext && (!endsWithHyphen || keepHyphenBoundarySpace) && !prevSpace) {
       normalized += " ";
       charToSpan.push(span.index);
+      charToLocalOffset.push(-1);
       prevSpace = true;
     }
   }
 
-  return { normalized: normalized.trimEnd(), charToSpan };
+  return { normalized: normalized.trimEnd(), charToSpan, charToLocalOffset };
+}
+
+function buildCompactSpanMap(
+  normalized: string,
+  charToSpan: number[],
+  charToLocalOffset: number[],
+): {
+  compact: string;
+  compactToNormIdx: number[];
+  charToSpan: number[];
+  charToLocalOffset: number[];
+} {
+  let compact = "";
+  const compactToNormIdx: number[] = [];
+  const compactSpan: number[] = [];
+  const compactOffset: number[] = [];
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]!;
+    if (ch === " ") continue;
+    compact += ch;
+    compactToNormIdx.push(i);
+    compactSpan.push(charToSpan[i]!);
+    compactOffset.push(charToLocalOffset[i]!);
+  }
+  return {
+    compact,
+    compactToNormIdx,
+    charToSpan: compactSpan,
+    charToLocalOffset: compactOffset,
+  };
 }
 
 function collectUniqueSpanIndices(
@@ -121,6 +163,69 @@ function collectUniqueSpanIndices(
     }
   }
   return out;
+}
+
+function computeSpanEdgeOffsets(
+  charToSpan: number[],
+  charToLocalOffset: number[],
+  startChar: number,
+  endChar: number,
+  firstSpanIndex: number,
+  lastSpanIndex: number,
+): { firstSpanCharStart?: number; lastSpanCharEnd?: number } {
+  const safeStart = Math.max(0, startChar);
+  const safeEnd = Math.min(charToSpan.length, endChar);
+
+  let firstSpanCharStart: number | undefined;
+  for (let i = safeStart; i < safeEnd; i += 1) {
+    if (charToSpan[i] === firstSpanIndex) {
+      const off = charToLocalOffset[i] ?? -1;
+      if (off >= 0) {
+        firstSpanCharStart = off;
+        break;
+      }
+    }
+  }
+
+  let lastSpanCharEnd: number | undefined;
+  for (let i = safeEnd - 1; i >= safeStart; i -= 1) {
+    if (charToSpan[i] === lastSpanIndex) {
+      const off = charToLocalOffset[i] ?? -1;
+      if (off >= 0) {
+        lastSpanCharEnd = off + 1;
+        break;
+      }
+    }
+  }
+
+  return { firstSpanCharStart, lastSpanCharEnd };
+}
+
+function buildQuoteMatch(
+  charToSpan: number[],
+  charToLocalOffset: number[],
+  startChar: number,
+  endChar: number,
+  confidence: number,
+  matchedText: string,
+): QuoteSpanMatch | null {
+  const indices = collectUniqueSpanIndices(charToSpan, startChar, endChar);
+  if (indices.length === 0) return null;
+  const { firstSpanCharStart, lastSpanCharEnd } = computeSpanEdgeOffsets(
+    charToSpan,
+    charToLocalOffset,
+    startChar,
+    endChar,
+    indices[0]!,
+    indices[indices.length - 1]!,
+  );
+  return {
+    matchedSpanIndices: indices,
+    confidence,
+    matchedText,
+    firstSpanCharStart,
+    lastSpanCharEnd,
+  };
 }
 
 interface WordEntry {
@@ -160,7 +265,7 @@ export function matchQuoteToTextSpans(
     return null;
   }
 
-  const { normalized, charToSpan } = buildNormalizedSpanMap(spans);
+  const { normalized, charToSpan, charToLocalOffset } = buildNormalizedSpanMap(spans);
   if (!normalized) {
     return null;
   }
@@ -168,30 +273,52 @@ export function matchQuoteToTextSpans(
   // Pass 1: Exact normalized substring match (handles both `learn-\ning` -> `learning` and compound `self-\nattention` -> `self-attention`)
   const exactIdx = normalized.indexOf(normQuote);
   if (exactIdx !== -1) {
-    const indices = collectUniqueSpanIndices(charToSpan, exactIdx, exactIdx + normQuote.length);
-    if (indices.length > 0) {
-      return {
-        matchedSpanIndices: indices,
-        confidence: 1,
-        matchedText: normalized.slice(exactIdx, exactIdx + normQuote.length),
-      };
-    }
+    const match = buildQuoteMatch(
+      charToSpan,
+      charToLocalOffset,
+      exactIdx,
+      exactIdx + normQuote.length,
+      1,
+      normalized.slice(exactIdx, exactIdx + normQuote.length),
+    );
+    if (match) return match;
   }
 
   const compoundMap = buildNormalizedSpanMap(spans, true);
   const compoundIdx = compoundMap.normalized.indexOf(normQuote);
   if (compoundIdx !== -1) {
-    const indices = collectUniqueSpanIndices(
+    const match = buildQuoteMatch(
       compoundMap.charToSpan,
+      compoundMap.charToLocalOffset,
       compoundIdx,
       compoundIdx + normQuote.length,
+      1,
+      compoundMap.normalized.slice(compoundIdx, compoundIdx + normQuote.length),
     );
-    if (indices.length > 0) {
-      return {
-        matchedSpanIndices: indices,
-        confidence: 1,
-        matchedText: compoundMap.normalized.slice(compoundIdx, compoundIdx + normQuote.length),
-      };
+    if (match) return match;
+  }
+
+  // Pass 1.5: Spaceless exact match (resilient to PDF.js kerning splits like `F`+`edConv`, font switches, or missing spaces)
+  const compactQuote = normQuote.replace(/ /g, "");
+  const compactMap = buildCompactSpanMap(normalized, charToSpan, charToLocalOffset);
+  if (compactQuote.length >= 10) {
+    const cIdx = compactMap.compact.indexOf(compactQuote);
+    if (cIdx !== -1) {
+      const normStart = compactMap.compactToNormIdx[cIdx]!;
+      const normEnd = compactMap.compactToNormIdx[cIdx + compactQuote.length - 1]! + 1;
+      const startsOnBoundary = normStart === 0 || normalized[normStart - 1] === " ";
+      const endsOnBoundary = normEnd >= normalized.length || normalized[normEnd] === " ";
+      if (compactQuote.length >= 14 || (startsOnBoundary && endsOnBoundary)) {
+        const match = buildQuoteMatch(
+          compactMap.charToSpan,
+          compactMap.charToLocalOffset,
+          cIdx,
+          cIdx + compactQuote.length,
+          0.98,
+          normalized.slice(normStart, normEnd),
+        );
+        if (match) return match;
+      }
     }
   }
 
@@ -207,6 +334,14 @@ export function matchQuoteToTextSpans(
       if (idx !== -1) {
         for (const s of collectUniqueSpanIndices(charToSpan, idx, idx + seg.length)) {
           union.add(s);
+        }
+      } else {
+        const cSeg = seg.replace(/ /g, "");
+        const cIdx = cSeg.length >= 12 ? compactMap.compact.indexOf(cSeg) : -1;
+        if (cIdx !== -1) {
+          for (const s of collectUniqueSpanIndices(compactMap.charToSpan, cIdx, cIdx + cSeg.length)) {
+            union.add(s);
+          }
         }
       }
     }
@@ -270,16 +405,14 @@ export function matchQuoteToTextSpans(
 
   const charStart = pageWords[bestStart]!.startChar;
   const charEnd = pageWords[bestEnd]!.endChar;
-  const indices = collectUniqueSpanIndices(charToSpan, charStart, charEnd);
-  if (indices.length === 0) {
-    return null;
-  }
-
-  return {
-    matchedSpanIndices: indices,
-    confidence: Math.min(0.95, Number(bestScore.toFixed(2))),
-    matchedText: normalized.slice(charStart, charEnd),
-  };
+  return buildQuoteMatch(
+    charToSpan,
+    charToLocalOffset,
+    charStart,
+    charEnd,
+    Math.min(0.95, Number(bestScore.toFixed(2))),
+    normalized.slice(charStart, charEnd),
+  );
 }
 
 /**

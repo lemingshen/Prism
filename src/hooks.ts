@@ -1,7 +1,16 @@
 import type { BootstrapInfo } from "./addon";
 import { PLUGIN_ID, PLUGIN_NAME } from "./core/config";
+import { combineAnnotationTextAndComment } from "./core/dropParser";
+import {
+  resolveUiLocale,
+  sanitizeUiLocalePreference,
+  t,
+  type I18nKey,
+  type ResolvedUiLocale,
+} from "./core/i18n";
+import { buildTranslateSelectionPrompt, parseResearchPersonaPref } from "./core/persona";
 import { annotationManager } from "./host/annotationManager";
-import { chatStoreManager } from "./host/chatStore";
+import { chatStoreManager, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./host/chatStore";
 import { computeWorkerClient } from "./host/computeWorkerClient";
 import { extractionManager } from "./host/extractionManager";
 import { libraryMutationManager } from "./host/libraryMutationManager";
@@ -22,6 +31,149 @@ import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 import { skillsManager } from "./host/skillsManager";
+import { usageLedgerManager } from "./host/usageLedgerManager";
+import { getPref, observePref } from "./utils/prefs";
+
+function getHostZoteroLocale(): string {
+  try {
+    if (typeof Zotero !== "undefined") {
+      const loc = (Zotero as unknown as { locale?: string }).locale;
+      if (typeof loc === "string" && loc.trim()) return loc.trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return "en-US";
+}
+
+function getHostResolvedLocale(): ResolvedUiLocale {
+  const pref = sanitizeUiLocalePreference(getPref<string>("uiLocale", "auto"));
+  return resolveUiLocale(pref, getHostZoteroLocale());
+}
+
+function applyLocalizedMenuElem(
+  menuElem: Element | undefined,
+  l10nId: string,
+  i18nKey: I18nKey,
+): void {
+  if (!menuElem) return;
+  try {
+    const pref = sanitizeUiLocalePreference(getPref<string>("uiLocale", "auto"));
+    const resolved = resolveUiLocale(pref, getHostZoteroLocale());
+    const localizedLabel = t(resolved, i18nKey);
+    if (pref === "auto") {
+      if (menuElem.getAttribute("data-l10n-id") !== l10nId) {
+        menuElem.setAttribute("data-l10n-id", l10nId);
+      }
+      menuElem.setAttribute("label", localizedLabel);
+    } else {
+      if (menuElem.hasAttribute("data-l10n-id")) {
+        menuElem.removeAttribute("data-l10n-id");
+      }
+      menuElem.setAttribute("label", localizedLabel);
+    }
+  } catch {
+    // Never break menu popup opening
+  }
+}
+
+function localizePrefsPane(doc: Document | null | undefined): void {
+  if (!doc) return;
+  try {
+    const pref = sanitizeUiLocalePreference(getPref<string>("uiLocale", "auto"));
+    const locale = resolveUiLocale(pref, getHostZoteroLocale());
+    const isOverride = pref !== "auto";
+
+    const setTextEl = (id: string, l10nId: string, key: I18nKey) => {
+      const el = doc.getElementById(id);
+      if (!el) return;
+      if (isOverride) {
+        el.removeAttribute("data-l10n-id");
+        el.textContent = t(locale, key);
+      } else {
+        el.setAttribute("data-l10n-id", l10nId);
+        el.textContent = t(locale, key);
+      }
+    };
+
+    const setLabelEl = (id: string, l10nId: string, key: I18nKey) => {
+      const el = doc.getElementById(id);
+      if (!el) return;
+      const label = t(locale, key);
+      if (isOverride) {
+        el.removeAttribute("data-l10n-id");
+      } else {
+        el.setAttribute("data-l10n-id", l10nId);
+      }
+      el.setAttribute("label", label);
+    };
+
+    setTextEl("prism-pref-title", "prism-prefs-title", "host.prefsTitle");
+    setTextEl("prism-pref-intro", "prism-prefs-intro", "host.prefsIntro");
+    setTextEl("prism-pref-storage-mode-label", "prism-prefs-storage-mode", "host.prefsStorageMode");
+    setLabelEl(
+      "prism-pref-storage-attachment",
+      "prism-prefs-storage-attachment",
+      "host.prefsStorageAttachment",
+    );
+    setLabelEl("prism-pref-storage-note", "prism-prefs-storage-note", "host.prefsStorageNote");
+    setTextEl("prism-pref-font-size-label", "prism-prefs-font-size", "host.prefsFontSize");
+    setLabelEl("prism-pref-font-size-default", "prism-prefs-default-size", "host.prefsDefaultSize");
+    setTextEl("prism-pref-ui-font-size-label", "prism-prefs-ui-font-size", "host.prefsUiFontSize");
+    setLabelEl(
+      "prism-pref-ui-font-size-default",
+      "prism-prefs-default-size",
+      "host.prefsDefaultSize",
+    );
+    setLabelEl("prism-open-settings-window", "prism-prefs-open-settings", "host.prefsOpenWindow");
+    setTextEl("prism-pref-window-desc", "prism-prefs-window-desc", "host.prefsWindowDesc");
+
+    // Sync selected menulist display labels when an active menuitem's label changed
+    for (const listId of [
+      "prism-pref-storage-mode",
+      "prism-pref-font-size",
+      "prism-pref-ui-font-size",
+    ]) {
+      const menulist = doc.getElementById(listId) as
+        | (Element & { selectedItem?: Element | null })
+        | null;
+      const selectedLabel = menulist?.selectedItem?.getAttribute("label");
+      if (menulist && selectedLabel) {
+        menulist.setAttribute("label", selectedLabel);
+      }
+    }
+  } catch (err) {
+    logger.debug(`localizePrefsPane warning: ${String(err)}`);
+  }
+}
+
+function getTranslateSelectionPrompt(): string {
+  const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
+  return buildTranslateSelectionPrompt(persona);
+}
+
+function resolveSelectedRegularItems(
+  rawItems: Zotero.Item[] | undefined,
+): Zotero.Item[] {
+  const out: Zotero.Item[] = [];
+  const seenKeys = new Set<string>();
+  for (const item of rawItems ?? []) {
+    if (!item || item.deleted) continue;
+    const resolved =
+      item.isAttachment?.() || item.isNote?.() ? (item.parentItem ?? null) : item;
+    if (!resolved || resolved.deleted || !resolved.isRegularItem?.()) continue;
+    if (
+      resolved.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+      resolved.hasTag?.(PRISM_WORKSPACE_TAG)
+    ) {
+      continue;
+    }
+    if (seenKeys.has(resolved.key)) continue;
+    seenKeys.add(resolved.key);
+    out.push(resolved);
+  }
+  return out;
+}
 
 function getAddon() {
   return Zotero.Prism;
@@ -70,17 +222,22 @@ function createReaderPopupButton(
 function createReaderDragChip(
   doc: Document,
   label: string,
+  tooltip: string,
   onDragStart: (e: DragEvent) => void,
 ): HTMLSpanElement {
   const chip = doc.createElement("span");
   chip.textContent = label;
   chip.draggable = true;
-  chip.title = "Drag into Prism chat input box to attach as context";
+  chip.title = tooltip;
   chip.style.cssText =
     "display:inline-flex;align-items:center;padding:4px 8px;border-radius:6px;" +
     "border:1px dashed var(--accent-blue30, rgba(64,114,229,0.45));" +
     "background:var(--fill-quinary, rgba(128,128,128,0.08));" +
     "color:inherit;font-size:11.5px;font-weight:500;cursor:grab;user-select:none;";
+  // Prevent Zotero's popup dismissal handler from swallowing mousedown while preserving native HTML5 dragstart
+  chip.addEventListener("mousedown", (e) => {
+    e.stopPropagation();
+  });
   chip.addEventListener("dragstart", onDragStart);
   return chip;
 }
@@ -127,6 +284,9 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         {
           menuType: "menuitem",
           l10nID: "prism-toggle-sidebar",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(context.menuElem, "prism-toggle-sidebar", "host.toggleSidebar");
+          },
           onCommand: () => {
             getActiveSidebarHost()?.toggle();
           },
@@ -142,6 +302,9 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         {
           menuType: "menuitem",
           l10nID: "prism-menu-ask-item",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(context.menuElem, "prism-menu-ask-item", "host.menuAskItem");
+          },
           onCommand: () => {
             getActiveSidebarHost()?.open();
           },
@@ -149,6 +312,13 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         {
           menuType: "menuitem",
           l10nID: "prism-menu-add-to-chat",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-add-to-chat",
+              "host.menuAddToChat",
+            );
+          },
           onCommand: () => {
             const win = getActiveMainWindow() as
               | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
@@ -156,12 +326,69 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             const host = getActiveSidebarHost();
             const items = win?.ZoteroPane?.getSelectedItems?.() ?? [];
             if (!host || items.length === 0) return;
-            for (const item of items.slice(0, 5)) {
+            for (const item of items.slice(0, 15)) {
               const mention = buildMentionCandidateFromItem(item);
               if (mention) {
                 host.attachMentionAndOpen(mention, { focusInput: true });
               }
             }
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-compare-papers",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-compare-papers",
+              "host.menuComparePapers",
+            );
+            const win = getActiveMainWindow() as
+              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+              | undefined;
+            const regular = resolveSelectedRegularItems(
+              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
+            );
+            context.setVisible(regular.length >= 2);
+          },
+          onCommand: (_event, context) => {
+            const win = getActiveMainWindow() as
+              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const regular = resolveSelectedRegularItems(
+              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
+            );
+            if (!host || regular.length < 2) return;
+            const MAX_COMPARE_PAPERS = 15;
+            const mentions = regular
+              .slice(0, MAX_COMPARE_PAPERS)
+              .map((it) => buildMentionCandidateFromItem(it))
+              .filter((m): m is NonNullable<typeof m> => Boolean(m));
+            if (mentions.length >= 2) {
+              host.compareSelectedPapersInPrism(mentions, regular.length, MAX_COMPARE_PAPERS);
+            }
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-extract-selected",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-extract-selected",
+              "host.menuExtractSelected",
+            );
+            const win = getActiveMainWindow() as
+              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+              | undefined;
+            const regular = resolveSelectedRegularItems(
+              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
+            );
+            context.setVisible(regular.length >= 2);
+          },
+          onCommand: () => {
+            getActiveSidebarHost()?.openExtractionForSelectedPapers();
           },
         },
       ],
@@ -175,6 +402,13 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         {
           menuType: "menuitem",
           l10nID: "prism-menu-ask-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-ask-collection",
+              "host.menuAskCollection",
+            );
+          },
           onCommand: () => {
             const win = getActiveMainWindow() as
               | (Window & {
@@ -218,12 +452,13 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         append: (node: HTMLElement) => void;
       };
       const annotation = event.params?.annotation;
-      const selectedText = annotation?.text?.trim();
+      const selectedText = combineAnnotationTextAndComment(annotation?.text, annotation?.comment);
       const isArea = annotation?.type === "image" || annotation?.annotationType === "image";
       if (!selectedText && !isArea) {
         return;
       }
 
+      const locale = getHostResolvedLocale();
       const row = event.doc.createElement("div");
       row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
 
@@ -233,7 +468,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           cachedCrop = crop;
         });
         row.appendChild(
-          createReaderPopupButton(event.doc, "Explain figure/table", true, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), true, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -247,7 +482,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           }),
         );
         row.appendChild(
-          createReaderPopupButton(event.doc, "Add to Chat", false, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -257,32 +492,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           }),
         );
         row.appendChild(
-          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
-            const dt = dragEvent.dataTransfer;
-            if (!dt) return;
-            dt.effectAllowed = "copy";
-            const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
-            const attachment = rawAttachment || null;
-            const payload = cachedCrop
-              ? {
-                  kind: "image_crop",
-                  mimeType: cachedCrop.mimeType,
-                  dataBase64: cachedCrop.dataBase64,
-                  name: cachedCrop.caption || cachedCrop.name,
-                  caption: cachedCrop.caption,
-                  pdfCropRef: cachedCrop.pdfCropRef,
-                  attachmentKey: attachment?.key ?? null,
-                }
-              : {
-                  kind: "image_crop",
-                  annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
-                  attachmentKey: attachment?.key ?? null,
-                  pageIndex: annotation.position?.pageIndex,
-                  rects: annotation.position?.rects,
-                };
-            dt.setData("application/x-prism-annotation", JSON.stringify(payload));
-            dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
-          }),
+          createReaderDragChip(
+            event.doc,
+            t(locale, "host.readerDragToChat"),
+            t(locale, "host.readerDragTooltip"),
+            (dragEvent) => {
+              const dt = dragEvent.dataTransfer;
+              if (!dt) return;
+              dt.effectAllowed = "copyMove";
+              const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+              const attachment = rawAttachment || null;
+              const payload = cachedCrop
+                ? {
+                    kind: "image_crop",
+                    mimeType: cachedCrop.mimeType,
+                    dataBase64: cachedCrop.dataBase64,
+                    name: cachedCrop.caption || cachedCrop.name,
+                    caption: cachedCrop.caption,
+                    pdfCropRef: cachedCrop.pdfCropRef,
+                    attachmentKey: attachment?.key ?? null,
+                  }
+                : {
+                    kind: "image_crop",
+                    annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
+                    attachmentKey: attachment?.key ?? null,
+                    pageIndex: annotation.position?.pageIndex,
+                    rects: annotation.position?.rects,
+                  };
+              dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+              dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
+            },
+          ),
         );
       } else if (selectedText) {
         const makePayload = (autoPrompt?: string) => {
@@ -304,12 +544,25 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         };
 
         row.appendChild(
-          createReaderPopupButton(event.doc, "Ask Prism", true, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerAskPrism"), true, () => {
             getActiveSidebarHost()?.attachSelectionAndOpen(makePayload());
           }),
         );
         row.appendChild(
-          createReaderPopupButton(event.doc, "Add to Chat", false, () => {
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.menuTranslateSelection"),
+            false,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...makePayload(getTranslateSelectionPrompt()),
+                sendImmediately: true,
+              });
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
             getActiveSidebarHost()?.attachSelectionAndOpen({
               ...makePayload(),
               focusInput: false,
@@ -317,23 +570,28 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           }),
         );
         row.appendChild(
-          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
-            const dt = dragEvent.dataTransfer;
-            if (!dt) return;
-            dt.effectAllowed = "copy";
-            const info = makePayload();
-            dt.setData(
-              "application/x-prism-annotation",
-              JSON.stringify({
-                kind: "text",
-                text: info.text,
-                pageNumber: info.pageNumber ?? undefined,
-                paperTitle: info.paperTitle,
-                itemKey: info.itemKey ?? undefined,
-              }),
-            );
-            dt.setData("text/plain", info.text);
-          }),
+          createReaderDragChip(
+            event.doc,
+            t(locale, "host.readerDragToChat"),
+            t(locale, "host.readerDragTooltip"),
+            (dragEvent) => {
+              const dt = dragEvent.dataTransfer;
+              if (!dt) return;
+              dt.effectAllowed = "copyMove";
+              const info = makePayload();
+              dt.setData(
+                "application/x-prism-annotation",
+                JSON.stringify({
+                  kind: "text",
+                  text: info.text,
+                  pageNumber: info.pageNumber ?? undefined,
+                  paperTitle: info.paperTitle,
+                  itemKey: info.itemKey ?? undefined,
+                }),
+              );
+              dt.setData("text/plain", info.text);
+            },
+          ),
         );
       }
 
@@ -354,9 +612,10 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       if (!annotation) return;
 
       const isArea = annotation.type === "image" || annotation.annotationType === "image";
-      const annText = annotation.text?.trim() || annotation.comment?.trim() || "";
+      const annText = combineAnnotationTextAndComment(annotation.text, annotation.comment);
       if (!isArea && !annText) return;
 
+      const locale = getHostResolvedLocale();
       const row = event.doc.createElement("div");
       row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
 
@@ -366,7 +625,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           cachedCrop = crop;
         });
         row.appendChild(
-          createReaderPopupButton(event.doc, "Explain figure/table", true, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), true, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -380,7 +639,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           }),
         );
         row.appendChild(
-          createReaderPopupButton(event.doc, "Add to Chat", false, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -390,32 +649,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           }),
         );
         row.appendChild(
-          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
-            const dt = dragEvent.dataTransfer;
-            if (!dt) return;
-            dt.effectAllowed = "copy";
-            const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
-            const attachment = rawAttachment || null;
-            const payload = cachedCrop
-              ? {
-                  kind: "image_crop",
-                  mimeType: cachedCrop.mimeType,
-                  dataBase64: cachedCrop.dataBase64,
-                  name: cachedCrop.caption || cachedCrop.name,
-                  caption: cachedCrop.caption,
-                  pdfCropRef: cachedCrop.pdfCropRef,
-                  attachmentKey: attachment?.key ?? null,
-                }
-              : {
-                  kind: "image_crop",
-                  annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
-                  attachmentKey: attachment?.key ?? null,
-                  pageIndex: annotation.position?.pageIndex,
-                  rects: annotation.position?.rects,
-                };
-            dt.setData("application/x-prism-annotation", JSON.stringify(payload));
-            dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
-          }),
+          createReaderDragChip(
+            event.doc,
+            t(locale, "host.readerDragToChat"),
+            t(locale, "host.readerDragTooltip"),
+            (dragEvent) => {
+              const dt = dragEvent.dataTransfer;
+              if (!dt) return;
+              dt.effectAllowed = "copyMove";
+              const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+              const attachment = rawAttachment || null;
+              const payload = cachedCrop
+                ? {
+                    kind: "image_crop",
+                    mimeType: cachedCrop.mimeType,
+                    dataBase64: cachedCrop.dataBase64,
+                    name: cachedCrop.caption || cachedCrop.name,
+                    caption: cachedCrop.caption,
+                    pdfCropRef: cachedCrop.pdfCropRef,
+                    attachmentKey: attachment?.key ?? null,
+                  }
+                : {
+                    kind: "image_crop",
+                    annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
+                    attachmentKey: attachment?.key ?? null,
+                    pageIndex: annotation.position?.pageIndex,
+                    rects: annotation.position?.rects,
+                  };
+              dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+              dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
+            },
+          ),
         );
       } else {
         const buildQuoteMeta = () => {
@@ -435,28 +699,47 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           };
         };
         row.appendChild(
-          createReaderPopupButton(event.doc, "Ask Prism", true, () => {
+          createReaderPopupButton(event.doc, t(locale, "host.readerAskPrism"), true, () => {
             getActiveSidebarHost()?.attachSelectionAndOpen(buildQuoteMeta());
           }),
         );
         row.appendChild(
-          createReaderDragChip(event.doc, "⋮⋮ Drag to Chat", (dragEvent) => {
-            const dt = dragEvent.dataTransfer;
-            if (!dt) return;
-            dt.effectAllowed = "copy";
-            const info = buildQuoteMeta();
-            dt.setData(
-              "application/x-prism-annotation",
-              JSON.stringify({
-                kind: "text",
-                text: info.text,
-                pageNumber: info.pageNumber ?? undefined,
-                paperTitle: info.paperTitle,
-                itemKey: info.itemKey ?? undefined,
-              }),
-            );
-            dt.setData("text/plain", info.text);
-          }),
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.menuTranslateSelection"),
+            false,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...buildQuoteMeta(),
+                autoPrompt: getTranslateSelectionPrompt(),
+                sendImmediately: true,
+              });
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderDragChip(
+            event.doc,
+            t(locale, "host.readerDragToChat"),
+            t(locale, "host.readerDragTooltip"),
+            (dragEvent) => {
+              const dt = dragEvent.dataTransfer;
+              if (!dt) return;
+              dt.effectAllowed = "copyMove";
+              const info = buildQuoteMeta();
+              dt.setData(
+                "application/x-prism-annotation",
+                JSON.stringify({
+                  kind: "text",
+                  text: info.text,
+                  pageNumber: info.pageNumber ?? undefined,
+                  paperTitle: info.paperTitle,
+                  itemKey: info.itemKey ?? undefined,
+                }),
+              );
+              dt.setData("text/plain", info.text);
+            },
+          ),
         );
       }
 
@@ -464,23 +747,24 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
     };
     registerReaderEvent("renderAnnotationPopup", annotationPopupHandler);
 
-    // 3. Reader Right-Click Context Menu: Ask Prism / Explain figure/table on current page
-    const readerContextMenuHandler = (rawEvent: unknown) => {
+    // 3. Official Zotero 7+ Reader Context Menus (View + Annotation right-click)
+    const readerViewMenuHandler = (rawEvent: unknown) => {
       const event = rawEvent as {
         reader: ZoteroReaderLike;
         params?: { ids?: string[] };
         append: (item: { label: string; onCommand: () => void }) => void;
       };
       if (typeof event.append !== "function") return;
+      const locale = getHostResolvedLocale();
 
       event.append({
-        label: "Ask Prism",
+        label: t(locale, "host.readerAskPrism"),
         onCommand: () => {
           getActiveSidebarHost()?.open();
         },
       });
       event.append({
-        label: "Explain figure/table (capture page)",
+        label: t(locale, "host.readerCapturePage"),
         onCommand: () => {
           const win = getActiveMainWindow();
           if (!win) return;
@@ -497,7 +781,123 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         },
       });
     };
-    registerReaderEvent("renderContextMenu", readerContextMenuHandler);
+    registerReaderEvent("createViewContextMenu", readerViewMenuHandler);
+    registerReaderEvent("renderContextMenu", readerViewMenuHandler);
+
+    // 4. Official Zotero 7+ Reader Annotation Context Menu (right-click any highlight, area, added text, or note)
+    const annotationContextMenuHandler = (rawEvent: unknown) => {
+      const event = rawEvent as {
+        reader: ZoteroReaderLike;
+        params?: { ids?: string[]; currentID?: string };
+        append: (item: { label: string; onCommand: () => void }) => void;
+      };
+      if (typeof event.append !== "function") return;
+      const ids = event.params?.ids?.length
+        ? event.params.ids
+        : event.params?.currentID
+          ? [event.params.currentID]
+          : [];
+      if (ids.length === 0) return;
+      const locale = getHostResolvedLocale();
+
+      event.append({
+        label: t(locale, "host.readerAddAnnotation"),
+        onCommand: () => {
+          void (async () => {
+            const host = getActiveSidebarHost();
+            if (!host) return;
+            const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+            const att = rawAtt || null;
+            const libId = att?.libraryID ?? Zotero.Libraries.userLibraryID;
+            for (const key of ids.slice(0, 5)) {
+              const annItem = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
+              if (!annItem || annItem.deleted) continue;
+              const annType = String(
+                (annItem as unknown as { annotationType?: string }).annotationType ?? "",
+              ).toLowerCase();
+              if (annType === "image") {
+                let parsedPos: { pageIndex?: number; rects?: number[][] } | undefined;
+                try {
+                  const rawPos = (annItem as unknown as { annotationPosition?: unknown })
+                    .annotationPosition;
+                  parsedPos =
+                    typeof rawPos === "string"
+                      ? (JSON.parse(rawPos) as { pageIndex?: number; rects?: number[][] })
+                      : (rawPos as { pageIndex?: number; rects?: number[][] } | undefined);
+                } catch {
+                  parsedPos = undefined;
+                }
+                const crop = await captureAnnotationCropImage(event.reader, {
+                  key: annItem.key,
+                  type: "image",
+                  comment: String(annItem.annotationComment ?? "").trim() || undefined,
+                  position: parsedPos,
+                });
+                if (crop) {
+                  host.attachMediaAndOpen(crop);
+                  continue;
+                }
+              }
+              const text = combineAnnotationTextAndComment(
+                annItem.annotationText,
+                annItem.annotationComment,
+              );
+              if (text) {
+                const pageNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
+                host.attachSelectionAndOpen({
+                  text,
+                  pageNumber: Number.isFinite(pageNum) && pageNum > 0 ? pageNum : null,
+                  itemKey: att?.parentItem?.key ?? att?.key ?? null,
+                  attachmentKey: att?.key ?? null,
+                });
+              }
+            }
+          })();
+        },
+      });
+      event.append({
+        label: t(locale, "host.menuTranslateSelection"),
+        onCommand: () => {
+          void (async () => {
+            const host = getActiveSidebarHost();
+            if (!host) return;
+            const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+            const att = rawAtt || null;
+            const libId = att?.libraryID ?? Zotero.Libraries.userLibraryID;
+            const texts: string[] = [];
+            let firstPage: number | null = null;
+            for (const key of ids.slice(0, 5)) {
+              const annItem = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
+              if (!annItem || annItem.deleted) continue;
+              const text = combineAnnotationTextAndComment(
+                annItem.annotationText,
+                annItem.annotationComment,
+              );
+              if (text) {
+                texts.push(text);
+                if (firstPage === null) {
+                  const pageNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
+                  if (Number.isFinite(pageNum) && pageNum > 0) {
+                    firstPage = pageNum;
+                  }
+                }
+              }
+            }
+            if (texts.length > 0) {
+              host.attachSelectionAndOpen({
+                text: texts.join("\n\n"),
+                pageNumber: firstPage,
+                itemKey: att?.parentItem?.key ?? att?.key ?? null,
+                attachmentKey: att?.key ?? null,
+                autoPrompt: getTranslateSelectionPrompt(),
+                sendImmediately: true,
+              });
+            }
+          })();
+        },
+      });
+    };
+    registerReaderEvent("createAnnotationContextMenu", annotationContextMenuHandler);
   }
 
   semanticIndexManager.startNotifier();
@@ -567,6 +967,7 @@ function onShutdown(): void {
   libraryMutationManager.destroy();
   annotationManager.destroy();
   skillsManager.destroy();
+  usageLedgerManager.destroy();
   clearPaperTextCache();
 
   for (const entry of addon.data.readerEventHandlers) {
@@ -598,8 +999,25 @@ function onShutdown(): void {
   }
 }
 
-function onPrefsEvent(event: string, _data: { window: Window }): void {
+function onPrefsEvent(event: string, data: { window: Window }): void {
   logger.debug(`Prefs event: ${event}`);
+  if (event === "load" && data?.window) {
+    const prefWin = data.window;
+    localizePrefsPane(prefWin.document);
+    // Keep Zotero Preferences pane in sync if the user changes Prism's language while open
+    const dispose = observePref("uiLocale", () => {
+      if (!prefWin.closed) {
+        localizePrefsPane(prefWin.document);
+      }
+    });
+    prefWin.addEventListener(
+      "unload",
+      () => {
+        dispose();
+      },
+      { once: true },
+    );
+  }
 }
 
 function openSettingsWindow(): void {

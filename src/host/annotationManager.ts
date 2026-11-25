@@ -22,8 +22,17 @@ import { createUuid } from "../core/uiHelpers";
 import { logger } from "./logger";
 import { formatAuthorYear } from "./pdfTextIndex";
 import {
+  clonePdfTextItems,
+  findReaderForAttachment,
+  getReaderPageInfo,
   getReaderPdfDocument,
+  getReaderPdfViewerApp,
+  getReaderPdfViewerWindow,
+  readPdfPageDimensions,
   type PdfJsDocumentProxyLike,
+  type PdfJsPageViewLike,
+  type PdfViewerApplicationLike,
+  type ReaderWindowWithPdfJs,
   type ZoteroReaderCompat,
 } from "./readerAccess";
 import { formatZoteroError, runTransactionWithTagRetry } from "./zoteroDbHelpers";
@@ -41,18 +50,6 @@ function sleep(win: Window, ms: number): Promise<void> {
   return new Promise((resolve) => {
     win.setTimeout(resolve, ms);
   });
-}
-
-function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | null {
-  try {
-    const readerApi = Zotero.Reader as unknown as { _readers?: ZoteroReaderCompat[] };
-    for (const r of readerApi?._readers ?? []) {
-      if (r?.itemID === attachmentId) return r;
-    }
-  } catch {
-    // Non-fatal
-  }
-  return null;
 }
 
 async function resolvePdfAttachment(
@@ -78,33 +75,174 @@ async function resolvePdfAttachment(
   return null;
 }
 
-async function ensurePdfDocumentLoaded(
+interface LoadedPdfReaderContext {
+  reader: ZoteroReaderCompat | null;
+  viewerWin: ReaderWindowWithPdfJs | null;
+  pdfApp: PdfViewerApplicationLike | null;
+  pdfDoc: PdfJsDocumentProxyLike | null;
+}
+
+async function ensurePdfContextLoaded(
   win: Window,
   attachment: Zotero.Item,
-): Promise<PdfJsDocumentProxyLike | null> {
-  let reader = findReaderByAttachmentId(attachment.id);
+): Promise<LoadedPdfReaderContext> {
+  let reader = findReaderForAttachment(win, attachment.id);
+  let viewerWin = getReaderPdfViewerWindow(reader);
+  let pdfApp = getReaderPdfViewerApp(reader);
   let pdfDoc = getReaderPdfDocument(reader);
+
+  if (!pdfDoc && pdfApp?.pdfLoadingTask?.promise) {
+    try {
+      const loaded = await Promise.race([
+        pdfApp.pdfLoadingTask.promise,
+        sleep(win, 1500).then(() => null),
+      ]);
+      if (loaded && typeof loaded.getPage === "function") {
+        pdfDoc = loaded;
+      }
+    } catch {
+      // Continue with polling below
+    }
+  }
+
   if (!pdfDoc) {
     try {
       if (!reader) {
         await Zotero.Reader.open(attachment.id);
       }
     } catch {
-      return null;
+      return { reader, viewerWin, pdfApp, pdfDoc: null };
     }
     for (let attempt = 0; attempt < 25; attempt += 1) {
-      reader = findReaderByAttachmentId(attachment.id);
+      reader = findReaderForAttachment(win, attachment.id);
       if (reader?._initPromise) {
         await Promise.race([reader._initPromise.catch(() => {}), sleep(win, 180)]);
       }
+      viewerWin = getReaderPdfViewerWindow(reader);
+      pdfApp = getReaderPdfViewerApp(reader);
       pdfDoc = getReaderPdfDocument(reader);
-      if (pdfDoc) {
+      if (!pdfDoc && pdfApp?.pdfLoadingTask?.promise) {
+        try {
+          const loaded = await Promise.race([
+            pdfApp.pdfLoadingTask.promise,
+            sleep(win, 400).then(() => null),
+          ]);
+          if (loaded && typeof loaded.getPage === "function") {
+            pdfDoc = loaded;
+          }
+        } catch {
+          // Keep waiting
+        }
+      }
+      if (pdfDoc || (viewerWin?.document?.querySelector?.(".textLayer span") && pdfApp)) {
         break;
       }
       await sleep(win, 120);
     }
   }
-  return pdfDoc;
+  return { reader, viewerWin, pdfApp, pdfDoc };
+}
+
+/**
+ * Fallback strategy when `PDFDocumentProxy.getPage()` is unavailable: reads rendered
+ * PDF.js `.textLayer` DOM spans for a visible page and projects their bounding boxes
+ * back into PDF user-space coordinates (`[x1, y1, x2, y2]`, origin bottom-left).
+ */
+function extractPageTextItemsFromDom(
+  viewerWin: ReaderWindowWithPdfJs | null,
+  pageView: PdfJsPageViewLike | null | undefined,
+  pageNum: number,
+): { items: PdfTextItemLike[]; height: number; viewBox: [number, number, number, number] } | null {
+  const doc = viewerWin?.document;
+  if (!doc) return null;
+
+  const pageEl =
+    doc.querySelector<HTMLElement>(`.page[data-page-number="${pageNum}"]`) ??
+    doc.querySelector<HTMLElement>(`[data-page-number="${pageNum}"]`);
+  const textLayer = pageEl?.querySelector<HTMLElement>(".textLayer") ?? null;
+  if (!pageEl || !textLayer) return null;
+
+  const pageRect = pageEl.getBoundingClientRect();
+  if (!pageRect || pageRect.width < 20 || pageRect.height < 20) return null;
+
+  const dims = readPdfPageDimensions(pageView?.pdfPage, viewerWin, pageView);
+  const [vx0, vy0, vx1, vy1] = dims.viewBox;
+  const pageW = vx1 - vx0;
+  const pageH = vy1 - vy0;
+  const vp = pageView?.viewport;
+  const hasConvertToPdf = Boolean(vp && typeof vp.convertToPdfPoint === "function");
+
+  const rawNodes = textLayer.querySelectorAll<HTMLElement>("span, div");
+  const items: PdfTextItemLike[] = [];
+
+  for (let i = 0; i < rawNodes.length; i += 1) {
+    const el = rawNodes[i]!;
+    if (el.children.length > 0) continue;
+    const str = el.textContent ?? "";
+    if (!str.trim()) continue;
+
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0.5 || r.height <= 0.5) continue;
+
+    const relLeft = r.left - pageRect.left;
+    const relTop = r.top - pageRect.top;
+    const relRight = r.right - pageRect.left;
+    const relBottom = r.bottom - pageRect.top;
+
+    let x1: number;
+    let x2: number;
+    let y1: number;
+    let y2: number;
+
+    if (hasConvertToPdf && vp?.convertToPdfPoint) {
+      try {
+        const pt1 = vp.convertToPdfPoint(relLeft, relTop);
+        const pt2 = vp.convertToPdfPoint(relRight, relBottom);
+        const px1 = Number(pt1?.[0]);
+        const py1 = Number(pt1?.[1]);
+        const px2 = Number(pt2?.[0]);
+        const py2 = Number(pt2?.[1]);
+        if (
+          Number.isFinite(px1) &&
+          Number.isFinite(py1) &&
+          Number.isFinite(px2) &&
+          Number.isFinite(py2)
+        ) {
+          x1 = Math.min(px1, px2);
+          x2 = Math.max(px1, px2);
+          y1 = Math.min(py1, py2);
+          y2 = Math.max(py1, py2);
+        } else {
+          continue;
+        }
+      } catch {
+        x1 = vx0 + (relLeft / pageRect.width) * pageW;
+        x2 = vx0 + (relRight / pageRect.width) * pageW;
+        y2 = vy1 - (relTop / pageRect.height) * pageH;
+        y1 = vy1 - (relBottom / pageRect.height) * pageH;
+      }
+    } else {
+      x1 = vx0 + (relLeft / pageRect.width) * pageW;
+      x2 = vx0 + (relRight / pageRect.width) * pageW;
+      y2 = vy1 - (relTop / pageRect.height) * pageH;
+      y1 = vy1 - (relBottom / pageRect.height) * pageH;
+    }
+
+    const boxW = Math.max(2, x2 - x1);
+    const boxH = Math.max(6, y2 - y1);
+    // Align synthetic baseline `ty` so `ty - 0.22 * fontH ≈ y1` and `ty + 0.94 * fontH ≈ y2`
+    const fontH = boxH / 1.16;
+    const ty = y1 + fontH * 0.22;
+
+    items.push({
+      str,
+      transform: [fontH, 0, 0, fontH, x1, ty],
+      width: boxW,
+      height: fontH,
+    });
+  }
+
+  return items.length > 0 ? { items, height: dims.height, viewBox: dims.viewBox } : null;
 }
 
 function normalizeAnnotationKind(raw: string | undefined): AnnotationKind {
@@ -207,28 +345,86 @@ class AnnotationManager {
 
     const { paper, attachment } = resolved;
     const paperTitle = String(paper.getField?.("title") ?? "Untitled paper").trim();
-    const pdfDoc = await ensurePdfDocumentLoaded(win, attachment);
-    const numPages = Math.max(1, Number(pdfDoc?.numPages ?? 1));
+    const { reader, viewerWin, pdfApp, pdfDoc } = await ensurePdfContextLoaded(win, attachment);
+    const readerPageInfo = getReaderPageInfo(reader);
+    const maxRequestedPage = input.annotations.reduce(
+      (maxP, spec) => Math.max(maxP, Math.round(Number(spec.pageNumber) || 1)),
+      1,
+    );
+    const numPages = Math.max(
+      1,
+      Number(pdfDoc?.numPages ?? 0) ||
+        Number(pdfApp?.pagesCount ?? 0) ||
+        Number(readerPageInfo.totalPages ?? 0) ||
+        maxRequestedPage,
+    );
 
     // Cache fetched page text contents within this batch proposal
-    const pageCache = new Map<number, { items: PdfTextItemLike[]; height: number }>();
-    const loadPage = async (pageNum: number) => {
-      if (pageNum < 1 || pageNum > numPages || !pdfDoc?.getPage) return null;
-      const existing = pageCache.get(pageNum);
-      if (existing) return existing;
-      try {
-        const page = await pdfDoc.getPage(pageNum);
-        const vp = page.getViewport({ scale: 1 });
-        const tc = await page.getTextContent();
-        const entry = {
-          items: (tc.items ?? []) as PdfTextItemLike[],
-          height: vp.height || 792,
-        };
-        pageCache.set(pageNum, entry);
-        return entry;
-      } catch {
-        return null;
+    type CachedPageData = {
+      items: PdfTextItemLike[];
+      height: number;
+      viewBox: [number, number, number, number];
+    };
+    const pageCache = new Map<number, CachedPageData | null>();
+    let loggedLoadWarning = false;
+
+    const loadPage = async (pageNum: number): Promise<CachedPageData | null> => {
+      if (pageNum < 1 || pageNum > numPages) return null;
+      if (pageCache.has(pageNum)) {
+        return pageCache.get(pageNum) ?? null;
       }
+
+      const pageView = pdfApp?.pdfViewer?._pages?.[pageNum - 1] ?? null;
+
+      // Strategy A: Primary PDF.js `pdfDoc.getPage(pageNum)` using Xray-safe `page.view` & cloned text items
+      if (pdfDoc && typeof pdfDoc.getPage === "function") {
+        try {
+          const page = await pdfDoc.getPage(pageNum);
+          const dims = readPdfPageDimensions(page, viewerWin, pageView);
+          const tc = await page.getTextContent();
+          const items = clonePdfTextItems(tc?.items);
+          if (items.length > 0) {
+            const entry: CachedPageData = { items, height: dims.height, viewBox: dims.viewBox };
+            pageCache.set(pageNum, entry);
+            return entry;
+          }
+        } catch (err) {
+          if (!loggedLoadWarning) {
+            loggedLoadWarning = true;
+            logger.debug(`PDF.js getPage(${pageNum}) extraction failed: ${formatZoteroError(err)}`);
+          }
+        }
+      }
+
+      // Strategy B: Fallback to viewer's already-instantiated `pdfViewer._pages[i].pdfPage`
+      if (pageView?.pdfPage && typeof pageView.pdfPage.getTextContent === "function") {
+        try {
+          const dims = readPdfPageDimensions(pageView.pdfPage, viewerWin, pageView);
+          const tc = await pageView.pdfPage.getTextContent();
+          const items = clonePdfTextItems(tc?.items);
+          if (items.length > 0) {
+            const entry: CachedPageData = { items, height: dims.height, viewBox: dims.viewBox };
+            pageCache.set(pageNum, entry);
+            return entry;
+          }
+        } catch (err) {
+          logger.debug(`pdfPage fallback for p.${pageNum} failed: ${formatZoteroError(err)}`);
+        }
+      }
+
+      // Strategy C: Live rendered DOM `.textLayer` spans projected back into PDF user-space coordinates
+      try {
+        const domEntry = extractPageTextItemsFromDom(viewerWin, pageView, pageNum);
+        if (domEntry && domEntry.items.length > 0) {
+          pageCache.set(pageNum, domEntry);
+          return domEntry;
+        }
+      } catch (err) {
+        logger.debug(`DOM textLayer fallback for p.${pageNum} failed: ${formatZoteroError(err)}`);
+      }
+
+      pageCache.set(pageNum, null);
+      return null;
     };
 
     const proposedItems: ProposedPdfAnnotationItem[] = [];
@@ -269,17 +465,23 @@ class AnnotationManager {
           pageData.items,
           pNum - 1,
           pageData.height,
+          pageData.viewBox,
         );
-        if (computed && computed.rects.length > 0) {
+        if (computed && computed.rects.length > 0 && computed.confidence > confidence) {
           matchedPageNum = pNum;
           matchedRects = computed.rects;
           sortIndex = computed.sortIndex;
           confidence = computed.confidence;
-          break;
+          if (confidence >= 0.95 || (pNum === requestedPage && confidence >= 0.9)) {
+            break;
+          }
         }
       }
 
       if (!matchedRects) {
+        logger.debug(
+          `Annotation quote fell back to page anchor on p.${matchedPageNum} (pdfDoc=${Boolean(pdfDoc)}, viewerWin=${Boolean(viewerWin)}): "${quoteText.slice(0, 80)}"`,
+        );
         // Fallback page-top anchor when PDF lacks a matching text layer (clearly marked low confidence)
         matchedRects = [[72, 700, 520, 718]];
         sortIndex = buildZoteroSortIndex(matchedPageNum - 1, 0, 74);

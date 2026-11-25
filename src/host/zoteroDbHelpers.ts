@@ -3,10 +3,14 @@
  * and cross-version FilePicker helpers.
  */
 
+import { isLocalEndpointUrl } from "../core/privacyGuard";
 import { redactSecrets } from "../core/redact";
 import { logger } from "./logger";
 
+export { isLocalEndpointUrl };
+
 interface GlobalIoUtils {
+  readUTF8?: (path: string) => Promise<string>;
   writeUTF8: (path: string, data: string) => Promise<number>;
   write: (path: string, data: Uint8Array) => Promise<number>;
 }
@@ -48,28 +52,6 @@ export function getLocalProfileDir(): string | null {
   }
 
   return null;
-}
-
-/**
- * Detects loopback / local-network endpoints (e.g. Ollama, LM Studio, vLLM, local MCP servers)
- * so host requests can bypass Zotero's offline block when appropriate.
- */
-export function isLocalEndpointUrl(rawUrl: string): boolean {
-  try {
-    const u = new URL(rawUrl.trim());
-    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    return (
-      host === "localhost" ||
-      host.endsWith(".localhost") ||
-      host.endsWith(".local") ||
-      host === "127.0.0.1" ||
-      host.startsWith("127.") ||
-      host === "::1" ||
-      host === "0.0.0.0"
-    );
-  } catch {
-    return false;
-  }
 }
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -185,10 +167,42 @@ export function formatZoteroError(err: unknown): string {
   const cleaned = redactSecrets(raw.trim() || "Unknown error");
 
   if (/disk I\/O error/i.test(cleaned)) {
-    return `${cleaned}. Zotero's SQLite database could not flush to disk — this typically happens if your Zotero profile or data directory is located inside a cloud-synced folder (e.g. Google Drive, iCloud Drive, or OneDrive). Move the Zotero data/profile directory to a local folder outside cloud storage and restart Zotero.`;
+    let dataDir = "";
+    try {
+      const z = typeof Zotero !== "undefined"
+        ? (Zotero as unknown as { DataDirectory?: { dir?: string } })
+        : undefined;
+      dataDir = typeof z?.DataDirectory?.dir === "string" ? z.DataDirectory.dir : "";
+    } catch {
+      // Non-fatal
+    }
+    const isCloudDir =
+      Boolean(dataDir) &&
+      /(?:CloudStorage|Google\s*Drive|GoogleDrive|OneDrive|iCloud|Mobile Documents|Dropbox|Box Sync)/i.test(
+        dataDir,
+      );
+    if (isCloudDir) {
+      return `${cleaned}. Your Zotero Data Directory (${dataDir}) is inside a cloud-synced folder, which corrupts SQLite locks/writes. Move it to a local folder outside cloud storage (Zotero → Settings → Advanced → Files and Folders) and restart Zotero.`;
+    }
+    return `${cleaned}. Zotero's SQLite database could not flush to disk — verify your Zotero Data Directory is not in a cloud-synced folder (Zotero → Settings → Advanced → Files and Folders), close any background sync/backup locking zotero.sqlite, and retry.`;
   }
 
   return cleaned;
+}
+
+/**
+ * Returns true for transient SQLite contention/flush errors (`database is locked`, `SQLITE_BUSY`,
+ * or transient `disk I/O error`) where a brief backoff retry can recover cleanly.
+ */
+export function isTransientSqliteError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const nested =
+    err && typeof err === "object" && Array.isArray((err as { errors?: unknown[] }).errors)
+      ? (err as { errors: Array<{ message?: unknown }> }).errors
+          .map((e) => String(e?.message ?? ""))
+          .join(" ")
+      : "";
+  return /disk I\/O error|database is locked|SQLITE_BUSY|SQLITE_IOERR/i.test(`${raw} ${nested}`);
 }
 
 /**
@@ -434,6 +448,120 @@ export async function promptSaveFileCrossVersion(
     return { ok: true, message: `Exported successfully to ${baseName}.`, filePath: selectedPath };
   } catch (err) {
     logger.error(err, `Failed writing exported file ${options.defaultFileName}`);
+    return { ok: false, message: formatZoteroError(err) };
+  }
+}
+
+/**
+ * Cross-version Zotero 7–10 Open FilePicker for importing UTF-8 text/JSON files (FR-13.3).
+ */
+export async function promptOpenTextFileCrossVersion(
+  win: Window,
+  options: {
+    title: string;
+    filterLabel: string;
+    filterPattern: string;
+  },
+): Promise<{ ok: boolean; text?: string; filePath?: string; message: string }> {
+  const io = getIoUtils();
+  if (!io || typeof io.readUTF8 !== "function") {
+    return { ok: false, message: "Zotero IOUtils is unavailable in this environment." };
+  }
+
+  let selectedPath: string | null = null;
+
+  try {
+    const chromeUtils = (
+      globalThis as unknown as {
+        ChromeUtils?: {
+          importESModule?: (uri: string) => {
+            FilePicker?: new () => {
+              modeOpen: number;
+              returnOK: number;
+              init: (parent: unknown, title: string, mode: number) => void;
+              appendFilter: (title: string, filter: string) => void;
+              file?: string;
+              show: () => Promise<number>;
+            };
+          };
+        };
+      }
+    ).ChromeUtils;
+
+    const ZoteroFilePicker =
+      chromeUtils?.importESModule?.("chrome://zotero/content/modules/filePicker.mjs")?.FilePicker;
+
+    if (ZoteroFilePicker) {
+      const fp = new ZoteroFilePicker();
+      fp.init(win, options.title, fp.modeOpen);
+      fp.appendFilter(options.filterLabel, options.filterPattern);
+      const rv = await fp.show();
+      if (rv !== fp.returnOK) {
+        return { ok: false, message: "Import cancelled." };
+      }
+      selectedPath = typeof fp.file === "string" && fp.file ? fp.file : null;
+    }
+  } catch (err) {
+    logger.debug(`Zotero Open FilePicker fallback: ${formatZoteroError(err)}`);
+  }
+
+  if (!selectedPath) {
+    try {
+      const fp = (
+        Components.classes as unknown as Record<
+          string,
+          {
+            createInstance: (iface: unknown) => {
+              init: (parent: unknown, title: string, mode: number) => void;
+              appendFilter: (title: string, filter: string) => void;
+              file?: { path: string };
+              open: (cb: (result: number) => void) => void;
+            };
+          }
+        >
+      )["@mozilla.org/filepicker;1"]?.createInstance(Components.interfaces.nsIFilePicker);
+
+      const nsIFilePicker = Components.interfaces.nsIFilePicker as unknown as {
+        modeOpen: number;
+        returnOK: number;
+      };
+
+      if (!fp || !nsIFilePicker) {
+        return { ok: false, message: "Zotero FilePicker is unavailable." };
+      }
+
+      const browsingContext = (win as Window & { browsingContext?: unknown }).browsingContext;
+      try {
+        fp.init(browsingContext ?? win, options.title, nsIFilePicker.modeOpen);
+      } catch {
+        fp.init(win, options.title, nsIFilePicker.modeOpen);
+      }
+
+      fp.appendFilter(options.filterLabel, options.filterPattern);
+
+      const rv = await new Promise<number>((resolve) => {
+        fp.open((res) => resolve(res));
+      });
+
+      if (rv !== nsIFilePicker.returnOK) {
+        return { ok: false, message: "Import cancelled." };
+      }
+      selectedPath = fp.file?.path ?? null;
+    } catch (err) {
+      logger.error(err, "Failed opening file picker");
+      return { ok: false, message: formatZoteroError(err) };
+    }
+  }
+
+  if (!selectedPath) {
+    return { ok: false, message: "Import cancelled." };
+  }
+
+  try {
+    const text = await io.readUTF8(selectedPath);
+    return { ok: true, text, filePath: selectedPath, message: "Loaded file." };
+  } catch (err) {
+    logger.error(err, `Failed reading file ${selectedPath}`);
     return { ok: false, message: formatZoteroError(err) };
   }
 }

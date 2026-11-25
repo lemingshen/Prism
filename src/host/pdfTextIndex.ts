@@ -4,7 +4,10 @@
  * index without blocking the UI thread, enabling grounded single-paper & cross-paper citations.
  */
 
+import { reconstructPageTextFromPdfItems } from "../core/annotations";
 import type { EvidenceSource } from "../core/citations";
+import { extractHtmlDocumentPages } from "../core/htmlText";
+import { convertPdfBytesToMarkdownPages } from "../core/pdf2mdAdapter";
 import type {
   AttachedMentionContext,
   ChatScope,
@@ -12,11 +15,31 @@ import type {
 } from "../core/types";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
-import { getReaderPdfDocument, type ZoteroReaderCompat } from "./readerAccess";
+import {
+  clonePdfTextItems,
+  extractReaderDomDocumentPages,
+  findReaderForAttachment,
+  getReaderDocumentType,
+  getReaderPdfDocument,
+  getReaderPdfViewerApp,
+  getReaderPdfViewerWindow,
+  type ZoteroReaderCompat,
+} from "./readerAccess";
+
+export type PdfExtractionSource =
+  | "pdf2md"
+  | "pdfjs"
+  | "reader_dom"
+  | "html_snapshot"
+  | "dom"
+  | "pdfworker"
+  | "fulltext_cache"
+  | "metadata";
 
 export interface ExtractedPaperPage {
   pageNumber: number;
   pageIndex: number;
+  sectionTitle?: string;
   text: string;
 }
 
@@ -25,13 +48,31 @@ export interface ExtractedPaperBundle {
   attachmentKey?: string;
   paperTitle: string;
   authorYear?: string;
+  totalPages?: number;
+  extractionSource?: PdfExtractionSource;
   pages: ExtractedPaperPage[];
 }
+
+const SOURCE_PRIORITY: Record<PdfExtractionSource, number> = {
+  pdf2md: 5,
+  pdfjs: 4,
+  reader_dom: 4,
+  html_snapshot: 3,
+  pdfworker: 3,
+  dom: 2,
+  fulltext_cache: 1,
+  metadata: 0,
+};
 
 const MAX_CACHE_ENTRIES = 24;
 const pageCache = new Map<
   string,
-  { cachedAt: number; pagesByNumber: Map<number, ExtractedPaperPage> }
+  {
+    cachedAt: number;
+    source: PdfExtractionSource;
+    totalPages: number;
+    pagesByNumber: Map<number, ExtractedPaperPage>;
+  }
 >();
 
 /**
@@ -45,17 +86,23 @@ function yieldFrame(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function mergePagesIntoCache(key: string, pages: ExtractedPaperPage[]): ExtractedPaperPage[] {
+function mergePagesIntoCache(
+  key: string,
+  pages: ExtractedPaperPage[],
+  source: PdfExtractionSource,
+  totalPages: number,
+): ExtractedPaperPage[] {
   let entry = pageCache.get(key);
-  if (!entry) {
-    if (pageCache.size >= MAX_CACHE_ENTRIES) {
+  if (!entry || SOURCE_PRIORITY[source] > SOURCE_PRIORITY[entry.source]) {
+    if (!entry && pageCache.size >= MAX_CACHE_ENTRIES) {
       const oldestKey = pageCache.keys().next().value;
       if (oldestKey) pageCache.delete(oldestKey);
     }
-    entry = { cachedAt: Date.now(), pagesByNumber: new Map() };
+    entry = { cachedAt: Date.now(), source, totalPages, pagesByNumber: new Map() };
     pageCache.set(key, entry);
   }
   entry.cachedAt = Date.now();
+  entry.totalPages = Math.max(entry.totalPages, totalPages);
   for (const p of pages) {
     entry.pagesByNumber.set(p.pageNumber, p);
   }
@@ -106,6 +153,7 @@ function resolvePrimaryAttachment(item: Zotero.Item): {
   }
   const attIds = item.getAttachments?.() ?? [];
   let epubCandidate: Zotero.Item | null = null;
+  let htmlCandidate: Zotero.Item | null = null;
   for (const id of attIds) {
     const att = Zotero.Items.get(id);
     if (!att || att.deleted || isPrismInternal(att)) continue;
@@ -115,98 +163,430 @@ function resolvePrimaryAttachment(item: Zotero.Item): {
     }
     if (!epubCandidate && mime.includes("epub")) {
       epubCandidate = att;
+    } else if (!htmlCandidate && (mime.includes("html") || mime.includes("xhtml"))) {
+      htmlCandidate = att;
     }
   }
-  return { paper: item, attachment: epubCandidate };
+  return { paper: item, attachment: epubCandidate ?? htmlCandidate };
 }
 
-function findOpenReaderForAttachment(
-  win: Window,
-  attachmentId: number,
-): ZoteroReaderCompat | null {
+export interface RawPdfAttachmentData {
+  paper: Zotero.Item;
+  attachment: Zotero.Item;
+  bytes: Uint8Array;
+  filename: string;
+  title: string;
+  mtimeMs?: number;
+}
+
+const MAX_PDF2MD_BYTES = 45 * 1024 * 1024;
+
+/**
+ * Reads the raw PDF binary bytes directly from disk for a Zotero paper or attachment item.
+ * Used both for native raw PDF upload via provider Files APIs and for `@opendocsg/pdf2md`.
+ */
+export async function readPdfAttachmentBytes(
+  itemKey: string,
+  libraryIDOverride?: number,
+): Promise<RawPdfAttachmentData | null> {
+  if (typeof Zotero === "undefined") return null;
   try {
-    const readerApi = Zotero.Reader as unknown as {
-      _readers?: ZoteroReaderCompat[];
-      getByTabID?: (tabId: string) => ZoteroReaderCompat | undefined;
+    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
+    if (!item || item.deleted) return null;
+
+    const { paper, attachment } = resolvePrimaryAttachment(item);
+    if (!attachment || attachment.deleted) return null;
+    const mime = String(attachment.attachmentContentType ?? "").toLowerCase();
+    const isPdf = Boolean(attachment.isPDFAttachment?.() || mime === "application/pdf");
+    if (!isPdf) return null;
+
+    const io = (
+      globalThis as unknown as {
+        IOUtils?: {
+          exists: (p: string) => Promise<boolean>;
+          read: (p: string) => Promise<Uint8Array>;
+          stat?: (p: string) => Promise<{ lastModified?: number; size?: number }>;
+        };
+      }
+    ).IOUtils;
+    if (!io || typeof attachment.getFilePathAsync !== "function") return null;
+
+    const filePath = await attachment.getFilePathAsync();
+    if (!filePath || !(await io.exists(filePath))) return null;
+
+    let mtimeMs: number | undefined;
+    try {
+      const st = await io.stat?.(filePath);
+      if (typeof st?.lastModified === "number") {
+        mtimeMs = st.lastModified;
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    const rawBytes = await io.read(filePath);
+    if (!rawBytes || rawBytes.byteLength === 0) return null;
+    // Copy into clean Uint8Array in current compartment
+    const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+    const title = String(paper.getField?.("title") ?? attachment.attachmentFilename ?? "Paper").trim();
+    const filename = String(attachment.attachmentFilename ?? `${paper.key}.pdf`).trim() || `${paper.key}.pdf`;
+
+    return {
+      paper,
+      attachment,
+      bytes,
+      filename,
+      title,
+      mtimeMs,
     };
-    const readers = readerApi?._readers ?? [];
-    for (const r of readers) {
-      if (r?.itemID === attachmentId) {
-        return r;
-      }
-    }
-    const zWin = win as Window & { Zotero_Tabs?: { selectedID?: string } };
-    if (zWin.Zotero_Tabs?.selectedID) {
-      const active = readerApi?.getByTabID?.(zWin.Zotero_Tabs.selectedID);
-      if (active?.itemID === attachmentId) {
-        return active;
-      }
-    }
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    logger.debug(`Failed reading raw PDF attachment bytes: ${String(err)}`);
+    return null;
   }
-  return null;
+}
+
+/**
+ * Off-the-shelf LLM-tailored PDF-to-Markdown processor (`@opendocsg/pdf2md` + `unpdf`).
+ * Converts the raw PDF binary on disk into clean heading/list/paragraph-structured Markdown pages.
+ */
+async function readPagesWithPdf2Md(
+  att: Zotero.Item,
+): Promise<{ pages: ExtractedPaperPage[]; totalPages: number }> {
+  try {
+    const mime = String(att.attachmentContentType ?? "").toLowerCase();
+    if (!att.isPDFAttachment?.() && mime !== "application/pdf") {
+      return { pages: [], totalPages: 0 };
+    }
+    const io = (
+      globalThis as unknown as {
+        IOUtils?: {
+          exists: (p: string) => Promise<boolean>;
+          read: (p: string) => Promise<Uint8Array>;
+          stat?: (p: string) => Promise<{ size?: number }>;
+        };
+      }
+    ).IOUtils;
+    if (!io || typeof att.getFilePathAsync !== "function") {
+      return { pages: [], totalPages: 0 };
+    }
+    const filePath = await att.getFilePathAsync();
+    if (!filePath || !(await io.exists(filePath))) {
+      return { pages: [], totalPages: 0 };
+    }
+    try {
+      const st = await io.stat?.(filePath);
+      if (typeof st?.size === "number" && st.size > MAX_PDF2MD_BYTES) {
+        return { pages: [], totalPages: 0 };
+      }
+    } catch {
+      // Proceed and check byteLength after read
+    }
+    const rawBytes = await io.read(filePath);
+    if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_PDF2MD_BYTES) {
+      return { pages: [], totalPages: 0 };
+    }
+    const result = await convertPdfBytesToMarkdownPages(rawBytes);
+    return {
+      pages: result.pages,
+      totalPages: result.totalPages,
+    };
+  } catch (err) {
+    logger.debug(`@opendocsg/pdf2md conversion fell back to PDF.js/fulltext: ${String(err)}`);
+    return { pages: [], totalPages: 0 };
+  }
+}
+
+function splitRawFulltextIntoPages(raw: string): ExtractedPaperPage[] {
+  if (!raw.trim()) return [];
+
+  // Prefer explicit form-feed `\f` page separators whenever present
+  if (raw.includes("\f")) {
+    const rawPages = raw.split("\f");
+    const pages: ExtractedPaperPage[] = [];
+    rawPages.forEach((txt, idx) => {
+      const cleaned = txt
+        .replace(/\r\n/g, "\n")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      if (cleaned) {
+        pages.push({ pageNumber: idx + 1, pageIndex: idx, text: cleaned });
+      }
+    });
+    if (pages.length > 0) return pages;
+  }
+
+  // Fallback when `\f` markers aren't present: split cleanly on paragraph/sentence boundaries
+  // at realistic academic page size (~4,800 chars) instead of mid-word truncation.
+  const targetChunkSize = 4800;
+  const pages: ExtractedPaperPage[] = [];
+  const normalized = raw
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  let cursor = 0;
+  while (cursor < normalized.length && pages.length < 80) {
+    let end = Math.min(normalized.length, cursor + targetChunkSize);
+    if (end < normalized.length) {
+      const paraBreak = normalized.lastIndexOf("\n\n", end);
+      if (paraBreak > cursor + targetChunkSize * 0.55) {
+        end = paraBreak + 2;
+      } else {
+        const lineBreak = normalized.lastIndexOf("\n", end);
+        if (lineBreak > cursor + targetChunkSize * 0.65) {
+          end = lineBreak + 1;
+        } else {
+          const spaceBreak = normalized.lastIndexOf(" ", end);
+          if (spaceBreak > cursor + targetChunkSize * 0.8) {
+            end = spaceBreak + 1;
+          }
+        }
+      }
+    }
+    const slice = normalized.slice(cursor, end).trim();
+    if (slice) {
+      const idx = pages.length;
+      pages.push({ pageNumber: idx + 1, pageIndex: idx, text: slice });
+    }
+    if (end <= cursor) break;
+    cursor = end;
+  }
+  return pages;
 }
 
 async function readPagesFromOpenPdfJs(
   reader: ZoteroReaderCompat,
   focusPage?: number | null,
-  maxPages = 28,
-): Promise<ExtractedPaperPage[]> {
-  const pdfDoc = getReaderPdfDocument(reader);
-  if (!pdfDoc || typeof pdfDoc.getPage !== "function") {
-    return [];
-  }
-  const numPages = Math.max(0, Number(pdfDoc.numPages ?? 0));
-  if (numPages === 0) return [];
+  requestedPages?: number[],
+  maxPages = 40,
+): Promise<{ pages: ExtractedPaperPage[]; totalPages: number; source: PdfExtractionSource }> {
+  const pdfApp = getReaderPdfViewerApp(reader);
+  let pdfDoc = getReaderPdfDocument(reader);
 
-  // Select pages smartly: all pages up to `maxPages`, or prioritizing early + focus + late pages
-  const pageNums = new Set<number>();
-  if (numPages <= maxPages) {
-    for (let p = 1; p <= numPages; p += 1) pageNums.add(p);
-  } else {
-    for (let p = 1; p <= Math.min(10, numPages); p += 1) pageNums.add(p);
-    if (focusPage && focusPage >= 1 && focusPage <= numPages) {
-      for (let p = Math.max(1, focusPage - 3); p <= Math.min(numPages, focusPage + 4); p += 1) {
-        pageNums.add(p);
-      }
-    }
-    for (let p = Math.max(1, numPages - 4); p <= numPages; p += 1) pageNums.add(p);
-    let step = 11;
-    while (pageNums.size < maxPages && step < numPages) {
-      pageNums.add(step);
-      step += Math.max(1, Math.floor((numPages - 10) / 10));
-    }
-  }
-
-  const ordered = Array.from(pageNums).sort((a, b) => a - b);
-  const pages: ExtractedPaperPage[] = [];
-
-  let extractedCount = 0;
-  for (const pageNum of ordered) {
+  if (!pdfDoc && pdfApp?.pdfLoadingTask?.promise) {
     try {
-      const pageObj = await pdfDoc.getPage(pageNum);
-      const tc = await pageObj.getTextContent();
-      const rawText = (tc.items ?? [])
-        .map((it) => `${it.str ?? ""}${it.hasEOL ? "\n" : " "}`)
-        .join("")
-        .replace(/[ \t]+/g, " ")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      if (rawText) {
-        pages.push({ pageNumber: pageNum, pageIndex: pageNum - 1, text: rawText });
+      const loaded = await Promise.race([
+        pdfApp.pdfLoadingTask.promise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+      ]);
+      if (loaded && typeof loaded.getPage === "function") {
+        pdfDoc = loaded;
       }
     } catch {
-      // Skip individual unreadable page
-    }
-    extractedCount += 1;
-    // Yield periodically to keep Zotero PDF scrolling smooth (`NFR-1`)
-    if (extractedCount % 3 === 0) {
-      await yieldFrame();
+      // Fall through to fallback paths
     }
   }
 
-  return pages;
+  const numPages = Math.max(
+    0,
+    Number(pdfDoc?.numPages ?? 0) || Number(pdfApp?.pagesCount ?? 0),
+  );
+
+  if (pdfDoc && typeof pdfDoc.getPage === "function" && numPages > 0) {
+    const pageNums = new Set<number>();
+    // Always guarantee explicitly requested pages are extracted first
+    for (const rp of requestedPages ?? []) {
+      const p = Math.round(rp);
+      if (p >= 1 && p <= numPages) pageNums.add(p);
+    }
+
+    if (numPages <= maxPages) {
+      for (let p = 1; p <= numPages; p += 1) pageNums.add(p);
+    } else {
+      for (let p = 1; p <= Math.min(12, numPages); p += 1) pageNums.add(p);
+      if (focusPage && focusPage >= 1 && focusPage <= numPages) {
+        for (let p = Math.max(1, focusPage - 3); p <= Math.min(numPages, focusPage + 4); p += 1) {
+          pageNums.add(p);
+        }
+      }
+      for (let p = Math.max(1, numPages - 4); p <= numPages; p += 1) pageNums.add(p);
+      let step = 13;
+      while (pageNums.size < maxPages && step < numPages) {
+        pageNums.add(step);
+        step += Math.max(1, Math.floor((numPages - 12) / 14));
+      }
+    }
+
+    const ordered = Array.from(pageNums).sort((a, b) => a - b);
+    const pages: ExtractedPaperPage[] = [];
+
+    let extractedCount = 0;
+    for (const pageNum of ordered) {
+      try {
+        let tc: { items?: ArrayLike<import("./readerAccess").PdfJsTextItemRaw | undefined> } | null =
+          null;
+        try {
+          const pageObj = await pdfDoc.getPage(pageNum);
+          tc = await pageObj.getTextContent();
+        } catch {
+          const pageViewObj = pdfApp?.pdfViewer?._pages?.[pageNum - 1]?.pdfPage;
+          if (pageViewObj && typeof pageViewObj.getTextContent === "function") {
+            tc = await pageViewObj.getTextContent();
+          }
+        }
+        const clonedItems = clonePdfTextItems(tc?.items);
+        const reconstructed = reconstructPageTextFromPdfItems(clonedItems);
+        if (reconstructed) {
+          pages.push({ pageNumber: pageNum, pageIndex: pageNum - 1, text: reconstructed });
+        }
+      } catch (err) {
+        logger.debug(`PDF.js page ${pageNum} extraction skipped: ${String(err)}`);
+      }
+      extractedCount += 1;
+      // Yield periodically to keep Zotero PDF scrolling smooth (`NFR-1`)
+      if (extractedCount % 3 === 0) {
+        await yieldFrame();
+      }
+    }
+
+    if (pages.length > 0) {
+      return { pages, totalPages: numPages, source: "pdfjs" };
+    }
+  }
+
+  // Fallback for open reader when `pdfDoc.getPage()` is unavailable: read rendered `.textLayer` DOM pages
+  try {
+    const viewerWin = getReaderPdfViewerWindow(reader);
+    const doc = viewerWin?.document;
+    if (doc) {
+      const pageEls = doc.querySelectorAll<HTMLElement>(".page[data-page-number]");
+      const domPages: ExtractedPaperPage[] = [];
+      for (let i = 0; i < pageEls.length; i += 1) {
+        const el = pageEls[i]!;
+        const pNum = Number.parseInt(el.getAttribute("data-page-number") ?? "", 10);
+        if (!Number.isFinite(pNum) || pNum < 1) continue;
+        const textLayer = el.querySelector<HTMLElement>(".textLayer");
+        if (!textLayer) continue;
+        const spans = textLayer.querySelectorAll<HTMLElement>("span, div");
+        const parts: string[] = [];
+        for (let j = 0; j < spans.length; j += 1) {
+          const sp = spans[j]!;
+          if (sp.children.length > 0) continue;
+          const t = (sp.textContent ?? "").trim();
+          if (t) parts.push(t);
+        }
+        const text = parts.join(" ").replace(/[ \t]+/g, " ").trim();
+        if (text) {
+          domPages.push({ pageNumber: pNum, pageIndex: pNum - 1, text });
+        }
+      }
+      if (domPages.length > 0) {
+        domPages.sort((a, b) => a.pageNumber - b.pageNumber);
+        return {
+          pages: domPages,
+          totalPages: Math.max(numPages, domPages[domPages.length - 1]!.pageNumber),
+          source: "dom",
+        };
+      }
+    }
+  } catch (err) {
+    logger.debug(`Open reader DOM fallback skipped: ${String(err)}`);
+  }
+
+  return { pages: [], totalPages: numPages, source: "pdfjs" };
+}
+
+async function readPagesFromPdfWorker(
+  att: Zotero.Item,
+): Promise<{ pages: ExtractedPaperPage[]; totalPages: number }> {
+  try {
+    const workerApi = (
+      Zotero as unknown as {
+        PDFWorker?: {
+          getFullText?: (
+            attachmentId: number,
+            maxPages?: number,
+          ) => Promise<
+            | {
+                text?: string;
+                totalPages?: number;
+                pages?: Array<string | { text?: string; pageNumber?: number }>;
+              }
+            | string
+            | null
+          >;
+        };
+      }
+    ).PDFWorker;
+    if (typeof workerApi?.getFullText !== "function") {
+      return { pages: [], totalPages: 0 };
+    }
+    const res = await Promise.race([
+      workerApi.getFullText(att.id),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+    ]);
+    if (!res) return { pages: [], totalPages: 0 };
+    if (typeof res === "string") {
+      const pages = splitRawFulltextIntoPages(res);
+      return { pages, totalPages: pages.length };
+    }
+    if (Array.isArray(res.pages) && res.pages.length > 0) {
+      const pages: ExtractedPaperPage[] = [];
+      res.pages.forEach((entry, idx) => {
+        const rawText = typeof entry === "string" ? entry : String(entry?.text ?? "");
+        const cleaned = rawText
+          .replace(/\r\n/g, "\n")
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+        const pageNumber =
+          typeof entry === "object" && typeof entry?.pageNumber === "number" && entry.pageNumber > 0
+            ? Math.round(entry.pageNumber)
+            : idx + 1;
+        if (cleaned) {
+          pages.push({ pageNumber, pageIndex: pageNumber - 1, text: cleaned });
+        }
+      });
+      if (pages.length > 0) {
+        return {
+          pages,
+          totalPages: Math.max(Number(res.totalPages ?? 0), pages.length),
+        };
+      }
+    }
+    if (typeof res.text === "string" && res.text.trim()) {
+      const pages = splitRawFulltextIntoPages(res.text);
+      return {
+        pages,
+        totalPages: Math.max(Number(res.totalPages ?? 0), pages.length),
+      };
+    }
+  } catch (err) {
+    logger.debug(`Zotero.PDFWorker.getFullText skipped: ${String(err)}`);
+  }
+  return { pages: [], totalPages: 0 };
+}
+
+async function readPagesFromHtmlSnapshotFile(
+  att: Zotero.Item,
+): Promise<ExtractedPaperPage[]> {
+  try {
+    const mime = String(att.attachmentContentType ?? "").toLowerCase();
+    if (!mime.includes("html") && !mime.includes("xhtml")) {
+      return [];
+    }
+    const io = (
+      globalThis as unknown as {
+        IOUtils?: { exists: (p: string) => Promise<boolean>; readUTF8: (p: string) => Promise<string> };
+      }
+    ).IOUtils;
+    if (!io || typeof att.getFilePathAsync !== "function") {
+      return [];
+    }
+    const filePath = await att.getFilePathAsync();
+    if (!filePath || !(await io.exists(filePath))) {
+      return [];
+    }
+    const html = await io.readUTF8(filePath);
+    const { pages } = extractHtmlDocumentPages(html);
+    return pages;
+  } catch (err) {
+    logger.debug(`HTML snapshot extraction skipped: ${String(err)}`);
+    return [];
+  }
 }
 
 async function readPagesFromZoteroFulltextCache(
@@ -229,33 +609,7 @@ async function readPagesFromZoteroFulltextCache(
       return [];
     }
     const raw = await io.readUTF8(cacheFile.path);
-    if (!raw.trim()) return [];
-
-    // Zotero's `pdftotext` inserts form-feed `\f` page separators
-    if (raw.includes("\f")) {
-      const rawPages = raw.split("\f");
-      const pages: ExtractedPaperPage[] = [];
-      rawPages.forEach((txt, idx) => {
-        const cleaned = txt.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-        if (cleaned) {
-          pages.push({ pageNumber: idx + 1, pageIndex: idx, text: cleaned });
-        }
-      });
-      if (pages.length > 0) return pages;
-    }
-
-    // Fallback: slice into ~2,400-char page-sized chunks when `\f` markers aren't present
-    const chunkSize = 2400;
-    const pages: ExtractedPaperPage[] = [];
-    const normalized = raw.replace(/[ \t]+/g, " ").trim();
-    for (let i = 0; i < normalized.length && pages.length < 40; i += chunkSize) {
-      const slice = normalized.slice(i, i + chunkSize).trim();
-      if (slice) {
-        const idx = pages.length;
-        pages.push({ pageNumber: idx + 1, pageIndex: idx, text: slice });
-      }
-    }
-    return pages;
+    return splitRawFulltextIntoPages(raw);
   } catch {
     return [];
   }
@@ -263,41 +617,114 @@ async function readPagesFromZoteroFulltextCache(
 
 /**
  * Extracts page-numbered text for a Zotero paper item (using live PDF.js when open,
- * Zotero fulltext cache when unopened, and abstract metadata fallback).
+ * Zotero PDFWorker / fulltext cache when unopened, and abstract metadata fallback).
  */
 export async function extractPaperBundle(
   win: Window,
   item: Zotero.Item,
   focusPage?: number | null,
+  requestedPages?: number[],
 ): Promise<ExtractedPaperBundle> {
   const { paper, attachment } = resolvePrimaryAttachment(item);
   const paperTitle = String(paper.getField?.("title") ?? "Untitled paper").trim();
   const authorYear = formatAuthorYear(paper);
 
   let pages: ExtractedPaperPage[] = [];
+  let totalPages = 0;
+  let extractionSource: PdfExtractionSource = "metadata";
+
   if (attachment) {
+    const openReader = findReaderForAttachment(win, attachment.id);
     const cached = pageCache.get(attachment.key);
     const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 5 * 60_000);
-    const focusCovered =
-      !focusPage || focusPage < 1 || Boolean(cached?.pagesByNumber.has(focusPage));
+    // Upgrade cache if an open PDF.js reader is now available and cache came from a low-fidelity fallback
+    const needsUpgrade = Boolean(
+      openReader && cached && SOURCE_PRIORITY[cached.source] < SOURCE_PRIORITY.pdfjs,
+    );
+    const requiredPages = [
+      ...(focusPage && focusPage >= 1 ? [Math.round(focusPage)] : []),
+      ...(requestedPages ?? []).map((p) => Math.round(p)).filter((p) => p >= 1),
+    ];
+    const allRequiredCovered = requiredPages.every((p) => Boolean(cached?.pagesByNumber.has(p)));
 
-    if (cacheValid && cached && focusCovered) {
+    if (cacheValid && cached && !needsUpgrade && allRequiredCovered) {
       pages = Array.from(cached.pagesByNumber.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+      totalPages = cached.totalPages || pages.length;
+      extractionSource = cached.source;
     } else {
-      const openReader = findOpenReaderForAttachment(win, attachment.id);
       let freshlyRead: ExtractedPaperPage[] = [];
-      if (openReader) {
-        freshlyRead = await readPagesFromOpenPdfJs(openReader, focusPage);
+      let freshSource: PdfExtractionSource = "metadata";
+      let freshTotal = 0;
+
+      const docType = getReaderDocumentType(openReader, attachment);
+
+      if (docType === "pdf") {
+        // Primary off-the-shelf LLM-tailored Markdown processor (`@opendocsg/pdf2md` + `unpdf`)
+        const mdRes = await readPagesWithPdf2Md(attachment);
+        if (mdRes.pages.length > 0) {
+          freshlyRead = mdRes.pages;
+          freshSource = "pdf2md";
+          freshTotal = mdRes.totalPages;
+        }
+
+        if (freshlyRead.length === 0 && openReader) {
+          const res = await readPagesFromOpenPdfJs(openReader, focusPage, requiredPages);
+          freshlyRead = res.pages;
+          freshSource = res.source;
+          freshTotal = res.totalPages;
+        }
+        if (freshlyRead.length === 0) {
+          const workerRes = await readPagesFromPdfWorker(attachment);
+          if (workerRes.pages.length > 0) {
+            freshlyRead = workerRes.pages;
+            freshSource = "pdfworker";
+            freshTotal = workerRes.totalPages;
+          }
+        }
+      } else {
+        // EPUB & HTML Web Snapshot extraction (FR-12.3): live reader DOM -> HTML snapshot file -> Zotero fulltext cache
+        if (openReader) {
+          const domPages = extractReaderDomDocumentPages(openReader);
+          if (domPages.length > 0) {
+            freshlyRead = domPages;
+            freshSource = "reader_dom";
+            freshTotal = domPages.length;
+          }
+        }
+        if (freshlyRead.length === 0 && docType === "snapshot") {
+          const htmlPages = await readPagesFromHtmlSnapshotFile(attachment);
+          if (htmlPages.length > 0) {
+            freshlyRead = htmlPages;
+            freshSource = "html_snapshot";
+            freshTotal = htmlPages.length;
+          }
+        }
       }
       if (freshlyRead.length === 0) {
-        freshlyRead = await readPagesFromZoteroFulltextCache(attachment);
+        const cachePages = await readPagesFromZoteroFulltextCache(attachment);
+        if (cachePages.length > 0) {
+          freshlyRead = cachePages;
+          freshSource = "fulltext_cache";
+          freshTotal = cachePages.length;
+        }
       }
+
       if (freshlyRead.length > 0) {
-        pages = mergePagesIntoCache(attachment.key, freshlyRead);
+        pages = mergePagesIntoCache(
+          attachment.key,
+          freshlyRead,
+          freshSource,
+          Math.max(freshTotal, freshlyRead.length),
+        );
+        const updated = pageCache.get(attachment.key);
+        totalPages = updated?.totalPages ?? Math.max(freshTotal, pages.length);
+        extractionSource = updated?.source ?? freshSource;
       } else if (cacheValid && cached) {
         pages = Array.from(cached.pagesByNumber.values()).sort(
           (a, b) => a.pageNumber - b.pageNumber,
         );
+        totalPages = cached.totalPages || pages.length;
+        extractionSource = cached.source;
       }
     }
   }
@@ -316,6 +743,8 @@ export async function extractPaperBundle(
       .join("\n");
     if (fallbackText) {
       pages = [{ pageNumber: 1, pageIndex: 0, text: fallbackText }];
+      totalPages = Math.max(totalPages, 1);
+      extractionSource = "metadata";
     }
   }
 
@@ -324,6 +753,8 @@ export async function extractPaperBundle(
     attachmentKey: attachment?.key,
     paperTitle,
     authorYear,
+    totalPages: totalPages || pages.length,
+    extractionSource,
     pages,
   };
 }
@@ -404,12 +835,22 @@ export function selectRelevantPagesFromBundle(
 
   if (options?.currentPage) {
     addPage(options.currentPage);
+    // Include adjacent continuation page so sections wrapping across page breaks (e.g. Introduction p.1->p.2) stay intact
+    if (chosen.size < maxPages) {
+      addPage(options.currentPage + 1);
+    }
   }
 
   // Respect explicit page references in the user's question (`page 4`, `p. 4`, `第4页`)
   for (const m of userQuery.matchAll(/(?:page|p\.?)\s*(\d+)|第\s*(\d+)\s*页/gi)) {
     const p = Number(m[1] ?? m[2]);
     if (Number.isFinite(p) && p > 0) addPage(p);
+  }
+
+  // For single-paper reading with enough budget, ensure Pages 1–2 (Abstract + Introduction) are included
+  if (maxPages >= 5) {
+    if (chosen.size < maxPages) addPage(1);
+    if (chosen.size < maxPages) addPage(2);
   }
 
   const queryTerms = tokenizeQuery(userQuery);
@@ -440,6 +881,10 @@ export async function buildTurnEvidenceCatalog(
   options: {
     scope: ChatScope;
     includeActivePaper: boolean;
+    /** When true, active paper is sent as a native raw PDF via provider Files API—skip local pre-processing for it */
+    skipActivePaperPreprocess?: boolean;
+    /** Effective model context window (tokens) used to include the entire paper whenever it fits */
+    maxContextTokens?: number;
     context: ReadingContextSnapshot;
     attachedQuotes: Array<{ text: string; pageNumber?: number }>;
     attachedMentions?: AttachedMentionContext[];
@@ -467,8 +912,13 @@ export async function buildTurnEvidenceCatalog(
     }
   };
 
-  // 1. Active paper (when in paper scope and included)
-  if (options.scope === "paper" && options.includeActivePaper && options.context.itemKey) {
+  // 1. Active paper (when in paper scope, included, and NOT already provided natively as a raw PDF)
+  if (
+    options.scope === "paper" &&
+    options.includeActivePaper &&
+    !options.skipActivePaperPreprocess &&
+    options.context.itemKey
+  ) {
     try {
       const active = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, options.context.itemKey);
       addItem(active);
@@ -541,12 +991,12 @@ export async function buildTurnEvidenceCatalog(
           libId: number,
           onlyTopLevel?: boolean,
           includeDeleted?: boolean,
-          excludeAnnotations?: boolean,
+          asIDs?: boolean,
         ) => Promise<Zotero.Item[]>;
       };
       const allTop =
         typeof itemsApi?.getAll === "function"
-          ? await itemsApi.getAll(libraryID, true, false, true)
+          ? await itemsApi.getAll(libraryID, true, false, false)
           : [];
       const queryTerms = tokenizeQuery(options.userQuery);
       const scored = allTop
@@ -613,7 +1063,11 @@ export async function buildTurnEvidenceCatalog(
     }
   }
 
-  const pagesPerPaper = crossPaper ? (selectedPapers.length > 4 ? 1 : 2) : 5;
+  // In single-paper mode, budget generously (~50% of the model's context window, up to 60 pages)
+  // so the agent sees the ENTIRE paper (every page, section, table, and appendix) by default!
+  const effectiveCtx = Math.max(8_000, options.maxContextTokens ?? 128_000);
+  const singlePaperCharBudget = Math.min(260_000, Math.max(24_000, Math.floor(effectiveCtx * 1.8)));
+  const pagesPerPaper = crossPaper ? (selectedPapers.length > 4 ? 1 : 2) : 60;
 
   for (const paper of selectedPapers) {
     const isActivePaper = paper.key === options.context.itemKey;
@@ -623,12 +1077,36 @@ export async function buildTurnEvidenceCatalog(
       isActivePaper ? options.context.currentPage : null,
     );
 
-    const chosenPages = selectRelevantPagesFromBundle(bundle, options.userQuery, {
-      currentPage: isActivePaper ? options.context.currentPage : null,
-      maxPages: pagesPerPaper,
-    });
+    let chosenPages: ExtractedPaperPage[];
+    if (!crossPaper && bundle.pages.length > 0) {
+      const totalChars = bundle.pages.reduce((sum, p) => sum + Math.min(p.text.length, 12000), 0);
+      if (totalChars <= singlePaperCharBudget && bundle.pages.length <= pagesPerPaper) {
+        // Entire paper fits cleanly in context — present EVERY page in order (Page 1..N)!
+        chosenPages = [...bundle.pages];
+      } else {
+        // Very large book/thesis: pack as many priority pages as fit within the character budget
+        const prioritized = selectRelevantPagesFromBundle(bundle, options.userQuery, {
+          currentPage: isActivePaper ? options.context.currentPage : null,
+          maxPages: Math.min(pagesPerPaper, bundle.pages.length),
+        });
+        const packed: ExtractedPaperPage[] = [];
+        let usedChars = 0;
+        for (const p of prioritized) {
+          const len = Math.min(p.text.length, 12000);
+          if (packed.length > 0 && usedChars + len > singlePaperCharBudget) continue;
+          packed.push(p);
+          usedChars += len;
+        }
+        chosenPages = packed.sort((a, b) => a.pageNumber - b.pageNumber);
+      }
+    } else {
+      chosenPages = selectRelevantPagesFromBundle(bundle, options.userQuery, {
+        currentPage: isActivePaper ? options.context.currentPage : null,
+        maxPages: pagesPerPaper,
+      });
+    }
 
-    // If active paper has a live viewport passage on currentPage and wasn't extracted by PDF.js getPage, include it
+    // If active paper has a live viewport passage on currentPage and wasn't extracted yet, include it
     if (
       isActivePaper &&
       options.context.viewportPassage &&
@@ -651,7 +1129,7 @@ export async function buildTurnEvidenceCatalog(
         authorYear: bundle.authorYear,
         pageNumber: page.pageNumber,
         pageIndex: page.pageIndex,
-        excerpt: page.text.slice(0, crossPaper ? 1100 : 1600),
+        excerpt: page.text.slice(0, crossPaper ? 2600 : 12000),
       });
     }
   }

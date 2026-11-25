@@ -1,6 +1,7 @@
 import hljs from "highlight.js/lib/common";
 import MarkdownIt from "markdown-it";
 import type { CitationAnchor } from "../types";
+import { resolveEmojiShortcode } from "./inlineExtras";
 import { renderLatexWithKatex } from "./katexRenderer";
 import { parseMermaidDiagram, sanitizeInlineSvg, type MermaidDiagramSvg } from "./mermaidSvg";
 
@@ -64,7 +65,11 @@ function normalizeLooseGfmTables(markdown: string): string {
     if (!inFence && trimmed === "") {
       const prev = (out[out.length - 1] ?? "").trim();
       const next = (lines[i + 1] ?? "").trim();
+      const nextAfter = (lines[i + 2] ?? "").trim();
+      // Never merge two distinct tables when `next` is the header of a new table followed by its separator row
+      const nextStartsNewTable = next.includes("|") && isSep(nextAfter);
       if (
+        !nextStartsNewTable &&
         prev.includes("|") &&
         next.includes("|") &&
         (isSep(next) || isSep(prev) || (prev.startsWith("|") && next.startsWith("|")))
@@ -106,13 +111,15 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     typographer: false,
   });
 
-  // Strict link protocol allowlist (allows http, https, zotero; blocks javascript:, vbscript:, etc.)
+  // Strict link protocol allowlist (allows http, https, zotero, mailto, local anchors, data:image; blocks javascript:, vbscript:, etc.)
   md.validateLink = (url: string): boolean => {
     const trimmed = url.trim().toLowerCase();
     return (
       trimmed.startsWith("https://") ||
       trimmed.startsWith("http://") ||
       trimmed.startsWith("zotero://") ||
+      trimmed.startsWith("mailto:") ||
+      trimmed.startsWith("#") ||
       trimmed.startsWith("data:image/")
     );
   };
@@ -244,6 +251,115 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     return false;
   });
 
+  // Safe inline HTML formatting subset (`<sub>`, `<sup>`, `<s>`, `<del>`, `<mark>`, `<u>`, `<kbd>`, `<abbr title="...">`)
+  // while keeping `html: false` so `<script>`, `<iframe>`, and event handlers stay 100% escaped/XSS-safe.
+  md.inline.ruler.before("html_inline", "prism_safe_html_inline", (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    if (src.charCodeAt(pos) !== 0x3c /* < */) return false;
+    const rest = src.slice(pos, state.posMax);
+
+    const abbrMatch = rest.match(
+      /^<abbr(?:\s+title=(?:"([^"]*)"|'([^']*)'))?\s*>([\s\S]+?)<\/abbr>/i,
+    );
+    if (abbrMatch && abbrMatch[3]) {
+      if (!silent) {
+        const token = state.push("prism_safe_html_inline", "abbr", 0);
+        token.meta = {
+          tag: "abbr",
+          title: abbrMatch[1] ?? abbrMatch[2] ?? "",
+          inner: abbrMatch[3],
+        };
+      }
+      state.pos += abbrMatch[0].length;
+      return true;
+    }
+
+    const tagMatch = rest.match(/^<(sub|sup|del|s|mark|u|kbd)>([\s\S]+?)<\/\1>/i);
+    if (tagMatch && tagMatch[1] && tagMatch[2]) {
+      if (!silent) {
+        const token = state.push("prism_safe_html_inline", tagMatch[1].toLowerCase(), 0);
+        token.meta = {
+          tag: tagMatch[1].toLowerCase(),
+          inner: tagMatch[2],
+        };
+      }
+      state.pos += tagMatch[0].length;
+      return true;
+    }
+
+    return false;
+  });
+
+  // Inline `==highlight==`, `~sub~`, `^sup^`, and `:emoji:` shortcodes
+  md.inline.ruler.before("emphasis", "prism_inline_extras", (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    const ch = src.charCodeAt(pos);
+    const rest = src.slice(pos, state.posMax);
+
+    // `:emoji:` shortcode
+    if (ch === 0x3a /* : */) {
+      const m = rest.match(/^:([a-z0-9_+-]{2,32}):/i);
+      if (m && m[1]) {
+        const emoji = resolveEmojiShortcode(m[1]);
+        if (emoji) {
+          if (!silent) {
+            const token = state.push("text", "", 0);
+            token.content = emoji;
+          }
+          state.pos += m[0].length;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    // `==highlight==`
+    if (ch === 0x3d /* = */ && rest.startsWith("==")) {
+      const m = rest.match(/^==(?!\s)([^=\n]*[^=\s\n])==/);
+      if (m && m[1]) {
+        if (!silent) {
+          const token = state.push("prism_safe_html_inline", "mark", 0);
+          token.meta = { tag: "mark", inner: m[1] };
+        }
+        state.pos += m[0].length;
+        return true;
+      }
+      return false;
+    }
+
+    // `^sup^` (no inner whitespace so plain expressions like `2^3 + 4^5` stay untouched)
+    if (ch === 0x5e /* ^ */) {
+      const m = rest.match(/^\^([^\s^]+)\^/);
+      if (m && m[1]) {
+        if (!silent) {
+          const token = state.push("prism_safe_html_inline", "sup", 0);
+          token.meta = { tag: "sup", inner: m[1] };
+        }
+        state.pos += m[0].length;
+        return true;
+      }
+      return false;
+    }
+
+    // `~sub~` (no inner whitespace & exclude `~~strikethrough~~`)
+    if (ch === 0x7e /* ~ */ && !rest.startsWith("~~")) {
+      const m = rest.match(/^~([^\s~]+)~(?!~)/);
+      if (m && m[1]) {
+        if (!silent) {
+          const token = state.push("prism_safe_html_inline", "sub", 0);
+          token.meta = { tag: "sub", inner: m[1] };
+        }
+        state.pos += m[0].length;
+        return true;
+      }
+      return false;
+    }
+
+    return false;
+  });
+
   // Inline Citation Chip rule: `[1]`, `[1, 2]`, `[p. 4]`, `[S1]`, `[Smith et al., 2024, p. 4]`
   md.inline.ruler.before("link", "prism_citation", (state, silent) => {
     const src = state.src;
@@ -356,6 +472,24 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   });
 
   // Custom renderers for KaTeX math, citations, task checkboxes, links, images, tables, and code blocks
+  md.renderer.rules.prism_safe_html_inline = (tokens, idx, _options, env) => {
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      tag?: string;
+      title?: string;
+      inner?: string;
+    };
+    const tag = meta.tag ?? "span";
+    const innerHtml = md.renderInline(meta.inner ?? "", env);
+    if (tag === "abbr") {
+      const titleAttr = meta.title ? ` title="${escapeAttr(meta.title)}"` : "";
+      return `<abbr class="prism-abbr"${titleAttr}>${innerHtml}</abbr>`;
+    }
+    if (tag === "kbd") {
+      return `<kbd class="prism-kbd">${innerHtml}</kbd>`;
+    }
+    return `<${tag}>${innerHtml}</${tag}>`;
+  };
+
   md.renderer.rules.prism_math_block = (tokens, idx) => {
     const latex = tokens[idx]?.content ?? "";
     const rendered = renderLatexWithKatex(latex, "block");

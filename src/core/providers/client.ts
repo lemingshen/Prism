@@ -96,6 +96,7 @@ export interface StreamResult {
   audios?: GeneratedAudioOutput[];
   toolCalls: ToolCall[];
   webSources?: ProviderWebSource[];
+  stopReason?: string;
   usage?: TokenUsage;
   aborted: boolean;
 }
@@ -298,17 +299,301 @@ function extractRejectedNativeTools(
   return rejected;
 }
 
+const ARXIV_URL_RE =
+  /(?:^|\/\/)(?:(?:www|export)\.)?(?:arxiv\.org\/(?:abs|pdf|html)|ar5iv\.labs\.arxiv\.org\/html)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?\/\d{7})(?:v\d+)?(?:\.pdf)?(?:[/?#]|$)/i;
+const ARXIV_TITLE_PREFIX_RE =
+  /^\[?\s*(?:arxiv\s*:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?\s*\]?(?:\s+|[:\-–—|]|$)/i;
+const DOI_URL_RE = /(?:^|\/\/)(?:dx\.)?doi\.org\/(10\.\d{4,9}\/[^\s#?]+)/i;
+const ACL_URL_RE = /(?:^|\/\/)(?:www\.)?aclanthology\.org\/([A-Za-z0-9._-]+?)(?:\.pdf)?(?:\/|[?#]|$)/i;
+const LEADING_SOURCE_NOISE_RES = [
+  /^\[?\s*(?:arxiv\s*:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\s*\]?\s*[:\-–—|]?\s+/i,
+  /^(?:\[?pdf\]?|quick\s+review|paper\s+review|paper\s+summary|brief\s+review|summary\s+of|review\s+of|notes?\s+on)\s*[:\-–—|]?\s+/i,
+];
+const SITE_SUFFIX_HINT_RE =
+  /\b(?:arxiv|openreview|github|flower|baselines|medium|towards|blog|scholar|ieee|acm|springer|nature|science|neurips|icml|iclr|cvpr|aaai|acl|emnlp|proceedings|docs|documentation|pdf|wikipedia|hugging\s*face|papers\s+with\s+code|researchgate|sciencedirect|semanticscholar|review|summary)\b/i;
+const DISTINCT_WORK_SUFFIX_RE =
+  /^(?:part\s+(?:2|3|4|ii|iii|iv)|ii|iii|iv|v\d+|revisited|extended|a\s+survey|survey|erratum|corrigendum|rebuttal|comment\s+on|reply\s+to|addendum|supplement)\b/i;
+const HAS_CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const TRACKING_QUERY_PARAMS = new Set([
+  "ref",
+  "source",
+  "fbclid",
+  "gclid",
+  "mc_cid",
+  "mc_eid",
+  "si",
+  "spm",
+]);
+
+function extractArxivIdFromUrl(rawUrl: string): string | null {
+  const m = rawUrl.match(ARXIV_URL_RE);
+  return m?.[1] ? m[1].toLowerCase() : null;
+}
+
+function extractArxivIdFromTitle(title: string): string | null {
+  const m = title.trim().match(ARXIV_TITLE_PREFIX_RE);
+  return m?.[1] ? m[1].toLowerCase() : null;
+}
+
+/**
+ * Normalizes a web source URL to a canonical identity key so mirrors/variants of the same
+ * paper (e.g. `arxiv.org/abs/2010.01264` vs `arxiv.org/pdf/2010.01264v2.pdf`, OpenReview
+ * `/forum` vs `/pdf`, tracking params, fragments, trailing slashes) deduplicate cleanly.
+ */
+export function canonicalizeWebSourceUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  const arxivId = extractArxivIdFromUrl(trimmed);
+  if (arxivId) {
+    return `arxiv:${arxivId}`;
+  }
+  const doiMatch = trimmed.match(DOI_URL_RE);
+  if (doiMatch?.[1]) {
+    return `doi:${doiMatch[1].toLowerCase().replace(/\/+$/, "")}`;
+  }
+  const aclMatch = trimmed.match(ACL_URL_RE);
+  if (aclMatch?.[1]) {
+    return `acl:${aclMatch[1].toLowerCase()}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^(?:www|m)\./, "");
+    if (host === "openreview.net" && /^\/(?:forum|pdf)\/?$/i.test(parsed.pathname)) {
+      const id = parsed.searchParams.get("id")?.trim();
+      if (id) {
+        return `openreview:${id}`;
+      }
+    }
+    const cleanParams: Array<[string, string]> = [];
+    parsed.searchParams.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower)) {
+        return;
+      }
+      cleanParams.push([key, value]);
+    });
+    cleanParams.sort(([a], [b]) => a.localeCompare(b));
+    const query =
+      cleanParams.length > 0
+        ? `?${cleanParams.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
+        : "";
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${host}${pathname}${query}`;
+  } catch {
+    return trimmed.replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function stripWebSourceTitleNoise(title: string): string {
+  let clean = title.trim().replace(/\s+/g, " ");
+  for (let pass = 0; pass < 3; pass += 1) {
+    let changed = false;
+    for (const re of LEADING_SOURCE_NOISE_RES) {
+      const next = clean.replace(re, "").trim();
+      if (next.length > 0 && next !== clean) {
+        clean = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const pipeMatch = clean.match(/^(.+?)\s+(?:\||::|—|–)\s+[^|]+$/);
+  if (pipeMatch?.[1] && pipeMatch[1].trim().length >= 20) {
+    clean = pipeMatch[1].trim();
+  }
+  const dashMatch = clean.match(/^(.+?)\s+-\s+(.+)$/);
+  if (
+    dashMatch?.[1] &&
+    dashMatch[2] &&
+    (dashMatch[1].trim().length >= 30 ||
+      (dashMatch[1].trim().length >= 18 && SITE_SUFFIX_HINT_RE.test(dashMatch[2])))
+  ) {
+    clean = dashMatch[1].trim();
+  }
+  return clean.replace(/\s*(?:\.{3}|…)\s*$/, "").trim();
+}
+
+function normalizeAlnumSpaces(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function scoreWebSourceUrl(url: string, cited?: boolean): number {
+  let score = 5;
+  const lower = url.toLowerCase();
+  const isPdf = /\/pdf(?:\/|\?|$)|\.pdf(?:[?#]|$)/i.test(lower);
+  if (
+    !isPdf &&
+    /(?:^|\/\/)(?:(?:dx\.)?doi\.org|arxiv\.org\/abs\/|openreview\.net\/forum|aclanthology\.org\/|dl\.acm\.org|ieeexplore\.ieee\.org|proceedings\.neurips\.cc|proceedings\.mlr\.press|openaccess\.thecvf\.com|link\.springer\.com|nature\.com|science\.org|pubmed\.ncbi\.nlm\.nih\.gov|pmc\.ncbi\.nlm\.nih\.gov|ncbi\.nlm\.nih\.gov\/pmc|usenix\.org|ndss-symposium\.org|iclr\.cc|icml\.cc|aaai\.org)/i.test(
+      lower,
+    )
+  ) {
+    score = 40;
+  } else if (
+    /(?:^|\/\/)(?:(?:www\.)?semanticscholar\.org|scholar\.google\.|arxiv\.org\/html\/|ar5iv\.labs\.arxiv\.org|huggingface\.co\/papers|github\.com)/i.test(
+      lower,
+    )
+  ) {
+    score = 25;
+  } else if (isPdf) {
+    score = 15;
+  }
+  if (cited) {
+    score += 10;
+  }
+  return score;
+}
+
+function scoreWebSourceTitle(rawTitle: string, url: string): number {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return -100;
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    // Malformed URL — keep empty host fallback
+  }
+  if (host && trimmed.toLowerCase() === host) {
+    return -30;
+  }
+  const clean = stripWebSourceTitleNoise(trimmed);
+  let score = Math.min(clean.length, 130) / 2;
+  if (LEADING_SOURCE_NOISE_RES.some((re) => re.test(trimmed))) {
+    score -= 25;
+  }
+  if (/\s+(?:\||::|—|–|-)\s+[^|-]+$/.test(trimmed) && clean.length < trimmed.length - 4) {
+    score -= 15;
+  }
+  return score;
+}
+
+interface IndexedWebSource {
+  source: ProviderWebSource;
+  canonicalUrl: string;
+  arxivId: string | null;
+  cleanTitle: string;
+  normTitle: string;
+  wordCount: number;
+  isBareHost: boolean;
+  urlScore: number;
+  titleScore: number;
+}
+
+function indexWebSource(src: ProviderWebSource): IndexedWebSource {
+  const canonicalUrl = canonicalizeWebSourceUrl(src.url);
+  const arxivId = extractArxivIdFromUrl(src.url) ?? extractArxivIdFromTitle(src.title);
+  const cleanTitle = stripWebSourceTitleNoise(src.title);
+  const normTitle = normalizeAlnumSpaces(cleanTitle);
+  const wordCount = normTitle ? normTitle.split(" ").length : 0;
+  let isBareHost = false;
+  try {
+    const host = new URL(src.url).hostname.replace(/^www\./i, "").toLowerCase();
+    isBareHost = src.title.trim().toLowerCase() === host;
+  } catch {
+    // Malformed URL — leave as false
+  }
+  return {
+    source: src,
+    canonicalUrl,
+    arxivId,
+    cleanTitle,
+    normTitle,
+    wordCount,
+    isBareHost,
+    urlScore: scoreWebSourceUrl(src.url, src.cited),
+    titleScore: scoreWebSourceTitle(src.title, src.url),
+  };
+}
+
+function isSameWebSource(a: IndexedWebSource, b: IndexedWebSource): boolean {
+  if (a.canonicalUrl === b.canonicalUrl) {
+    return true;
+  }
+  if (a.arxivId && b.arxivId && a.arxivId === b.arxivId) {
+    return true;
+  }
+  if (a.isBareHost || b.isBareHost || a.normTitle.length < 16 || b.normTitle.length < 16) {
+    return false;
+  }
+  if (a.normTitle === b.normTitle) {
+    return true;
+  }
+  const [short, long] =
+    a.normTitle.length <= b.normTitle.length ? [a, b] : [b, a];
+  const isSubstantialPrefix =
+    short.normTitle.length >= 32 &&
+    (short.wordCount >= 4 || (HAS_CJK_RE.test(short.normTitle) && short.normTitle.length >= 12));
+  if (!isSubstantialPrefix || !long.normTitle.startsWith(`${short.normTitle} `)) {
+    return false;
+  }
+  const remainder = long.normTitle.slice(short.normTitle.length + 1);
+  if (DISTINCT_WORK_SUFFIX_RE.test(remainder)) {
+    return false;
+  }
+  // Avoid merging "Title" with "Title: A Survey" / "Title: Subtitle" when the shorter title
+  // ended right at a colon boundary in the longer title.
+  if (!short.cleanTitle.includes(":")) {
+    const colonIdx = long.cleanTitle.indexOf(":");
+    if (colonIdx > 0) {
+      const beforeColonNorm = normalizeAlnumSpaces(long.cleanTitle.slice(0, colonIdx));
+      if (beforeColonNorm === short.normTitle) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Collapses duplicate mirrors of the same paper or web page (arXiv abs/pdf, OpenReview,
+ * Semantic Scholar, publisher pages, blog reviews, and truncated titles) into one canonical
+ * entry while preserving `cited: true` and choosing the cleanest title and landing URL.
+ */
+export function deduplicateWebSources(sources: ProviderWebSource[]): ProviderWebSource[] {
+  const entries: IndexedWebSource[] = [];
+  for (const raw of sources) {
+    const candidate = indexWebSource(raw);
+    const matchIdx = entries.findIndex((existing) => isSameWebSource(existing, candidate));
+    if (matchIdx === -1) {
+      entries.push(candidate);
+      continue;
+    }
+    const existing = entries[matchIdx]!;
+    const mergedCited = Boolean(existing.source.cited || candidate.source.cited);
+    const pickCandidateUrl = candidate.urlScore > existing.urlScore;
+    const pickCandidateTitle = candidate.titleScore > existing.titleScore;
+    const bestUrl = pickCandidateUrl ? candidate.source.url : existing.source.url;
+    const bestTitle = pickCandidateTitle ? candidate.source.title : existing.source.title;
+    const mergedSource: ProviderWebSource = mergedCited
+      ? { title: bestTitle, url: bestUrl, cited: true }
+      : { title: bestTitle, url: bestUrl };
+    const mergedIndexed = indexWebSource(mergedSource);
+    // Preserve richer metadata across the merged group so later mirrors still match
+    mergedIndexed.arxivId = existing.arxivId ?? candidate.arxivId;
+    if (candidate.normTitle.length > existing.normTitle.length && !candidate.isBareHost) {
+      mergedIndexed.cleanTitle = candidate.cleanTitle;
+      mergedIndexed.normTitle = candidate.normTitle;
+      mergedIndexed.wordCount = candidate.wordCount;
+    } else if (existing.normTitle.length > mergedIndexed.normTitle.length && !existing.isBareHost) {
+      mergedIndexed.cleanTitle = existing.cleanTitle;
+      mergedIndexed.normTitle = existing.normTitle;
+      mergedIndexed.wordCount = existing.wordCount;
+    }
+    mergedIndexed.urlScore = Math.max(existing.urlScore, candidate.urlScore);
+    mergedIndexed.titleScore = Math.max(existing.titleScore, candidate.titleScore);
+    entries[matchIdx] = mergedIndexed;
+  }
+  return entries.map((e) => e.source);
+}
+
 function appendUniqueWebSources(
   target: ProviderWebSource[],
   incoming: ProviderWebSource[],
 ): void {
-  const seen = new Set(target.map((s) => s.url));
-  for (const src of incoming) {
-    if (!seen.has(src.url)) {
-      seen.add(src.url);
-      target.push(src);
-    }
-  }
+  if (incoming.length === 0) return;
+  const merged = deduplicateWebSources([...target, ...incoming]);
+  target.splice(0, target.length, ...merged);
 }
 
 function isPlainGeminiTextPart(part: Record<string, unknown>): boolean {
@@ -415,6 +700,9 @@ export async function streamChatCompletion(options: {
   enableNativeTools?: boolean;
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
   disableToolCalls?: boolean;
+  enablePromptCaching?: boolean;
+  promptCacheKey?: string;
+  geminiCachedContent?: string;
   maxOutputTokens?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
@@ -432,6 +720,9 @@ export async function streamChatCompletion(options: {
     enableNativeTools = false,
     disabledNativeTools,
     disableToolCalls = false,
+    enablePromptCaching,
+    promptCacheKey,
+    geminiCachedContent,
     maxOutputTokens,
     signal,
     callbacks,
@@ -452,6 +743,9 @@ export async function streamChatCompletion(options: {
     enableNativeTools,
     disabledNativeTools,
     disableToolCalls,
+    enablePromptCaching,
+    promptCacheKey,
+    geminiCachedContent,
     maxOutputTokens,
   });
 
@@ -503,7 +797,10 @@ export async function streamChatCompletion(options: {
   let inputTokens = 0;
   let outputTokens = 0;
   let reasoningTokens: number | undefined;
+  let cacheReadTokens: number | undefined;
+  let cacheWriteTokens: number | undefined;
   let hasUsage = false;
+  let stopReason: string | undefined;
 
   try {
     let response: Response;
@@ -715,6 +1012,9 @@ export async function streamChatCompletion(options: {
           pendingToolCalls.set(delta.index, existing);
         }
       }
+      if (chunk.stopReason) {
+        stopReason = chunk.stopReason;
+      }
       if (chunk.usage) {
         hasUsage = true;
         if (typeof chunk.usage.inputTokens === "number") {
@@ -725,6 +1025,12 @@ export async function streamChatCompletion(options: {
         }
         if (typeof chunk.usage.reasoningTokens === "number") {
           reasoningTokens = chunk.usage.reasoningTokens;
+        }
+        if (typeof chunk.usage.cacheReadTokens === "number") {
+          cacheReadTokens = chunk.usage.cacheReadTokens;
+        }
+        if (typeof chunk.usage.cacheWriteTokens === "number") {
+          cacheWriteTokens = chunk.usage.cacheWriteTokens;
         }
       }
       if (chunk.done) {
@@ -759,7 +1065,15 @@ export async function streamChatCompletion(options: {
         inputTokens,
         outputTokens,
         reasoningTokens,
-        estimatedCostUsd: estimateUsageCostUsd(caps, inputTokens, outputTokens),
+        ...(cacheReadTokens && cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+        ...(cacheWriteTokens && cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+        estimatedCostUsd: estimateUsageCostUsd(caps, inputTokens, outputTokens, {
+          apiStyle,
+          category: profile.category,
+          model: profile.model,
+          cacheReadTokens,
+          cacheWriteTokens,
+        }),
       };
     }
 
@@ -845,6 +1159,7 @@ export async function streamChatCompletion(options: {
       audios: audios.length > 0 ? audios : undefined,
       toolCalls: assembledToolCalls,
       webSources: webSources.length > 0 ? webSources : undefined,
+      ...(stopReason ? { stopReason } : {}),
       usage,
       aborted: false,
     };
@@ -881,6 +1196,10 @@ export async function runChatWithTools(options: {
   tools?: ToolDefinition[];
   executeTool?: ToolExecutor;
   enableNativeTools?: boolean;
+  enablePromptCaching?: boolean;
+  promptCacheKey?: string;
+  geminiCachedContent?: string;
+  onGeminiCacheInvalidated?: () => void;
   maxSteps?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
@@ -899,6 +1218,10 @@ export async function runChatWithTools(options: {
     tools = [],
     executeTool,
     enableNativeTools = true,
+    enablePromptCaching = true,
+    promptCacheKey,
+    geminiCachedContent,
+    onGeminiCacheInvalidated,
     maxSteps: rawMaxSteps = 6,
     signal,
     fetchImpl,
@@ -937,10 +1260,15 @@ export async function runChatWithTools(options: {
   let totalInput = 0;
   let totalOutput = 0;
   let totalReasoningTokens = 0;
+  let totalCacheReadTokens = 0;
+  let totalCacheWriteTokens = 0;
   let hasUsage = false;
   let toolsEnabled = caps.supportsTools && tools.length > 0 && Boolean(executeTool);
   let nativeToolsEnabled = enableNativeTools;
   const disabledNativeTools = new Set<NativeServerToolKind>();
+  let promptCachingEnabled = enablePromptCaching;
+  let activePromptCacheKey = promptCacheKey;
+  let activeGeminiCachedContent = enablePromptCaching ? geminiCachedContent : undefined;
   let includeReasoningSummary = true;
   let includeEncryptedReasoning = true;
   let effectiveReasoningEffort: ReasoningEffort | undefined = reasoningEffort;
@@ -951,7 +1279,15 @@ export async function runChatWithTools(options: {
           inputTokens: totalInput,
           outputTokens: totalOutput,
           reasoningTokens: totalReasoningTokens > 0 ? totalReasoningTokens : undefined,
-          estimatedCostUsd: estimateUsageCostUsd(caps, totalInput, totalOutput),
+          ...(totalCacheReadTokens > 0 ? { cacheReadTokens: totalCacheReadTokens } : {}),
+          ...(totalCacheWriteTokens > 0 ? { cacheWriteTokens: totalCacheWriteTokens } : {}),
+          estimatedCostUsd: estimateUsageCostUsd(caps, totalInput, totalOutput, {
+            apiStyle,
+            category: profile.category,
+            model: profile.model,
+            cacheReadTokens: totalCacheReadTokens,
+            cacheWriteTokens: totalCacheWriteTokens,
+          }),
         }
       : undefined;
 
@@ -962,6 +1298,7 @@ export async function runChatWithTools(options: {
       onReasoningStart: callbacks?.onReasoningStart,
       onReasoningEnd: callbacks?.onReasoningEnd,
       onReasoningDelta: (delta) => {
+        if (!delta) return;
         if (
           !emittedReasoningSeparator &&
           step > 0 &&
@@ -978,11 +1315,18 @@ export async function runChatWithTools(options: {
       onAudioOutput: callbacks?.onAudioOutput,
       onServerToolActivity: callbacks?.onServerToolActivity,
       onTextDelta: (delta) => {
-        if (!emittedSeparator && step > 0 && totalText.length > 0 && !totalText.endsWith("\n")) {
-          emittedSeparator = true;
+        if (!delta) return;
+        if (
+          !emittedSeparator &&
+          step > 0 &&
+          totalText.length > 0 &&
+          !totalText.endsWith("\n") &&
+          !delta.startsWith("\n")
+        ) {
           totalText += "\n\n";
           callbacks?.onTextDelta?.("\n\n");
         }
+        emittedSeparator = true;
         totalText += delta;
         callbacks?.onTextDelta?.(delta);
       },
@@ -990,7 +1334,7 @@ export async function runChatWithTools(options: {
 
     let stepResult!: StreamResult;
     let nativeFallbackRetries = 0;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
       try {
         stepResult = await streamChatCompletion({
           profile,
@@ -1002,6 +1346,9 @@ export async function runChatWithTools(options: {
           tools: toolsEnabled ? tools : undefined,
           enableNativeTools: nativeToolsEnabled,
           disabledNativeTools,
+          enablePromptCaching: promptCachingEnabled,
+          promptCacheKey: activePromptCacheKey,
+          geminiCachedContent: activeGeminiCachedContent,
           signal,
           fetchImpl,
           runtime,
@@ -1009,6 +1356,44 @@ export async function runChatWithTools(options: {
         });
         break;
       } catch (err) {
+        // 0a. Graceful fallback if an explicit Gemini CachedContent expired or was rejected
+        if (
+          activeGeminiCachedContent &&
+          apiStyle === "google" &&
+          err instanceof ProviderRequestError &&
+          (err.code === "not_found" ||
+            err.code === "bad_request" ||
+            /cached[_ ]?content|cache/i.test(err.message))
+        ) {
+          activeGeminiCachedContent = undefined;
+          onGeminiCacheInvalidated?.();
+          continue;
+        }
+
+        // 0b. Graceful fallback if a Claude-style proxy rejects `cache_control` markers (FR-10.1)
+        if (
+          promptCachingEnabled &&
+          apiStyle === "claude" &&
+          err instanceof ProviderRequestError &&
+          err.code === "bad_request" &&
+          /cache_control|ephemeral|prompt[_ ]?cach/i.test(err.message)
+        ) {
+          promptCachingEnabled = false;
+          continue;
+        }
+
+        // 0c. Graceful fallback if an OpenAI tier/endpoint rejects `prompt_cache_key` (FR-10.2)
+        if (
+          activePromptCacheKey &&
+          profile.category === "openai" &&
+          err instanceof ProviderRequestError &&
+          err.code === "bad_request" &&
+          /prompt_cache_key/i.test(err.message)
+        ) {
+          activePromptCacheKey = undefined;
+          continue;
+        }
+
         // 1a. Graceful fallback if an endpoint/tier rejects `include: ["reasoning.encrypted_content"]`
         if (
           includeEncryptedReasoning &&
@@ -1118,6 +1503,8 @@ export async function runChatWithTools(options: {
       totalInput += stepResult.usage.inputTokens;
       totalOutput += stepResult.usage.outputTokens;
       totalReasoningTokens += stepResult.usage.reasoningTokens ?? 0;
+      totalCacheReadTokens += stepResult.usage.cacheReadTokens ?? 0;
+      totalCacheWriteTokens += stepResult.usage.cacheWriteTokens ?? 0;
     }
 
     if (stepResult.aborted) {
@@ -1131,6 +1518,120 @@ export async function runChatWithTools(options: {
         toolCalls: [],
         usage: buildFinalUsage(),
         aborted: true,
+      };
+    }
+
+    // Handle Anthropic server-tool loop continuation (`stop_reason === "pause_turn"`):
+    // When Claude hits its internal per-request server-tool turn limit (e.g. many web_search
+    // calls), Anthropic returns `stop_reason: "pause_turn"` with no client tool_use blocks and
+    // expects the exact assistant content blocks echoed back with no new user message.
+    if (
+      apiStyle === "claude" &&
+      stepResult.stopReason === "pause_turn" &&
+      stepResult.toolCalls.length === 0 &&
+      stepResult.rawAnthropicContent &&
+      stepResult.rawAnthropicContent.length > 0
+    ) {
+      const pauseParts: LlmChatMessage["parts"] = stepResult.rawAnthropicContent.map((block) => ({
+        type: "raw_anthropic_block" as const,
+        block,
+      }));
+      const lastMsg = conversation[conversation.length - 1];
+      if (lastMsg && lastMsg.role === "assistant") {
+        lastMsg.parts = [...lastMsg.parts, ...pauseParts];
+      } else {
+        conversation.push({ role: "assistant", parts: pauseParts });
+      }
+      if (step < maxSteps - 1) {
+        continue;
+      }
+      let synthSeparator = false;
+      let synthReasoningSeparator = false;
+      const synthResult = await streamChatCompletion({
+        profile,
+        apiKey,
+        messages: conversation,
+        reasoningEffort: effectiveReasoningEffort,
+        includeReasoningSummary,
+        includeEncryptedReasoning,
+        tools: toolsEnabled ? tools : undefined,
+        enableNativeTools: nativeToolsEnabled,
+        disabledNativeTools,
+        disableToolCalls: true,
+        enablePromptCaching: promptCachingEnabled,
+        promptCacheKey: activePromptCacheKey,
+        signal,
+        fetchImpl,
+        runtime,
+        callbacks: {
+          onReasoningStart: callbacks?.onReasoningStart,
+          onReasoningEnd: callbacks?.onReasoningEnd,
+          onReasoningDelta: (delta) => {
+            if (!delta) return;
+            if (
+              !synthReasoningSeparator &&
+              totalReasoning.length > 0 &&
+              !totalReasoning.endsWith("\n") &&
+              !delta.startsWith("\n")
+            ) {
+              callbacks?.onReasoningDelta?.("\n\n");
+            }
+            synthReasoningSeparator = true;
+            callbacks?.onReasoningDelta?.(delta);
+          },
+          onImageOutput: callbacks?.onImageOutput,
+          onAudioOutput: callbacks?.onAudioOutput,
+          onTextDelta: (delta) => {
+            if (!delta) return;
+            if (
+              !synthSeparator &&
+              totalText.length > 0 &&
+              !totalText.endsWith("\n") &&
+              !delta.startsWith("\n")
+            ) {
+              totalText += "\n\n";
+              callbacks?.onTextDelta?.("\n\n");
+            }
+            synthSeparator = true;
+            totalText += delta;
+            callbacks?.onTextDelta?.(delta);
+          },
+        },
+      });
+      if (synthResult.reasoning) {
+        totalReasoning +=
+          totalReasoning && !totalReasoning.endsWith("\n") && !synthResult.reasoning.startsWith("\n")
+            ? `\n\n${synthResult.reasoning}`
+            : synthResult.reasoning;
+      }
+      if (synthResult.reasoningDurationMs) {
+        totalReasoningDurationMs += synthResult.reasoningDurationMs;
+      }
+      totalImages.push(...synthResult.images);
+      if (synthResult.audios) {
+        totalAudios.push(...synthResult.audios);
+      }
+      if (synthResult.webSources) {
+        appendUniqueWebSources(totalWebSources, synthResult.webSources);
+      }
+      if (synthResult.usage) {
+        hasUsage = true;
+        totalInput += synthResult.usage.inputTokens;
+        totalOutput += synthResult.usage.outputTokens;
+        totalReasoningTokens += synthResult.usage.reasoningTokens ?? 0;
+        totalCacheReadTokens += synthResult.usage.cacheReadTokens ?? 0;
+        totalCacheWriteTokens += synthResult.usage.cacheWriteTokens ?? 0;
+      }
+      return {
+        text: totalText,
+        reasoning: totalReasoning,
+        reasoningDurationMs: totalReasoningDurationMs || undefined,
+        images: totalImages,
+        audios: totalAudios.length > 0 ? totalAudios : undefined,
+        webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+        toolCalls: [],
+        usage: buildFinalUsage(),
+        aborted: synthResult.aborted,
       };
     }
 
@@ -1283,6 +1784,8 @@ export async function runChatWithTools(options: {
         enableNativeTools: keepToolsWithChoiceNone ? nativeToolsEnabled : false,
         disabledNativeTools: keepToolsWithChoiceNone ? disabledNativeTools : undefined,
         disableToolCalls: keepToolsWithChoiceNone,
+        enablePromptCaching: promptCachingEnabled,
+        promptCacheKey: activePromptCacheKey,
         signal,
         fetchImpl,
         runtime,
@@ -1290,6 +1793,7 @@ export async function runChatWithTools(options: {
           onReasoningStart: callbacks?.onReasoningStart,
           onReasoningEnd: callbacks?.onReasoningEnd,
           onReasoningDelta: (delta) => {
+            if (!delta) return;
             if (
               !synthReasoningSeparator &&
               totalReasoning.length > 0 &&
@@ -1304,11 +1808,17 @@ export async function runChatWithTools(options: {
           onImageOutput: callbacks?.onImageOutput,
           onAudioOutput: callbacks?.onAudioOutput,
           onTextDelta: (delta) => {
-            if (!synthSeparator && totalText.length > 0 && !totalText.endsWith("\n")) {
-              synthSeparator = true;
+            if (!delta) return;
+            if (
+              !synthSeparator &&
+              totalText.length > 0 &&
+              !totalText.endsWith("\n") &&
+              !delta.startsWith("\n")
+            ) {
               totalText += "\n\n";
               callbacks?.onTextDelta?.("\n\n");
             }
+            synthSeparator = true;
             totalText += delta;
             callbacks?.onTextDelta?.(delta);
           },
@@ -1335,6 +1845,8 @@ export async function runChatWithTools(options: {
         totalInput += synthResult.usage.inputTokens;
         totalOutput += synthResult.usage.outputTokens;
         totalReasoningTokens += synthResult.usage.reasoningTokens ?? 0;
+        totalCacheReadTokens += synthResult.usage.cacheReadTokens ?? 0;
+        totalCacheWriteTokens += synthResult.usage.cacheWriteTokens ?? 0;
       }
       return {
         text: totalText,

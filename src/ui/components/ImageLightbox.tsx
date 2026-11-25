@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { useI18n } from "../i18nContext";
 import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, NoteIcon } from "./Icons";
 
 export interface LightboxImage {
@@ -46,6 +47,7 @@ export function ImageLightbox({
   onClose: () => void;
   onSaveToNote?: (src: string, alt: string) => void;
 }): JSX.Element | null {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -82,7 +84,7 @@ export function ImageLightbox({
             <button
               type="button"
               class="prism-icon-btn"
-              title={copied ? "Image copied to clipboard" : "Copy image"}
+              title={copied ? t("msg.imageCopied") : t("msg.copyImage")}
               onClick={() => {
                 void handleCopyImage();
               }}
@@ -93,7 +95,7 @@ export function ImageLightbox({
               <button
                 type="button"
                 class="prism-icon-btn"
-                title="Save image to Zotero Note"
+                title={t("msg.saveImageToNote")}
                 onClick={() => onSaveToNote(image.src, image.alt)}
               >
                 <NoteIcon size={13} />
@@ -103,11 +105,16 @@ export function ImageLightbox({
               href={image.src}
               download={`${image.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`}
               class="prism-icon-btn"
-              title="Download image"
+              title={t("msg.downloadImage")}
             >
               <DownloadIcon size={14} />
             </a>
-            <button type="button" class="prism-icon-btn" title="Close (Esc)" onClick={onClose}>
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={t("picker.closeEsc")}
+              onClick={onClose}
+            >
               <CloseIcon size={14} />
             </button>
           </div>

@@ -17,11 +17,26 @@ declare namespace _ZoteroTypes {
       "showCostEstimates": boolean;
       "autoCompactEnabled": boolean;
       "enableProviderNativeTools": boolean;
+      "enablePromptCaching": boolean;
+      "webSearchProvider": string;
+      "webSearchMaxResults": number;
+      "webSearchSearxngUrl": string;
+      "webSearchFreeEngines": string;
+      "researchPersona": string;
+      "uiLocale": string;
+      "starterPrompts": string;
+      "monthlySpendAlertUsd": string;
+      "privacyGuard": string;
+      "autoCheckUpdates": boolean;
+      "lastUpdateCheckAt": string;
+      "cachedLatestVersion": string;
+      "cachedUpdateUrl": string;
       "toggleShortcut": string;
       "activeProviderId": string;
       "providers": string;
       "taskRouting": string;
       "effortByProvider": string;
+      "cachedModelsByProvider": string;
     };
   }
 }

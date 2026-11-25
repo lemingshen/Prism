@@ -464,7 +464,7 @@ class McpClientManager {
     const initReq = buildMcpJsonRpcRequest(1, "initialize", {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "zotero-prism", version: Zotero.Prism?.data.info?.version ?? "0.1.0" },
+      clientInfo: { name: "zotero-prism", version: Zotero.Prism?.data.info?.version ?? "1.0.0" },
     });
     const initializedNotification = { jsonrpc: "2.0", method: "notifications/initialized" };
     const listReq = buildMcpJsonRpcRequest(2, "tools/list", {});
@@ -602,7 +602,7 @@ class McpClientManager {
               capabilities: {},
               clientInfo: {
                 name: "zotero-prism",
-                version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+                version: Zotero.Prism?.data.info?.version ?? "1.0.0",
               },
             }),
           );
@@ -630,7 +630,7 @@ class McpClientManager {
         capabilities: {},
         clientInfo: {
           name: "zotero-prism",
-          version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+          version: Zotero.Prism?.data.info?.version ?? "1.0.0",
         },
       });
       const responses = await sendStdioMcpRpcSequence(

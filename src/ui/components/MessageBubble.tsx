@@ -1,19 +1,23 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { getNodeMarkdownText, type SiblingInfo } from "../../core/chat/tree";
-import { REASONING_EFFORT_LABELS } from "../../core/providers/catalog";
+import { getReasoningEffortLabel } from "../../core/i18n";
 import type {
+  AcademicCopyFormat,
   ApprovalProposal,
   ChatNode,
   CitationAnchor,
   ToolActivityRecord,
 } from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
+import { useI18n } from "../i18nContext";
 import { ApprovalCard } from "./ApprovalCard";
 import {
+  BookIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CodeIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
@@ -32,7 +36,6 @@ interface MessageBubbleProps {
   node: ChatNode;
   siblingInfo: SiblingInfo;
   mediaDataUrls?: Record<string, string>;
-  liveMarkdownInput?: boolean;
   isStreaming?: boolean;
   isReasoningStreaming?: boolean;
   initialReasoningElapsedMs?: number;
@@ -71,6 +74,11 @@ interface MessageBubbleProps {
     citations?: CitationAnchor[];
   }) => void;
   onExportReplyMarkdown?: (input: { title: string; markdown: string }) => void;
+  onCopyAcademicFormat?: (input: {
+    format: AcademicCopyFormat;
+    markdown: string;
+    citations?: CitationAnchor[];
+  }) => void;
 }
 
 function stripMarkdownToPlainText(markdown: string): string {
@@ -108,16 +116,17 @@ function BranchSwitcher({
   disabled?: boolean;
   onSwitch: (delta: -1 | 1) => void;
 }): JSX.Element | null {
+  const { t } = useI18n();
   if (siblingInfo.total <= 1) {
     return null;
   }
   return (
-    <div class="prism-branch-nav" aria-label="Switch message branch">
+    <div class="prism-branch-nav" aria-label={t("msg.switchBranchAria")}>
       <button
         type="button"
         class="prism-branch-btn"
         disabled={disabled || siblingInfo.index <= 0}
-        title="Previous branch"
+        title={t("msg.prevBranch")}
         onClick={() => onSwitch(-1)}
       >
         <ChevronLeftIcon size={11} />
@@ -129,7 +138,7 @@ function BranchSwitcher({
         type="button"
         class="prism-branch-btn"
         disabled={disabled || siblingInfo.index >= siblingInfo.total - 1}
-        title="Next branch"
+        title={t("msg.nextBranch")}
         onClick={() => onSwitch(1)}
       >
         <ChevronRightIcon size={11} />
@@ -193,6 +202,7 @@ function ThinkingDisclosure({
   onOpenImage?: (src: string, alt: string) => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
 }): JSX.Element {
+  const { t } = useI18n();
   const hasText = Boolean(reasoning && reasoning.trim().length > 0);
   const tools = toolActivities ?? [];
   const hasTools = tools.length > 0;
@@ -271,7 +281,11 @@ function ThinkingDisclosure({
     summaryMetaParts.push(formatDurationSeconds(displayDurationMs));
   }
   if (hasTools) {
-    summaryMetaParts.push(`${tools.length} tool${tools.length === 1 ? "" : "s"}`);
+    summaryMetaParts.push(
+      tools.length === 1
+        ? t("msg.toolsMetaOne")
+        : t("msg.toolsMeta", { count: tools.length }),
+    );
   }
   if (!isLive && reasoningTokens && reasoningTokens > 0) {
     summaryMetaParts.push(`${formatTokenCount(reasoningTokens)} tok`);
@@ -279,15 +293,17 @@ function ThinkingDisclosure({
 
   const headerTitle = isThinkingActive
     ? activeStepHeading
-      ? `Thinking · ${activeStepHeading}`
-      : "Thinking…"
+      ? t("msg.thinkingStep", { step: activeStepHeading })
+      : t("msg.thinking")
     : hasRunningTools && latestRunningTool
-      ? `Running ${latestRunningTool.name}…`
+      ? t("msg.runningTool", { name: latestRunningTool.name })
       : displayDurationMs && displayDurationMs >= 100
-        ? `Thought for ${formatDurationSeconds(displayDurationMs)}`
+        ? t("msg.thoughtFor", { duration: formatDurationSeconds(displayDurationMs) })
         : hasTools && !hasText
-          ? `Used ${tools.length} tool${tools.length === 1 ? "" : "s"}`
-          : "Thought process";
+          ? tools.length === 1
+            ? t("msg.usedToolsOne")
+            : t("msg.usedTools", { count: tools.length })
+          : t("msg.thoughtProcess");
 
   return (
     <div
@@ -303,11 +319,11 @@ function ThinkingDisclosure({
         title={
           hasExpandableContent
             ? isExpanded
-              ? "Hide reasoning and tool calls"
-              : "Show reasoning and tool calls"
+              ? t("msg.hideReasoning")
+              : t("msg.showReasoning")
             : reasoningTokens
-              ? "Model completed internal reasoning (verify your OpenAI organization to unlock detailed summary text)"
-              : "Model is reasoning…"
+              ? t("msg.internalReasoningHint")
+              : t("msg.modelReasoningHint")
         }
         onClick={() => {
           if (hasExpandableContent) {
@@ -346,7 +362,7 @@ function ThinkingDisclosure({
               {hasTools && (
                 <div class={`prism-thinking-tools ${hasText ? "has-reasoning" : ""}`}>
                   <div class="prism-thinking-tools-label">
-                    Tool calls ({tools.length})
+                    {t("msg.toolCalls", { count: tools.length })}
                   </div>
                   <div class="prism-tool-row">
                     {tools.map((act) => (
@@ -392,7 +408,9 @@ function ThinkingDisclosure({
                   }}
                 >
                   {copiedThoughts ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                  <span>{copiedThoughts ? "Copied reasoning" : "Copy reasoning"}</span>
+                  <span>
+                    {copiedThoughts ? t("msg.copiedReasoning") : t("msg.copyReasoning")}
+                  </span>
                 </button>
               </div>
             )}
@@ -414,7 +432,6 @@ export function MessageBubble({
   node,
   siblingInfo,
   mediaDataUrls,
-  liveMarkdownInput = true,
   isStreaming = false,
   isReasoningStreaming = false,
   initialReasoningElapsedMs,
@@ -438,11 +455,15 @@ export function MessageBubble({
   onSaveReplyAsNote,
   onExportReplyDocx,
   onExportReplyMarkdown,
+  onCopyAcademicFormat,
 }: MessageBubbleProps): JSX.Element {
+  const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
   const [copied, setCopied] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [activeSubmenu, setActiveSubmenu] = useState<"save-note" | "export" | null>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<
+    "copy-academic" | "save-note" | "export" | null
+  >(null);
   const [moreMenuCoords, setMoreMenuCoords] = useState<{
     top?: number;
     bottom?: number;
@@ -561,12 +582,14 @@ export function MessageBubble({
     const after = node.compactedTokensAfter ?? 0;
     const methodTag =
       node.compactionMethod === "native-openai"
-        ? "OpenAI Native"
+        ? t("msg.compactionOpenai")
         : node.compactionMethod === "native-claude"
-          ? "Claude Native"
+          ? t("msg.compactionClaude")
           : null;
     const savingsLabel =
-      before > 0 ? `~${formatTokenCount(before)} → ~${formatTokenCount(after)} tok` : "Checkpoint";
+      before > 0
+        ? `~${formatTokenCount(before)} → ~${formatTokenCount(after)} tok`
+        : t("msg.compactionCheckpoint");
 
     return (
       <article class="prism-compaction-card">
@@ -575,7 +598,7 @@ export function MessageBubble({
           class="prism-compaction-toggle"
           onClick={() => setCompactionExpanded((v) => !v)}
         >
-          <span class="prism-compaction-badge">Context Compacted</span>
+          <span class="prism-compaction-badge">{t("msg.contextCompacted")}</span>
           {methodTag && <span class="prism-compaction-method">{methodTag}</span>}
           <span class="prism-compaction-meta">{savingsLabel}</span>
           <span class="prism-thinking-chevron">{compactionExpanded ? "▾" : "▸"}</span>
@@ -669,8 +692,7 @@ export function MessageBubble({
           <div class="prism-inline-edit-box">
             <MarkdownComposer
               value={editText}
-              placeholder="Edit your prompt (supports Markdown, $LaTeX$, paste/drop images)…"
-              liveMode={liveMarkdownInput}
+              placeholder={t("composer.editPlaceholder")}
               images={editImages}
               maxHeightPx={180}
               resizable
@@ -690,7 +712,7 @@ export function MessageBubble({
               onJumpToCitation={onJumpToCitation}
             />
             <div class="prism-inline-edit-actions">
-              <span class="prism-inline-edit-hint">New branch · original kept</span>
+              <span class="prism-inline-edit-hint">{t("msg.editHint")}</span>
               <div class="prism-inline-edit-btns">
                 <button
                   type="button"
@@ -700,16 +722,16 @@ export function MessageBubble({
                     setEditImages([]);
                   }}
                 >
-                  Cancel
+                  {t("common.cancel")}
                 </button>
                 <button
                   type="button"
                   class="prism-btn-primary prism-btn-xs"
                   disabled={!canConfirmEdit}
-                  title="Submit edited prompt as a new sibling branch"
+                  title={t("composer.submitBranchTooltip")}
                   onClick={handleConfirmEdit}
                 >
-                  Send
+                  {t("common.send")}
                 </button>
               </div>
             </div>
@@ -736,7 +758,7 @@ export function MessageBubble({
                     class="prism-output-image"
                     src={img.src}
                     alt={img.alt}
-                    title={`Click to zoom · ${img.alt}`}
+                    title={t("composer.zoomImage", { name: img.alt })}
                     onClick={() => onOpenImage?.(img.src, img.alt)}
                   />
                 ))}
@@ -752,18 +774,18 @@ export function MessageBubble({
                 <button
                   type="button"
                   class="prism-action-btn"
-                  title="Edit message into a new branch"
+                  title={t("msg.editBranch")}
                   onClick={handleStartEdit}
                 >
                   <EditIcon size={12} />
-                  <span>Edit</span>
+                  <span>{t("common.edit")}</span>
                 </button>
               )}
               {content && (
                 <button
                   type="button"
                   class="prism-action-btn"
-                  title="Copy message"
+                  title={t("composer.copyMessage")}
                   onClick={handleCopy}
                 >
                   {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
@@ -798,7 +820,7 @@ export function MessageBubble({
         {node.model && <span class="prism-assistant-model">{node.model}</span>}
         {node.reasoningEffort && node.reasoningEffort !== "off" && (
           <span class="prism-effort-badge">
-            {REASONING_EFFORT_LABELS[node.reasoningEffort]}
+            {getReasoningEffortLabel(node.reasoningEffort, locale)}
           </span>
         )}
       </div>
@@ -831,7 +853,9 @@ export function MessageBubble({
           />
         ) : (
           isStreaming &&
-          !hasThinkingDisclosure && <span class="prism-waiting-label">Connecting…</span>
+          !hasThinkingDisclosure && (
+            <span class="prism-waiting-label">{t("msg.connecting")}</span>
+          )
         )}
 
         {displayImageUrls.length > 0 && (
@@ -842,7 +866,7 @@ export function MessageBubble({
                   class="prism-output-image"
                   src={img.src}
                   alt={img.alt}
-                  title={`Click to zoom · ${img.alt}`}
+                  title={t("composer.zoomImage", { name: img.alt })}
                   onClick={() => onOpenImage?.(img.src, img.alt)}
                 />
                 <div class="prism-output-image-bar">
@@ -850,21 +874,21 @@ export function MessageBubble({
                     <button
                       type="button"
                       class="prism-img-bar-btn"
-                      title="Save image to Zotero Note"
+                      title={t("msg.saveImageToNote")}
                       onClick={() => onSaveImageToNote(img.src, img.alt)}
                     >
                       <NoteIcon size={11} />
-                      <span>Save to Note</span>
+                      <span>{t("msg.saveToNote")}</span>
                     </button>
                   )}
                   <a
                     href={img.src}
                     download={`${img.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`}
                     class="prism-img-bar-btn"
-                    title="Download image"
+                    title={t("msg.downloadImage")}
                   >
                     <DownloadIcon size={11} />
-                    <span>Save</span>
+                    <span>{t("common.save")}</span>
                   </a>
                 </div>
               </div>
@@ -926,8 +950,10 @@ export function MessageBubble({
                   const uniquePapers = new Set(node.citations.map((c) => c.itemKey)).size;
                   const count = node.citations.length;
                   return uniquePapers > 1
-                    ? `${count} citations · ${uniquePapers} papers`
-                    : `${count} ${count === 1 ? "citation" : "citations"}`;
+                    ? t("msg.citationsMultiPaper", { count, papers: uniquePapers })
+                    : count === 1
+                      ? t("msg.citationsOne")
+                      : t("msg.citationsCount", { count });
                 })()}
               </span>
               <span class={`prism-thinking-chevron ${sourcesExpanded ? "is-open" : ""}`}>
@@ -942,13 +968,20 @@ export function MessageBubble({
                     key={`${cit.id}-${idx}`}
                     type="button"
                     class="prism-source-card"
-                    title={`Jump to p. ${cit.pageNumber}${cit.paperTitle ? ` in ${cit.paperTitle}` : ""}`}
+                    title={
+                      cit.paperTitle
+                        ? t("msg.jumpToPageInPaper", {
+                            page: cit.pageNumber,
+                            paper: cit.paperTitle,
+                          })
+                        : t("msg.jumpToPage", { page: cit.pageNumber })
+                    }
                     onClick={() => onJumpToCitation(cit)}
                   >
                     <div class="prism-source-card-head">
                       <span class="prism-source-chip">{cit.label ?? cit.id}</span>
                       <span class="prism-source-title">
-                        {cit.paperTitle ?? `Item ${cit.itemKey}`}
+                        {cit.paperTitle ?? `${t("scope.itemBadge")} ${cit.itemKey}`}
                       </span>
                       <span class="prism-source-page">p. {cit.pageNumber}</span>
                     </div>
@@ -971,7 +1004,7 @@ export function MessageBubble({
               {(node.errorAction === "compact" || node.errorCode === "context_length") &&
                 onCompactContext && (
                   <button type="button" class="prism-inline-link" onClick={onCompactContext}>
-                    Compact Context Now
+                    {t("msg.compactNow")}
                   </button>
                 )}
               {(node.errorAction === "switch-local" || node.errorCode === "offline") &&
@@ -981,7 +1014,7 @@ export function MessageBubble({
                     class="prism-inline-link"
                     onClick={onSwitchToLocalProvider}
                   >
-                    Switch to Local LLM
+                    {t("msg.switchLocal")}
                   </button>
                 )}
               {(node.errorAction === "retry" ||
@@ -989,12 +1022,12 @@ export function MessageBubble({
                 node.errorCode === "network") &&
                 onRegenerate && (
                   <button type="button" class="prism-inline-link" onClick={onRegenerate}>
-                    Retry Request
+                    {t("msg.retryRequest")}
                   </button>
                 )}
               {onOpenSettings && (
                 <button type="button" class="prism-inline-link" onClick={onOpenSettings}>
-                  Check Provider Settings
+                  {t("msg.checkSettings")}
                 </button>
               )}
             </div>
@@ -1015,8 +1048,8 @@ export function MessageBubble({
                 type="button"
                 class={`prism-msg-icon-btn ${copied ? "is-copied" : ""}`}
                 onClick={handleCopy}
-                title={copied ? "Copied!" : "Copy response"}
-                aria-label={copied ? "Copied" : "Copy response"}
+                title={copied ? t("common.copied") : t("msg.copyResponse")}
+                aria-label={copied ? t("common.copied") : t("msg.copyResponse")}
               >
                 {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
               </button>
@@ -1027,13 +1060,17 @@ export function MessageBubble({
                 class="prism-msg-icon-btn"
                 disabled={disabledActions}
                 onClick={onRegenerate}
-                title="Retry (regenerate into a new branch)"
-                aria-label="Retry response"
+                title={t("msg.retryBranch")}
+                aria-label={t("msg.retryAria")}
               >
                 <RefreshIcon size={13} />
               </button>
             )}
-            {content && (onSaveReplyAsNote || onExportReplyDocx || onExportReplyMarkdown) && (
+            {content &&
+              (onSaveReplyAsNote ||
+                onExportReplyDocx ||
+                onExportReplyMarkdown ||
+                onCopyAcademicFormat) && (
               <div class="prism-more-menu-wrap">
                 <button
                   ref={moreTriggerRef}
@@ -1042,8 +1079,8 @@ export function MessageBubble({
                   disabled={disabledActions}
                   aria-haspopup="menu"
                   aria-expanded={moreMenuOpen}
-                  aria-label="More actions"
-                  title="More actions"
+                  aria-label={t("msg.moreActions")}
+                  title={t("msg.moreActions")}
                   onClick={() => {
                     setMoreMenuOpen((prev) => {
                       const next = !prev;
@@ -1059,7 +1096,7 @@ export function MessageBubble({
                   <div
                     ref={moreMenuRef}
                     role="menu"
-                    aria-label="Response actions"
+                    aria-label={t("msg.responseActionsAria")}
                     class={`prism-more-menu placement-${moreMenuCoords.placement}`}
                     style={{
                       top: moreMenuCoords.top !== undefined ? `${moreMenuCoords.top}px` : undefined,
@@ -1084,7 +1121,7 @@ export function MessageBubble({
                       }}
                     >
                       <CopyIcon size={13} class="prism-more-item-icon" />
-                      <span class="prism-more-item-label">Copy</span>
+                      <span class="prism-more-item-label">{t("common.copy")}</span>
                     </button>
 
                     <button
@@ -1097,8 +1134,110 @@ export function MessageBubble({
                       onClick={handleCopyPlainText}
                     >
                       <FileTextIcon size={13} class="prism-more-item-icon" />
-                      <span class="prism-more-item-label">Copy plain text</span>
+                      <span class="prism-more-item-label">{t("msg.copyPlain")}</span>
                     </button>
+
+                    {onCopyAcademicFormat && (
+                      <div
+                        class="prism-more-sub-wrap"
+                        onMouseEnter={() => {
+                          if (moreMenuCoords.submenuSide !== "inline") {
+                            setActiveSubmenu("copy-academic");
+                          }
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-haspopup="menu"
+                          aria-expanded={activeSubmenu === "copy-academic"}
+                          class={`prism-more-item ${activeSubmenu === "copy-academic" ? "is-open" : ""}`}
+                          onClick={() =>
+                            setActiveSubmenu((curr) =>
+                              curr === "copy-academic" ? null : "copy-academic",
+                            )
+                          }
+                        >
+                          <CodeIcon size={13} class="prism-more-item-icon" />
+                          <span class="prism-more-item-label">{t("msg.copyForWriting")}</span>
+                          <ChevronRightIcon
+                            size={11}
+                            class={`prism-more-item-chevron ${
+                              moreMenuCoords.submenuSide === "inline" &&
+                              activeSubmenu === "copy-academic"
+                                ? "is-rotated"
+                                : ""
+                            }`}
+                          />
+                        </button>
+
+                        {activeSubmenu === "copy-academic" && (
+                          <div
+                            role="menu"
+                            aria-label={t("msg.copyAcademicAria")}
+                            class={`prism-more-submenu side-${moreMenuCoords.submenuSide}`}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="prism-more-item"
+                              onClick={() => {
+                                closeMoreMenu();
+                                onCopyAcademicFormat({
+                                  format: "latex",
+                                  markdown: content,
+                                  citations: node.citations,
+                                });
+                              }}
+                            >
+                              <CodeIcon size={13} class="prism-more-item-icon" />
+                              <span class="prism-more-item-text">
+                                <span class="prism-more-item-label">{t("msg.latexTitle")}</span>
+                                <span class="prism-more-item-desc">{t("msg.latexDesc")}</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="prism-more-item"
+                              onClick={() => {
+                                closeMoreMenu();
+                                onCopyAcademicFormat({
+                                  format: "obsidian",
+                                  markdown: content,
+                                  citations: node.citations,
+                                });
+                              }}
+                            >
+                              <FileTextIcon size={13} class="prism-more-item-icon" />
+                              <span class="prism-more-item-text">
+                                <span class="prism-more-item-label">{t("msg.obsidianTitle")}</span>
+                                <span class="prism-more-item-desc">{t("msg.obsidianDesc")}</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="prism-more-item"
+                              onClick={() => {
+                                closeMoreMenu();
+                                onCopyAcademicFormat({
+                                  format: "bibtex",
+                                  markdown: content,
+                                  citations: node.citations,
+                                });
+                              }}
+                            >
+                              <BookIcon size={13} class="prism-more-item-icon" />
+                              <span class="prism-more-item-text">
+                                <span class="prism-more-item-label">{t("msg.bibtexTitle")}</span>
+                                <span class="prism-more-item-desc">{t("msg.bibtexDesc")}</span>
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {(onSaveReplyAsNote || onExportReplyDocx || onExportReplyMarkdown) && (
                       <div class="prism-more-sep" role="separator" />
@@ -1123,7 +1262,7 @@ export function MessageBubble({
                             if (!hasActivePaper) {
                               closeMoreMenu();
                               onSaveReplyAsNote({
-                                title: deriveReplyTitle(content, "Prism Research Note"),
+                                title: deriveReplyTitle(content, t("msg.fallbackResearchNote")),
                                 markdown: content,
                                 standalone: true,
                                 citations: node.citations,
@@ -1139,7 +1278,7 @@ export function MessageBubble({
                           }}
                         >
                           <NoteIcon size={13} class="prism-more-item-icon" />
-                          <span class="prism-more-item-label">Save as note</span>
+                          <span class="prism-more-item-label">{t("msg.saveAsNote")}</span>
                           {hasActivePaper && (
                             <ChevronRightIcon
                               size={11}
@@ -1156,7 +1295,7 @@ export function MessageBubble({
                         {hasActivePaper && activeSubmenu === "save-note" && (
                           <div
                             role="menu"
-                            aria-label="Save as note options"
+                            aria-label={t("msg.saveAsNoteAria")}
                             class={`prism-more-submenu side-${moreMenuCoords.submenuSide}`}
                           >
                             <button
@@ -1166,7 +1305,7 @@ export function MessageBubble({
                               onClick={() => {
                                 closeMoreMenu();
                                 onSaveReplyAsNote({
-                                  title: deriveReplyTitle(content, "Prism Paper Note"),
+                                  title: deriveReplyTitle(content, t("msg.fallbackPaperNote")),
                                   markdown: content,
                                   standalone: false,
                                   citations: node.citations,
@@ -1178,8 +1317,8 @@ export function MessageBubble({
                             >
                               <NoteIcon size={13} class="prism-more-item-icon" />
                               <span class="prism-more-item-text">
-                                <span class="prism-more-item-label">Child Note</span>
-                                <span class="prism-more-item-desc">Under active paper</span>
+                                <span class="prism-more-item-label">{t("msg.childNote")}</span>
+                                <span class="prism-more-item-desc">{t("msg.childNoteDesc")}</span>
                               </span>
                             </button>
                             <button
@@ -1189,7 +1328,7 @@ export function MessageBubble({
                               onClick={() => {
                                 closeMoreMenu();
                                 onSaveReplyAsNote({
-                                  title: deriveReplyTitle(content, "Prism Synthesis Note"),
+                                  title: deriveReplyTitle(content, t("msg.fallbackSynthesisNote")),
                                   markdown: content,
                                   standalone: true,
                                   citations: node.citations,
@@ -1201,8 +1340,10 @@ export function MessageBubble({
                             >
                               <NoteIcon size={13} class="prism-more-item-icon" />
                               <span class="prism-more-item-text">
-                                <span class="prism-more-item-label">Standalone Note</span>
-                                <span class="prism-more-item-desc">Top-level library note</span>
+                                <span class="prism-more-item-label">{t("msg.standaloneNote")}</span>
+                                <span class="prism-more-item-desc">
+                                  {t("msg.standaloneNoteDesc")}
+                                </span>
                               </span>
                             </button>
                           </div>
@@ -1230,7 +1371,7 @@ export function MessageBubble({
                           }
                         >
                           <DownloadIcon size={13} class="prism-more-item-icon" />
-                          <span class="prism-more-item-label">Export</span>
+                          <span class="prism-more-item-label">{t("common.export")}</span>
                           <ChevronRightIcon
                             size={11}
                             class={`prism-more-item-chevron ${
@@ -1245,7 +1386,7 @@ export function MessageBubble({
                         {activeSubmenu === "export" && (
                           <div
                             role="menu"
-                            aria-label="Export response formats"
+                            aria-label={t("msg.exportFormatsAria")}
                             class={`prism-more-submenu side-${moreMenuCoords.submenuSide}`}
                           >
                             {onExportReplyDocx && (
@@ -1256,14 +1397,14 @@ export function MessageBubble({
                                 onClick={() => {
                                   closeMoreMenu();
                                   onExportReplyDocx({
-                                    title: deriveReplyTitle(content, "Prism Literature Review"),
+                                    title: deriveReplyTitle(content, t("msg.fallbackReview")),
                                     markdown: content,
                                     citations: node.citations,
                                   });
                                 }}
                               >
                                 <FileTextIcon size={13} class="prism-more-item-icon" />
-                                <span class="prism-more-item-label">Word (.docx)…</span>
+                                <span class="prism-more-item-label">{t("msg.exportWord")}</span>
                               </button>
                             )}
                             {onExportReplyMarkdown && (
@@ -1274,13 +1415,13 @@ export function MessageBubble({
                                 onClick={() => {
                                   closeMoreMenu();
                                   onExportReplyMarkdown({
-                                    title: deriveReplyTitle(content, "Prism Response"),
+                                    title: deriveReplyTitle(content, t("msg.fallbackResponse")),
                                     markdown: content,
                                   });
                                 }}
                               >
                                 <DownloadIcon size={13} class="prism-more-item-icon" />
-                                <span class="prism-more-item-label">Markdown (.md)…</span>
+                                <span class="prism-more-item-label">{t("msg.exportMarkdown")}</span>
                               </button>
                             )}
                           </div>
@@ -1292,20 +1433,39 @@ export function MessageBubble({
               </div>
             )}
           </div>
-          {showCostEstimates && node.usage && (
-            <span
-              class="prism-usage-pill"
-              title={`Input: ${node.usage.inputTokens} tok · Output: ${node.usage.outputTokens} tok${
-                node.usage.reasoningTokens ? ` · Thinking: ${node.usage.reasoningTokens} tok` : ""
-              }`}
-            >
-              {formatTokenCount(node.usage.inputTokens + node.usage.outputTokens)} tok
-              {node.usage.reasoningTokens && node.usage.reasoningTokens > 0
-                ? ` (${formatTokenCount(node.usage.reasoningTokens)} think)`
-                : ""}
-              {costLabel ? ` · ${costLabel}` : ""}
-            </span>
-          )}
+          {showCostEstimates && node.usage && (() => {
+            const detailParts: string[] = [];
+            if (node.usage.cacheReadTokens && node.usage.cacheReadTokens > 0) {
+              detailParts.push(
+                t("msg.tokenCached", { count: formatTokenCount(node.usage.cacheReadTokens) }),
+              );
+            }
+            if (node.usage.reasoningTokens && node.usage.reasoningTokens > 0) {
+              detailParts.push(
+                t("msg.tokenThink", { count: formatTokenCount(node.usage.reasoningTokens) }),
+              );
+            }
+            const tooltipParts = [
+              t("msg.tokenInput", { count: node.usage.inputTokens }),
+              t("msg.tokenOutput", { count: node.usage.outputTokens }),
+            ];
+            if (node.usage.cacheReadTokens && node.usage.cacheReadTokens > 0) {
+              tooltipParts.push(t("msg.tokenCachedFull", { count: node.usage.cacheReadTokens }));
+            }
+            if (node.usage.cacheWriteTokens && node.usage.cacheWriteTokens > 0) {
+              tooltipParts.push(t("msg.tokenCacheWrite", { count: node.usage.cacheWriteTokens }));
+            }
+            if (node.usage.reasoningTokens && node.usage.reasoningTokens > 0) {
+              tooltipParts.push(t("msg.tokenThinking", { count: node.usage.reasoningTokens }));
+            }
+            return (
+              <span class="prism-usage-pill" title={tooltipParts.join(" · ")}>
+                {formatTokenCount(node.usage.inputTokens + node.usage.outputTokens)} tok
+                {detailParts.length > 0 ? ` (${detailParts.join(" · ")})` : ""}
+                {costLabel ? ` · ${costLabel}` : ""}
+              </span>
+            );
+          })()}
         </div>
       )}
     </article>

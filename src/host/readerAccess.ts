@@ -8,17 +8,28 @@
  * reading context detection, and area-crop capture) share these resilient helpers.
  */
 
+import type { PdfTextItemLike } from "../core/annotations";
+import {
+  extractReadableTextFromHtml,
+  splitReadableTextIntoSectionPages,
+  type ExtractedHtmlSectionPage,
+} from "../core/htmlText";
+import type { ReaderDocumentType } from "../core/types";
+
 export interface PdfJsTextItemRaw {
   str?: string;
   hasEOL?: boolean;
-  transform?: number[];
+  transform?: ArrayLike<number>;
   width?: number;
   height?: number;
 }
 
 export interface PdfJsPageProxyLike {
-  getViewport: (opts: { scale: number }) => { width: number; height: number };
-  getTextContent: () => Promise<{ items?: PdfJsTextItemRaw[] }>;
+  view?: ArrayLike<number>;
+  rotate?: number;
+  getViewport?: (opts: { scale: number }) => { width: number; height: number; viewBox?: ArrayLike<number> };
+  getTextContent: () => Promise<{ items?: ArrayLike<PdfJsTextItemRaw | undefined> }>;
+  render?: (params: Record<string, unknown>) => { promise: Promise<unknown> };
 }
 
 export interface PdfJsDocumentProxyLike {
@@ -27,11 +38,15 @@ export interface PdfJsDocumentProxyLike {
 }
 
 export interface PdfJsPageViewLike {
+  pdfPage?: PdfJsPageProxyLike;
   canvas?: HTMLCanvasElement;
   viewport?: {
     width: number;
     height: number;
-    convertToViewportRectangle?: (rect: number[]) => number[];
+    scale?: number;
+    viewBox?: ArrayLike<number>;
+    convertToViewportRectangle?: (rect: number[]) => ArrayLike<number>;
+    convertToPdfPoint?: (x: number, y: number) => ArrayLike<number>;
   };
 }
 
@@ -39,10 +54,163 @@ export interface PdfViewerApplicationLike {
   page?: number;
   pagesCount?: number;
   pdfDocument?: PdfJsDocumentProxyLike;
+  pdfLoadingTask?: {
+    promise?: Promise<PdfJsDocumentProxyLike>;
+  };
   pdfViewer?: {
     pdfDocument?: PdfJsDocumentProxyLike;
     _pages?: PdfJsPageViewLike[];
   };
+}
+
+/**
+ * Clones a plain JS object/array into `targetWin`'s JS compartment when running under Gecko
+ * (`Components.utils.cloneInto`), preventing `Permission denied to access property "..."` Xray
+ * errors when System Principal plugin code passes arguments into Zotero's `resource://` PDF viewer.
+ */
+export function cloneIntoWindow<T>(value: T, targetWin: Window | null | undefined): T {
+  if (!targetWin) return value;
+  try {
+    const cu = (
+      globalThis as unknown as {
+        Components?: { utils?: { cloneInto?: <V>(val: V, scope: unknown) => V } };
+        Cu?: { cloneInto?: <V>(val: V, scope: unknown) => V };
+      }
+    );
+    const cloneFn = cu.Cu?.cloneInto ?? cu.Components?.utils?.cloneInto;
+    if (typeof cloneFn === "function") {
+      const targetScope =
+        (targetWin as ReaderWindowWithPdfJs).wrappedJSObject ?? targetWin;
+      return cloneFn(value, targetScope);
+    }
+  } catch {
+    // Non-Gecko or non-cloneable value; fall back to original reference
+  }
+  return value;
+}
+
+function readBoxTuple(raw: ArrayLike<number> | null | undefined): [number, number, number, number] | null {
+  if (!raw || typeof raw.length !== "number" || raw.length < 4) return null;
+  try {
+    const x0 = Number(raw[0]);
+    const y0 = Number(raw[1]);
+    const x1 = Number(raw[2]);
+    const y1 = Number(raw[3]);
+    if (
+      Number.isFinite(x0) &&
+      Number.isFinite(y0) &&
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
+      Math.abs(x1 - x0) > 10 &&
+      Math.abs(y1 - y0) > 10
+    ) {
+      return [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    }
+  } catch {
+    // Ignore Xray read errors
+  }
+  return null;
+}
+
+/**
+ * Reads a PDF.js page's unscaled user-space dimensions and viewBox without triggering
+ * Gecko cross-compartment Xray permission errors on `page.getViewport({ scale: 1 })`.
+ */
+export function readPdfPageDimensions(
+  page: PdfJsPageProxyLike | null | undefined,
+  viewerWin?: Window | null,
+  pageView?: PdfJsPageViewLike | null,
+): { width: number; height: number; viewBox: [number, number, number, number] } {
+  // 1. Direct property read of `page.view` (`[x0, y0, x1, y1]`) — passes ZERO objects across Xray
+  try {
+    const box = readBoxTuple(page?.view);
+    if (box) {
+      return { width: box[2] - box[0], height: box[3] - box[1], viewBox: box };
+    }
+  } catch {
+    // Try next source
+  }
+
+  // 2. Existing viewer-compartment `pageView.viewport` (already constructed inside PDF.js)
+  try {
+    const vp = pageView?.viewport;
+    if (vp) {
+      const box = readBoxTuple(vp.viewBox);
+      if (box) {
+        return { width: box[2] - box[0], height: box[3] - box[1], viewBox: box };
+      }
+      const scale = Number(vp.scale) > 0 ? Number(vp.scale) : 1;
+      const w = Number(vp.width) / scale;
+      const h = Number(vp.height) / scale;
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 10 && h > 10) {
+        return { width: w, height: h, viewBox: [0, 0, w, h] };
+      }
+    }
+  } catch {
+    // Try next source
+  }
+
+  // 3. Call `page.getViewport(cloneIntoWindow({ scale: 1 }, viewerWin))` safely
+  try {
+    if (page && typeof page.getViewport === "function") {
+      const vp = page.getViewport(cloneIntoWindow({ scale: 1 }, viewerWin));
+      const box = readBoxTuple(vp?.viewBox);
+      if (box) {
+        return { width: box[2] - box[0], height: box[3] - box[1], viewBox: box };
+      }
+      const w = Number(vp?.width);
+      const h = Number(vp?.height);
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 10 && h > 10) {
+        return { width: w, height: h, viewBox: [0, 0, w, h] };
+      }
+    }
+  } catch {
+    // Fall back to standard US Letter PDF points
+  }
+
+  return { width: 612, height: 792, viewBox: [0, 0, 612, 792] };
+}
+
+/**
+ * Safely copies PDF.js `getTextContent().items` out of the reader iframe compartment into
+ * plain local-compartment `PdfTextItemLike[]` records (immune to Xray arrays & TypedArrays).
+ */
+export function clonePdfTextItems(rawItems: unknown): PdfTextItemLike[] {
+  if (!rawItems || typeof (rawItems as { length?: unknown }).length !== "number") {
+    return [];
+  }
+  const list = rawItems as ArrayLike<PdfJsTextItemRaw | undefined>;
+  const out: PdfTextItemLike[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    try {
+      const it = list[i];
+      if (!it) continue;
+      const str = typeof it.str === "string" ? it.str : String(it.str ?? "");
+      const rawT = it.transform;
+      if (!rawT || typeof rawT.length !== "number" || rawT.length < 6) {
+        continue;
+      }
+      const transform = [
+        Number(rawT[0] ?? 0),
+        Number(rawT[1] ?? 0),
+        Number(rawT[2] ?? 0),
+        Number(rawT[3] ?? 0),
+        Number(rawT[4] ?? 0),
+        Number(rawT[5] ?? 0),
+      ];
+      if (!transform.every(Number.isFinite)) continue;
+      out.push({
+        str,
+        transform,
+        width: Number(it.width ?? 0) || 0,
+        height: Number(it.height ?? 0) || 0,
+        hasEOL: Boolean(it.hasEOL),
+      });
+    } catch {
+      // Skip unreadable text item
+    }
+  }
+  return out;
 }
 
 export interface ReaderWindowWithPdfJs extends Window {
@@ -52,28 +220,54 @@ export interface ReaderWindowWithPdfJs extends Window {
   PDFViewerApplication?: PdfViewerApplicationLike;
 }
 
+export interface ReaderViewStateLike {
+  pageIndex?: number;
+  cfi?: string;
+  sectionIndex?: number;
+  pageLabel?: string;
+  scrollPercent?: number;
+}
+
+export interface ReaderViewStatsLike {
+  pageIndex?: number;
+  pagesCount?: number;
+  sectionIndex?: number;
+  sectionsCount?: number;
+  cfi?: string;
+  pageLabel?: string;
+  title?: string;
+  sectionTitle?: string;
+  progress?: number;
+}
+
 export interface ZoteroReaderCompat {
   itemID?: number;
   tabID?: string;
+  type?: string;
   _initPromise?: Promise<unknown>;
   _iframeWindow?: ReaderWindowWithPdfJs;
-  _primaryViewState?: { pageIndex?: number };
+  _primaryViewState?: ReaderViewStateLike;
+  navigate?: (target: Record<string, unknown>) => void | Promise<void>;
   _state?: {
-    primaryViewState?: { pageIndex?: number };
-    primaryViewStats?: { pageIndex?: number; pagesCount?: number };
+    primaryViewState?: ReaderViewStateLike;
+    primaryViewStats?: ReaderViewStatsLike;
   };
   _primaryView?: {
     initializedPromise?: Promise<unknown>;
     _iframeWindow?: ReaderWindowWithPdfJs;
+    navigate?: (target: Record<string, unknown>) => void | Promise<void>;
   };
   _internalReader?: {
+    type?: string;
+    navigate?: (target: Record<string, unknown>) => void | Promise<void>;
     _state?: {
-      primaryViewState?: { pageIndex?: number };
-      primaryViewStats?: { pageIndex?: number; pagesCount?: number };
+      primaryViewState?: ReaderViewStateLike;
+      primaryViewStats?: ReaderViewStatsLike;
     };
     _primaryView?: {
       initializedPromise?: Promise<unknown>;
       _iframeWindow?: ReaderWindowWithPdfJs;
+      navigate?: (target: Record<string, unknown>) => void | Promise<void>;
     };
   };
 }
@@ -89,6 +283,41 @@ function readPdfAppFromWindow(win: ReaderWindowWithPdfJs | null | undefined): Pd
   try {
     const unwrapped = win.wrappedJSObject?.PDFViewerApplication;
     if (unwrapped) return unwrapped;
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+/**
+ * Finds an open Zotero 7–10 Reader instance for a given attachment item ID across
+ * `Zotero.Reader._readers`, the selected tab, and all open reader tabs.
+ */
+export function findReaderForAttachment(
+  win: Window | null | undefined,
+  attachmentId: number,
+): ZoteroReaderCompat | null {
+  try {
+    const readerApi = Zotero.Reader as unknown as {
+      _readers?: ZoteroReaderCompat[];
+      getByTabID?: (tabId: string) => ZoteroReaderCompat | undefined;
+    };
+    for (const r of readerApi?._readers ?? []) {
+      if (r?.itemID === attachmentId) return r;
+    }
+    const zWin = win as (Window & {
+      Zotero_Tabs?: { selectedID?: string; _tabs?: Array<{ id: string; type?: string }> };
+    }) | null | undefined;
+    if (zWin?.Zotero_Tabs?.selectedID) {
+      const active = readerApi?.getByTabID?.(zWin.Zotero_Tabs.selectedID);
+      if (active?.itemID === attachmentId) return active;
+    }
+    for (const tab of zWin?.Zotero_Tabs?._tabs ?? []) {
+      if (tab.type === "reader" || tab.id) {
+        const candidate = readerApi?.getByTabID?.(tab.id);
+        if (candidate?.itemID === attachmentId) return candidate;
+      }
+    }
   } catch {
     // Non-fatal
   }
@@ -205,4 +434,371 @@ export function getReaderPageInfo(
           : null;
 
   return { currentPage, totalPages };
+}
+
+/**
+ * Classifies an open Zotero reader / attachment into `"pdf"`, `"epub"`, or `"snapshot"` (FR-12.3).
+ */
+export function getReaderDocumentType(
+  reader: ZoteroReaderCompat | null | undefined,
+  attachment?: Zotero.Item | null,
+): ReaderDocumentType {
+  const rawType = String(reader?.type ?? reader?._internalReader?.type ?? "")
+    .trim()
+    .toLowerCase();
+  if (rawType === "epub") return "epub";
+  if (rawType === "snapshot" || rawType === "html") return "snapshot";
+  if (rawType === "pdf") return "pdf";
+
+  const mime = String(attachment?.attachmentContentType ?? "").toLowerCase();
+  if (mime.includes("epub")) return "epub";
+  if (mime.includes("html") || mime.includes("xhtml")) return "snapshot";
+  if (attachment?.isPDFAttachment?.() || mime === "application/pdf") return "pdf";
+
+  if (reader && getReaderPdfViewerApp(reader)) {
+    return "pdf";
+  }
+  return "pdf";
+}
+
+/**
+ * Collects all readable content document `Window`s inside a Zotero PDF, EPUB, or HTML Snapshot
+ * reader tab (walking nested iframes safely across Zotero 7–10 reader shells).
+ */
+export function getReaderContentWindows(
+  reader: ZoteroReaderCompat | null | undefined,
+): Window[] {
+  if (!reader) return [];
+  const results: Window[] = [];
+  const visited = new Set<Window>();
+
+  const collect = (win: Window | null | undefined, depth: number) => {
+    if (!win || visited.has(win) || depth > 3) return;
+    visited.add(win);
+
+    try {
+      const doc = win.document;
+      if (!doc) return;
+
+      // Inspect nested iframes first (EPUB chapters & HTML snapshots typically live inside child iframes)
+      const frames = doc.querySelectorAll("iframe");
+      let foundNestedContent = false;
+      for (let i = 0; i < frames.length; i += 1) {
+        const frame = frames[i];
+        const cw = frame?.contentWindow;
+        if (!cw || visited.has(cw)) continue;
+        try {
+          const textLen = (cw.document?.body?.textContent ?? "").trim().length;
+          if (textLen >= 30 || cw.document?.querySelector?.(".textLayer, article, main, p")) {
+            foundNestedContent = true;
+            collect(cw, depth + 1);
+          }
+        } catch {
+          // Cross-origin or inaccessible iframe
+        }
+      }
+
+      if (!foundNestedContent) {
+        const bodyTextLen = (doc.body?.textContent ?? "").trim().length;
+        if (bodyTextLen >= 20) {
+          results.push(win);
+        }
+      }
+    } catch {
+      // Ignore Xray/DOM access errors
+    }
+  };
+
+  const roots: Array<Window | undefined> = [
+    reader._internalReader?._primaryView?._iframeWindow,
+    reader._primaryView?._iframeWindow,
+    reader._iframeWindow,
+  ];
+  for (const root of roots) {
+    if (root) {
+      collect(root, 0);
+      if (results.length > 0) break;
+    }
+  }
+  return results;
+}
+
+function detectVisibleHeadingInWindows(windows: Window[]): string | null {
+  for (const win of windows) {
+    try {
+      const doc = win.document;
+      if (!doc) continue;
+      const headings = doc.querySelectorAll<HTMLElement>("h1, h2, h3, h4");
+      let bestText: string | null = null;
+      let bestTop = -Infinity;
+      const viewH = win.innerHeight || 900;
+      for (let i = 0; i < headings.length; i += 1) {
+        const h = headings[i]!;
+        const txt = (h.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length > 140) continue;
+        const rect = h.getBoundingClientRect();
+        if (rect.top <= viewH * 0.65 && rect.top >= bestTop) {
+          bestTop = rect.top;
+          bestText = txt;
+        }
+      }
+      if (bestText) return bestText;
+      if (headings[0]?.textContent?.trim()) {
+        return headings[0].textContent.replace(/\s+/g, " ").trim().slice(0, 120);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves unified format, page/section progress, heading label, and optional EPUB CFI
+ * across PDF, EPUB, and HTML Web Snapshot Zotero readers (FR-12.3).
+ */
+export function getReaderLocationInfo(
+  reader: ZoteroReaderCompat | null | undefined,
+  attachment?: Zotero.Item | null,
+): {
+  readerType: ReaderDocumentType;
+  currentPage: number | null;
+  totalPages: number | null;
+  sectionLabel: string | null;
+  locationCfi: string | null;
+} {
+  const readerType = getReaderDocumentType(reader, attachment);
+  const { currentPage, totalPages } = getReaderPageInfo(reader);
+
+  if (!reader || readerType === "pdf") {
+    return {
+      readerType,
+      currentPage,
+      totalPages,
+      sectionLabel: null,
+      locationCfi: null,
+    };
+  }
+
+  const stats =
+    reader._internalReader?._state?.primaryViewStats ?? reader._state?.primaryViewStats;
+  const viewState =
+    reader._internalReader?._state?.primaryViewState ??
+    reader._state?.primaryViewState ??
+    reader._primaryViewState;
+
+  const locationCfi =
+    (typeof viewState?.cfi === "string" && viewState.cfi.trim()) ||
+    (typeof stats?.cfi === "string" && stats.cfi.trim()) ||
+    null;
+
+  const contentWins = getReaderContentWindows(reader);
+  const domHeading = detectVisibleHeadingInWindows(contentWins);
+  const rawLabel =
+    (typeof stats?.sectionTitle === "string" && stats.sectionTitle.trim()) ||
+    (typeof stats?.title === "string" && stats.title.trim()) ||
+    domHeading ||
+    (typeof stats?.pageLabel === "string" && stats.pageLabel.trim()) ||
+    (typeof viewState?.pageLabel === "string" && viewState.pageLabel.trim()) ||
+    null;
+
+  const sectionIdx =
+    typeof stats?.sectionIndex === "number"
+      ? stats.sectionIndex
+      : typeof viewState?.sectionIndex === "number"
+        ? viewState.sectionIndex
+        : null;
+  const sectionsCount = typeof stats?.sectionsCount === "number" ? stats.sectionsCount : null;
+
+  return {
+    readerType,
+    currentPage: currentPage ?? (sectionIdx !== null && sectionIdx >= 0 ? sectionIdx + 1 : null),
+    totalPages: totalPages ?? (sectionsCount && sectionsCount > 0 ? sectionsCount : null),
+    sectionLabel: rawLabel ? rawLabel.slice(0, 80) : null,
+    locationCfi,
+  };
+}
+
+/**
+ * Synchronously extracts visible viewport text from an open EPUB or HTML Web Snapshot reader (FR-12.3).
+ */
+export function extractReaderVisibleNonPdfPassage(
+  reader: ZoteroReaderCompat | null | undefined,
+): string | null {
+  const contentWins = getReaderContentWindows(reader);
+  if (contentWins.length === 0) return null;
+
+  const visibleParts: string[] = [];
+  const fallbackParts: string[] = [];
+  let visibleChars = 0;
+  let fallbackChars = 0;
+
+  for (const win of contentWins) {
+    try {
+      const doc = win.document;
+      if (!doc?.body) continue;
+      const viewHeight = win.innerHeight || 900;
+      const blocks = doc.body.querySelectorAll<HTMLElement>(
+        "h1, h2, h3, h4, h5, p, li, blockquote, pre, td, th, figcaption",
+      );
+      for (let i = 0; i < blocks.length; i += 1) {
+        const el = blocks[i]!;
+        if (el.closest("nav, script, style, noscript, .prism-citation-flash-layer")) continue;
+        const txt = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (txt.length < 3) continue;
+
+        if (fallbackChars < 6500) {
+          fallbackParts.push(txt);
+          fallbackChars += txt.length + 1;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom >= 0 && rect.top <= viewHeight) {
+          visibleParts.push(txt);
+          visibleChars += txt.length + 1;
+          if (visibleChars >= 6500) break;
+        }
+      }
+      if (visibleChars >= 6500) break;
+    } catch {
+      // Ignore inaccessible frame
+    }
+  }
+
+  const chosen = visibleParts.length >= 2 ? visibleParts : fallbackParts;
+  const joined = chosen.join("\n\n").trim();
+  return joined.length >= 20 ? joined.slice(0, 6500) : null;
+}
+
+/**
+ * Extracts structured, section-indexed text pages from an open EPUB or Web Snapshot reader DOM (FR-12.3).
+ */
+export function extractReaderDomDocumentPages(
+  reader: ZoteroReaderCompat | null | undefined,
+): ExtractedHtmlSectionPage[] {
+  const contentWins = getReaderContentWindows(reader);
+  if (contentWins.length === 0) return [];
+
+  const chunks: string[] = [];
+  for (const win of contentWins) {
+    try {
+      const html = win.document?.body?.innerHTML ?? "";
+      if (!html.trim()) continue;
+      const { text } = extractReadableTextFromHtml(html);
+      if (text.trim().length >= 20) {
+        chunks.push(text.trim());
+      }
+    } catch {
+      // Ignore frame read errors
+    }
+  }
+
+  if (chunks.length === 0) return [];
+  return splitReadableTextIntoSectionPages(chunks.join("\n\n"));
+}
+
+function normalizeSearchableText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[\u2010-\u2015-]\s+/g, "")
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Navigates to a cited passage inside an open EPUB or HTML Web Snapshot reader by locating
+ * the matching DOM text range, scrolling it smoothly into view, and flashing a highlight (FR-12.3).
+ */
+export function findAndFlashDomQuoteInReader(
+  reader: ZoteroReaderCompat | null | undefined,
+  quoteSnippet: string,
+  toastLabel?: string,
+): boolean {
+  const contentWins = getReaderContentWindows(reader);
+  if (contentWins.length === 0) return false;
+
+  const cleanQuote = quoteSnippet.trim();
+  const normQuote = normalizeSearchableText(cleanQuote);
+  const queryTokens = normQuote.split(" ").filter((t) => t.length >= 3);
+
+  for (const win of contentWins) {
+    try {
+      const doc = win.document;
+      if (!doc?.body) continue;
+
+      let bestEl: HTMLElement | null = null;
+      let bestScore = 0;
+
+      const blocks = doc.body.querySelectorAll<HTMLElement>(
+        "p, li, blockquote, h1, h2, h3, h4, td, pre, section, div",
+      );
+      for (let i = 0; i < blocks.length; i += 1) {
+        const el = blocks[i]!;
+        if (el.querySelector("p, li, blockquote") && el.tagName !== "P") continue;
+        const txt = (el.textContent ?? "").trim();
+        if (txt.length < 10) continue;
+        const normEl = normalizeSearchableText(txt);
+        if (!normEl) continue;
+
+        if (normQuote.length >= 10 && normEl.includes(normQuote.slice(0, 60))) {
+          bestEl = el;
+          bestScore = 100;
+          break;
+        }
+
+        if (queryTokens.length >= 2) {
+          let hits = 0;
+          for (const tok of queryTokens) {
+            if (normEl.includes(tok)) hits += 1;
+          }
+          const score = hits / queryTokens.length;
+          if (score > bestScore && hits >= Math.min(3, queryTokens.length)) {
+            bestScore = score;
+            bestEl = el;
+          }
+        }
+      }
+
+      if (bestEl && bestScore >= 0.45) {
+        bestEl.scrollIntoView({ behavior: "smooth", block: "center" });
+
+        // Flash subtle temporary highlight directly on the matched DOM element
+        const prevBg = bestEl.style.backgroundColor;
+        const prevTransition = bestEl.style.transition;
+        const prevOutline = bestEl.style.outline;
+        const prevRadius = bestEl.style.borderRadius;
+
+        bestEl.style.transition = "background-color 280ms ease, outline-color 280ms ease";
+        bestEl.style.backgroundColor = "rgba(250, 185, 25, 0.34)";
+        bestEl.style.outline = "2px solid rgba(245, 158, 11, 0.85)";
+        bestEl.style.borderRadius = "4px";
+
+        let toastEl: HTMLDivElement | null = null;
+        if (toastLabel) {
+          toastEl = doc.createElement("div");
+          toastEl.textContent = toastLabel;
+          toastEl.style.cssText =
+            "position:fixed;top:12px;right:14px;z-index:2147483647;padding:4px 10px;" +
+            "border-radius:999px;background:rgba(64,114,229,0.94);color:#fff;" +
+            "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;" +
+            "font-size:11px;font-weight:600;box-shadow:0 4px 12px rgba(0,0,0,0.2);pointer-events:none;";
+          doc.body.appendChild(toastEl);
+        }
+
+        const matchedEl = bestEl;
+        win.setTimeout(() => {
+          matchedEl.style.backgroundColor = prevBg;
+          matchedEl.style.outline = prevOutline;
+          matchedEl.style.borderRadius = prevRadius;
+          matchedEl.style.transition = prevTransition;
+          toastEl?.remove();
+        }, 3200);
+
+        return true;
+      }
+    } catch {
+      // Try next window
+    }
+  }
+  return false;
 }

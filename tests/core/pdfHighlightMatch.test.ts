@@ -92,4 +92,24 @@ describe("PDF text-to-citation span matching & rect merging (FR-4.3 & NFR-4)", (
     expect(result).not.toBeNull();
     expect(result?.matchedSpanIndices).toEqual([0, 1]);
   });
+
+  it("matches kerning-split spans via spaceless matching and reports accurate sub-span edge offsets", () => {
+    const spans: TextLayerSpan[] = [
+      { index: 0, text: "Background text. Un" },
+      { index: 1, text: "like traditional comp" },
+      { index: 2, text: "ression methods in Fed" },
+      { index: 3, text: "Conv. Trailing sentence." },
+    ];
+
+    const match = matchQuoteToTextSpans(
+      "Unlike traditional compression methods in FedConv.",
+      spans,
+    );
+
+    expect(match).not.toBeNull();
+    expect(match!.confidence).toBeGreaterThanOrEqual(0.95);
+    expect(match!.matchedSpanIndices).toEqual([0, 1, 2, 3]);
+    expect(match!.firstSpanCharStart).toBe(17); // `"Un"` inside `"Background text. Un"`
+    expect(match!.lastSpanCharEnd).toBe(4); // `"Conv"` inside `"Conv. Trailing sentence."`
+  });
 });

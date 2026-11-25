@@ -1,7 +1,8 @@
 import type { ReadingContextSnapshot } from "../core/types";
 import { logger } from "./logger";
 import {
-  getReaderPageInfo,
+  extractReaderVisibleNonPdfPassage,
+  getReaderLocationInfo,
   getReaderPdfViewerWindow,
   type ZoteroReaderCompat,
 } from "./readerAccess";
@@ -76,12 +77,23 @@ function resolvePaperAndAttachment(item: Zotero.Item): {
     }
     if (item.isRegularItem?.()) {
       const attachmentIds = item.getAttachments?.() ?? [];
+      let epubCandidate: Zotero.Item | null = null;
+      let htmlCandidate: Zotero.Item | null = null;
       for (const attId of attachmentIds) {
         const att = Zotero.Items.get(attId);
-        if (att && (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")) {
+        if (!att || att.deleted) continue;
+        const mime = String(att.attachmentContentType ?? "").toLowerCase();
+        if (att.isPDFAttachment?.() || mime === "application/pdf") {
           return { paper: item, attachment: att };
         }
+        if (!epubCandidate && mime.includes("epub")) {
+          epubCandidate = att;
+        } else if (!htmlCandidate && (mime.includes("html") || mime.includes("xhtml"))) {
+          htmlCandidate = att;
+        }
       }
+      if (epubCandidate) return { paper: item, attachment: epubCandidate };
+      if (htmlCandidate) return { paper: item, attachment: htmlCandidate };
       const firstAtt = attachmentIds[0] ? Zotero.Items.get(attachmentIds[0]) : false;
       return { paper: item, attachment: firstAtt || null };
     }
@@ -96,6 +108,22 @@ function estimatePaperTokensFromPages(totalPages: number | null): number {
     return totalPages * 650;
   }
   return 0;
+}
+
+function getItemCollectionKeys(paper: Zotero.Item): string[] {
+  try {
+    const colIds = paper.getCollections?.() ?? [];
+    const keys = new Set<string>();
+    for (const cid of colIds) {
+      const col = Zotero.Collections.get(cid);
+      if (col && typeof col === "object" && !col.deleted && col.key) {
+        keys.add(col.key);
+      }
+    }
+    return Array.from(keys).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -131,7 +159,7 @@ function extractVisibleViewportPassage(
       const txt = (span.textContent ?? "").trim();
       if (!txt) continue;
 
-      if (fallbackChars < 3200) {
+      if (fallbackChars < 6500) {
         fallbackParts.push(txt);
         fallbackChars += txt.length + 1;
       }
@@ -140,13 +168,13 @@ function extractVisibleViewportPassage(
       if (rect.height > 0 && rect.bottom >= 0 && rect.top <= viewHeight) {
         visibleParts.push(txt);
         visibleChars += txt.length + 1;
-        if (visibleChars >= 3200) break;
+        if (visibleChars >= 6500) break;
       }
     }
 
     const chosen = visibleParts.length >= 6 ? visibleParts : fallbackParts;
     const joined = chosen.join(" ").replace(/\s+/g, " ").trim();
-    return joined.length >= 20 ? joined.slice(0, 3200) : null;
+    return joined.length >= 20 ? joined.slice(0, 6500) : null;
   } catch {
     return null;
   }
@@ -162,8 +190,13 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
     authorsSummary: null,
     year: null,
     collectionName: null,
+    collectionKey: null,
+    itemCollectionKeys: [],
     currentPage: null,
     totalPages: null,
+    readerType: null,
+    sectionLabel: null,
+    locationCfi: null,
     estimatedPaperTokens: 0,
     selectedText: null,
     viewportPassage: null,
@@ -183,6 +216,10 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
       selectedCollection && typeof selectedCollection === "object"
         ? (selectedCollection.name ?? null)
         : null;
+    const collectionKey =
+      selectedCollection && typeof selectedCollection === "object"
+        ? (selectedCollection.key ?? null)
+        : null;
 
     const selectedTabId = zWin.Zotero_Tabs?.selectedID;
     const activeTab = zWin.Zotero_Tabs?._tabs?.find((tab) => tab.id === selectedTabId);
@@ -194,9 +231,12 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
         const rawItem = Zotero.Items.get(reader.itemID);
         if (rawItem) {
           const { paper, attachment } = resolvePaperAndAttachment(rawItem);
-          const { currentPage, totalPages } = getReaderPageInfo(reader);
+          const loc = getReaderLocationInfo(reader, attachment ?? rawItem);
           const viewerWin = getReaderPdfViewerWindow(reader);
-          const viewportPassage = extractVisibleViewportPassage(viewerWin ?? undefined, currentPage);
+          const viewportPassage =
+            loc.readerType === "pdf"
+              ? extractVisibleViewportPassage(viewerWin ?? undefined, loc.currentPage)
+              : extractReaderVisibleNonPdfPassage(reader);
 
           return {
             source: "reader",
@@ -207,9 +247,16 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
             authorsSummary: summarizeAuthors(paper),
             year: extractYear(paper),
             collectionName,
-            currentPage,
-            totalPages,
-            estimatedPaperTokens: estimatePaperTokensFromPages(totalPages),
+            collectionKey,
+            itemCollectionKeys: getItemCollectionKeys(paper),
+            currentPage: loc.currentPage,
+            totalPages: loc.totalPages,
+            readerType: loc.readerType,
+            sectionLabel: loc.sectionLabel,
+            locationCfi: loc.locationCfi,
+            estimatedPaperTokens:
+              estimatePaperTokensFromPages(loc.totalPages) ||
+              (viewportPassage ? Math.ceil(viewportPassage.length / 4) : 0),
             selectedText: null,
             viewportPassage,
           };
@@ -230,6 +277,8 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
         authorsSummary: summarizeAuthors(paper),
         year: extractYear(paper),
         collectionName,
+        collectionKey,
+        itemCollectionKeys: getItemCollectionKeys(paper),
         currentPage: null,
         totalPages: null,
         estimatedPaperTokens: 0,
@@ -237,7 +286,7 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
       };
     }
 
-    return { ...empty, collectionName };
+    return { ...empty, collectionName, collectionKey };
   } catch (err) {
     logger.error(err, "Failed to detect active reading context");
     return empty;

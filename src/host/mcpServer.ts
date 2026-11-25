@@ -421,7 +421,7 @@ class InboundMcpServer {
             capabilities: { tools: {} },
             serverInfo: {
               name: "zotero-prism",
-              version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+              version: Zotero.Prism?.data.info?.version ?? "1.0.0",
             },
           }),
         ),
@@ -587,19 +587,29 @@ class InboundMcpServer {
       const itemKey = String(args.itemKey ?? "").trim();
       const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, itemKey);
       if (!item || item.deleted) return { error: `Item "${itemKey}" not found.` };
-      const bundle = await extractPaperBundle(win, item, typeof args.startPage === "number" ? args.startPage : null);
-      const startPage = typeof args.startPage === "number" ? args.startPage : undefined;
-      const endPage = typeof args.endPage === "number" ? args.endPage : undefined;
+      const startPage = typeof args.startPage === "number" && args.startPage > 0 ? Math.floor(args.startPage) : undefined;
+      const endPage = typeof args.endPage === "number" && args.endPage > 0 ? Math.floor(args.endPage) : undefined;
+      const requestedPages: number[] = [];
+      if (startPage !== undefined) {
+        const upper = Math.min(startPage + 7, endPage ?? startPage + 2);
+        for (let p = startPage; p <= upper; p += 1) requestedPages.push(p);
+      }
+      const bundle = await extractPaperBundle(
+        win,
+        item,
+        startPage ?? null,
+        requestedPages.length > 0 ? requestedPages : undefined,
+      );
       const pages =
         startPage !== undefined
-          ? bundle.pages.filter((p) => p.pageNumber >= startPage && p.pageNumber <= Math.min(startPage + 5, endPage ?? startPage + 2))
+          ? bundle.pages.filter((p) => p.pageNumber >= startPage && p.pageNumber <= Math.min(startPage + 7, endPage ?? startPage + 2))
           : typeof args.query === "string" && args.query.trim()
-            ? selectRelevantPagesFromBundle(bundle, args.query.trim(), { maxPages: 4 })
-            : bundle.pages.slice(0, 4);
+            ? selectRelevantPagesFromBundle(bundle, args.query.trim(), { maxPages: 6 })
+            : bundle.pages.slice(0, 6);
       return {
         itemKey: bundle.itemKey,
         paperTitle: bundle.paperTitle,
-        totalPages: bundle.pages.length,
+        totalPages: bundle.totalPages ?? bundle.pages.length,
         pages,
       };
     }

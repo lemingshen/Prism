@@ -97,6 +97,86 @@ const KIND_PRIORITY: Record<MentionKind, number> = {
   snapshot: 1,
 };
 
+export type MentionFilterTab = "all" | MentionKind;
+
+/**
+ * Filters mention candidates for the active `@` picker tab so UI rendering and keyboard
+ * selection always index the exact same ordered list.
+ * The unified `Papers` (`"item"`) tab includes regular papers as well as standalone/supplementary
+ * PDFs and file/snapshot attachments.
+ */
+export function filterMentionCandidatesByTab(
+  candidates: MentionCandidate[],
+  activeFilter: MentionFilterTab,
+): MentionCandidate[] {
+  if (activeFilter === "all") return candidates;
+  if (activeFilter === "item") {
+    return candidates.filter(
+      (c) => c.kind === "item" || c.kind === "pdf" || c.kind === "snapshot",
+    );
+  }
+  if (activeFilter === "pdf") {
+    return candidates.filter((c) => c.kind === "pdf" || c.kind === "snapshot");
+  }
+  return candidates.filter((c) => c.kind === activeFilter);
+}
+
+/**
+ * Selects a balanced multi-category set of `@` mention candidates so switching tabs
+ * (`Papers`, `PDFs`, `Notes`, `Collections`, `Tags`) always displays relevant matches
+ * without one abundant category (e.g. Papers) crowding out all other tabs.
+ */
+export function selectBalancedMentionCandidates(
+  candidates: MentionCandidate[],
+  query: string,
+  options?: { perKindLimit?: number; maxTotal?: number },
+): MentionCandidate[] {
+  const perKindLimit = options?.perKindLimit ?? 20;
+  const maxTotal = options?.maxTotal ?? 90;
+  const trimmed = query.trim();
+
+  if (!trimmed) {
+    const counts = new Map<MentionKind, number>();
+    const sorted = [...candidates].sort((a, b) => KIND_PRIORITY[b.kind] - KIND_PRIORITY[a.kind]);
+    const out: MentionCandidate[] = [];
+    for (const item of sorted) {
+      const seen = counts.get(item.kind) ?? 0;
+      if (seen >= perKindLimit) continue;
+      counts.set(item.kind, seen + 1);
+      out.push(item);
+      if (out.length >= maxTotal) break;
+    }
+    return out;
+  }
+
+  const scored: Array<{ item: MentionCandidate; score: number }> = [];
+  for (const item of candidates) {
+    const labelScore = fuzzyScore(item.label, trimmed);
+    const subScore = item.subtitle ? fuzzyScore(item.subtitle, trimmed) * 0.72 : 0;
+    const kindScore = fuzzyScore(item.kind, trimmed) * 0.45;
+    const best = Math.max(labelScore, subScore, kindScore);
+    if (best > 0) {
+      scored.push({
+        item,
+        score: best + KIND_PRIORITY[item.kind] * 0.35,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
+
+  const counts = new Map<MentionKind, number>();
+  const out: MentionCandidate[] = [];
+  for (const entry of scored) {
+    const seen = counts.get(entry.item.kind) ?? 0;
+    if (seen >= perKindLimit) continue;
+    counts.set(entry.item.kind, seen + 1);
+    out.push(entry.item);
+    if (out.length >= maxTotal) break;
+  }
+  return out;
+}
+
 /**
  * Ranks and filters mention candidates by fuzzy match across label, subtitle, and kind.
  */

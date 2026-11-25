@@ -1,0 +1,203 @@
+name: Release & Zotero Auto-Update
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Semantic version tag matching package.json (e.g. v1.1.0 or v1.1.0-beta.1). Leave blank to use v<package.json version>."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, Build & Publish Zotero Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Resolve and validate release version tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const version = String(pkg.version || "").trim();
+            if (!version) throw new Error("package.json version is empty");
+
+            const expectedTag = `v${version}`;
+            const rawTag =
+              process.env.EVENT_NAME === "workflow_dispatch"
+                ? (process.env.INPUT_TAG || expectedTag).trim()
+                : String(process.env.REF_NAME || "").trim();
+
+            if (rawTag !== expectedTag) {
+              throw new Error(
+                `Release tag "${rawTag}" does not match package.json version "${version}" (expected "${expectedTag}").`,
+              );
+            }
+
+            const isPrerelease = version.includes("-");
+            const xpiName = `${pkg.name}-${version}.xpi`;
+            const xpiPath = `.scaffold/build/${xpiName}`;
+            const updateFile = isPrerelease ? "update-beta.json" : "update.json";
+            const updatePath = `.scaffold/build/${updateFile}`;
+
+            const out = [
+              `version=${version}`,
+              `tag=${expectedTag}`,
+              `addon_id=${pkg.config.addonID}`,
+              `is_prerelease=${isPrerelease ? "true" : "false"}`,
+              `xpi_name=${xpiName}`,
+              `xpi_path=${xpiPath}`,
+              `update_file=${updateFile}`,
+              `update_path=${updatePath}`,
+            ].join("\n") + "\n";
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+            console.log(out);
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full check & production XPI build
+        run: npm run check
+
+      - name: Verify XPI artifact and SHA-512 update manifest hash
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          ADDON_ID: ${{ steps.meta.outputs.addon_id }}
+          XPI_PATH: ${{ steps.meta.outputs.xpi_path }}
+          UPDATE_PATH: ${{ steps.meta.outputs.update_path }}
+        run: |
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const xpiPath = process.env.XPI_PATH;
+            const updatePath = process.env.UPDATE_PATH;
+            const version = process.env.RELEASE_VERSION;
+            const addonId = process.env.ADDON_ID;
+
+            if (!fs.existsSync(xpiPath)) {
+              throw new Error(`Expected XPI not found at ${xpiPath}`);
+            }
+            if (!fs.existsSync(updatePath)) {
+              throw new Error(`Expected update manifest not found at ${updatePath}`);
+            }
+
+            const xpiBytes = fs.readFileSync(xpiPath);
+            const actualHash = "sha512:" + crypto.createHash("sha512").update(xpiBytes).digest("hex");
+
+            const manifest = JSON.parse(fs.readFileSync(updatePath, "utf8"));
+            const entry = manifest?.addons?.[addonId]?.updates?.find((u) => u.version === version);
+            if (!entry) {
+              throw new Error(`Update manifest ${updatePath} missing entry for ${addonId} v${version}`);
+            }
+            if (entry.update_hash !== actualHash) {
+              throw new Error(
+                `SHA-512 hash mismatch in ${updatePath}: expected ${actualHash}, got ${entry.update_hash}`,
+              );
+            }
+            if (!entry.update_link || !entry.update_link.endsWith(`.xpi`)) {
+              throw new Error(`Invalid update_link in ${updatePath}: ${entry.update_link}`);
+            }
+            console.log(`Verified ${xpiPath} (${xpiBytes.length} bytes) & ${updatePath} (${actualHash})`);
+          '
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.RELEASE_VERSION;
+            let body = "";
+            if (fs.existsSync("CHANGELOG.md")) {
+              const raw = fs.readFileSync("CHANGELOG.md", "utf8");
+              const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|\\Z)`, "m");
+              const match = raw.match(re);
+              if (match && match[1] && match[1].trim()) {
+                body = match[1].trim();
+              }
+            }
+            if (body) {
+              fs.writeFileSync(".scaffold/build/release-notes.md", body + "\n", "utf8");
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "has_notes=true\n");
+            } else {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "has_notes=false\n");
+            }
+          '
+
+      - name: Create or update versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          XPI_PATH: ${{ steps.meta.outputs.xpi_path }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$XPI_PATH" --clobber
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release edit "$TAG" --title "Prism $TAG" --notes-file .scaffold/build/release-notes.md $PRERELEASE_FLAG
+            fi
+          else
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release create "$TAG" "$XPI_PATH" \
+                --title "Prism $TAG" \
+                --notes-file .scaffold/build/release-notes.md \
+                $PRERELEASE_FLAG
+            else
+              gh release create "$TAG" "$XPI_PATH" \
+                --title "Prism $TAG" \
+                --generate-notes \
+                $PRERELEASE_FLAG
+            fi
+          fi
+
+      - name: Update floating Zotero auto-update manifest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_PATH: ${{ steps.meta.outputs.update_path }}
+          UPDATE_FILE: ${{ steps.meta.outputs.update_file }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if ! gh release view release >/dev/null 2>&1; then
+            gh release create release \
+              --title "Zotero Auto-Update Manifests" \
+              --notes "Floating release hosting \`update.json\` and \`update-beta.json\` for Zotero Add-ons Manager automatic updates."
+          fi
+          gh release upload release "$UPDATE_PATH" --clobber
+          echo "Published ${UPDATE_FILE} for ${TAG} to floating 'release' channel."

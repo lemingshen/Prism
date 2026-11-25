@@ -974,7 +974,32 @@ export function parsePaperChatStore(
         reasoningDurationMs:
           typeof nObj.reasoningDurationMs === "number" ? nObj.reasoningDurationMs : undefined,
         model: typeof nObj.model === "string" ? nObj.model : undefined,
-        usage: nObj.usage && typeof nObj.usage === "object" ? (nObj.usage as TokenUsage) : undefined,
+        usage:
+          nObj.usage && typeof nObj.usage === "object"
+            ? (() => {
+                const u = nObj.usage as Record<string, unknown>;
+                const parsedUsage: TokenUsage = {
+                  inputTokens:
+                    typeof u.inputTokens === "number" && Number.isFinite(u.inputTokens)
+                      ? Math.max(0, Math.round(u.inputTokens))
+                      : 0,
+                  outputTokens:
+                    typeof u.outputTokens === "number" && Number.isFinite(u.outputTokens)
+                      ? Math.max(0, Math.round(u.outputTokens))
+                      : 0,
+                };
+                if (typeof u.cacheReadTokens === "number" && Number.isFinite(u.cacheReadTokens) && u.cacheReadTokens > 0) {
+                  parsedUsage.cacheReadTokens = Math.round(u.cacheReadTokens);
+                }
+                if (typeof u.cacheWriteTokens === "number" && Number.isFinite(u.cacheWriteTokens) && u.cacheWriteTokens > 0) {
+                  parsedUsage.cacheWriteTokens = Math.round(u.cacheWriteTokens);
+                }
+                if (typeof u.estimatedCostUsd === "number" && Number.isFinite(u.estimatedCostUsd)) {
+                  parsedUsage.estimatedCostUsd = u.estimatedCostUsd;
+                }
+                return parsedUsage;
+              })()
+            : undefined,
         error: typeof nObj.error === "string" ? nObj.error : undefined,
         citations: Array.isArray(nObj.citations) ? (nObj.citations as CitationAnchor[]) : undefined,
         attachedQuotes: Array.isArray(nObj.attachedQuotes)

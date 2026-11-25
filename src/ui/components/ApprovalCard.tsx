@@ -10,6 +10,7 @@ import type {
   DiffLine,
   ProposedPdfAnnotationItem,
 } from "../../core/types";
+import { useI18n } from "../i18nContext";
 import {
   CheckIcon,
   EditIcon,
@@ -87,6 +88,7 @@ export function ApprovalCard({
   onUndo,
   onPreviewAnnotation,
 }: ApprovalCardProps): JSX.Element {
+  const { t } = useI18n();
   const { allIds, initialSelected } = useMemo(() => getSelectableIds(proposal), [proposal]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(initialSelected));
   const [occurrenceChoice, setOccurrenceChoice] = useState<number | "all">(
@@ -159,14 +161,14 @@ export function ApprovalCard({
       : (proposal.appliedCount ?? (hasChecklist ? selectedCount : 1));
 
   const statusLabel = isApplying
-    ? "Applying…"
+    ? t("approval.applying")
     : isCommitted
-      ? `Applied (${appliedDisplayCount})`
+      ? t("approval.committed", { count: appliedDisplayCount })
       : isRejected
-        ? "Rejected"
+        ? t("approval.rejected")
         : isUndone
-          ? "Undone"
-          : "Pending approval";
+          ? t("approval.undone")
+          : t("approval.pending");
 
   const renderKindIcon = () => {
     if (isCommitted) return <ShieldCheckIcon size={13} />;
@@ -210,20 +212,22 @@ export function ApprovalCard({
           <label class="prism-approval-select-all">
             <input type="checkbox" checked={allSelected} disabled={disabled} onChange={toggleAll} />
             <span>
-              {selectedCount} / {allIds.length} selected
+              {t("approval.selectedCount", { selected: selectedCount, total: allIds.length })}
             </span>
           </label>
         ) : (
           <span class="prism-approval-count">
             {isCommitted
-              ? "Changes saved atomically in Zotero"
+              ? t("approval.savedAtomically")
               : proposal.kind === "edit_note" && (proposal.noteEdit?.occurrences.length ?? 0) > 1
-                ? `${proposal.noteEdit!.occurrences.length} matches found — choose target`
-                : "Preview before writing to Zotero"}
+                ? t("approval.multipleMatchesToolbar", {
+                    count: proposal.noteEdit!.occurrences.length,
+                  })
+                : t("approval.previewBeforeWrite")}
           </span>
         )}
         <button type="button" class="prism-link-btn" onClick={() => setExpanded((v) => !v)}>
-          {expanded ? "Hide preview" : "Show preview"}
+          {expanded ? t("approval.hidePreview") : t("approval.showPreview")}
         </button>
       </div>
 
@@ -258,27 +262,31 @@ export function ApprovalCard({
                     />
                     <span class="prism-approval-color-name">{item.colorName}</span>
                     <span class="prism-approval-type-pill">
-                      {item.annotationType === "underline" ? "Underline" : "Highlight"}
+                      {item.annotationType === "underline"
+                        ? t("annSearch.typeUnderline")
+                        : t("annSearch.typeHighlight")}
                     </span>
                     <span class="prism-approval-page">p. {item.pageNumber}</span>
                     <span
                       class={`prism-approval-conf ${exactMatch ? "is-exact" : "is-fallback"}`}
                       title={
                         exactMatch
-                          ? `Matched PDF text layer (${Math.round(item.matchConfidence * 100)}%)`
-                          : "Could not find exact text span; will place page-top anchor"
+                          ? t("approval.exactTooltip", {
+                              pct: Math.round(item.matchConfidence * 100),
+                            })
+                          : t("approval.pageFallbackTooltip")
                       }
                     >
-                      {exactMatch ? "Exact" : "Page fallback"}
+                      {exactMatch ? t("approval.exact") : t("approval.pageFallback")}
                     </span>
                     <button
                       type="button"
                       class="prism-approval-preview-btn"
-                      title={`Jump to p. ${item.pageNumber} in Zotero PDF Reader`}
+                      title={t("approval.previewJumpTooltip", { page: item.pageNumber })}
                       onClick={() => onPreviewAnnotation(item)}
                     >
                       <EyeIcon size={11} />
-                      <span>Preview</span>
+                      <span>{t("common.preview")}</span>
                     </button>
                   </div>
 
@@ -286,7 +294,8 @@ export function ApprovalCard({
 
                   {item.comment && (
                     <div class="prism-approval-comment">
-                      <span class="prism-approval-comment-label">Note:</span> {item.comment}
+                      <span class="prism-approval-comment-label">{t("annSearch.noteLabel")}</span>{" "}
+                      {item.comment}
                     </div>
                   )}
 
@@ -335,7 +344,7 @@ export function ApprovalCard({
                         <span class="prism-meta-field-name">{ch.label}</span>
                         <div class="prism-meta-field-vals">
                           <span class="prism-meta-before">
-                            {ch.before ? ch.before.slice(0, 140) : "(empty)"}
+                            {ch.before ? ch.before.slice(0, 140) : t("approval.emptyValue")}
                           </span>
                           <span class="prism-meta-arrow">→</span>
                           <span class="prism-meta-after">
@@ -437,13 +446,13 @@ export function ApprovalCard({
             <div class="prism-approval-item prism-diff-card">
               <div class="prism-approval-item-top">
                 <span class="prism-approval-type-pill">
-                  {proposal.noteCreate.standalone ? "Standalone Note" : "Child Note"}
+                  {proposal.noteCreate.standalone ? t("msg.standaloneNote") : t("msg.childNote")}
                 </span>
                 <span class="prism-diff-paper-title">{proposal.noteCreate.title}</span>
               </div>
               {proposal.noteCreate.parentPaperTitle && !proposal.noteCreate.standalone && (
                 <div class="prism-diff-reason">
-                  Parent paper: {proposal.noteCreate.parentPaperTitle}
+                  {t("approval.parentPaper", { title: proposal.noteCreate.parentPaperTitle })}
                 </div>
               )}
               <pre class="prism-note-preview-md">
@@ -452,10 +461,10 @@ export function ApprovalCard({
               </pre>
               {proposal.noteCreate.tags && proposal.noteCreate.tags.length > 0 && (
                 <div class="prism-approval-tags">
-                  {proposal.noteCreate.tags.map((t) => (
-                    <span key={t} class="prism-approval-tag">
+                  {proposal.noteCreate.tags.map((tg) => (
+                    <span key={tg} class="prism-approval-tag">
                       <TagIcon size={9} />
-                      <span>{t}</span>
+                      <span>{tg}</span>
                     </span>
                   ))}
                 </div>
@@ -467,15 +476,16 @@ export function ApprovalCard({
           {proposal.kind === "edit_note" && proposal.noteEdit && (
             <div class="prism-approval-item prism-diff-card">
               <div class="prism-approval-item-top">
-                <span class="prism-approval-type-pill">Surgical Patch</span>
+                <span class="prism-approval-type-pill">{t("approval.surgicalPatch")}</span>
                 <span class="prism-diff-paper-title">{proposal.noteEdit.noteTitle}</span>
               </div>
 
               {proposal.noteEdit.occurrences.length > 1 && isEditable && (
                 <div class="prism-disambig-box">
                   <div class="prism-disambig-head">
-                    Multiple matches ({proposal.noteEdit.occurrences.length}) — choose which
-                    occurrence to replace:
+                    {t("approval.multipleMatchesPrompt", {
+                      count: proposal.noteEdit.occurrences.length,
+                    })}
                   </div>
                   <div class="prism-disambig-options">
                     {proposal.noteEdit.occurrences.map((occ) => (
@@ -485,7 +495,9 @@ export function ApprovalCard({
                         class={`prism-disambig-btn ${occurrenceChoice === occ.index ? "is-active" : ""}`}
                         onClick={() => setOccurrenceChoice(occ.index)}
                       >
-                        <span class="prism-disambig-idx">Match #{occ.index + 1}</span>
+                        <span class="prism-disambig-idx">
+                          {t("approval.matchNum", { num: occ.index + 1 })}
+                        </span>
                         <span class="prism-disambig-ctx">
                           {occ.beforeContext}
                           <mark>{occ.matchedText.slice(0, 60)}</mark>
@@ -499,14 +511,20 @@ export function ApprovalCard({
                       onClick={() => setOccurrenceChoice("all")}
                     >
                       <span class="prism-disambig-idx">
-                        Replace all ({proposal.noteEdit.occurrences.length})
+                        {t("approval.replaceAll", {
+                          count: proposal.noteEdit.occurrences.length,
+                        })}
                       </span>
                     </button>
                   </div>
                 </div>
               )}
 
-              <div class="prism-unified-diff" role="region" aria-label="Note patch diff">
+              <div
+                class="prism-unified-diff"
+                role="region"
+                aria-label={t("approval.notePatchDiffAria")}
+              >
                 {liveDiffLines.map((line, idx) => (
                   <div key={idx} class={`prism-diff-line type-${line.type}`}>
                     <span class="prism-diff-sign">
@@ -548,23 +566,83 @@ export function ApprovalCard({
                     {[
                       paper.authors.slice(0, 3).join(", ") + (paper.authors.length > 3 ? " et al." : ""),
                       paper.venue,
-                      typeof paper.citedByCount === "number" ? `${paper.citedByCount} citations` : "",
+                      typeof paper.citedByCount === "number"
+                        ? t("approval.citationsSuffix", { count: paper.citedByCount })
+                        : "",
                     ]
                       .filter(Boolean)
                       .join(" · ")}
                   </div>
-                  {(paper.collectionName || paper.collectionKey) && (
-                    <div class="prism-approval-tags">
-                      <span class="prism-approval-tag">
-                        <FolderIcon size={10} />
-                        <span>
-                          {paper.isNewCollection
-                            ? `+ New collection: ${paper.collectionName}`
-                            : (paper.collectionName ?? paper.collectionKey)}
-                        </span>
-                      </span>
-                    </div>
-                  )}
+                  {(() => {
+                    const colList =
+                      paper.collections && paper.collections.length > 0
+                        ? paper.collections
+                        : paper.collectionName || paper.collectionKey
+                          ? [
+                              {
+                                key: paper.collectionKey,
+                                name: paper.collectionName ?? paper.collectionKey ?? "",
+                                path: paper.collectionName ?? paper.collectionKey,
+                                isNew: paper.isNewCollection,
+                              },
+                            ]
+                          : [];
+                    const hasPdfBadge = Boolean(paper.pdfImportStatus || paper.openAccessPdfUrl);
+                    if (colList.length === 0 && !hasPdfBadge) return null;
+                    const pdfStatus =
+                      paper.pdfImportStatus ??
+                      (paper.openAccessPdfUrl ? "available" : "lookup_on_import");
+                    return (
+                      <div class="prism-approval-tags">
+                        {colList.map((col, idx) => {
+                          const label = col.path || col.name;
+                          return (
+                            <span
+                              key={`${col.key ?? label}-${idx}`}
+                              class={`prism-approval-tag ${col.isNew ? "is-new-col" : ""}`}
+                              title={
+                                col.isNew
+                                  ? t("approval.newCollectionTooltip", { name: label })
+                                  : t("approval.existingCollectionTooltip", { name: label })
+                              }
+                            >
+                              <FolderIcon size={10} />
+                              <span>
+                                {col.isNew
+                                  ? t("approval.newCollectionPrefix", { name: label })
+                                  : label}
+                              </span>
+                            </span>
+                          );
+                        })}
+                        {hasPdfBadge && (
+                          <span
+                            class={`prism-approval-tag ${
+                              pdfStatus === "attached"
+                                ? "is-pdf-ok"
+                                : pdfStatus === "available"
+                                  ? "is-pdf-ready"
+                                  : pdfStatus === "unavailable"
+                                    ? "is-pdf-missing"
+                                    : ""
+                            }`}
+                            title={paper.pdfImportDetail ?? t("approval.pdfStatusTooltip")}
+                          >
+                            <FileTextIcon size={10} />
+                            <span>
+                              {pdfStatus === "attached"
+                                ? t("approval.pdfAttached")
+                                : pdfStatus === "available"
+                                  ? t("approval.pdfReady")
+                                  : pdfStatus === "unavailable"
+                                    ? t("approval.pdfUnavailable")
+                                    : t("approval.pdfAutoFind")}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {paper.reason && <div class="prism-diff-reason">{paper.reason}</div>}
                   {paper.doi ? (
                     <div class="prism-diff-reason">DOI: {paper.doi}</div>
@@ -594,7 +672,7 @@ export function ApprovalCard({
               </pre>
               {proposal.mcpToolCall.resultContent && (
                 <div class="prism-approval-comment">
-                  <span class="prism-approval-comment-label">Output:</span>{" "}
+                  <span class="prism-approval-comment-label">{t("approval.outputLabel")}</span>{" "}
                   {proposal.mcpToolCall.resultContent.slice(0, 500)}
                   {proposal.mcpToolCall.resultContent.length > 500 ? "…" : ""}
                 </div>
@@ -630,11 +708,11 @@ export function ApprovalCard({
               <span>
                 {isUndone
                   ? hasChecklist
-                    ? `Re-apply (${selectedCount})`
-                    : "Re-apply"
+                    ? t("approval.reapplyCount", { count: selectedCount })
+                    : t("approval.reapply")
                   : hasChecklist
-                    ? `Approve & Apply (${selectedCount})`
-                    : "Approve & Apply"}
+                    ? t("approval.approveCount", { count: selectedCount })
+                    : t("approval.approve")}
               </span>
             </button>
             {proposal.status === "pending" && (
@@ -644,20 +722,29 @@ export function ApprovalCard({
                 disabled={disabled}
                 onClick={() => onReject(proposal.id, proposal)}
               >
-                Reject
+                {t("approval.reject")}
               </button>
             )}
           </>
         )}
 
-        {isApplying && <span class="prism-approval-status-note">Applying changes to Zotero…</span>}
+        {isApplying && (
+          <span class="prism-approval-status-note">
+            {proposal.applyingProgress ||
+              (proposal.kind === "import_paper"
+                ? t("approval.applyingImport")
+                : t("approval.applyingChanges"))}
+          </span>
+        )}
 
         {isCommitted && (
           <>
             <span class="prism-approval-status-note is-ok">
               <CheckIcon size={12} />
               <span>
-                {proposal.kind === "mcp_tool_call" ? "Executed via MCP" : "Committed to Zotero"}
+                {proposal.kind === "mcp_tool_call"
+                  ? t("approval.executedMcp")
+                  : t("approval.committedZotero")}
               </span>
             </span>
             {proposal.kind !== "mcp_tool_call" && (
@@ -665,20 +752,18 @@ export function ApprovalCard({
                 type="button"
                 class="prism-btn-mini prism-btn-inline-icon"
                 disabled={disabled}
-                title="Atomically revert every change applied by this action"
+                title={t("approval.undoTooltip")}
                 onClick={() => onUndo(proposal.id, proposal)}
               >
                 <UndoIcon size={11} />
-                <span>Undo</span>
+                <span>{t("approval.undo")}</span>
               </button>
             )}
           </>
         )}
 
         {isRejected && (
-          <span class="prism-approval-status-note">
-            Proposal dismissed — no changes written to Zotero.
-          </span>
+          <span class="prism-approval-status-note">{t("approval.rejectedNote")}</span>
         )}
       </div>
     </section>

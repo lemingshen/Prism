@@ -1,12 +1,13 @@
 <vbox id="prism-prefpane" onload="Zotero.Prism?.hooks.onPrefsEvent('load', { window })">
   <groupbox>
     <label>
-      <html:h2 data-l10n-id="prism-prefs-title"></html:h2>
+      <html:h2 id="prism-pref-title" data-l10n-id="prism-prefs-title"></html:h2>
     </label>
-    <description data-l10n-id="prism-prefs-intro"></description>
+    <description id="prism-pref-intro" data-l10n-id="prism-prefs-intro"></description>
 
     <hbox align="center" style="margin-top: 12px; gap: 8px;">
       <label
+        id="prism-pref-storage-mode-label"
         control="prism-pref-storage-mode"
         data-l10n-id="prism-prefs-storage-mode"
       ></label>
@@ -16,10 +17,12 @@
       >
         <menupopup>
           <menuitem
+            id="prism-pref-storage-attachment"
             value="attachment"
             data-l10n-id="prism-prefs-storage-attachment"
           ></menuitem>
           <menuitem
+            id="prism-pref-storage-note"
             value="note"
             data-l10n-id="prism-prefs-storage-note"
           ></menuitem>
@@ -29,6 +32,7 @@
 
     <hbox align="center" style="margin-top: 10px; gap: 8px;">
       <label
+        id="prism-pref-font-size-label"
         control="prism-pref-font-size"
         data-l10n-id="prism-prefs-font-size"
       ></label>
@@ -39,7 +43,11 @@
         <menupopup>
           <menuitem value="11" label="11px"></menuitem>
           <menuitem value="12" label="12px"></menuitem>
-          <menuitem value="13" label="13px (Default)"></menuitem>
+          <menuitem
+            id="prism-pref-font-size-default"
+            value="13"
+            data-l10n-id="prism-prefs-default-size"
+          ></menuitem>
           <menuitem value="14" label="14px"></menuitem>
           <menuitem value="15" label="15px"></menuitem>
           <menuitem value="16" label="16px"></menuitem>
@@ -51,6 +59,7 @@
 
     <hbox align="center" style="margin-top: 10px; gap: 8px;">
       <label
+        id="prism-pref-ui-font-size-label"
         control="prism-pref-ui-font-size"
         data-l10n-id="prism-prefs-ui-font-size"
       ></label>
@@ -61,7 +70,11 @@
         <menupopup>
           <menuitem value="11" label="11px"></menuitem>
           <menuitem value="12" label="12px"></menuitem>
-          <menuitem value="13" label="13px (Default)"></menuitem>
+          <menuitem
+            id="prism-pref-ui-font-size-default"
+            value="13"
+            data-l10n-id="prism-prefs-default-size"
+          ></menuitem>
           <menuitem value="14" label="14px"></menuitem>
           <menuitem value="15" label="15px"></menuitem>
           <menuitem value="16" label="16px"></menuitem>
@@ -74,13 +87,15 @@
     <hbox align="center" style="margin-top: 14px; gap: 8px;">
       <button
         id="prism-open-settings-window"
-        label="Open Prism Settings Window…"
+        data-l10n-id="prism-prefs-open-settings"
         oncommand="Zotero.Prism?.hooks.openSettingsWindow()"
       ></button>
     </hbox>
 
-    <description style="margin-top: 10px; opacity: 0.8;">
-      Configure OpenAI Series, Claude Series, Google Series, and Others (OpenAI-style or Claude-style with custom Base URL), Task-Based Model Routing, Font Size, and Agent Guardrails in Prism's dedicated Settings window. Tool calling is enabled across all LLMs, and API keys are stored locally in Zotero's encrypted Login Manager (Services.logins) and never synced.
-    </description>
+    <description
+      id="prism-pref-window-desc"
+      data-l10n-id="prism-prefs-window-desc"
+      style="margin-top: 10px; opacity: 0.8;"
+    ></description>
   </groupbox>
 </vbox>

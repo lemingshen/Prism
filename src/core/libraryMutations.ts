@@ -8,6 +8,7 @@
  * Zero Zotero/DOM globals — 100% unit-testable in Vitest.
  */
 
+import { isSafeHttpUrl } from "./externalDiscovery";
 import {
   parseMarkdownBlocks,
   type MarkdownBlockNode,
@@ -18,6 +19,7 @@ import type {
   DiffLine,
   MetadataFieldChange,
   NotePatchOccurrence,
+  ProposedImportCollectionTarget,
 } from "./types";
 
 export const METADATA_FIELD_LABELS: Record<string, string> = {
@@ -794,4 +796,1188 @@ export function computeLineDiff(beforeText: string, afterText: string, contextRa
   });
 
   return compacted.slice(0, 80);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Paper Import: Content-Based Collection Routing & Direct PDF Resolution     */
+/* -------------------------------------------------------------------------- */
+
+export interface LibraryCollectionNode {
+  id?: number;
+  key: string;
+  name: string;
+  parentKey?: string;
+  itemCount?: number;
+}
+
+export interface LibraryCollectionWithPath extends LibraryCollectionNode {
+  path: string;
+}
+
+/**
+ * Builds full hierarchical `"Parent / Child"` display paths for every Zotero collection,
+ * safely guarding against cycles and sorting alphabetically by path.
+ */
+export function buildCollectionPaths(
+  collections: LibraryCollectionNode[],
+): LibraryCollectionWithPath[] {
+  const byKey = new Map<string, LibraryCollectionNode>();
+  for (const col of collections) {
+    if (col.key) byKey.set(col.key, col);
+  }
+
+  const resolvePath = (col: LibraryCollectionNode): string => {
+    const segments: string[] = [col.name.trim()];
+    const visited = new Set<string>([col.key]);
+    let curParentKey = col.parentKey;
+    let depth = 0;
+    while (curParentKey && depth < 12 && !visited.has(curParentKey)) {
+      visited.add(curParentKey);
+      const parent = byKey.get(curParentKey);
+      if (!parent) break;
+      segments.unshift(parent.name.trim());
+      curParentKey = parent.parentKey;
+      depth += 1;
+    }
+    return segments.filter(Boolean).join(" / ");
+  };
+
+  return collections
+    .map((col) => ({
+      ...col,
+      path: resolvePath(col) || col.name,
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+const COLLECTION_MATCH_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "into",
+  "over",
+  "under",
+  "using",
+  "based",
+  "via",
+  "paper",
+  "papers",
+  "study",
+  "approach",
+  "method",
+  "methods",
+  "system",
+  "systems",
+  "model",
+  "models",
+  "framework",
+  "towards",
+  "toward",
+  "new",
+  "novel",
+  "efficient",
+  "learning",
+  "deep",
+  "neural",
+  "network",
+  "networks",
+  "data",
+  "analysis",
+  "review",
+  "survey",
+  "general",
+  "misc",
+  "other",
+  "read",
+  "reading",
+  "todo",
+  "inbox",
+]);
+
+function tokenizeCategoryText(raw: string): string[] {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  if (!cleaned) return [];
+  return cleaned
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !COLLECTION_MATCH_STOP_WORDS.has(tok));
+}
+
+/**
+ * Fallback content-based matcher that scores a paper's title/abstract/venue against existing
+ * Zotero collection names and hierarchical paths when the agent omits explicit collections.
+ */
+export function suggestCollectionsFromPaperContent(
+  paper: { title?: string; abstractText?: string; venue?: string },
+  collections: LibraryCollectionWithPath[],
+  maxSuggestions = 2,
+): ProposedImportCollectionTarget[] {
+  if (collections.length === 0) return [];
+  const titleTokens = new Set(tokenizeCategoryText(paper.title ?? ""));
+  const bodyTokens = new Set(
+    tokenizeCategoryText(`${paper.abstractText ?? ""} ${paper.venue ?? ""}`),
+  );
+  if (titleTokens.size === 0 && bodyTokens.size === 0) return [];
+
+  const scored: Array<{ col: LibraryCollectionWithPath; score: number }> = [];
+  for (const col of collections) {
+    const colTokens = tokenizeCategoryText(col.path);
+    if (colTokens.length === 0) continue;
+    let hits = 0;
+    let weighted = 0;
+    for (const tok of new Set(colTokens)) {
+      if (titleTokens.has(tok)) {
+        hits += 1;
+        weighted += 3;
+      } else if (bodyTokens.has(tok)) {
+        hits += 1;
+        weighted += 1.5;
+      }
+    }
+    if (hits === 0) continue;
+    const coverage = hits / Math.max(1, new Set(colTokens).size);
+    const totalScore = weighted + coverage * 2;
+    if (totalScore >= 3) {
+      scored.push({ col, score: totalScore });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.col.path.localeCompare(b.col.path));
+  return scored.slice(0, maxSuggestions).map(({ col }) => ({
+    key: col.key,
+    name: col.name,
+    path: col.path,
+    parentKey: col.parentKey,
+    isNew: false,
+  }));
+}
+
+/**
+ * Resolves one or more requested collection targets (keys, exact names, `"Parent / Child"`
+ * paths, or `"Existing Parent / New Subcollection"` specs) against the user's Zotero taxonomy,
+ * falling back to content-based matching if no collections were explicitly supplied.
+ */
+export function resolvePaperImportCollections(
+  input: {
+    collections?: string[];
+    collectionKey?: string;
+    collectionName?: string;
+    parentCollectionKey?: string;
+    title?: string;
+    abstractText?: string;
+    venue?: string;
+  },
+  allColsRaw: LibraryCollectionNode[],
+): ProposedImportCollectionTarget[] {
+  const allCols = buildCollectionPaths(allColsRaw);
+  const byKey = new Map(allCols.map((c) => [c.key, c]));
+  const byLowerPath = new Map(allCols.map((c) => [c.path.toLowerCase(), c]));
+  const byLowerName = new Map<string, LibraryCollectionWithPath[]>();
+  for (const col of allCols) {
+    const key = col.name.toLowerCase();
+    const bucket = byLowerName.get(key) ?? [];
+    bucket.push(col);
+    byLowerName.set(key, bucket);
+  }
+
+  const explicitParent = input.parentCollectionKey?.trim()
+    ? byKey.get(input.parentCollectionKey.trim())
+    : undefined;
+
+  const rawEntries: string[] = [];
+  if (Array.isArray(input.collections)) {
+    for (const c of input.collections) {
+      const cleaned = String(c ?? "").trim();
+      if (cleaned) rawEntries.push(cleaned);
+    }
+  }
+  const singleKey = input.collectionKey?.trim();
+  const singleName = input.collectionName?.trim();
+  if (singleKey) rawEntries.push(singleKey);
+  if (singleName) rawEntries.push(singleName);
+
+  const resolved: ProposedImportCollectionTarget[] = [];
+  const seenDedupKeys = new Set<string>();
+
+  const pushTarget = (target: ProposedImportCollectionTarget) => {
+    const dedupKey = target.key
+      ? `key:${target.key}`
+      : `new:${target.parentKey ?? ""}:${target.name.toLowerCase()}`;
+    if (seenDedupKeys.has(dedupKey)) return;
+    seenDedupKeys.add(dedupKey);
+    resolved.push(target);
+  };
+
+  const matchExisting = (raw: string): LibraryCollectionWithPath | undefined => {
+    const directKey = byKey.get(raw);
+    if (directKey) return directKey;
+    const normalizedPath = raw
+      .split(/\s*(?:\/|>|›)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(" / ")
+      .toLowerCase();
+    const pathMatch = byLowerPath.get(normalizedPath);
+    if (pathMatch) return pathMatch;
+    const nameMatches = byLowerName.get(raw.toLowerCase());
+    if (nameMatches && nameMatches.length > 0) {
+      if (explicitParent) {
+        const underParent = nameMatches.find((c) => c.parentKey === explicitParent.key);
+        if (underParent) return underParent;
+      }
+      return nameMatches[0];
+    }
+    return undefined;
+  };
+
+  // If both singleKey and singleName refer to the same existing collection, avoid creating a duplicate
+  const resolvedSingleKeyCol = singleKey ? byKey.get(singleKey) : undefined;
+
+  for (const raw of rawEntries) {
+    // Skip redundant singleName when singleKey already matched an existing collection with same name
+    if (
+      resolvedSingleKeyCol &&
+      raw === singleName &&
+      resolvedSingleKeyCol.name.toLowerCase() === raw.toLowerCase()
+    ) {
+      continue;
+    }
+    const existing = matchExisting(raw);
+    if (existing) {
+      pushTarget({
+        key: existing.key,
+        name: existing.name,
+        path: existing.path,
+        parentKey: existing.parentKey,
+        isNew: false,
+      });
+      continue;
+    }
+
+    // If raw looks like an opaque Zotero key that wasn't found (e.g. from collectionKey), skip creating a garbage collection named after a key
+    if (raw === singleKey && /^[A-Z0-9]{8}$/.test(raw)) {
+      continue;
+    }
+
+    // Support `"Existing Parent / New Subcollection"` syntax for nested new collections
+    const segments = raw
+      .split(/\s*(?:\/|>|›)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length >= 2) {
+      const leafName = segments[segments.length - 1]!.slice(0, 80);
+      const parentPathCandidate = segments.slice(0, -1).join(" / ");
+      const matchedParent = matchExisting(parentPathCandidate);
+      if (matchedParent) {
+        pushTarget({
+          name: leafName,
+          path: `${matchedParent.path} / ${leafName}`,
+          parentKey: matchedParent.key,
+          isNew: true,
+        });
+        continue;
+      }
+    }
+
+    const cleanName = raw.slice(0, 80);
+    if (explicitParent) {
+      pushTarget({
+        name: cleanName,
+        path: `${explicitParent.path} / ${cleanName}`,
+        parentKey: explicitParent.key,
+        isNew: true,
+      });
+    } else {
+      pushTarget({
+        name: cleanName,
+        path: cleanName,
+        isNew: true,
+      });
+    }
+  }
+
+  if (resolved.length === 0) {
+    return suggestCollectionsFromPaperContent(input, allCols, 2);
+  }
+
+  return resolved.slice(0, 4);
+}
+
+const NON_PAPER_SLIDE_HOSTS_RE =
+  /(?:^|\.)(?:speakerdeck\.com|slideshare\.net|prezi\.com|pitch\.com|slides\.com|canva\.com)$/i;
+
+const NON_PAPER_URL_RULES: Array<{ label: string; token: string; re: RegExp }> = [
+  {
+    label: "slides",
+    token: "slide",
+    re: /(?:^|[/_.-])(?:slides?|slide[-_]?deck|pptx?|beamer)(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "presentation",
+    token: "presentation",
+    re: /(?:^|[/_.-])presentations?(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "keynote",
+    token: "keynote",
+    re: /(?:^|[/_.-])keynotes?(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "talk deck",
+    token: "talk",
+    re: /(?:\/talks?\/|[_.-]talk(?:s)?\.pdf(?:[?#]|$))/i,
+  },
+  {
+    label: "lecture slides",
+    token: "lecture",
+    re: /(?:\/lectures?\/|[_.-]lecture(?:[-_]?\d+)?\.pdf(?:[?#]|$))/i,
+  },
+  {
+    label: "poster",
+    token: "poster",
+    re: /(?:^|[/_.-])posters?(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "supplementary material",
+    token: "supplement",
+    re: /(?:^|[/_.-])(?:supp(?:lement(?:al|ary)?)?|appendix)(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "rebuttal",
+    token: "rebuttal",
+    re: /(?:^|[/_.-])rebuttal(?:s)?(?:[/_.-]|\d|$)/i,
+  },
+  {
+    label: "non-paper handout/form",
+    token: "handout",
+    re: /(?:^|[/_.-])(?:brochure|flyer|cfp|call[-_]?for[-_]?papers|copyright|handout|syllabus|cheat[-_]?sheet|cover[-_]?page|erratum|corrigendum)(?:[/_.-]|\d|$)/i,
+  },
+];
+
+/**
+ * Pre-download URL classifier that detects presentation slides, posters, talk decks,
+ * supplementary appendices, brochures, and forms before downloading. Respects `expectedTitle`
+ * so a real paper *about* posters or slides (e.g., "SlideGen") isn't falsely rejected by URL keywords.
+ */
+export function getNonPaperUrlReason(rawUrl: string, expectedTitle?: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    NON_PAPER_SLIDE_HOSTS_RE.test(host) ||
+    (host === "docs.google.com" && /^\/presentation\b/i.test(parsed.pathname))
+  ) {
+    return `slide-hosting domain (${host})`;
+  }
+
+  // Inspect only pathname + query (never hostname, so domains like openreview.net aren't misread)
+  let pathAndQuery = `${parsed.pathname}${parsed.search}`;
+  try {
+    pathAndQuery = decodeURIComponent(pathAndQuery);
+  } catch {
+    // Keep raw pathAndQuery if percent-encoding is malformed
+  }
+  const titleLower = (expectedTitle ?? "").toLowerCase();
+
+  for (const rule of NON_PAPER_URL_RULES) {
+    if (rule.re.test(pathAndQuery)) {
+      if (titleLower && titleLower.includes(rule.token)) {
+        continue;
+      }
+      return rule.label;
+    }
+  }
+  return null;
+}
+
+export function isLikelyNonPaperPdfUrl(rawUrl: string, expectedTitle?: string): boolean {
+  return getNonPaperUrlReason(rawUrl, expectedTitle) !== null;
+}
+
+/**
+ * Normalizes a known paper landing URL (e.g. arXiv `/abs/`, OpenReview `/forum`, ACL Anthology,
+ * CVF, NeurIPS, PMLR, bioRxiv, ACM DL) into direct candidate PDF URLs, filtering out non-paper
+ * artifacts such as slides or posters.
+ */
+export function deriveCandidatePdfUrls(input: {
+  doi?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+  title?: string;
+}): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  const add = (raw?: string) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!isSafeHttpUrl(trimmed)) return;
+    if (isLikelyNonPaperPdfUrl(trimmed, input.title)) return;
+    if (seen.has(trimmed)) return;
+    seen.add(trimmed);
+    candidates.push(trimmed);
+  };
+
+  const deriveFromSingleUrl = (rawUrl?: string): string[] => {
+    if (!rawUrl) return [];
+    const u = rawUrl.trim();
+    const out: string[] = [];
+
+    // Direct PDF URL
+    if (/\.pdf(?:[?#]|$)/i.test(u)) {
+      out.push(u);
+    }
+
+    // arXiv (abs, html, pdf, ar5iv)
+    const arxivMatch = u.match(
+      /(?:arxiv\.org\/(?:abs|pdf|html)|ar5iv\.labs\.arxiv\.org\/html)\/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?\/\d{7}(?:v\d+)?)(?:\.pdf)?(?:[/?#]|$)/i,
+    );
+    if (arxivMatch?.[1]) {
+      out.push(`https://arxiv.org/pdf/${arxivMatch[1]}.pdf`);
+    }
+
+    // OpenReview forum -> pdf
+    const orMatch = u.match(/openreview\.net\/(?:forum|pdf)\?[^#]*\bid=([A-Za-z0-9_-]+)/i);
+    if (orMatch?.[1]) {
+      out.push(`https://openreview.net/pdf?id=${encodeURIComponent(orMatch[1])}`);
+    }
+
+    // ACL Anthology
+    const aclMatch = u.match(/aclanthology\.org\/([A-Za-z0-9._-]+?)(?:\.pdf)?\/?(?:[?#]|$)/i);
+    if (aclMatch?.[1] && !/^(?:venues|events|people|volumes|sigs)$/i.test(aclMatch[1])) {
+      out.push(`https://aclanthology.org/${aclMatch[1]}.pdf`);
+    }
+
+    // CVF Open Access
+    const cvfMatch = u.match(
+      /^(https?:\/\/openaccess\.thecvf\.com\/content\/[^?#]+?)\/html\/([^/?#]+)\.html(?:[?#]|$)/i,
+    );
+    if (cvfMatch?.[1] && cvfMatch[2]) {
+      out.push(`${cvfMatch[1]}/papers/${cvfMatch[2]}.pdf`);
+    }
+
+    // NeurIPS Proceedings
+    const neuripsMatch = u.match(
+      /^(https?:\/\/(?:proceedings|papers)\.(?:neurips|nips)\.cc\/paper_files\/paper\/\d{4})\/hash\/([a-f0-9]+)-Abstract(-Conference|-Datasets_and_Benchmarks)?\.html/i,
+    );
+    if (neuripsMatch?.[1] && neuripsMatch[2]) {
+      out.push(`${neuripsMatch[1]}/file/${neuripsMatch[2]}-Paper${neuripsMatch[3] ?? ""}.pdf`);
+    }
+
+    // PMLR
+    const pmlrMatch = u.match(
+      /^(https?:\/\/proceedings\.mlr\.press\/v\d+)\/([A-Za-z0-9_-]+)\.html(?:[?#]|$)/i,
+    );
+    if (pmlrMatch?.[1] && pmlrMatch[2]) {
+      out.push(`${pmlrMatch[1]}/${pmlrMatch[2]}/${pmlrMatch[2]}.pdf`);
+    }
+
+    // bioRxiv / medRxiv
+    const rxivMatch = u.match(
+      /^(https?:\/\/(?:www\.)?(?:bio|med)rxiv\.org\/content\/10\.1101\/[0-9.]+(?:v\d+)?)(?:\.full(?:\.pdf)?)?(?:[/?#]|$)/i,
+    );
+    if (rxivMatch?.[1]) {
+      out.push(`${rxivMatch[1]}.full.pdf`);
+    }
+
+    // PMC
+    const pmcMatch = u.match(
+      /^(https?:\/\/(?:pmc\.ncbi\.nlm\.nih\.gov|www\.ncbi\.nlm\.nih\.gov\/pmc)\/articles\/PMC\d+)/i,
+    );
+    if (pmcMatch?.[1]) {
+      out.push(`${pmcMatch[1]}/pdf/`);
+    }
+
+    // ACM DL landing URL
+    const acmUrlMatch = u.match(/dl\.acm\.org\/doi\/(?:abs\/|fullHtml\/|epdf\/|pdf\/)?(10\.1145\/[^\s?#]+)/i);
+    if (acmUrlMatch?.[1]) {
+      out.push(`https://dl.acm.org/doi/pdf/${acmUrlMatch[1]}`);
+    }
+
+    // Springer / SpringerOpen / BMC landing URL
+    const springerUrlMatch = u.match(
+      /link\.springer\.com\/(?:article|chapter)\/(10\.\d{4,9}\/[^\s?#]+)/i,
+    );
+    if (springerUrlMatch?.[1]) {
+      out.push(`https://link.springer.com/content/pdf/${springerUrlMatch[1]}.pdf`);
+    }
+
+    // Nature / Scientific Reports / Nature Communications
+    const natureUrlMatch = u.match(
+      /^(https?:\/\/(?:www\.)?nature\.com\/articles\/[A-Za-z0-9._-]+?)(?:\.pdf)?(?:[?#]|$)/i,
+    );
+    if (natureUrlMatch?.[1]) {
+      out.push(`${natureUrlMatch[1]}.pdf`);
+    }
+
+    // MDPI open-access articles
+    const mdpiUrlMatch = u.match(
+      /^(https?:\/\/(?:www\.)?mdpi\.com\/\d{4}-\d{3}[\dX]\/\d+\/\d+\/\d+)(?:\/pdf)?\/?(?:[?#]|$)/i,
+    );
+    if (mdpiUrlMatch?.[1]) {
+      out.push(`${mdpiUrlMatch[1]}/pdf`);
+    }
+
+    return out;
+  };
+
+  // 1. Explicit openAccessPdfUrl (auto-normalized if it was an arXiv /abs/ or OpenReview /forum link)
+  if (input.openAccessPdfUrl) {
+    const derivedFromOa = deriveFromSingleUrl(input.openAccessPdfUrl);
+    for (const u of derivedFromOa) add(u);
+    add(input.openAccessPdfUrl);
+  }
+
+  // 2. Derived from primary paper URL
+  if (input.url) {
+    for (const u of deriveFromSingleUrl(input.url)) add(u);
+  }
+
+  // 3. Derived from DOI (arXiv, SpringerOpen/BMC, Nature OA, PLOS, ACM, bioRxiv)
+  if (input.doi) {
+    const cleanDoi = normalizeDoi(input.doi);
+    const arxivDoiMatch = cleanDoi.match(/^10\.48550\/arxiv\.(\d{4}\.\d{4,5}(?:v\d+)?)$/i);
+    if (arxivDoiMatch?.[1]) {
+      add(`https://arxiv.org/pdf/${arxivDoiMatch[1]}.pdf`);
+    }
+    if (/^10\.1186\//i.test(cleanDoi)) {
+      add(`https://link.springer.com/content/pdf/${cleanDoi}.pdf`);
+    }
+    const natureDoiMatch = cleanDoi.match(/^10\.1038\/([A-Za-z0-9._-]+)$/i);
+    if (natureDoiMatch?.[1]) {
+      add(`https://www.nature.com/articles/${natureDoiMatch[1]}.pdf`);
+    }
+    if (/^10\.1371\/journal\./i.test(cleanDoi)) {
+      add(`https://journals.plos.org/plosone/article/file?id=${encodeURIComponent(cleanDoi)}&type=printable`);
+    }
+    if (/^10\.1145\//i.test(cleanDoi)) {
+      add(`https://dl.acm.org/doi/pdf/${cleanDoi}`);
+    }
+    const rxivDoiMatch = cleanDoi.match(/^10\.1101\/(\d{4}\.\d{2}\.\d{2}\.\d+)$/);
+    if (rxivDoiMatch?.[1]) {
+      add(`https://www.biorxiv.org/content/10.1101/${rxivDoiMatch[1]}.full.pdf`);
+    }
+  }
+
+  return candidates;
+}
+
+const NON_PAPER_ANCHOR_LABEL_RE =
+  /\b(?:slides?|slide\s*deck|presentation|keynote|talk\s*pdf|lecture|poster|supplement(?:al|ary)?|appendix|rebuttal|brochure|flyer|copyright|license|handout|syllabus|erratum|corrigendum)\b/i;
+const PAPER_ANCHOR_BOOST_RE =
+  /\b(?:paper|full[\s-]*text|article|manuscript|preprint|camera[\s-]*ready|download\s+pdf|pdf)\b/i;
+
+/**
+ * Extracts direct research-paper PDF URLs advertised in an academic landing page's HTML
+ * (`<meta name="citation_pdf_url">`, `<link rel="alternate" type="application/pdf">`, and
+ * paper PDF anchors), filtering out slides, posters, supplements, and forms.
+ */
+export function extractPdfUrlsFromHtml(
+  html: string,
+  baseUrl: string,
+  expectedTitle?: string,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const pushResolved = (rawHref: string | undefined, target: string[] = out) => {
+    if (!rawHref) return;
+    const cleaned = unescapeHtmlEntities(rawHref).trim();
+    if (!cleaned) return;
+    try {
+      const resolved = new URL(cleaned, baseUrl).toString();
+      if (
+        isSafeHttpUrl(resolved) &&
+        !isLikelyNonPaperPdfUrl(resolved, expectedTitle) &&
+        !seen.has(resolved)
+      ) {
+        seen.add(resolved);
+        target.push(resolved);
+      }
+    } catch {
+      // Ignore malformed href
+    }
+  };
+
+  // 1. High-confidence Google Scholar / Highwire Press meta tags (both attribute orders)
+  const metaTagRe = /<meta\b([^>]+)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = metaTagRe.exec(html)) !== null) {
+    const attrs = m[1] ?? "";
+    const nameMatch = attrs.match(/\b(?:name|property)\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? "").trim().toLowerCase();
+    if (
+      name === "citation_pdf_url" ||
+      name === "eprints.document_url" ||
+      name === "wkhealth_pdf_url"
+    ) {
+      const contentMatch = attrs.match(/\bcontent\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+      pushResolved(contentMatch?.[1] ?? contentMatch?.[2]);
+    }
+  }
+
+  // 2. `<link rel="alternate" type="application/pdf" href="...">`
+  const linkTagRe = /<link\b([^>]+)>/gi;
+  while ((m = linkTagRe.exec(html)) !== null) {
+    const attrs = m[1] ?? "";
+    if (/\btype\s*=\s*(?:"application\/pdf"|'application\/pdf')/i.test(attrs)) {
+      const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+      pushResolved(hrefMatch?.[1] ?? hrefMatch?.[2]);
+    }
+  }
+
+  // 3. Explicit `.pdf` anchor links — filter out slides/posters/supplements by visible text & attributes,
+  //    and prioritize anchors clearly labeled as the paper/full-text PDF.
+  const boostedAnchors: string[] = [];
+  const otherAnchors: string[] = [];
+  const anchorRe = /<a\b([^>]*\bhref\s*=\s*(?:"([^"]+\.pdf(?:[?#][^"]*)?)"|'([^']+\.pdf(?:[?#][^"]*)?)')[^>]*)>([\s\S]*?)<\/a>/gi;
+  while ((m = anchorRe.exec(html)) !== null && boostedAnchors.length + otherAnchors.length < 8) {
+    const attrs = m[1] ?? "";
+    const href = m[2] ?? m[3];
+    const innerText = unescapeHtmlEntities((m[4] ?? "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
+    const attrTitleMatch = attrs.match(/\b(?:title|aria-label)\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const labelText = `${innerText} ${attrTitleMatch?.[1] ?? attrTitleMatch?.[2] ?? ""}`.trim();
+    if (labelText && NON_PAPER_ANCHOR_LABEL_RE.test(labelText)) {
+      continue;
+    }
+    if (labelText && PAPER_ANCHOR_BOOST_RE.test(labelText)) {
+      pushResolved(href, boostedAnchors);
+    } else {
+      pushResolved(href, otherAnchors);
+    }
+  }
+
+  return [...out, ...boostedAnchors, ...otherAnchors].slice(0, 6);
+}
+
+/**
+ * Parses an arXiv Atom XML search response and returns the direct PDF URL ONLY when an entry's
+ * title closely matches `expectedTitle` (preventing false-positive PDF attachments).
+ */
+export function extractArxivPdfFromAtomXml(xml: string, expectedTitle: string): string | null {
+  const normExpected = expectedTitle
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  if (normExpected.length < 8) return null;
+  const expectedWords = normExpected.split(" ").filter((w) => w.length >= 2);
+  if (expectedWords.length === 0) return null;
+  const expectedSet = new Set(expectedWords);
+
+  const entryRe = /<entry\b[\s\S]*?<\/entry>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = entryRe.exec(xml)) !== null) {
+    const entry = m[0];
+    const titleMatch = entry.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const idMatch = entry.match(/<id[^>]*>([\s\S]*?)<\/id>/i);
+    if (!titleMatch?.[1] || !idMatch?.[1]) continue;
+    const rawEntryTitle = unescapeHtmlEntities(titleMatch[1]).replace(/\s+/g, " ").trim();
+    const normEntry = rawEntryTitle
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+    if (!normEntry) continue;
+
+    let matches = normEntry === normExpected;
+    if (!matches) {
+      const entryWords = normEntry.split(" ").filter((w) => w.length >= 2);
+      const entrySet = new Set(entryWords);
+      let shared = 0;
+      for (const w of expectedSet) {
+        if (entrySet.has(w)) shared += 1;
+      }
+      const precision = shared / Math.max(1, entrySet.size);
+      const recall = shared / Math.max(1, expectedSet.size);
+      matches = precision >= 0.85 && recall >= 0.85;
+    }
+
+    if (matches) {
+      const idStr = idMatch[1].trim();
+      const arxivIdMatch = idStr.match(
+        /arxiv\.org\/abs\/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?\/\d{7}(?:v\d+)?)/i,
+      );
+      if (arxivIdMatch?.[1]) {
+        return `https://arxiv.org/pdf/${arxivIdMatch[1]}.pdf`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Verifies that a downloaded binary buffer is a real PDF (`%PDF-` header within the first 1 KB
+ * and non-HTML payload) so paywall/CAPTCHA HTML pages are never attached as corrupt PDFs.
+ */
+export function isValidPdfBuffer(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 1024) return false;
+  const headerLen = Math.min(bytes.byteLength, 1024);
+  let leadingText = "";
+  for (let i = 0; i < Math.min(headerLen, 64); i += 1) {
+    leadingText += String.fromCharCode(bytes[i]!);
+  }
+  if (/^\s*(?:<!doctype\s+html|<html\b|<head\b|<script\b)/i.test(leadingText)) {
+    return false;
+  }
+  // Search for `%PDF-` (0x25 0x50 0x44 0x46 0x2D) inside first 1024 bytes
+  for (let i = 0; i <= headerLen - 5; i += 1) {
+    if (
+      bytes[i] === 0x25 &&
+      bytes[i + 1] === 0x50 &&
+      bytes[i + 2] === 0x44 &&
+      bytes[i + 3] === 0x46 &&
+      bytes[i + 4] === 0x2d
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Generates a clean, cross-platform filesystem-safe PDF basename for Zotero stored attachments.
+ */
+export function buildSafePdfBaseName(
+  title: string,
+  firstAuthor?: string,
+  year?: number,
+): string {
+  const authorSurname = firstAuthor?.trim().split(/\s+/).pop()?.replace(/[^A-Za-z0-9\u4e00-\u9fff-]/g, "") ?? "";
+  const cleanTitle = title
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 72)
+    .replace(/[. ]+$/, "")
+    .trim();
+  const parts = [authorSurname, year ? String(year) : "", cleanTitle].filter(Boolean);
+  const combined = parts.join(" - ").slice(0, 100).replace(/[. ]+$/, "").trim();
+  return combined || "Imported Paper";
+}
+
+function titlesCloselyMatch(candidateTitle: string, expectedTitle: string): boolean {
+  const normExpected = expectedTitle
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  const normCand = candidateTitle
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  if (!normExpected || !normCand) return false;
+  if (normCand === normExpected) return true;
+  const expectedWords = normExpected.split(" ").filter((w) => w.length >= 2);
+  const candWords = normCand.split(" ").filter((w) => w.length >= 2);
+  if (expectedWords.length === 0 || candWords.length === 0) return false;
+  const expectedSet = new Set(expectedWords);
+  const candSet = new Set(candWords);
+  let shared = 0;
+  for (const w of expectedSet) {
+    if (candSet.has(w)) shared += 1;
+  }
+  return shared / expectedSet.size >= 0.85 && shared / candSet.size >= 0.85;
+}
+
+/**
+ * Extracts verified open-access PDF URLs (direct `openAccessPdf.url` AND `externalIds.ArXiv`)
+ * from Semantic Scholar Graph API responses (`/paper/DOI:...` or `/paper/search`).
+ */
+export function parseSemanticScholarPdfUrls(
+  json: unknown,
+  expectedTitle?: string,
+): string[] {
+  if (!json || typeof json !== "object") return [];
+  const root = json as {
+    title?: string;
+    openAccessPdf?: { url?: string | null } | null;
+    externalIds?: { ArXiv?: string | null } | null;
+    data?: Array<{
+      title?: string;
+      openAccessPdf?: { url?: string | null } | null;
+      externalIds?: { ArXiv?: string | null } | null;
+    }>;
+  };
+
+  const candidates = Array.isArray(root.data) ? root.data : [root];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string | null) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (
+      isSafeHttpUrl(trimmed) &&
+      !isLikelyNonPaperPdfUrl(trimmed, expectedTitle) &&
+      !seen.has(trimmed)
+    ) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+
+  for (const entry of candidates) {
+    if (!entry || typeof entry !== "object") continue;
+    // When parsing search results (`data[]`), strictly verify title match so we never attach the wrong paper
+    if (Array.isArray(root.data) && expectedTitle) {
+      if (!entry.title || !titlesCloselyMatch(entry.title, expectedTitle)) {
+        continue;
+      }
+    }
+    const arxivId = entry.externalIds?.ArXiv?.trim();
+    if (arxivId && /^(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z-]+)?\/\d{7})$/i.test(arxivId)) {
+      add(`https://arxiv.org/pdf/${arxivId}.pdf`);
+    }
+    const oaUrl = entry.openAccessPdf?.url?.trim();
+    if (oaUrl) {
+      for (const derived of deriveCandidatePdfUrls({ openAccessPdfUrl: oaUrl })) {
+        add(derived);
+      }
+      add(oaUrl);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts open-access PDF URLs from Europe PMC REST API responses.
+ */
+export function parseEuropePmcPdfUrls(json: unknown): string[] {
+  if (!json || typeof json !== "object") return [];
+  const results = (
+    json as {
+      resultList?: {
+        result?: Array<{
+          pmcid?: string;
+          fullTextUrlList?: {
+            fullTextUrl?: Array<{
+              documentStyle?: string;
+              availabilityCode?: string;
+              availability?: string;
+              url?: string;
+            }>;
+          };
+        }>;
+      };
+    }
+  ).resultList?.result;
+  if (!Array.isArray(results)) return [];
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (isSafeHttpUrl(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+
+  for (const item of results.slice(0, 2)) {
+    const urls = item?.fullTextUrlList?.fullTextUrl ?? [];
+    for (const entry of urls) {
+      const style = String(entry?.documentStyle ?? "").toLowerCase();
+      const avail = `${entry?.availabilityCode ?? ""} ${entry?.availability ?? ""}`.toLowerCase();
+      if (style === "pdf" && (avail.includes("oa") || avail.includes("open") || avail.includes("free"))) {
+        add(entry?.url);
+      }
+    }
+    if (typeof item?.pmcid === "string" && /^PMC\d+$/i.test(item.pmcid.trim())) {
+      add(`https://europepmc.org/backend/ptpmcrender.fcgi?accid=${item.pmcid.trim()}&blobtype=pdf`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Safely converts a binary HTTP response (`ArrayBuffer` or `TypedArray`, including
+ * cross-compartment Gecko `ArrayBuffer`s returned by `Zotero.HTTP.request`) into a
+ * local-compartment `Uint8Array` so `isValidPdfBuffer()` and `IOUtils.write()` never fail
+ * due to cross-realm `instanceof ArrayBuffer === false`.
+ */
+export function extractBytesFromHttpResponse(
+  raw: unknown,
+  remoteUint8ArrayCtor?: typeof Uint8Array,
+): Uint8Array | null {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw instanceof Uint8Array) {
+    return raw;
+  }
+  if (raw instanceof ArrayBuffer) {
+    return new Uint8Array(raw);
+  }
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+
+  const tag = Object.prototype.toString.call(raw);
+  const maybeBuf = raw as {
+    byteLength?: number;
+    buffer?: unknown;
+    byteOffset?: number;
+    length?: number;
+    [idx: number]: number;
+  };
+
+  if (
+    tag === "[object ArrayBuffer]" ||
+    (typeof maybeBuf.byteLength === "number" && !("buffer" in maybeBuf))
+  ) {
+    const byteLen = maybeBuf.byteLength ?? 0;
+    if (byteLen <= 0) return null;
+    try {
+      const view = new Uint8Array(raw as ArrayBuffer);
+      if (view.byteLength === byteLen) {
+        const localCopy = new Uint8Array(byteLen);
+        localCopy.set(view);
+        return localCopy;
+      }
+    } catch {
+      // Fall through to remote Uint8Array constructor
+    }
+    if (remoteUint8ArrayCtor) {
+      try {
+        const remoteView = new remoteUint8ArrayCtor(raw as ArrayBuffer);
+        const localCopy = new Uint8Array(remoteView.length);
+        localCopy.set(remoteView);
+        return localCopy;
+      } catch {
+        // Fall through
+      }
+    }
+    return null;
+  }
+
+  if (
+    /^\[object (?:Uint8Array|Int8Array|Uint8ClampedArray|DataView)\]$/.test(tag) ||
+    typeof maybeBuf.length === "number"
+  ) {
+    const len =
+      typeof maybeBuf.length === "number" ? maybeBuf.length : (maybeBuf.byteLength ?? 0);
+    if (len <= 0) return null;
+    try {
+      const localCopy = new Uint8Array(len);
+      localCopy.set(raw as ArrayLike<number>);
+      return localCopy;
+    } catch {
+      const localCopy = new Uint8Array(len);
+      for (let i = 0; i < len; i += 1) {
+        localCopy[i] = maybeBuf[i] ?? 0;
+      }
+      return localCopy;
+    }
+  }
+
+  return null;
+}
+
+const SLIDE_CREATOR_RE =
+  /\b(?:powerpoint|keynote|google\s+slides|libreoffice\s+impress|openoffice\s+impress|beamer|slidev|reveal\.js|marp|prezi|pitch\.com|slides\.com)\b/i;
+
+const NON_PAPER_PDF_TITLE_RULES: Array<{ label: string; token: string; re: RegExp }> = [
+  { label: "slides", token: "slide", re: /\b(?:slides?|slide\s*deck)\b/i },
+  { label: "presentation", token: "presentation", re: /\bpresentation\b/i },
+  { label: "keynote", token: "keynote", re: /\bkeynote\b/i },
+  { label: "poster", token: "poster", re: /\bposter\b/i },
+  { label: "lecture notes", token: "lecture", re: /\blecture\s*(?:notes?|slides?|\d+)\b/i },
+  {
+    label: "supplementary material",
+    token: "supplement",
+    re: /\bsupplement(?:al|ary)\s+(?:material|information|appendix|figures?|tables?)\b/i,
+  },
+  { label: "rebuttal", token: "rebuttal", re: /\brebuttal\b/i },
+  { label: "handout/syllabus", token: "syllabus", re: /\b(?:syllabus|handout|erratum|corrigendum)\b/i },
+];
+
+function decodeBytesLatin1Slice(bytes: Uint8Array, start: number, end: number): string {
+  const safeStart = Math.max(0, start);
+  const safeEnd = Math.min(bytes.byteLength, end);
+  if (safeEnd <= safeStart) return "";
+  const chunks: string[] = [];
+  const step = 0x8000;
+  for (let i = safeStart; i < safeEnd; i += step) {
+    const slice = bytes.subarray(i, Math.min(safeEnd, i + step));
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return chunks.join("");
+}
+
+function decodePdfStringValue(literal?: string, hex?: string): string {
+  if (typeof literal === "string") {
+    return literal
+      .replace(/\\([()\\])/g, "$1")
+      .replace(/\\[0-7]{1,3}/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  if (typeof hex === "string") {
+    const cleanHex = hex.replace(/\s+/g, "");
+    if (cleanHex.length < 2) return "";
+    // UTF-16BE BOM (`FEFF`) — commonly emitted by PowerPoint & Keynote
+    if (/^feff/i.test(cleanHex)) {
+      let decoded = "";
+      for (let i = 4; i + 3 < cleanHex.length; i += 4) {
+        const code = Number.parseInt(cleanHex.slice(i, i + 4), 16);
+        if (Number.isFinite(code) && code >= 32) {
+          decoded += String.fromCharCode(code);
+        }
+      }
+      return decoded.replace(/\s+/g, " ").trim();
+    }
+    let decoded = "";
+    for (let i = 0; i + 1 < cleanHex.length; i += 2) {
+      const code = Number.parseInt(cleanHex.slice(i, i + 2), 16);
+      if (Number.isFinite(code) && code >= 32 && code < 127) {
+        decoded += String.fromCharCode(code);
+      }
+    }
+    return decoded.replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
+function extractPdfInfoValues(pdfText: string, key: "Creator" | "Producer" | "Title"): string[] {
+  const values: string[] = [];
+  const re = new RegExp(`/${key}\\s*(?:\\(([^)]{1,300})\\)|<([0-9a-fA-F\\s]{2,600})>)`, "g");
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(pdfText)) !== null && values.length < 4) {
+    const decoded = decodePdfStringValue(m[1], m[2]);
+    if (decoded) values.push(decoded);
+  }
+  if (key === "Creator") {
+    const xmp = pdfText.match(/<xmp:CreatorTool[^>]*>([\s\S]{1,200}?)<\/xmp:CreatorTool>/i);
+    if (xmp?.[1]) values.push(unescapeHtmlEntities(xmp[1]).trim());
+  } else if (key === "Producer") {
+    const xmp = pdfText.match(/<pdf:Producer[^>]*>([\s\S]{1,200}?)<\/pdf:Producer>/i);
+    if (xmp?.[1]) values.push(unescapeHtmlEntities(xmp[1]).trim());
+  } else if (key === "Title") {
+    const xmp = pdfText.match(
+      /<dc:title[^>]*>[\s\S]{0,120}?<rdf:li[^>]*>([\s\S]{1,240}?)<\/rdf:li>/i,
+    );
+    if (xmp?.[1]) values.push(unescapeHtmlEntities(xmp[1]).trim());
+  }
+  return values;
+}
+
+/**
+ * Inspects a downloaded PDF's structural metadata and page geometry to confirm it is a
+ * scholarly paper rather than presentation slides (PowerPoint, Keynote, Google Slides,
+ * Beamer, 16:9 / 4:3 landscape decks), a conference poster, or supplementary/handout files.
+ */
+export function inspectDownloadedPdfIsPaper(
+  bytes: Uint8Array,
+  options?: { expectedTitle?: string; url?: string },
+): { isPaper: boolean; reason?: string } {
+  if (!isValidPdfBuffer(bytes)) {
+    return { isPaper: false, reason: "Downloaded file is not a valid PDF" };
+  }
+  if (options?.url) {
+    const urlReason = getNonPaperUrlReason(options.url, options.expectedTitle);
+    if (urlReason) {
+      return { isPaper: false, reason: `Skipped non-paper PDF URL (${urlReason})` };
+    }
+  }
+
+  // Scan head + tail (up to 256 KB each) so multi-MB papers inspect in < 2ms
+  const WINDOW_BYTES = 262_144;
+  const pdfText =
+    bytes.byteLength <= WINDOW_BYTES * 2
+      ? decodeBytesLatin1Slice(bytes, 0, bytes.byteLength)
+      : `${decodeBytesLatin1Slice(bytes, 0, WINDOW_BYTES)}\n${decodeBytesLatin1Slice(bytes, bytes.byteLength - WINDOW_BYTES, bytes.byteLength)}`;
+
+  // 1. Authoring software check (PowerPoint, Keynote, Google Slides, Impress, Beamer, etc.)
+  const creatorValues = [
+    ...extractPdfInfoValues(pdfText, "Creator"),
+    ...extractPdfInfoValues(pdfText, "Producer"),
+  ];
+  for (const val of creatorValues) {
+    const match = val.match(SLIDE_CREATOR_RE);
+    if (match?.[0]) {
+      return {
+        isPaper: false,
+        reason: `Skipped presentation slides (created with ${match[0]})`,
+      };
+    }
+  }
+
+  // 2. Full-screen presentation mode in PDF catalog (set by Beamer/Keynote/PowerPoint decks)
+  if (/\/PageMode\s*\/FullScreen\b/.test(pdfText)) {
+    return {
+      isPaper: false,
+      reason: "Skipped presentation deck (/PageMode /FullScreen)",
+    };
+  }
+
+  // 3. Embedded PDF Title metadata check (respecting expectedTitle)
+  const expectedLower = (options?.expectedTitle ?? "").toLowerCase();
+  const titleValues = extractPdfInfoValues(pdfText, "Title");
+  for (const pdfTitle of titleValues) {
+    for (const rule of NON_PAPER_PDF_TITLE_RULES) {
+      if (rule.re.test(pdfTitle)) {
+        if (expectedLower && expectedLower.includes(rule.token)) {
+          continue;
+        }
+        return {
+          isPaper: false,
+          reason: `Skipped non-paper PDF (${rule.label} in PDF title)`,
+        };
+      }
+    }
+  }
+
+  // 4. Page geometry check (`/MediaBox` + local `/Rotate` for landscape slide decks & giant posters)
+  const mediaBoxRe =
+    /\/MediaBox\s*\[\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\]/g;
+  const boxes: Array<{ w: number; h: number }> = [];
+  let mb: RegExpExecArray | null;
+  while ((mb = mediaBoxRe.exec(pdfText)) !== null && boxes.length < 40) {
+    const rawW = Math.abs(Number(mb[3]) - Number(mb[1]));
+    const rawH = Math.abs(Number(mb[4]) - Number(mb[2]));
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 200 || rawH < 150) {
+      continue;
+    }
+    const localWindow = pdfText.slice(Math.max(0, mb.index - 180), mb.index + mb[0].length + 180);
+    const rotMatch = localWindow.match(/\/Rotate\s+(90|270)\b/);
+    const w = rotMatch ? rawH : rawW;
+    const h = rotMatch ? rawW : rawH;
+    boxes.push({ w, h });
+  }
+
+  if (boxes.length > 0) {
+    const landscapeCount = boxes.filter((b) => b.w / b.h >= 1.15).length;
+    if (landscapeCount / boxes.length >= 0.75) {
+      return {
+        isPaper: false,
+        reason: "Skipped landscape PDF (likely presentation slides, not a portrait paper)",
+      };
+    }
+
+    // Detect oversized single-sheet conference posters (A0/A1/36x48in >= 1400 pt)
+    let maxDeclaredPages = 0;
+    const countRe = /\/Count\s+(\d+)\b/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = countRe.exec(pdfText)) !== null) {
+      const n = Number(cm[1]);
+      if (Number.isFinite(n) && n > maxDeclaredPages && n < 10_000) {
+        maxDeclaredPages = n;
+      }
+    }
+    const estimatedPages = maxDeclaredPages > 0 ? maxDeclaredPages : boxes.length;
+    if (estimatedPages <= 2 && boxes.every((b) => Math.max(b.w, b.h) >= 1400)) {
+      return {
+        isPaper: false,
+        reason: "Skipped oversized single-sheet PDF (likely a conference poster)",
+      };
+    }
+  }
+
+  return { isPaper: true };
 }

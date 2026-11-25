@@ -21,10 +21,12 @@ import {
   BUILTIN_RESEARCH_SKILLS,
   extractExplicitSlashInvocations,
   extractSlashCommandQuery,
+  formatSkillCategoryBadge,
   parseSkillMarkdown,
   scoreAndFilterSlashCommands,
   serializeSkillToMarkdown,
 } from "../../src/core/skills";
+import { BUILTIN_ZOTERO_TOOLS } from "../../src/host/builtinTools";
 
 describe("External Web Fetch/Search parsers (FR-8.2)", () => {
   it("validates public HTTP(S) URLs, extracts pasted URLs, and cleans HTML bodies", () => {
@@ -143,6 +145,100 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
     expect(roundTripped.name).toBe(parsed.name);
     expect(roundTripped.trigger).toBe(parsed.trigger);
     expect(roundTripped.allowedTools).toEqual(parsed.allowedTools);
+  });
+
+  it("imports Beaver SKILL.md frontmatter aliases (title, command, tools, category, empty tools: []) cleanly", () => {
+    const beaverQuick = [
+      "---",
+      'id: "quick"',
+      'title: "Quick answer"',
+      'command: "/quick"',
+      'description: "Answer directly with no tools."',
+      'category: "research"',
+      "tools: []",
+      "---",
+      "",
+      "# Quick Answer",
+      "Do not call any tools.",
+    ].join("\n");
+
+    const parsedQuick = parseSkillMarkdown(beaverQuick, { id: "user-quick" });
+    expect(parsedQuick.name).toBe("Quick answer");
+    expect(parsedQuick.trigger).toBe("/quick");
+    expect(parsedQuick.category).toBe("research");
+    expect(parsedQuick.disableTools).toBe(true);
+    expect(parsedQuick.allowedTools).toBeUndefined();
+
+    const roundTripped = parseSkillMarkdown(serializeSkillToMarkdown(parsedQuick), {
+      id: "user-quick",
+    });
+    expect(roundTripped.category).toBe("research");
+    expect(roundTripped.disableTools).toBe(true);
+
+    const beaverCompare = [
+      "---",
+      'title: "Compare papers"',
+      'command: "/compare-custom"',
+      'category: "reading"',
+      'tools: ["read_paper_pages", "view_paper_pages"]',
+      "---",
+      "",
+      "Compare two papers side by side.",
+    ].join("\n");
+    const parsedCompare = parseSkillMarkdown(beaverCompare);
+    expect(parsedCompare.trigger).toBe("/compare-custom");
+    expect(parsedCompare.category).toBe("reading");
+    expect(parsedCompare.allowedTools).toEqual(["read_paper_pages", "view_paper_pages"]);
+    expect(parsedCompare.disableTools).toBeUndefined();
+  });
+
+  it("ships curated built-in skills with unique IDs/triggers, valid categories, and 100% valid Prism tool names", () => {
+    const validToolNames = new Set(BUILTIN_ZOTERO_TOOLS.map((t) => t.name));
+    const ids = new Set<string>();
+    const slugs = new Set<string>();
+
+    expect(BUILTIN_RESEARCH_SKILLS.length).toBeGreaterThanOrEqual(20);
+
+    for (const skill of BUILTIN_RESEARCH_SKILLS) {
+      expect(ids.has(skill.id)).toBe(false);
+      expect(slugs.has(skill.slug)).toBe(false);
+      ids.add(skill.id);
+      slugs.add(skill.slug);
+
+      expect(skill.trigger).toBe(`/${skill.slug}`);
+      expect(skill.description.length).toBeGreaterThan(15);
+      expect(skill.instructions.length).toBeGreaterThan(40);
+      expect(skill.category).toBeTruthy();
+      expect(formatSkillCategoryBadge(skill)).not.toBe("Skill");
+
+      // Every recommended tool MUST correspond to a real Prism built-in tool (zero stale Beaver tool names)
+      for (const toolName of skill.allowedTools ?? []) {
+        expect(validToolNames.has(toolName), `Unknown tool "${toolName}" in skill ${skill.trigger}`).toBe(
+          true,
+        );
+      }
+    }
+
+    // Verify `/quick` explicitly disables tools for fast direct answers
+    const quick = BUILTIN_RESEARCH_SKILLS.find((s) => s.slug === "quick");
+    expect(quick?.disableTools).toBe(true);
+    expect(quick?.allowedTools).toBeUndefined();
+
+    // Verify `/` slash picker returns all built-in skills without premature 16-item truncation
+    const allCandidates = BUILTIN_RESEARCH_SKILLS.map((s) => ({
+      id: `skill:${s.id}`,
+      kind: "skill" as const,
+      trigger: s.trigger,
+      label: s.name,
+      description: s.description,
+      badge: formatSkillCategoryBadge(s),
+      skillId: s.id,
+    }));
+    expect(scoreAndFilterSlashCommands(allCandidates, "").length).toBe(BUILTIN_RESEARCH_SKILLS.length);
+    const annotateMatches = scoreAndFilterSlashCommands(allCandidates, "annotate");
+    expect(annotateMatches.some((c) => c.trigger === "/annotate")).toBe(true);
+    expect(annotateMatches.some((c) => c.trigger === "/annotate-guide")).toBe(true);
+    expect(annotateMatches.some((c) => c.trigger === "/find-annotations")).toBe(true);
   });
 
   it("extracts `/` triggers without false positives on URLs or ratios, and ranks slash commands", () => {

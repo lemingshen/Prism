@@ -6,6 +6,7 @@ import {
   getAnnotationColorName,
   mergePdfRects,
   normalizeAnnotationColor,
+  reconstructPageTextFromPdfItems,
   type PdfTextItemLike,
 } from "../../src/core/annotations";
 import type { AnnotationSearchResult } from "../../src/core/types";
@@ -112,6 +113,91 @@ describe("PDF user-space coordinate calculation & merging (FR-5.1)", () => {
     expect(res!.rects[1]![2]).toBe(262);
     // Character offset skips "Introduction:" (13 chars)
     expect(res!.sortIndex.startsWith("00000|000013|")).toBe(true);
+  });
+
+  it("matches kerning-split LaTeX/ACM text items and trims start/end of multi-span sentences accurately", () => {
+    // Models Linux Libertine / ACM acmart PDF.js getTextContent() kerning splits (`U`+`nlike`, `F`+`edConv`, `decom-`+`pression`)
+    const items: PdfTextItemLike[] = [
+      { str: "Prior work is slow. ", transform: [9, 0, 0, 9, 54, 520], width: 85, height: 9 },
+      { str: "U", transform: [9, 0, 0, 9, 139, 520], width: 6.5, height: 9 },
+      { str: "nlike traditional", transform: [9, 0, 0, 9, 145.2, 520], width: 72, height: 9, hasEOL: true },
+      { str: "", transform: [9, 0, 0, 9, 217, 520], width: 0, height: 9, hasEOL: true },
+      { str: "compression methods, the compressed models in ", transform: [9, 0, 0, 9, 54, 509], width: 190, height: 9 },
+      { str: "F", transform: [9, 0, 0, 9, 244, 509], width: 5.2, height: 9 },
+      { str: "edConv", transform: [9, 0, 0, 9, 249.0, 509], width: 32, height: 9, hasEOL: true },
+      {
+        str: "can be directly trained on clients without decom-",
+        transform: [9, 0, 0, 9, 54, 498],
+        width: 220,
+        height: 9,
+        hasEOL: true,
+      },
+      {
+        str: "pression. Next sentence starts here.",
+        transform: new Float32Array([9, 0, 0, 9, 54, 487]),
+        width: 160,
+        height: 9,
+      },
+    ];
+
+    const res = computePdfRectsFromTextItems(
+      "Unlike traditional compression methods, the compressed models in FedConv can be directly trained on clients without decompression.",
+      items,
+      0,
+      792,
+    );
+
+    expect(res).not.toBeNull();
+    expect(res!.confidence).toBeGreaterThanOrEqual(0.95);
+    expect(res!.rects).toHaveLength(4);
+    // First line should start right at `U` (x=139), NOT at `Prior work is slow.` (x=54)
+    expect(res!.rects[0]![0]).toBeCloseTo(139, 1);
+    // Last line should stop right after `pression.` (~9/36 of 160pt ≈ 40pt -> x2 ≈ 94pt), NOT span the entire 214pt line
+    expect(res!.rects[3]![0]).toBe(54);
+    expect(res!.rects[3]![2]).toBeLessThan(110);
+    expect(res!.rects[3]![2]).toBeGreaterThan(85);
+  });
+
+  it("keeps two-column rects separated across column gutters and merges superscripts transitively", () => {
+    const merged = mergePdfRects([
+      [54, 500, 180, 510], // left column line
+      [184, 502.5, 198, 511], // superscript citation `[12]` on same left-column line
+      [201, 500, 290, 510], // rest of left column line
+      [318, 500, 550, 510], // right column at same y (28pt gutter > 12pt)
+    ]);
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toEqual([54, 500, 290, 511]);
+    expect(merged[1]).toEqual([318, 500, 550, 510]);
+  });
+
+  it("reconstructs clean paragraph-structured PDF text without kerning spaces and with indented paragraph breaks", () => {
+    const items: PdfTextItemLike[] = [
+      // Section heading (larger font size)
+      { str: "1 INTRODUCTION", transform: [12, 0, 0, 12, 54, 540], width: 110, height: 12, hasEOL: true },
+      // Paragraph 1 (left column margin x=54, kerning split `F`+`edConv`, hyphenated wrap `decom-`+`pression`)
+      { str: "F", transform: [9, 0, 0, 9, 54, 520], width: 5.2, height: 9 },
+      { str: "edConv enables heterogeneous clients to train", transform: [9, 0, 0, 9, 59.0, 520], width: 220, height: 9, hasEOL: true },
+      { str: "compressed models without client decom-", transform: [9, 0, 0, 9, 54, 509], width: 210, height: 9, hasEOL: true },
+      { str: "pression in federated learning.", transform: [9, 0, 0, 9, 54, 498], width: 150, height: 9, hasEOL: true },
+      // Paragraph 2 (ACM style: same 11pt leading, indented by 10pt at x=64!)
+      { str: "U", transform: [9, 0, 0, 9, 64, 487], width: 6.2, height: 9 },
+      { str: "nlike traditional parameter sharing,", transform: [9, 0, 0, 9, 70.0, 487], width: 170, height: 9, hasEOL: true },
+      { str: "clients retain full representation power", transform: [9, 0, 0, 9, 54, 476], width: 195, height: 9, hasEOL: true },
+      // Seamless continuation at top of right column (x=318, y=700, starts lowercase after non-terminal prev line)
+      { str: "across diverse mobile hardware.", transform: [9, 0, 0, 9, 318, 700], width: 155, height: 9, hasEOL: true },
+    ];
+
+    const text = reconstructPageTextFromPdfItems(items);
+    const paragraphs = text.split("\n\n");
+    expect(paragraphs).toHaveLength(3);
+    expect(paragraphs[0]).toBe("1 INTRODUCTION");
+    expect(paragraphs[1]).toBe(
+      "FedConv enables heterogeneous clients to train compressed models without client decompression in federated learning.",
+    );
+    expect(paragraphs[2]).toBe(
+      "Unlike traditional parameter sharing, clients retain full representation power across diverse mobile hardware.",
+    );
   });
 });
 

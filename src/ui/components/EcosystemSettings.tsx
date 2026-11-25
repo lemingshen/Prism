@@ -1,18 +1,34 @@
 import type { JSX } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { slugifySkillTrigger } from "../../core/skills";
+import {
+  DEFAULT_FREE_SEARCH_ENGINES,
+  FREE_SEARCH_ENGINE_LIST,
+} from "../../core/externalDiscovery";
+import {
+  getFreeEngineDescription,
+  getSkillCategoryLabel,
+  type I18nKey,
+} from "../../core/i18n";
+import {
+  SKILL_CATEGORY_LABELS,
+  normalizeSkillCategory,
+  slugifySkillTrigger,
+} from "../../core/skills";
 import type {
   EcosystemStateSnapshot,
   ExternalMcpSaveInput,
   ExternalMcpServerSummary,
+  FreeSearchEngineId,
   InboundMcpMode,
   McpSafetyPolicy,
   McpTransportType,
   PrismSkill,
+  SkillCategory,
   WebSearchProviderKind,
   WebSearchSaveInput,
 } from "../../core/types";
 import { createUuid } from "../../core/uiHelpers";
+import { useI18n } from "../i18nContext";
 import {
   CheckIcon,
   CopyIcon,
@@ -71,11 +87,23 @@ interface SkillDraft {
   name: string;
   trigger: string;
   description: string;
+  category: SkillCategory;
   allowedToolsText: string;
+  disableTools: boolean;
   instructions: string;
   enabled: boolean;
   source: "builtin" | "user";
 }
+
+const SKILL_FILTER_IDS: Array<"all" | SkillCategory> = [
+  "all",
+  "reading",
+  "annotate",
+  "write",
+  "organize",
+  "research",
+  "custom",
+];
 
 function parseKeyValLines(raw: string, sep: ":" | "="): Record<string, string> | undefined {
   const out: Record<string, string> = {};
@@ -135,23 +163,11 @@ function formatShellArgs(args: string[] | undefined): string {
     .join(" ");
 }
 
-const INBOUND_MODE_META: Array<{ id: InboundMcpMode; title: string; desc: string }> = [
-  { id: "disabled", title: "Disabled (Default)", desc: "Local MCP HTTP endpoint is closed." },
-  {
-    id: "read-only",
-    title: "Read-Only",
-    desc: "External AI clients can search items, PDFs, notes, and annotations.",
-  },
-  {
-    id: "additive",
-    title: "Additive (+ Create Note)",
-    desc: "Allows read-only tools plus creating new Zotero notes.",
-  },
-  {
-    id: "ask-for-approval",
-    title: "Ask-for-Approval",
-    desc: "Routes mutating calls (notes, tags) to a Zotero confirmation dialog.",
-  },
+const INBOUND_MODE_META: Array<{ id: InboundMcpMode; titleKey: I18nKey; descKey: I18nKey }> = [
+  { id: "disabled", titleKey: "mcp.mode.disabled.title", descKey: "mcp.mode.disabled.desc" },
+  { id: "read-only", titleKey: "mcp.mode.readOnly.title", descKey: "mcp.mode.readOnly.desc" },
+  { id: "additive", titleKey: "mcp.mode.additive.title", descKey: "mcp.mode.additive.desc" },
+  { id: "ask-for-approval", titleKey: "mcp.mode.approval.title", descKey: "mcp.mode.approval.desc" },
 ];
 
 export function EcosystemSettings({
@@ -175,26 +191,53 @@ export function EcosystemSettings({
   onExportSkillMarkdown,
   onCopyText,
 }: EcosystemSettingsProps): JSX.Element {
+  const { t, locale } = useI18n();
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft | null>(null);
 
   const [webProvider, setWebProvider] = useState<WebSearchProviderKind | null>(null);
   const [webKeyInput, setWebKeyInput] = useState("");
   const [webMaxResults, setWebMaxResults] = useState<number | null>(null);
+  const [webSearxngUrl, setWebSearxngUrl] = useState<string | null>(null);
+  const [webFreeEngines, setWebFreeEngines] = useState<FreeSearchEngineId[] | null>(null);
   const [webSavedHint, setWebSavedHint] = useState(false);
 
   const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
+  const [skillCategoryFilter, setSkillCategoryFilter] = useState<"all" | SkillCategory>("all");
   const [showImportBox, setShowImportBox] = useState(false);
   const [importMdText, setImportMdText] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const inbound = state?.inboundMcp;
   const externalServers = state?.externalMcpServers ?? [];
-  const webSearch = state?.webSearch ?? { provider: "none" as const, hasApiKey: false, maxResults: 5 };
+  const webSearch = state?.webSearch ?? {
+    provider: "free" as const,
+    hasApiKey: false,
+    maxResults: 6,
+    searxngUrl: "",
+    enabledFreeEngines: [...DEFAULT_FREE_SEARCH_ENGINES],
+  };
   const skills = state?.skills ?? [];
 
   const effectiveWebProvider = webProvider ?? webSearch.provider;
   const effectiveWebMax = webMaxResults ?? webSearch.maxResults;
+  const effectiveSearxngUrl = webSearxngUrl ?? webSearch.searxngUrl ?? "";
+  const effectiveFreeEngines =
+    webFreeEngines ?? webSearch.enabledFreeEngines ?? DEFAULT_FREE_SEARCH_ENGINES;
+  const isByokWebProvider =
+    effectiveWebProvider === "tavily" ||
+    effectiveWebProvider === "brave" ||
+    effectiveWebProvider === "serper";
+
+  const toggleFreeEngine = (engineId: FreeSearchEngineId) => {
+    const activeSet = new Set(effectiveFreeEngines);
+    if (activeSet.has(engineId)) {
+      activeSet.delete(engineId);
+    } else {
+      activeSet.add(engineId);
+    }
+    setWebFreeEngines(DEFAULT_FREE_SEARCH_ENGINES.filter((id) => activeSet.has(id)));
+  };
 
   const openNewMcpDraft = () => {
     setMcpDraft({
@@ -266,7 +309,9 @@ export function EcosystemSettings({
       name: "",
       trigger: "",
       description: "",
+      category: "custom",
       allowedToolsText: "",
+      disableTools: false,
       instructions: "",
       enabled: true,
       source: "user",
@@ -280,7 +325,9 @@ export function EcosystemSettings({
       name: skill.name,
       trigger: skill.trigger,
       description: skill.description,
+      category: normalizeSkillCategory(skill.category, skill.source),
       allowedToolsText: (skill.allowedTools ?? []).join(", "),
+      disableTools: Boolean(skill.disableTools),
       instructions: skill.instructions,
       enabled: skill.enabled,
       source: skill.source,
@@ -301,8 +348,10 @@ export function EcosystemSettings({
       slug,
       trigger: `/${slug}`,
       description: skillDraft.description.trim() || "Custom research skill",
+      category: skillDraft.category,
       instructions: skillDraft.instructions.trim() || "Follow user request carefully.",
-      allowedTools: allowedTools.length > 0 ? allowedTools : undefined,
+      allowedTools: !skillDraft.disableTools && allowedTools.length > 0 ? allowedTools : undefined,
+      ...(skillDraft.disableTools ? { disableTools: true } : {}),
       enabled: skillDraft.enabled,
       source: skillDraft.source,
       updatedAt: Date.now(),
@@ -315,18 +364,15 @@ export function EcosystemSettings({
       <section class="prism-settings-pane">
         {/* 1. Built-In Inbound Local MCP Server (FR-8.3) */}
         <div class="prism-settings-section">
-          <div class="prism-section-label">Built-In Local MCP Server (Inbound — Expose Zotero)</div>
+          <div class="prism-section-label">{t("mcp.inboundSection")}</div>
           <div class="prism-appearance-card">
             <div class="prism-index-status-head">
               <div class="prism-index-model-meta">
-                <span class="prism-appearance-label">Loopback Streamable HTTP Endpoint</span>
-                <span class="prism-field-hint">
-                  Runs directly inside Zotero (<code>127.0.0.1</code> only — zero external sidecar).
-                  Compatible with Claude Code, Cursor, Claude Desktop, and Cherry Studio.
-                </span>
+                <span class="prism-appearance-label">{t("mcp.loopbackTitle")}</span>
+                <span class="prism-field-hint">{t("mcp.loopbackDesc")}</span>
               </div>
               <span class={`prism-key-pill ${inbound?.listening ? "is-saved" : ""}`}>
-                {inbound?.listening ? "Listening" : "Disabled"}
+                {inbound?.listening ? t("mcp.listening") : t("common.disabled")}
               </span>
             </div>
 
@@ -340,8 +386,8 @@ export function EcosystemSettings({
                     class={`prism-sync-card ${active ? "is-active" : ""}`}
                     onClick={() => onSetInboundMcpMode(opt.id)}
                   >
-                    <span class="prism-sync-title">{opt.title}</span>
-                    <span class="prism-sync-desc">{opt.desc}</span>
+                    <span class="prism-sync-title">{t(opt.titleKey)}</span>
+                    <span class="prism-sync-desc">{t(opt.descKey)}</span>
                   </button>
                 );
               })}
@@ -361,7 +407,9 @@ export function EcosystemSettings({
                     }}
                   >
                     {copiedSnippet ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                    <span>{copiedSnippet ? "Copied JSON" : "Copy Client Config"}</span>
+                    <span>
+                      {copiedSnippet ? t("mcp.copiedJson") : t("mcp.copyClientConfig")}
+                    </span>
                   </button>
                 </div>
                 <pre class="prism-note-preview-md">{inbound.clientConfigSnippet}</pre>
@@ -374,7 +422,7 @@ export function EcosystemSettings({
         <div class="prism-settings-section">
           <div class="prism-mcp-section-head">
             <span class="prism-section-label">
-              External MCP Servers ({externalServers.length})
+              {t("mcp.externalSection", { count: externalServers.length })}
             </span>
             {!mcpDraft && (
               <button
@@ -383,7 +431,7 @@ export function EcosystemSettings({
                 onClick={openNewMcpDraft}
               >
                 <PlusIcon size={13} />
-                <span>Add MCP Server</span>
+                <span>{t("mcp.addServerBtn")}</span>
               </button>
             )}
           </div>
@@ -392,12 +440,12 @@ export function EcosystemSettings({
             <form class="prism-appearance-card prism-eco-form" onSubmit={handleSaveMcpForm}>
               <div class="prism-eco-grid">
                 <label class="prism-field">
-                  <span class="prism-field-label">Server Name</span>
+                  <span class="prism-field-label">{t("mcp.serverName")}</span>
                   <input
                     type="text"
                     class="prism-input"
                     required
-                    placeholder="e.g., Semantic Scholar MCP, Filesystem"
+                    placeholder={t("mcp.serverNamePh")}
                     value={mcpDraft.name}
                     onInput={(e) =>
                       setMcpDraft({ ...mcpDraft, name: (e.currentTarget as HTMLInputElement).value })
@@ -406,20 +454,20 @@ export function EcosystemSettings({
                 </label>
 
                 <div class="prism-field">
-                  <span class="prism-field-label">Transport</span>
+                  <span class="prism-field-label">{t("mcp.transport")}</span>
                   <PrismSelect
                     value={mcpDraft.transport}
-                    ariaLabel="MCP transport"
+                    ariaLabel={t("mcp.transportAria")}
                     options={[
                       {
                         value: "http",
-                        label: "Streamable HTTP / SSE",
-                        description: "Connect to remote or local HTTP MCP endpoints",
+                        label: t("mcp.transportHttp"),
+                        description: t("mcp.transportHttpDesc"),
                       },
                       {
                         value: "stdio",
-                        label: "Local Stdio (Desktop Subprocess)",
-                        description: "Launch a local command-line MCP server",
+                        label: t("mcp.transportStdio"),
+                        description: t("mcp.transportStdioDesc"),
                       },
                     ]}
                     onChange={(val) =>
@@ -433,26 +481,26 @@ export function EcosystemSettings({
               </div>
 
               <div class="prism-field">
-                <span class="prism-field-label">Tool Call Safety Policy</span>
+                <span class="prism-field-label">{t("mcp.safetyPolicy")}</span>
                 <PrismSelect
                   value={mcpDraft.safetyPolicy}
-                  ariaLabel="Tool call safety policy"
+                  ariaLabel={t("mcp.safetyPolicyAria")}
                   options={[
                     {
                       value: "ask",
-                      label: "Ask before every call",
-                      description: "Show an Approval Card before executing any tool",
-                      badge: "Recommended",
+                      label: t("mcp.policyAsk"),
+                      description: t("mcp.policyAskDesc"),
+                      badge: t("common.recommended"),
                     },
                     {
                       value: "auto-read",
-                      label: "Auto-approve read-only tools",
-                      description: "Still requires approval for mutating calls",
+                      label: t("mcp.policyAutoRead"),
+                      description: t("mcp.policyAutoReadDesc"),
                     },
                     {
                       value: "trusted",
-                      label: "Trusted",
-                      description: "Execute all tools without an Approval Card",
+                      label: t("mcp.policyTrusted"),
+                      description: t("mcp.policyTrustedDesc"),
                     },
                   ]}
                   onChange={(val) =>
@@ -467,7 +515,7 @@ export function EcosystemSettings({
               {mcpDraft.transport === "http" ? (
                 <>
                   <label class="prism-field">
-                    <span class="prism-field-label">Endpoint URL</span>
+                    <span class="prism-field-label">{t("mcp.endpointUrl")}</span>
                     <input
                       type="url"
                       class="prism-input"
@@ -480,19 +528,17 @@ export function EcosystemSettings({
                     />
                   </label>
                   <label class="prism-field">
-                    <span class="prism-field-label">
-                      Bearer / Auth Token (encrypted in Zotero Login Manager)
-                    </span>
+                    <span class="prism-field-label">{t("mcp.authTokenLabel")}</span>
                     <div class="prism-key-row">
                       <input
                         type="password"
                         class="prism-input"
                         placeholder={
                           mcpDraft.clearAuthToken
-                            ? "Saved token will be removed on save"
+                            ? t("mcp.tokenClearPh")
                             : mcpDraft.hasExistingToken
-                              ? "Saved securely — enter new token to replace"
-                              : "Optional bearer token"
+                              ? t("mcp.tokenSavedPh")
+                              : t("mcp.tokenOptionalPh")
                         }
                         value={mcpDraft.authTokenInput}
                         onInput={(e) =>
@@ -515,13 +561,13 @@ export function EcosystemSettings({
                             })
                           }
                         >
-                          Remove Token
+                          {t("mcp.removeToken")}
                         </button>
                       )}
                     </div>
                   </label>
                   <label class="prism-field">
-                    <span class="prism-field-label">Custom Headers (Header: Value per line)</span>
+                    <span class="prism-field-label">{t("mcp.customHeaders")}</span>
                     <textarea
                       class="prism-input prism-input-area"
                       rows={2}
@@ -540,7 +586,7 @@ export function EcosystemSettings({
                 <>
                   <div class="prism-eco-grid">
                     <label class="prism-field">
-                      <span class="prism-field-label">Executable Command</span>
+                      <span class="prism-field-label">{t("mcp.execCommand")}</span>
                       <input
                         type="text"
                         class="prism-input"
@@ -556,7 +602,7 @@ export function EcosystemSettings({
                       />
                     </label>
                     <label class="prism-field">
-                      <span class="prism-field-label">Arguments (space-separated)</span>
+                      <span class="prism-field-label">{t("mcp.execArgs")}</span>
                       <input
                         type="text"
                         class="prism-input"
@@ -572,7 +618,7 @@ export function EcosystemSettings({
                     </label>
                   </div>
                   <label class="prism-field">
-                    <span class="prism-field-label">Environment Variables (KEY=VALUE per line)</span>
+                    <span class="prism-field-label">{t("mcp.envVars")}</span>
                     <textarea
                       class="prism-input prism-input-area"
                       rows={2}
@@ -591,14 +637,14 @@ export function EcosystemSettings({
 
               <div class="prism-index-action-row">
                 <button type="submit" class="prism-btn-primary">
-                  Save MCP Server
+                  {t("mcp.saveServerBtn")}
                 </button>
                 <button
                   type="button"
                   class="prism-btn-secondary"
                   onClick={() => setMcpDraft(null)}
                 >
-                  Cancel
+                  {t("common.cancel")}
                 </button>
               </div>
             </form>
@@ -606,17 +652,20 @@ export function EcosystemSettings({
 
           {externalServers.length === 0 && !mcpDraft ? (
             <div class="prism-empty-card">
-              <div class="prism-empty-card-title">No external MCP servers connected</div>
-              <p class="prism-empty-card-sub">
-                Add any Streamable HTTP/SSE or local stdio MCP server so Prism can discover and call
-                its tools alongside built-in Zotero tools (and invoke them via <code>/</code>).
-              </p>
+              <div class="prism-empty-card-title">{t("mcp.emptyTitle")}</div>
+              <p class="prism-empty-card-sub">{t("mcp.emptyDesc")}</p>
             </div>
           ) : (
             <div class="prism-provider-list">
               {externalServers.map((srv) => {
                 const isTesting = Boolean(testingMcpIds[srv.id]);
                 const testRes = mcpTestResults[srv.id];
+                const policyLabel =
+                  srv.safetyPolicy === "ask"
+                    ? t("mcp.policyAsk")
+                    : srv.safetyPolicy === "auto-read"
+                      ? t("mcp.policyAutoRead")
+                      : t("mcp.policyTrusted");
                 return (
                   <div key={srv.id} class={`prism-provider-card ${srv.enabled ? "is-active" : ""}`}>
                     <div class="prism-provider-card-top">
@@ -631,7 +680,7 @@ export function EcosystemSettings({
                         </span>
                       </div>
                       <div class="prism-provider-actions">
-                        <label class="prism-toggle-inline" title="Enable or disable this MCP server">
+                        <label class="prism-toggle-inline" title={t("mcp.toggleTooltip")}>
                           <span class="prism-toggle-switch is-sm">
                             <input
                               type="checkbox"
@@ -645,7 +694,7 @@ export function EcosystemSettings({
                             />
                             <span class="prism-toggle-track" aria-hidden="true" />
                           </span>
-                          <span>Enabled</span>
+                          <span>{t("common.enabled")}</span>
                         </label>
                         <button
                           type="button"
@@ -653,19 +702,19 @@ export function EcosystemSettings({
                           disabled={isTesting}
                           onClick={() => onTestMcpServer(srv.id)}
                         >
-                          {isTesting ? "Discovering…" : "Test & Sync Tools"}
+                          {isTesting ? t("mcp.discovering") : t("mcp.testSyncTools")}
                         </button>
                         <button
                           type="button"
                           class="prism-btn-mini"
                           onClick={() => openEditMcpDraft(srv)}
                         >
-                          Edit
+                          {t("common.edit")}
                         </button>
                         <button
                           type="button"
                           class="prism-btn-mini is-danger"
-                          title="Delete MCP server"
+                          title={t("mcp.deleteServer")}
                           onClick={() => onDeleteMcpServer(srv.id)}
                         >
                           <TrashIcon size={12} />
@@ -675,33 +724,39 @@ export function EcosystemSettings({
 
                     <div class="prism-cap-pills-row">
                       <span class="prism-cap-pill">{srv.transport.toUpperCase()}</span>
-                      <span class="prism-cap-pill">Policy: {srv.safetyPolicy}</span>
+                      <span class="prism-cap-pill">
+                        {t("mcp.policyPrefix", { policy: policyLabel })}
+                      </span>
                       <span
                         class={`prism-cap-pill ${srv.health === "connected" ? "is-on" : ""}`}
                       >
                         {srv.health === "connected"
-                          ? `${srv.tools.length} tools discovered`
+                          ? t("mcp.toolsDiscovered", { count: srv.tools.length })
                           : srv.health === "error"
-                            ? "Connection error"
-                            : "Not tested yet"}
+                            ? t("mcp.connError")
+                            : t("mcp.notTested")}
                       </span>
-                      {srv.hasAuthToken && <span class="prism-cap-pill">Token saved</span>}
+                      {srv.hasAuthToken && (
+                        <span class="prism-cap-pill">{t("mcp.tokenSaved")}</span>
+                      )}
                     </div>
 
                     {srv.tools.length > 0 && (
                       <div class="prism-mcp-tools-chips">
-                        {srv.tools.slice(0, 12).map((t) => (
+                        {srv.tools.slice(0, 12).map((tool) => (
                           <span
-                            key={t.qualifiedName}
+                            key={tool.qualifiedName}
                             class="prism-approval-tag"
-                            title={`${t.qualifiedName} — ${t.description}`}
+                            title={`${tool.qualifiedName} — ${tool.description}`}
                           >
                             <ZapIcon size={9} />
-                            <span>{t.name}</span>
+                            <span>{tool.name}</span>
                           </span>
                         ))}
                         {srv.tools.length > 12 && (
-                          <span class="prism-field-hint">+{srv.tools.length - 12} more</span>
+                          <span class="prism-field-hint">
+                            {t("common.moreCount", { count: srv.tools.length - 12 })}
+                          </span>
                         )}
                       </div>
                     )}
@@ -724,44 +779,51 @@ export function EcosystemSettings({
 
         {/* 3. Web Search & Direct URL Fetch (FR-8.2) */}
         <div class="prism-settings-section">
-          <div class="prism-section-label">Web Search &amp; Direct URL Fetch</div>
+          <div class="prism-section-label">{t("mcp.webSection")}</div>
           <div class="prism-appearance-card">
-            <span class="prism-field-hint">
-              Official OpenAI, Claude, and Google Gemini models use their{" "}
-              <strong>built-in Web Search</strong> automatically, and direct pasted-URL text
-              extraction works out of the box. Optionally connect a BYOK Web Search provider below
-              for custom/local endpoints:
-            </span>
+            <span class="prism-field-hint">{t("mcp.webIntro")}</span>
 
             <div class="prism-eco-grid">
               <div class="prism-field">
-                <span class="prism-field-label">Web Search Provider</span>
+                <span class="prism-field-label">{t("mcp.webProvider")}</span>
                 <PrismSelect
                   value={effectiveWebProvider}
-                  ariaLabel="Web search provider"
+                  ariaLabel={t("mcp.webProviderAria")}
                   options={[
                     {
-                      value: "none",
-                      label: "Disabled",
-                      description: "Model built-in Web Search + direct URL fetch only",
+                      value: "free",
+                      label: t("mcp.providerFree"),
+                      description: t("mcp.providerFreeDesc"),
+                      badge: t("common.free"),
+                    },
+                    {
+                      value: "searxng",
+                      label: t("mcp.providerSearxng"),
+                      description: t("mcp.providerSearxngDesc"),
+                      badge: t("common.free"),
                     },
                     {
                       value: "tavily",
-                      label: "Tavily Search API",
-                      description: "AI-optimized research web search (BYOK)",
+                      label: t("mcp.providerTavily"),
+                      description: t("mcp.providerTavilyDesc"),
                       badge: "BYOK",
                     },
                     {
                       value: "brave",
-                      label: "Brave Search API",
-                      description: "Independent privacy-focused web index (BYOK)",
+                      label: t("mcp.providerBrave"),
+                      description: t("mcp.providerBraveDesc"),
                       badge: "BYOK",
                     },
                     {
                       value: "serper",
-                      label: "Serper Google Search API",
-                      description: "Google SERP results via Serper (BYOK)",
+                      label: t("mcp.providerSerper"),
+                      description: t("mcp.providerSerperDesc"),
                       badge: "BYOK",
+                    },
+                    {
+                      value: "none",
+                      label: t("mcp.providerNone"),
+                      description: t("mcp.providerNoneDesc"),
                     },
                   ]}
                   onChange={(val) => setWebProvider(val as WebSearchProviderKind)}
@@ -769,7 +831,7 @@ export function EcosystemSettings({
               </div>
 
               <label class="prism-field">
-                <span class="prism-field-label">Max Search Results</span>
+                <span class="prism-field-label">{t("mcp.maxResults")}</span>
                 <input
                   type="number"
                   class="prism-input"
@@ -777,29 +839,88 @@ export function EcosystemSettings({
                   max={12}
                   value={effectiveWebMax}
                   onInput={(e) =>
-                    setWebMaxResults(Number((e.currentTarget as HTMLInputElement).value) || 5)
+                    setWebMaxResults(Number((e.currentTarget as HTMLInputElement).value) || 6)
                   }
                 />
               </label>
             </div>
 
-            {effectiveWebProvider !== "none" && (
+            {effectiveWebProvider === "searxng" && (
               <label class="prism-field">
-                <span class="prism-field-label">
-                  API Key (encrypted in Zotero Login Manager)
-                </span>
+                <span class="prism-field-label">{t("mcp.searxngUrlLabel")}</span>
+                <input
+                  type="url"
+                  class="prism-input"
+                  placeholder="http://localhost:8080 or https://search.example.org"
+                  value={effectiveSearxngUrl}
+                  onInput={(e) => setWebSearxngUrl((e.currentTarget as HTMLInputElement).value)}
+                />
+                <span class="prism-field-hint">{t("mcp.searxngUrlHint")}</span>
+              </label>
+            )}
+
+            {isByokWebProvider && (
+              <label class="prism-field">
+                <span class="prism-field-label">{t("mcp.webApiKeyLabel")}</span>
                 <input
                   type="password"
                   class="prism-input"
                   placeholder={
                     webSearch.hasApiKey
-                      ? "Key saved securely — enter new key to replace"
-                      : `Enter your ${effectiveWebProvider} API key`
+                      ? t("mcp.webApiKeySavedPh")
+                      : t("mcp.webApiKeyPh", { provider: effectiveWebProvider })
                   }
                   value={webKeyInput}
                   onInput={(e) => setWebKeyInput((e.currentTarget as HTMLInputElement).value)}
                 />
               </label>
+            )}
+
+            {effectiveWebProvider !== "none" && (
+              <div class="prism-field">
+                <span class="prism-field-label">
+                  {t("mcp.freeEnginesLabel", {
+                    active: effectiveFreeEngines.length,
+                    total: FREE_SEARCH_ENGINE_LIST.length,
+                  })}
+                </span>
+                <div class="prism-model-chips">
+                  {FREE_SEARCH_ENGINE_LIST.map((engine) => {
+                    const active = effectiveFreeEngines.includes(engine.id);
+                    const catLabel =
+                      engine.category === "academic"
+                        ? t("mcp.academicBadge")
+                        : t("mcp.webBadge");
+                    const desc = getFreeEngineDescription(engine.id, locale);
+                    return (
+                      <button
+                        key={engine.id}
+                        type="button"
+                        class={`prism-chip-btn ${active ? "is-active" : ""}`}
+                        title={`${engine.label} (${catLabel}): ${desc}`}
+                        aria-pressed={active}
+                        onClick={() => toggleFreeEngine(engine.id)}
+                      >
+                        {engine.label} · {catLabel}
+                      </button>
+                    );
+                  })}
+                  {effectiveFreeEngines.length < FREE_SEARCH_ENGINE_LIST.length && (
+                    <button
+                      type="button"
+                      class="prism-chip-btn"
+                      onClick={() => setWebFreeEngines([...DEFAULT_FREE_SEARCH_ENGINES])}
+                    >
+                      {t("common.enableAll")}
+                    </button>
+                  )}
+                </div>
+                <span class="prism-field-hint">
+                  {effectiveWebProvider === "free"
+                    ? t("mcp.freeHintAuto")
+                    : t("mcp.freeHintFallback")}
+                </span>
+              </div>
             )}
 
             <div class="prism-index-action-row">
@@ -809,17 +930,19 @@ export function EcosystemSettings({
                 onClick={() => {
                   onSaveWebSearchConfig({
                     provider: effectiveWebProvider,
-                    apiKey: webKeyInput.trim() ? webKeyInput.trim() : undefined,
+                    apiKey: isByokWebProvider && webKeyInput.trim() ? webKeyInput.trim() : undefined,
                     maxResults: effectiveWebMax,
+                    searxngUrl: effectiveSearxngUrl.trim(),
+                    enabledFreeEngines: effectiveFreeEngines,
                   });
                   setWebKeyInput("");
                   setWebSavedHint(true);
                   setTimeout(() => setWebSavedHint(false), 1800);
                 }}
               >
-                {webSavedHint ? "Saved!" : "Save Web Search Settings"}
+                {webSavedHint ? t("common.saved") : t("mcp.saveWebBtn")}
               </button>
-              {webSearch.hasApiKey && effectiveWebProvider !== "none" && (
+              {webSearch.hasApiKey && isByokWebProvider && (
                 <button
                   type="button"
                   class="prism-btn-secondary"
@@ -827,7 +950,7 @@ export function EcosystemSettings({
                     onSaveWebSearchConfig({ provider: effectiveWebProvider, apiKey: "" })
                   }
                 >
-                  Clear Saved Key
+                  {t("mcp.clearSavedKey")}
                 </button>
               )}
             </div>
@@ -838,11 +961,25 @@ export function EcosystemSettings({
   }
 
   // Skills Management Tab (FR-8.5)
+  const filteredSkills =
+    skillCategoryFilter === "all"
+      ? skills
+      : skills.filter(
+          (s) => normalizeSkillCategory(s.category, s.source) === skillCategoryFilter,
+        );
+
+  const skillsCountText =
+    skillCategoryFilter !== "all"
+      ? `${filteredSkills.length} / ${skills.length}`
+      : String(filteredSkills.length);
+
   return (
     <section class="prism-settings-pane">
       <div class="prism-settings-section">
         <div class="prism-mcp-section-head">
-          <span class="prism-section-label">Research Skills ({skills.length})</span>
+          <span class="prism-section-label">
+            {t("skills.sectionTitle", { count: skillsCountText })}
+          </span>
           <div class="prism-index-action-row">
             <input
               ref={fileInputRef}
@@ -863,26 +1000,26 @@ export function EcosystemSettings({
               class="prism-btn-secondary"
               onClick={() => setShowImportBox((v) => !v)}
             >
-              Import SKILL.md
+              {t("skills.importBtn")}
             </button>
             <button
               type="button"
               class="prism-btn-secondary prism-btn-inline-icon"
-              title="Back up your Skills library to a synced standalone Zotero note"
+              title={t("skills.backupTooltip")}
               onClick={onBackupSkillsToNote}
             >
               <NoteIcon size={12} />
-              <span>Backup to Note</span>
+              <span>{t("skills.backupBtn")}</span>
             </button>
             {onRestoreSkillsFromNote && (
               <button
                 type="button"
                 class="prism-btn-secondary prism-btn-inline-icon"
-                title="Restore skills from a synced Prism Skills Backup Zotero note"
+                title={t("skills.restoreTooltip")}
                 onClick={onRestoreSkillsFromNote}
               >
                 <RefreshIcon size={12} />
-                <span>Restore</span>
+                <span>{t("skills.restoreBtn")}</span>
               </button>
             )}
             <button
@@ -891,7 +1028,7 @@ export function EcosystemSettings({
               onClick={openNewSkillDraft}
             >
               <PlusIcon size={13} />
-              <span>New Skill</span>
+              <span>{t("skills.newSkillBtn")}</span>
             </button>
           </div>
         </div>
@@ -904,11 +1041,7 @@ export function EcosystemSettings({
 
         {showImportBox && (
           <div class="prism-appearance-card prism-eco-form">
-            <span class="prism-field-hint">
-              Paste Markdown with YAML frontmatter (<code>name</code>, <code>trigger</code>,{" "}
-              <code>description</code>, <code>allowed-tools</code>) or choose a local{" "}
-              <code>SKILL.md</code> file:
-            </span>
+            <span class="prism-field-hint">{t("skills.importHint")}</span>
             <textarea
               class="prism-input prism-input-area"
               rows={6}
@@ -927,21 +1060,21 @@ export function EcosystemSettings({
                   setShowImportBox(false);
                 }}
               >
-                Import Pasted SKILL.md
+                {t("skills.importPastedBtn")}
               </button>
               <button
                 type="button"
                 class="prism-btn-secondary"
                 onClick={() => fileInputRef.current?.click()}
               >
-                Choose .md File…
+                {t("skills.chooseFileBtn")}
               </button>
               <button
                 type="button"
                 class="prism-btn-secondary"
                 onClick={() => setShowImportBox(false)}
               >
-                Cancel
+                {t("common.cancel")}
               </button>
             </div>
           </div>
@@ -951,12 +1084,12 @@ export function EcosystemSettings({
           <form class="prism-appearance-card prism-eco-form" onSubmit={handleSaveSkillForm}>
             <div class="prism-eco-grid">
               <label class="prism-field">
-                <span class="prism-field-label">Skill Name</span>
+                <span class="prism-field-label">{t("skills.skillName")}</span>
                 <input
                   type="text"
                   class="prism-input"
                   required
-                  placeholder="e.g., Systematic Review Matrix"
+                  placeholder={t("skills.skillNamePh")}
                   value={skillDraft.name}
                   onInput={(e) =>
                     setSkillDraft({
@@ -967,7 +1100,7 @@ export function EcosystemSettings({
                 />
               </label>
               <label class="prism-field">
-                <span class="prism-field-label">Slash Trigger</span>
+                <span class="prism-field-label">{t("skills.slashTrigger")}</span>
                 <input
                   type="text"
                   class="prism-input"
@@ -984,11 +1117,11 @@ export function EcosystemSettings({
             </div>
 
             <label class="prism-field">
-              <span class="prism-field-label">Description</span>
+              <span class="prism-field-label">{t("skills.description")}</span>
               <input
                 type="text"
                 class="prism-input"
-                placeholder="One-sentence summary shown in `/` autocomplete & agent skill discovery"
+                placeholder={t("skills.descriptionPh")}
                 value={skillDraft.description}
                 onInput={(e) =>
                   setSkillDraft({
@@ -999,29 +1132,69 @@ export function EcosystemSettings({
               />
             </label>
 
-            <label class="prism-field">
-              <span class="prism-field-label">Recommended / Allowed Tools (comma-separated, optional)</span>
-              <input
-                type="text"
-                class="prism-input"
-                placeholder="read_paper_pages, semantic_search_library, create_note"
-                value={skillDraft.allowedToolsText}
-                onInput={(e) =>
-                  setSkillDraft({
-                    ...skillDraft,
-                    allowedToolsText: (e.currentTarget as HTMLInputElement).value,
-                  })
-                }
-              />
+            <div class="prism-eco-grid">
+              <label class="prism-field">
+                <span class="prism-field-label">{t("skills.category")}</span>
+                <PrismSelect
+                  value={skillDraft.category}
+                  options={(Object.keys(SKILL_CATEGORY_LABELS) as SkillCategory[]).map((cat) => ({
+                    value: cat,
+                    label: getSkillCategoryLabel(cat, locale),
+                  }))}
+                  onChange={(val) =>
+                    setSkillDraft({
+                      ...skillDraft,
+                      category: val as SkillCategory,
+                    })
+                  }
+                />
+              </label>
+              <label class="prism-field">
+                <span class="prism-field-label">{t("skills.recTools")}</span>
+                <input
+                  type="text"
+                  class="prism-input"
+                  disabled={skillDraft.disableTools}
+                  placeholder={
+                    skillDraft.disableTools
+                      ? t("skills.recToolsDisabledPh")
+                      : "read_paper_pages, semantic_search_library, create_note"
+                  }
+                  value={skillDraft.allowedToolsText}
+                  onInput={(e) =>
+                    setSkillDraft({
+                      ...skillDraft,
+                      allowedToolsText: (e.currentTarget as HTMLInputElement).value,
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            <label class="prism-toggle-inline">
+              <span class="prism-toggle-switch is-sm">
+                <input
+                  type="checkbox"
+                  checked={skillDraft.disableTools}
+                  onChange={(e) =>
+                    setSkillDraft({
+                      ...skillDraft,
+                      disableTools: (e.currentTarget as HTMLInputElement).checked,
+                    })
+                  }
+                />
+                <span class="prism-toggle-track" aria-hidden="true" />
+              </span>
+              <span>{t("skills.noToolsToggle")}</span>
             </label>
 
             <label class="prism-field">
-              <span class="prism-field-label">Skill Instructions (Markdown)</span>
+              <span class="prism-field-label">{t("skills.instructionsLabel")}</span>
               <textarea
                 class="prism-input prism-input-area"
                 rows={6}
                 required
-                placeholder="Write step-by-step instructions the agent should follow whenever this skill is invoked…"
+                placeholder={t("skills.instructionsPh")}
                 value={skillDraft.instructions}
                 onInput={(e) =>
                   setSkillDraft({
@@ -1034,21 +1207,46 @@ export function EcosystemSettings({
 
             <div class="prism-index-action-row">
               <button type="submit" class="prism-btn-primary">
-                Save Skill
+                {t("skills.saveSkillBtn")}
               </button>
               <button
                 type="button"
                 class="prism-btn-secondary"
                 onClick={() => setSkillDraft(null)}
               >
-                Cancel
+                {t("common.cancel")}
               </button>
             </div>
           </form>
         )}
 
+        <div class="prism-skill-filter-bar" role="tablist" aria-label={t("skills.filterAria")}>
+          {SKILL_FILTER_IDS.map((tabId) => {
+            const count =
+              tabId === "all"
+                ? skills.length
+                : skills.filter(
+                    (s) => normalizeSkillCategory(s.category, s.source) === tabId,
+                  ).length;
+            if (tabId !== "all" && count === 0) return null;
+            return (
+              <button
+                key={tabId}
+                type="button"
+                role="tab"
+                aria-selected={skillCategoryFilter === tabId}
+                class={`prism-skill-filter-pill ${skillCategoryFilter === tabId ? "is-active" : ""}`}
+                onClick={() => setSkillCategoryFilter(tabId)}
+              >
+                <span>{getSkillCategoryLabel(tabId, locale)}</span>
+                <span class="prism-skill-filter-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
         <div class="prism-provider-list">
-          {skills.map((skill) => (
+          {filteredSkills.map((skill) => (
             <div key={skill.id} class={`prism-provider-card ${skill.enabled ? "is-active" : ""}`}>
               <div class="prism-provider-card-top">
                 <div class="prism-provider-info">
@@ -1059,7 +1257,7 @@ export function EcosystemSettings({
                   <span class="prism-provider-model">{skill.description}</span>
                 </div>
                 <div class="prism-provider-actions">
-                  <label class="prism-toggle-inline" title="Enable or disable this skill">
+                  <label class="prism-toggle-inline" title={t("skills.toggleTooltip")}>
                     <span class="prism-toggle-switch is-sm">
                       <input
                         type="checkbox"
@@ -1070,12 +1268,12 @@ export function EcosystemSettings({
                       />
                       <span class="prism-toggle-track" aria-hidden="true" />
                     </span>
-                    <span>Enabled</span>
+                    <span>{t("common.enabled")}</span>
                   </label>
                   <button
                     type="button"
                     class="prism-btn-mini"
-                    title="Edit skill"
+                    title={t("skills.editTooltip")}
                     onClick={() => openEditSkillDraft(skill)}
                   >
                     <EditIcon size={11} />
@@ -1083,7 +1281,7 @@ export function EcosystemSettings({
                   <button
                     type="button"
                     class="prism-btn-mini"
-                    title="Export SKILL.md via Save dialog"
+                    title={t("skills.exportTooltip")}
                     onClick={() => onExportSkillMarkdown?.(skill.id)}
                   >
                     <DownloadIcon size={11} />
@@ -1092,7 +1290,7 @@ export function EcosystemSettings({
                     <button
                       type="button"
                       class="prism-btn-mini is-danger"
-                      title="Delete custom skill"
+                      title={t("skills.deleteTooltip")}
                       onClick={() => onDeleteSkill(skill.id)}
                     >
                       <TrashIcon size={11} />
@@ -1102,13 +1300,20 @@ export function EcosystemSettings({
               </div>
               <div class="prism-cap-pills-row">
                 <span class="prism-cap-pill">
-                  {skill.source === "builtin" ? "Built-in Starter" : "Custom User Skill"}
+                  {getSkillCategoryLabel(normalizeSkillCategory(skill.category, skill.source), locale)}
                 </span>
-                {skill.allowedTools?.map((t) => (
-                  <span key={t} class="prism-cap-pill">
-                    {t}
-                  </span>
-                ))}
+                <span class="prism-cap-pill">
+                  {skill.source === "builtin" ? t("common.builtin") : t("common.custom")}
+                </span>
+                {skill.disableTools ? (
+                  <span class="prism-cap-pill">{t("skills.noToolsBadge")}</span>
+                ) : (
+                  skill.allowedTools?.map((toolName) => (
+                    <span key={toolName} class="prism-cap-pill">
+                      {toolName}
+                    </span>
+                  ))
+                )}
               </div>
             </div>
           ))}

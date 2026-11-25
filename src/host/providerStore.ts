@@ -399,4 +399,26 @@ export const providerStore = {
     }
     return credentialStore.getApiKey(profileId);
   },
+
+  /**
+   * Applies conflict-safe imported provider metadata without touching OS-encrypted local API keys (FR-13.3).
+   */
+  applyImportedMetadata(
+    profiles: ProviderProfile[],
+    activeProviderId: string | null,
+    taskRouting: TaskRoutingConfig,
+    effortByProvider: Record<string, ReasoningEffort>,
+  ): void {
+    const sanitized = profiles
+      .map((p) => sanitizeProfile(p))
+      .filter((p): p is ProviderProfile => p !== null);
+    writeRawProfiles(sanitized);
+    if (activeProviderId && sanitized.some((p) => p.id === activeProviderId)) {
+      setPref("activeProviderId", activeProviderId);
+    } else if (!getPref<string>("activeProviderId", "") && sanitized[0]) {
+      setPref("activeProviderId", sanitized[0].id);
+    }
+    this.setTaskRouting(taskRouting);
+    setPref("effortByProvider", JSON.stringify(effortByProvider));
+  },
 };

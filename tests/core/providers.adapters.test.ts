@@ -1011,7 +1011,7 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
     expect(oaiRes.images).toEqual([{ mimeType: "image/png", dataBase64: "iVBORw0KGgo=" }]);
     expect(oaiImages).toEqual([{ mimeType: "image/png", dataBase64: "iVBORw0KGgo=" }]);
     expect(oaiRes.webSources).toEqual([
-      { title: "ArXiv Transformer Paper", url: "https://arxiv.org/abs/1706.03762" },
+      { title: "ArXiv Transformer Paper", url: "https://arxiv.org/abs/1706.03762", cited: true },
     ]);
     expect(oaiActivities.map((a) => `${a.name}:${a.status}`)).toEqual([
       "Web Search:running",

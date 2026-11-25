@@ -1,54 +1,57 @@
 import type { JSX } from "preact";
+import { useEffect, useRef } from "preact/hooks";
 import type { SlashCommandCandidate } from "../../core/types";
-import { CloseIcon, CodeIcon, GlobeIcon, SparklesIcon, ZapIcon } from "./Icons";
-
-export type SlashFilterTab = "all" | "skill" | "mcp" | "tool";
+import { useI18n } from "../i18nContext";
+import { CloseIcon, SparklesIcon } from "./Icons";
 
 interface SlashPickerProps {
   query: string;
   candidates: SlashCommandCandidate[];
-  activeFilter: SlashFilterTab;
   selectedIndex: number;
-  onChangeFilter: (tab: SlashFilterTab) => void;
   onHoverIndex: (idx: number) => void;
   onSelect: (cmd: SlashCommandCandidate) => void;
   onClose: () => void;
 }
 
-const SLASH_TABS: Array<{ id: SlashFilterTab; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "skill", label: "Skills" },
-  { id: "mcp", label: "MCP" },
-  { id: "tool", label: "Tools" },
-];
-
 export function SlashPicker({
   query,
   candidates,
-  activeFilter,
   selectedIndex,
-  onChangeFilter,
   onHoverIndex,
   onSelect,
   onClose,
 }: SlashPickerProps): JSX.Element {
+  const { t } = useI18n();
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const listEl = listRef.current;
+    if (!listEl) return;
+    const selectedEl = listEl.querySelector<HTMLElement>('[aria-selected="true"]');
+    selectedEl?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, candidates.length]);
+
   return (
     <div
       class="prism-mention-popover prism-slash-picker"
       role="listbox"
-      aria-label="Invoke skill, tool, or MCP"
+      aria-label={t("picker.slashAria")}
       onMouseDown={(e) => {
         e.preventDefault();
       }}
     >
       <div class="prism-mention-head">
-        <span class="prism-mention-title">
-          / {query ? `“${query}”` : "Skills, Tools & MCP"}
-        </span>
+        <div class="prism-mention-head-left">
+          <span class="prism-mention-sigil" aria-hidden="true">
+            /
+          </span>
+          <span class="prism-mention-title">{t("picker.slashTitle")}</span>
+          {query ? <code class="prism-mention-query-pill">{query}</code> : null}
+        </div>
         <button
           type="button"
           class="prism-mention-esc"
-          title="Close slash picker (Esc)"
+          title={t("picker.slashClose")}
           onMouseDown={(e) => {
             e.preventDefault();
             onClose();
@@ -58,29 +61,9 @@ export function SlashPicker({
         </button>
       </div>
 
-      <div class="prism-mention-tabs" role="tablist">
-        {SLASH_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeFilter === tab.id}
-            class={`prism-mention-tab ${activeFilter === tab.id ? "is-active" : ""}`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              onChangeFilter(tab.id);
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      <div class="prism-mention-list">
+      <div ref={listRef} class="prism-mention-list">
         {candidates.length === 0 ? (
-          <div class="prism-mention-empty">
-            No matching skills, MCP tools, or Zotero tools. Manage them in Settings.
-          </div>
+          <div class="prism-mention-empty">{t("picker.slashEmpty")}</div>
         ) : (
           candidates.map((item, idx) => (
             <button
@@ -95,31 +78,34 @@ export function SlashPicker({
                 onSelect(item);
               }}
             >
-              <span class={`prism-mention-icon kind-slash-${item.kind}`}>
-                {item.kind === "skill" ? (
-                  <SparklesIcon size={12} />
-                ) : item.kind === "mcp" ? (
-                  <GlobeIcon size={12} />
-                ) : (
-                  <ZapIcon size={12} />
-                )}
+              <span class="prism-mention-icon kind-slash-skill">
+                <SparklesIcon size={12} />
               </span>
               <span class="prism-mention-body">
                 <span class="prism-mention-label">
                   <code>{item.trigger}</code>
-                  {item.kind === "skill" && (
-                    <span class="prism-slash-human-name"> · {item.label}</span>
-                  )}
+                  <span class="prism-slash-human-name"> · {item.label}</span>
                 </span>
                 <span class="prism-mention-sub">{item.description}</span>
               </span>
               <span class="prism-mention-meta">
                 <span class="prism-mention-kind-tag">{item.badge}</span>
-                {item.kind === "tool" && <CodeIcon size={10} />}
               </span>
             </button>
           ))
         )}
+      </div>
+
+      <div class="prism-mention-foot">
+        <span class="prism-mention-foot-hint">
+          {candidates.length === 1
+            ? t("picker.slashAvailableOne")
+            : t("picker.slashAvailable", { count: candidates.length })}
+        </span>
+        <span class="prism-mention-foot-keys" aria-hidden="true">
+          <kbd>↑↓</kbd>
+          <kbd>↵</kbd>
+        </span>
       </div>
     </div>
   );

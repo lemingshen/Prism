@@ -20,6 +20,7 @@ import {
   resolveModelCapabilities,
   sortModelsBySotaPriority,
 } from "./catalog";
+import { ANTHROPIC_FILES_BETA } from "./fileUpload";
 import type { SseEvent } from "./sse";
 
 export interface BuiltProviderRequest {
@@ -215,11 +216,26 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
     );
     if (toolResults.length > 0) {
       for (const tr of toolResults) {
-        input.push({
-          type: "function_call_output",
-          call_id: tr.toolResult.toolCallId,
-          output: tr.toolResult.content,
-        });
+        if (tr.toolResult.images && tr.toolResult.images.length > 0) {
+          input.push({
+            type: "function_call_output",
+            call_id: tr.toolResult.toolCallId,
+            output: [
+              { type: "input_text", text: tr.toolResult.content },
+              ...tr.toolResult.images.map((img) => ({
+                type: "input_image",
+                image_url: `data:${img.mimeType};base64,${img.dataBase64}`,
+                detail: "high",
+              })),
+            ],
+          });
+        } else {
+          input.push({
+            type: "function_call_output",
+            call_id: tr.toolResult.toolCallId,
+            output: tr.toolResult.content,
+          });
+        }
       }
       continue;
     }
@@ -286,6 +302,19 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
           type: "input_image",
           image_url: `data:${part.mimeType};base64,${part.dataBase64}`,
         });
+      } else if (part.type === "pdf_document") {
+        if (part.fileId) {
+          content.push({
+            type: "input_file",
+            file_id: part.fileId,
+          });
+        } else if (part.dataBase64) {
+          content.push({
+            type: "input_file",
+            filename: part.filename,
+            file_data: `data:application/pdf;base64,${part.dataBase64}`,
+          });
+        }
       }
     }
     if (content.length > 0) {
@@ -313,11 +342,30 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
         p.type === "tool_result",
     );
     if (toolResults.length > 0) {
+      const toolImages: Array<{ mimeType: string; dataBase64: string }> = [];
       for (const tr of toolResults) {
         out.push({
           role: "tool",
           tool_call_id: tr.toolResult.toolCallId,
           content: tr.toolResult.content,
+        });
+        if (tr.toolResult.images && tr.toolResult.images.length > 0) {
+          toolImages.push(...tr.toolResult.images);
+        }
+      }
+      // OpenAI-compatible Chat Completions servers (Ollama, LM Studio, OpenRouter, vLLM) require
+      // string content in `role: "tool"` messages; deliver tool-captured images immediately in a
+      // follow-up multimodal user turn so every VLM server can see them cleanly.
+      if (toolImages.length > 0) {
+        out.push({
+          role: "user",
+          content: [
+            { type: "text", text: "Rendered PDF page image(s) returned by the tool call above:" },
+            ...toolImages.map((img) => ({
+              type: "image_url",
+              image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` },
+            })),
+          ],
         });
       }
       continue;
@@ -364,24 +412,43 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
       continue;
     }
 
-    if (imageParts.length === 0) {
+    const pdfParts = msg.parts.filter(
+      (p): p is Extract<LlmChatMessage["parts"][number], { type: "pdf_document" }> =>
+        p.type === "pdf_document",
+    );
+
+    if (imageParts.length === 0 && pdfParts.length === 0) {
       out.push({
         role: msg.role,
         content: textParts.map((p) => p.text).join("\n"),
       });
     } else {
+      const multiParts: Array<Record<string, unknown>> = [];
+      for (const part of msg.parts) {
+        if (part.type === "text") {
+          multiParts.push({ type: "text", text: part.text });
+        } else if (part.type === "image") {
+          multiParts.push({
+            type: "image_url",
+            image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` },
+          });
+        } else if (part.type === "pdf_document") {
+          if (part.fileId) {
+            multiParts.push({ type: "file", file: { file_id: part.fileId } });
+          } else if (part.dataBase64) {
+            multiParts.push({
+              type: "file",
+              file: {
+                filename: part.filename,
+                file_data: `data:application/pdf;base64,${part.dataBase64}`,
+              },
+            });
+          }
+        }
+      }
       out.push({
         role: msg.role,
-        content: msg.parts
-          .filter((p) => p.type === "text" || p.type === "image")
-          .map((part) =>
-            part.type === "text"
-              ? { type: "text", text: part.text }
-              : {
-                  type: "image_url",
-                  image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` },
-                },
-          ),
+        content: multiParts,
       });
     }
   }
@@ -389,22 +456,28 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
   return out;
 }
 
-function buildAnthropicMessages(messages: LlmChatMessage[]): {
-  system?: string;
+function buildAnthropicMessages(
+  messages: LlmChatMessage[],
+  enablePromptCaching?: boolean,
+): {
+  systemBlocks: Array<{ text: string; cacheControl?: boolean }>;
   messages: Array<Record<string, unknown>>;
+  usesFilesApi: boolean;
 } {
-  const systemParts: string[] = [];
+  const systemBlocks: Array<{ text: string; cacheControl?: boolean }> = [];
   const chatMessages: Array<Record<string, unknown>> = [];
+  let usesFilesApi = false;
+  const allowBlockCacheControl = enablePromptCaching !== false;
 
   for (const msg of messages) {
     if (msg.role === "system") {
-      const text = msg.parts
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-        .trim();
-      if (text) {
-        systemParts.push(text);
+      for (const part of msg.parts) {
+        if (part.type === "text" && part.text.trim()) {
+          systemBlocks.push({
+            text: part.text.trim(),
+            cacheControl: part.cacheControl,
+          });
+        }
       }
       continue;
     }
@@ -412,7 +485,11 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
     const contentBlocks: Array<Record<string, unknown>> = [];
     for (const part of msg.parts) {
       if (part.type === "raw_anthropic_block") {
-        contentBlocks.push(part.block);
+        const cloned = { ...part.block };
+        if (!allowBlockCacheControl && "cache_control" in cloned) {
+          delete cloned.cache_control;
+        }
+        contentBlocks.push(cloned);
       } else if (part.type === "thinking") {
         contentBlocks.push({
           type: "thinking",
@@ -432,6 +509,34 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
             data: part.dataBase64,
           },
         });
+      } else if (part.type === "pdf_document") {
+        if (part.fileId) {
+          usesFilesApi = true;
+          contentBlocks.push({
+            type: "document",
+            source: {
+              type: "file",
+              file_id: part.fileId,
+            },
+            ...(part.title ? { title: part.title } : {}),
+            ...(allowBlockCacheControl && part.cacheControl
+              ? { cache_control: { type: "ephemeral" } }
+              : {}),
+          });
+        } else if (part.dataBase64) {
+          contentBlocks.push({
+            type: "document",
+            source: {
+              type: "base64",
+              media_type: "application/pdf",
+              data: part.dataBase64,
+            },
+            ...(part.title ? { title: part.title } : {}),
+            ...(allowBlockCacheControl && part.cacheControl
+              ? { cache_control: { type: "ephemeral" } }
+              : {}),
+          });
+        }
       } else if (part.type === "tool_call") {
         contentBlocks.push({
           type: "tool_use",
@@ -440,12 +545,31 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
           input: part.toolCall.parsedArguments,
         });
       } else if (part.type === "tool_result") {
-        contentBlocks.push({
-          type: "tool_result",
-          tool_use_id: part.toolResult.toolCallId,
-          content: part.toolResult.content,
-          ...(part.toolResult.isError ? { is_error: true } : {}),
-        });
+        if (part.toolResult.images && part.toolResult.images.length > 0) {
+          contentBlocks.push({
+            type: "tool_result",
+            tool_use_id: part.toolResult.toolCallId,
+            content: [
+              { type: "text", text: part.toolResult.content },
+              ...part.toolResult.images.map((img) => ({
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: img.mimeType,
+                  data: img.dataBase64,
+                },
+              })),
+            ],
+            ...(part.toolResult.isError ? { is_error: true } : {}),
+          });
+        } else {
+          contentBlocks.push({
+            type: "tool_result",
+            tool_use_id: part.toolResult.toolCallId,
+            content: part.toolResult.content,
+            ...(part.toolResult.isError ? { is_error: true } : {}),
+          });
+        }
       }
     }
 
@@ -480,9 +604,63 @@ function buildAnthropicMessages(messages: LlmChatMessage[]): {
   }
 
   return {
-    system: systemParts.length > 0 ? systemParts.join("\n\n") : undefined,
+    systemBlocks,
     messages: chatMessages,
+    usesFilesApi,
   };
+}
+
+function isCacheableAnthropicContentBlock(block: Record<string, unknown>): boolean {
+  const blockType = typeof block.type === "string" ? block.type : "";
+  if (blockType === "thinking" || blockType === "redacted_thinking") {
+    return false;
+  }
+  if (blockType === "text") {
+    return typeof block.text === "string" && block.text.length > 0;
+  }
+  return (
+    blockType === "image" ||
+    blockType === "document" ||
+    blockType === "tool_use" ||
+    blockType === "tool_result"
+  );
+}
+
+/**
+ * Builds the single unified Gemini Tool object combining native Gemini server tools
+ * (`googleSearch`, `urlContext`, `codeExecution`) and client `functionDeclarations`.
+ * Shared by `buildGeminiPayload` and explicit `CachedContent` creation so cache keys stay aligned.
+ */
+export function buildGeminiUnifiedTool(
+  tools?: ToolDefinition[],
+  nativeServerTools: NativeServerToolKind[] = [],
+): Record<string, unknown> | null {
+  const hasNativeGoogleSearch = nativeServerTools.includes("google_search");
+  const filteredClientTools =
+    tools && tools.length > 0
+      ? hasNativeGoogleSearch
+        ? tools.filter((t) => t.name !== "web_search")
+        : tools
+      : [];
+
+  const unifiedTool: Record<string, unknown> = {};
+  if (hasNativeGoogleSearch) {
+    unifiedTool.googleSearch = {};
+  }
+  if (nativeServerTools.includes("url_context")) {
+    unifiedTool.urlContext = {};
+  }
+  if (nativeServerTools.includes("code_execution")) {
+    unifiedTool.codeExecution = {};
+  }
+  if (filteredClientTools.length > 0) {
+    unifiedTool.functionDeclarations = filteredClientTools.map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      parametersJsonSchema: tool.parameters,
+    }));
+  }
+  return Object.keys(unifiedTool).length > 0 ? unifiedTool : null;
 }
 
 function buildGeminiPayload(
@@ -493,15 +671,21 @@ function buildGeminiPayload(
   maxOutputTokens?: number,
   nativeServerTools: NativeServerToolKind[] = [],
   disableToolCalls = false,
+  geminiCachedContent?: string,
 ): Record<string, unknown> {
   const systemParts: Array<{ text: string }> = [];
+  const dynamicSystemParts: Array<{ text: string }> = [];
   const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> = [];
+  const usingExplicitCache = Boolean(geminiCachedContent && geminiCachedContent.trim());
 
   for (const msg of messages) {
     if (msg.role === "system") {
       for (const part of msg.parts) {
         if (part.type === "text" && part.text.trim()) {
           systemParts.push({ text: part.text });
+          if (usingExplicitCache && part.cacheControl !== true) {
+            dynamicSystemParts.push({ text: part.text });
+          }
         }
       }
       continue;
@@ -522,6 +706,27 @@ function buildGeminiPayload(
             data: part.dataBase64,
           },
         });
+      } else if (part.type === "pdf_document") {
+        // When an explicit Gemini CachedContent already holds the active paper PDF, omit
+        // duplicate cached PDF parts from live `contents` while keeping uncached external PDFs.
+        if (usingExplicitCache && part.cacheControl === true) {
+          continue;
+        }
+        if (part.fileUri) {
+          parts.push({
+            fileData: {
+              mimeType: "application/pdf",
+              fileUri: part.fileUri,
+            },
+          });
+        } else if (part.dataBase64) {
+          parts.push({
+            inlineData: {
+              mimeType: "application/pdf",
+              data: part.dataBase64,
+            },
+          });
+        }
       } else if (part.type === "tool_call") {
         const functionCall: Record<string, unknown> = {
           name: part.toolCall.name,
@@ -548,6 +753,16 @@ function buildGeminiPayload(
           functionResponse.id = part.toolResult.toolCallId;
         }
         parts.push({ functionResponse });
+        if (part.toolResult.images && part.toolResult.images.length > 0) {
+          for (const img of part.toolResult.images) {
+            parts.push({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.dataBase64,
+              },
+            });
+          }
+        }
       }
     }
 
@@ -578,6 +793,30 @@ function buildGeminiPayload(
     }
   }
 
+  // When using Gemini explicit `cachedContent`, `systemInstruction` is locked inside the cache,
+  // so deliver any per-turn volatile context (page position, quotes, mentions) on the latest user turn.
+  if (usingExplicitCache && dynamicSystemParts.length > 0) {
+    const dynamicText = dynamicSystemParts.map((p) => p.text).join("\n\n");
+    let lastUserIdx = -1;
+    for (let i = contents.length - 1; i >= 0; i -= 1) {
+      if (contents[i]?.role === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx >= 0) {
+      contents[lastUserIdx] = {
+        ...contents[lastUserIdx]!,
+        parts: [{ text: `[Turn Context]\n${dynamicText}` }, ...contents[lastUserIdx]!.parts],
+      };
+    } else {
+      contents.push({
+        role: "user",
+        parts: [{ text: `[Turn Context]\n${dynamicText}` }],
+      });
+    }
+  }
+
   const generationConfig: Record<string, unknown> = {};
   if (maxOutputTokens) {
     generationConfig.maxOutputTokens = maxOutputTokens;
@@ -603,48 +842,30 @@ function buildGeminiPayload(
   }
 
   const body: Record<string, unknown> = { contents };
-  if (systemParts.length > 0) {
+  if (usingExplicitCache && geminiCachedContent) {
+    body.cachedContent = geminiCachedContent.trim();
+  } else if (systemParts.length > 0) {
     body.systemInstruction = { parts: systemParts };
   }
   if (Object.keys(generationConfig).length > 0) {
     body.generationConfig = generationConfig;
   }
-  const hasNativeGoogleSearch = nativeServerTools.includes("google_search");
-  const filteredClientTools =
-    tools && tools.length > 0
-      ? hasNativeGoogleSearch
-        ? tools.filter((t) => t.name !== "web_search")
-        : tools
-      : [];
 
-  // Combine native Gemini tools (googleSearch, urlContext, codeExecution) and custom
-  // functionDeclarations inside a SINGLE unified Tool object to satisfy Gemini API constraints.
-  const unifiedTool: Record<string, unknown> = {};
-  if (hasNativeGoogleSearch) {
-    unifiedTool.googleSearch = {};
-  }
-  if (nativeServerTools.includes("url_context")) {
-    unifiedTool.urlContext = {};
-  }
-  if (nativeServerTools.includes("code_execution")) {
-    unifiedTool.codeExecution = {};
-  }
-  if (filteredClientTools.length > 0) {
-    unifiedTool.functionDeclarations = filteredClientTools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parametersJsonSchema: tool.parameters,
-    }));
-  }
-  if (Object.keys(unifiedTool).length > 0) {
-    body.tools = [unifiedTool];
-  }
-  if (disableToolCalls && filteredClientTools.length > 0) {
-    body.toolConfig = {
-      functionCallingConfig: {
-        mode: "NONE",
-      },
-    };
+  if (!usingExplicitCache) {
+    const unifiedTool = buildGeminiUnifiedTool(tools, nativeServerTools);
+    if (unifiedTool) {
+      body.tools = [unifiedTool];
+    }
+    const hasClientDecls = Boolean(
+      unifiedTool && Array.isArray(unifiedTool.functionDeclarations) && unifiedTool.functionDeclarations.length > 0,
+    );
+    if (disableToolCalls && hasClientDecls) {
+      body.toolConfig = {
+        functionCallingConfig: {
+          mode: "NONE",
+        },
+      };
+    }
   }
   return body;
 }
@@ -663,6 +884,12 @@ export function buildProviderRequest(options: {
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
   /** When true, keeps tool definitions in requests for multi-turn tool-history validation while forbidding further tool calls (`tool_choice: none` / `mode: NONE`). */
   disableToolCalls?: boolean;
+  /** Enables provider-native prompt caching (Anthropic `cache_control`, OpenAI `prompt_cache_key`, Gemini `cachedContent`, FR-10.1–10.3). When `false`, strips all cache markers. */
+  enablePromptCaching?: boolean;
+  /** Optional opaque, secret-free session routing key for OpenAI Responses `prompt_cache_key` (FR-10.2). */
+  promptCacheKey?: string;
+  /** Optional explicit Gemini `cachedContents/{id}` resource name (FR-10.3). */
+  geminiCachedContent?: string;
   maxOutputTokens?: number;
 }): BuiltProviderRequest {
   const {
@@ -677,6 +904,9 @@ export function buildProviderRequest(options: {
     enableNativeTools = false,
     disabledNativeTools,
     disableToolCalls = false,
+    enablePromptCaching,
+    promptCacheKey,
+    geminiCachedContent,
     maxOutputTokens,
   } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -697,16 +927,17 @@ export function buildProviderRequest(options: {
   );
 
   if (apiStyle === "claude") {
-    const { system, messages: anthropicMessages } = buildAnthropicMessages(messages);
+    const {
+      systemBlocks,
+      messages: anthropicMessages,
+      usesFilesApi,
+    } = buildAnthropicMessages(messages, enablePromptCaching);
     const body: Record<string, unknown> = {
       model: profile.model,
       max_tokens: maxOutputTokens ?? 8192,
       stream,
       messages: anthropicMessages,
     };
-    if (system) {
-      body.system = system;
-    }
 
     const claudeServerTools: Array<Record<string, unknown>> = [];
     const reservedToolNames = new Set<string>();
@@ -741,7 +972,99 @@ export function buildProviderRequest(options: {
         description: tool.description,
         input_schema: tool.parameters,
       }));
-    const combinedClaudeTools = [...claudeServerTools, ...clientTools];
+    const combinedClaudeTools: Array<Record<string, unknown>> = [
+      ...claudeServerTools,
+      ...clientTools,
+    ];
+
+    if (enablePromptCaching === true) {
+      // Anthropic supports up to 4 ephemeral cache breakpoints across tools -> system -> messages (FR-10.1)
+      let remainingBreakpoints = 4;
+
+      // 1. Tools breakpoint (caches full tool schema prefix)
+      if (combinedClaudeTools.length > 0 && remainingBreakpoints > 0) {
+        const lastIdx = combinedClaudeTools.length - 1;
+        combinedClaudeTools[lastIdx] = {
+          ...combinedClaudeTools[lastIdx]!,
+          cache_control: { type: "ephemeral" },
+        };
+        remainingBreakpoints -= 1;
+      }
+
+      // 2. System prompt breakpoint (caches static system prefix while leaving trailing dynamic turn context uncached)
+      if (systemBlocks.length > 0) {
+        let targetSystemIdx = -1;
+        for (let i = systemBlocks.length - 1; i >= 0; i -= 1) {
+          if (systemBlocks[i]?.cacheControl === true) {
+            targetSystemIdx = i;
+            break;
+          }
+        }
+        if (targetSystemIdx === -1) {
+          targetSystemIdx = systemBlocks.length - 1;
+        }
+        const canMarkSystem = remainingBreakpoints > 0 && targetSystemIdx >= 0;
+        if (canMarkSystem) {
+          remainingBreakpoints -= 1;
+        }
+        body.system = systemBlocks.map((blk, idx) => ({
+          type: "text",
+          text: blk.text,
+          ...(canMarkSystem && idx === targetSystemIdx
+            ? { cache_control: { type: "ephemeral" } }
+            : {}),
+        }));
+      }
+
+      // 3. Consolidate document block cache breakpoints to at most 1 (the last cached PDF document)
+      const docBlockRefs: Array<Record<string, unknown>> = [];
+      for (const msg of anthropicMessages) {
+        const content = Array.isArray(msg.content)
+          ? (msg.content as Array<Record<string, unknown>>)
+          : [];
+        for (const blk of content) {
+          if (blk.type === "document" && blk.cache_control) {
+            docBlockRefs.push(blk);
+          }
+        }
+      }
+      if (docBlockRefs.length > 0) {
+        for (let i = 0; i < docBlockRefs.length; i += 1) {
+          const isLast = i === docBlockRefs.length - 1;
+          if (!isLast || remainingBreakpoints <= 0) {
+            delete docBlockRefs[i]!.cache_control;
+          }
+        }
+        if (remainingBreakpoints > 0) {
+          remainingBreakpoints -= 1;
+        }
+      }
+
+      // 4. Rolling conversation history prefix breakpoint (caches prior turns & tool steps)
+      if (remainingBreakpoints > 0 && anthropicMessages.length >= 2) {
+        let placed = false;
+        for (let mIdx = anthropicMessages.length - 2; mIdx >= 0 && !placed; mIdx -= 1) {
+          const content = Array.isArray(anthropicMessages[mIdx]?.content)
+            ? (anthropicMessages[mIdx]!.content as Array<Record<string, unknown>>)
+            : [];
+          for (let bIdx = content.length - 1; bIdx >= 0; bIdx -= 1) {
+            const blk = content[bIdx]!;
+            if (!isCacheableAnthropicContentBlock(blk)) {
+              continue;
+            }
+            if (!blk.cache_control) {
+              blk.cache_control = { type: "ephemeral" };
+              remainingBreakpoints -= 1;
+            }
+            placed = true;
+            break;
+          }
+        }
+      }
+    } else if (systemBlocks.length > 0) {
+      body.system = systemBlocks.map((b) => b.text).join("\n\n");
+    }
+
     if (combinedClaudeTools.length > 0) {
       body.tools = combinedClaudeTools;
       if (disableToolCalls) {
@@ -776,13 +1099,28 @@ export function buildProviderRequest(options: {
       "Content-Type": "application/json",
       "anthropic-version": "2023-06-01",
     };
+    if (usesFilesApi) {
+      baseHeaders["anthropic-beta"] = ANTHROPIC_FILES_BETA;
+    }
     if (apiKey.trim()) {
       baseHeaders["x-api-key"] = apiKey.trim();
     }
 
+    const mergedHeaders = mergeCustomHeaders(baseHeaders, profile.customHeaders);
+    if (usesFilesApi && mergedHeaders["anthropic-beta"]) {
+      const tokens = mergedHeaders["anthropic-beta"]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!tokens.includes(ANTHROPIC_FILES_BETA)) {
+        tokens.push(ANTHROPIC_FILES_BETA);
+        mergedHeaders["anthropic-beta"] = tokens.join(",");
+      }
+    }
+
     return {
       url: `${baseUrl}/messages`,
-      headers: mergeCustomHeaders(baseHeaders, profile.customHeaders),
+      headers: mergedHeaders,
       body,
     };
   }
@@ -790,6 +1128,8 @@ export function buildProviderRequest(options: {
   if (apiStyle === "google") {
     const action = stream ? "streamGenerateContent?alt=sse" : "generateContent";
     const encodedModel = encodeURIComponent(profile.model);
+    const effectiveGeminiCache =
+      enablePromptCaching === false || disableToolCalls ? undefined : geminiCachedContent;
     const body = buildGeminiPayload(
       messages,
       caps,
@@ -798,6 +1138,7 @@ export function buildProviderRequest(options: {
       maxOutputTokens,
       activeNativeTools,
       disableToolCalls,
+      effectiveGeminiCache,
     );
     const headers = mergeCustomHeaders(
       {
@@ -825,6 +1166,9 @@ export function buildProviderRequest(options: {
     };
     if (instructions) {
       body.instructions = instructions;
+    }
+    if (enablePromptCaching === true && promptCacheKey && promptCacheKey.trim()) {
+      body.prompt_cache_key = promptCacheKey.trim().slice(0, 64);
     }
 
     const openAiServerTools: Array<Record<string, unknown>> = [];
@@ -997,9 +1341,37 @@ export function parseProviderSseEvent(
   if (apiStyle === "claude") {
     const eventType = String(parsed.type ?? evt.event);
     if (eventType === "message_start") {
-      const message = parsed.message as { usage?: { input_tokens?: number } } | undefined;
-      const inputTokens = message?.usage?.input_tokens;
-      return typeof inputTokens === "number" ? { usage: { inputTokens } } : null;
+      const message = parsed.message as
+        | {
+            usage?: {
+              input_tokens?: number;
+              cache_read_input_tokens?: number;
+              cache_creation_input_tokens?: number;
+            };
+          }
+        | undefined;
+      const u = message?.usage;
+      if (!u) return null;
+      const uncachedInput = typeof u.input_tokens === "number" ? u.input_tokens : 0;
+      const cacheRead =
+        typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0;
+      const cacheWrite =
+        typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : 0;
+      const totalInput = uncachedInput + cacheRead + cacheWrite;
+      if (
+        typeof u.input_tokens !== "number" &&
+        cacheRead === 0 &&
+        cacheWrite === 0
+      ) {
+        return null;
+      }
+      return {
+        usage: {
+          inputTokens: totalInput,
+          ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+          ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+        },
+      };
     }
     if (eventType === "content_block_start") {
       const idx = typeof parsed.index === "number" ? parsed.index : 0;
@@ -1176,14 +1548,41 @@ export function parseProviderSseEvent(
         typeof delta?.stop_reason === "string" && delta.stop_reason.trim().length > 0
           ? delta.stop_reason.trim()
           : undefined;
-      const usage = parsed.usage as { output_tokens?: number } | undefined;
+      const usage = parsed.usage as
+        | {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+          }
+        | undefined;
       const hasOutputTokens = typeof usage?.output_tokens === "number";
-      if (!stopReason && !hasOutputTokens) {
+      const hasCacheOrInput =
+        typeof usage?.input_tokens === "number" ||
+        typeof usage?.cache_read_input_tokens === "number" ||
+        typeof usage?.cache_creation_input_tokens === "number";
+      if (!stopReason && !hasOutputTokens && !hasCacheOrInput) {
         return null;
+      }
+      const usagePatch: Partial<TokenUsage> = {};
+      if (hasOutputTokens && typeof usage?.output_tokens === "number") {
+        usagePatch.outputTokens = usage.output_tokens;
+      }
+      if (hasCacheOrInput) {
+        const uncached = typeof usage?.input_tokens === "number" ? usage.input_tokens : 0;
+        const cacheRead =
+          typeof usage?.cache_read_input_tokens === "number" ? usage.cache_read_input_tokens : 0;
+        const cacheWrite =
+          typeof usage?.cache_creation_input_tokens === "number"
+            ? usage.cache_creation_input_tokens
+            : 0;
+        usagePatch.inputTokens = uncached + cacheRead + cacheWrite;
+        if (cacheRead > 0) usagePatch.cacheReadTokens = cacheRead;
+        if (cacheWrite > 0) usagePatch.cacheWriteTokens = cacheWrite;
       }
       return {
         ...(stopReason ? { stopReason } : {}),
-        ...(hasOutputTokens ? { usage: { outputTokens: usage.output_tokens } } : {}),
+        ...(Object.keys(usagePatch).length > 0 ? { usage: usagePatch } : {}),
       };
     }
     if (eventType === "error") {
@@ -1362,6 +1761,7 @@ export function parseProviderSseEvent(
           promptTokenCount?: number;
           candidatesTokenCount?: number;
           thoughtsTokenCount?: number;
+          cachedContentTokenCount?: number;
         }
       | undefined;
     if (usageMeta) {
@@ -1369,6 +1769,10 @@ export function parseProviderSseEvent(
         inputTokens: usageMeta.promptTokenCount ?? 0,
         outputTokens: usageMeta.candidatesTokenCount ?? 0,
         reasoningTokens: usageMeta.thoughtsTokenCount,
+        ...(typeof usageMeta.cachedContentTokenCount === "number" &&
+        usageMeta.cachedContentTokenCount > 0
+          ? { cacheReadTokens: usageMeta.cachedContentTokenCount }
+          : {}),
       };
     }
 
@@ -1603,6 +2007,7 @@ export function parseProviderSseEvent(
             usage?: {
               input_tokens?: number;
               output_tokens?: number;
+              input_tokens_details?: { cached_tokens?: number };
               output_tokens_details?: { reasoning_tokens?: number };
             };
           }
@@ -1613,6 +2018,7 @@ export function parseProviderSseEvent(
             (entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === "object"),
           )
         : undefined;
+      const cachedTokens = usage?.input_tokens_details?.cached_tokens;
       return {
         done: true,
         ...(completedOutput && completedOutput.length > 0
@@ -1624,6 +2030,9 @@ export function parseProviderSseEvent(
                 inputTokens: usage.input_tokens ?? 0,
                 outputTokens: usage.output_tokens ?? 0,
                 reasoningTokens: usage.output_tokens_details?.reasoning_tokens,
+                ...(typeof cachedTokens === "number" && cachedTokens > 0
+                  ? { cacheReadTokens: cachedTokens }
+                  : {}),
               },
             }
           : {}),
@@ -1692,14 +2101,21 @@ export function parseProviderSseEvent(
     | {
         prompt_tokens?: number;
         completion_tokens?: number;
+        prompt_cache_hit_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
         completion_tokens_details?: { reasoning_tokens?: number };
       }
     | undefined;
   if (usage) {
+    const cachedTokens =
+      usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens;
     out.usage = {
       inputTokens: usage.prompt_tokens ?? 0,
       outputTokens: usage.completion_tokens ?? 0,
       reasoningTokens: usage.completion_tokens_details?.reasoning_tokens,
+      ...(typeof cachedTokens === "number" && cachedTokens > 0
+        ? { cacheReadTokens: cachedTokens }
+        : {}),
     };
   }
 
@@ -1899,71 +2315,27 @@ export function buildListModelsRequest(options: {
   };
 }
 
-export const MAX_RECENT_MODELS = 5;
-
-function parseModelTimestampMs(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    // OpenAI / OpenRouter / Ollama return Unix seconds (< 1e12); handle ms too
-    return value < 1e12 ? value * 1000 : value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const num = Number(value);
-    if (Number.isFinite(num) && num > 0) {
-      return num < 1e12 ? num * 1000 : num;
-    }
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return 0;
-}
-
-function extractEmbeddedModelDateMs(modelId: string): number {
-  const iso = modelId.match(/(?:^|[-_@])(20\d{2})-(\d{2})-(\d{2})(?:$|[-_])/);
-  if (iso) {
-    const ms = Date.parse(`${iso[1]}-${iso[2]}-${iso[3]}T00:00:00Z`);
-    if (Number.isFinite(ms)) return ms;
-  }
-  const compact = modelId.match(/(?:^|[-_@])(20\d{2})(\d{2})(\d{2})(?:$|[-_])/);
-  if (compact) {
-    const ms = Date.parse(`${compact[1]}-${compact[2]}-${compact[3]}T00:00:00Z`);
-    if (Number.isFinite(ms)) return ms;
-  }
-  return 0;
-}
-
 export function parseListModelsResponse(
   apiStyle: ApiWireStyle,
   rawJson: unknown,
   category?: ProviderProfile["category"],
-  limit: number = MAX_RECENT_MODELS,
 ): string[] {
   const obj = (rawJson ?? {}) as Record<string, unknown>;
   const seen = new Set<string>();
-  const entries: Array<{ id: string; publishedAtMs: number; embeddedDateMs: number }> = [];
+  const ids: string[] = [];
 
-  const push = (id: unknown, publishedAtMs = 0) => {
+  const push = (id: unknown) => {
     if (typeof id !== "string") return;
     const cleaned = id.trim().replace(/^models\//, "");
     if (cleaned && !seen.has(cleaned)) {
       seen.add(cleaned);
-      entries.push({
-        id: cleaned,
-        publishedAtMs,
-        embeddedDateMs: extractEmbeddedModelDateMs(cleaned),
-      });
+      ids.push(cleaned);
     }
   };
 
   if (apiStyle === "google") {
     const models = obj.models as
-      | Array<{
-          name?: string;
-          supportedGenerationMethods?: string[];
-          createTime?: string;
-          updateTime?: string;
-        }>
+      | Array<{ name?: string; supportedGenerationMethods?: string[] }>
       | undefined;
     if (Array.isArray(models)) {
       for (const m of models) {
@@ -1974,69 +2346,30 @@ export function parseListModelsResponse(
         ) {
           continue;
         }
-        const ts = parseModelTimestampMs(m?.createTime ?? m?.updateTime);
-        push(m?.name, ts);
+        push(m?.name);
       }
     }
-  } else {
-    const data = obj.data as
-      | Array<{
-          id?: string;
-          created?: number | string;
-          created_at?: string | number;
-          published_at?: string | number;
-          release_date?: string | number;
-          modified_at?: string | number;
-        }>
-      | undefined;
-    if (Array.isArray(data)) {
-      for (const m of data) {
-        const id = typeof m?.id === "string" ? m.id.trim() : "";
-        // Exclude non-chat audio/moderation/legacy-completion/fine-tune endpoints from OpenAI model lists
-        if (
-          category === "openai" &&
-          (/(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
-            id,
-          ) ||
-            /^ft:/i.test(id))
-        ) {
-          continue;
-        }
-        const ts = parseModelTimestampMs(
-          m?.created_at ?? m?.created ?? m?.published_at ?? m?.release_date ?? m?.modified_at,
-        );
-        push(id, ts);
+    return sortModelsBySotaPriority(ids, category ?? "google");
+  }
+
+  const data = obj.data as Array<{ id?: string }> | undefined;
+  if (Array.isArray(data)) {
+    for (const m of data) {
+      const id = typeof m?.id === "string" ? m.id.trim() : "";
+      // Exclude non-chat audio/moderation/legacy-completion/fine-tune endpoints from OpenAI model lists
+      if (
+        category === "openai" &&
+        (/(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
+          id,
+        ) ||
+          /^ft:/i.test(id))
+      ) {
+        continue;
       }
+      push(id);
     }
   }
-
-  if (entries.length === 0) {
-    return [];
-  }
-
-  const effectiveCategory = category ?? (apiStyle === "google" ? "google" : undefined);
-  const sotaOrder = sortModelsBySotaPriority(
-    entries.map((e) => e.id),
-    effectiveCategory,
-  );
-  const sotaRank = new Map<string, number>();
-  sotaOrder.forEach((id, idx) => sotaRank.set(id, idx));
-
-  entries.sort((a, b) => {
-    // 1. Most recently published timestamp from provider API first (`created` / `created_at`)
-    if (a.publishedAtMs !== b.publishedAtMs) {
-      return b.publishedAtMs - a.publishedAtMs;
-    }
-    // 2. Fallback to embedded release date in model ID (e.g. `-2026-03-01` / `-20260929`)
-    if (a.embeddedDateMs !== b.embeddedDateMs) {
-      return b.embeddedDateMs - a.embeddedDateMs;
-    }
-    // 3. Tie-break by newest generation / SOTA priority
-    return (sotaRank.get(a.id) ?? 9999) - (sotaRank.get(b.id) ?? 9999);
-  });
-
-  const maxCount = Math.max(1, Math.round(limit));
-  return entries.slice(0, maxCount).map((e) => e.id);
+  return sortModelsBySotaPriority(ids, category);
 }
 
 /**
@@ -2147,7 +2480,8 @@ export function buildClaudeNativeCompactRequest(options: {
 }): BuiltProviderRequest {
   const { profile, apiKey, messages } = options;
   const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
-  const { system, messages: anthropicMessages } = buildAnthropicMessages(messages);
+  const { systemBlocks, messages: anthropicMessages } = buildAnthropicMessages(messages);
+  const system = systemBlocks.map((b) => b.text).join("\n\n");
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",

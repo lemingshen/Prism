@@ -8,22 +8,35 @@
  * a full reverse snapshot for one-click Undo.
  */
 
+import { isSafeHttpUrl } from "../core/externalDiscovery";
 import {
   applyNotePatchToHtml,
+  buildSafePdfBaseName,
   computeEffectiveTagChanges,
   computeLineDiff,
+  deriveCandidatePdfUrls,
   diffMetadataFields,
+  extractArxivPdfFromAtomXml,
+  extractBytesFromHttpResponse,
+  extractPdfUrlsFromHtml,
   findNotePatchOccurrences,
+  getNonPaperUrlReason,
   htmlToReadableNoteText,
+  inspectDownloadedPdfIsPaper,
+  isLikelyNonPaperPdfUrl,
   normalizeDoi,
   normalizeVenueName,
+  parseEuropePmcPdfUrls,
+  parseSemanticScholarPdfUrls,
   renderMarkdownToZoteroNoteHtml,
+  resolvePaperImportCollections,
 } from "../core/libraryMutations";
 import type {
   ApprovalProposal,
   CitationAnchor,
   ProposedCollectionDiff,
   ProposedCollectionRef,
+  ProposedImportCollectionTarget,
   ProposedMcpToolCall,
   ProposedMetadataDiff,
   ProposedPaperImport,
@@ -34,11 +47,84 @@ import { annotationManager } from "./annotationManager";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { mcpClientManager } from "./mcpClientManager";
-import { formatZoteroError, runTransactionWithTagRetry } from "./zoteroDbHelpers";
+import {
+  formatZoteroError,
+  isTransientSqliteError,
+  runTransactionWithTagRetry,
+} from "./zoteroDbHelpers";
 
 interface ExternalMetadataCandidate {
   source: string;
   fields: Record<string, string>;
+  pdfUrls?: string[];
+}
+
+interface GlobalIoUtilsLike {
+  read?: (path: string) => Promise<Uint8Array>;
+  write: (path: string, data: Uint8Array) => Promise<number>;
+  exists?: (path: string) => Promise<boolean>;
+  remove: (path: string, options?: { ignoreAbsent?: boolean; recursive?: boolean }) => Promise<void>;
+}
+
+interface GlobalPathUtilsLike {
+  join: (...parts: string[]) => string;
+}
+
+function getGlobalIoUtils(): GlobalIoUtilsLike | null {
+  const g = globalThis as unknown as { IOUtils?: GlobalIoUtilsLike };
+  return g.IOUtils && typeof g.IOUtils.write === "function" ? g.IOUtils : null;
+}
+
+function getGlobalPathUtils(): GlobalPathUtilsLike | null {
+  const g = globalThis as unknown as { PathUtils?: GlobalPathUtilsLike };
+  return g.PathUtils && typeof g.PathUtils.join === "function" ? g.PathUtils : null;
+}
+
+const PRISM_HTTP_USER_AGENT =
+  "ZoteroPrism/0.1 (mailto:prism-plugin@users.noreply.github.com)";
+const MAX_IMPORT_PDF_BYTES = 80 * 1024 * 1024;
+const PER_PAPER_PDF_BUDGET_MS = 20_000;
+const SINGLE_PDF_DOWNLOAD_TIMEOUT_MS = 12_000;
+const NATIVE_PDF_FINDER_TIMEOUT_MS = 10_000;
+
+function extractHostnameLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return "web";
+  }
+}
+
+/**
+ * Guarantees a promise settles within `timeoutMs`, returning `fallback` and calling `onTimeout`
+ * (e.g. to abort an underlying XHR) so no remote publisher or browser fallback can hang imports.
+ */
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+  onTimeout?: () => void,
+): Promise<T> {
+  if (timeoutMs <= 0) {
+    onTimeout?.();
+    return fallback;
+  }
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<T>((resolve) => {
+    timer = setTimeout(() => {
+      try {
+        onTimeout?.();
+      } catch {
+        // Non-fatal cancel error
+      }
+      resolve(fallback);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise.catch(() => fallback), timeoutPromise]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
 
 function isInternalItem(item: Zotero.Item): boolean {
@@ -51,7 +137,13 @@ function isInternalItem(item: Zotero.Item): boolean {
   }
 }
 
-async function fetchJsonViaZoteroHttp(url: string, timeoutMs = 12_000): Promise<unknown> {
+async function fetchTextViaZoteroHttp(
+  url: string,
+  accept: string,
+  timeoutMs = 10_000,
+  options?: { usePoliteApiUserAgent?: boolean },
+): Promise<{ ok: boolean; status: number; text: string; finalUrl: string } | null> {
+  if (!isSafeHttpUrl(url)) return null;
   const zoteroHttp =
     typeof Zotero !== "undefined"
       ? (
@@ -61,30 +153,613 @@ async function fetchJsonViaZoteroHttp(url: string, timeoutMs = 12_000): Promise<
                 method: string,
                 u: string,
                 opts: Record<string, unknown>,
-              ) => Promise<{ status: number; responseText?: string }>;
+              ) => Promise<{ status: number; responseText?: string; responseURL?: string }>;
             };
           }
         ).HTTP
       : undefined;
 
-  if (zoteroHttp && typeof zoteroHttp.request === "function") {
-    const res = await zoteroHttp.request("GET", url, {
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "ZoteroPrism/0.1 (mailto:prism-plugin@users.noreply.github.com)",
-      },
-      timeout: timeoutMs,
-      successCodes: false,
-    });
-    if (res.status < 200 || res.status >= 300 || !res.responseText) {
-      return null;
-    }
-    return JSON.parse(res.responseText) as unknown;
+  const headers: Record<string, string> = { Accept: accept };
+  if (options?.usePoliteApiUserAgent) {
+    headers["User-Agent"] = PRISM_HTTP_USER_AGENT;
   }
 
-  const resp = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!resp.ok) return null;
-  return (await resp.json()) as unknown;
+  if (zoteroHttp && typeof zoteroHttp.request === "function") {
+    let cancelRequest: (() => void) | undefined;
+    const reqPromise = zoteroHttp
+      .request("GET", url, {
+        headers,
+        followRedirects: true,
+        timeout: timeoutMs,
+        successCodes: false,
+        cancellerReceiver: (canceller: unknown) => {
+          if (typeof canceller === "function") {
+            cancelRequest = canceller as () => void;
+          }
+        },
+      })
+      .then((res) => {
+        const status = Number(res?.status ?? 0);
+        return {
+          ok: status >= 200 && status < 300,
+          status,
+          text: typeof res?.responseText === "string" ? res.responseText : "",
+          finalUrl: typeof res?.responseURL === "string" && res.responseURL ? res.responseURL : url,
+        };
+      });
+    return withTimeout(reqPromise, timeoutMs + 500, null, () => cancelRequest?.());
+  }
+
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const fetchPromise = fetch(url, {
+    headers,
+    redirect: "follow",
+    signal: controller?.signal,
+  }).then(async (resp) => ({
+    ok: resp.ok,
+    status: resp.status,
+    text: await resp.text(),
+    finalUrl: resp.url || url,
+  }));
+  return withTimeout(fetchPromise, timeoutMs + 500, null, () => controller?.abort());
+}
+
+async function fetchJsonViaZoteroHttp(url: string, timeoutMs = 12_000): Promise<unknown> {
+  const res = await fetchTextViaZoteroHttp(url, "application/json", timeoutMs, {
+    usePoliteApiUserAgent: true,
+  });
+  if (!res || !res.ok || !res.text) {
+    return null;
+  }
+  return JSON.parse(res.text) as unknown;
+}
+
+async function lookupSemanticScholarPdfUrls(
+  input: { doi?: string; title?: string },
+  timeoutMs = 5_000,
+): Promise<string[]> {
+  try {
+    const cleanDoi = input.doi ? normalizeDoi(input.doi) : "";
+    if (cleanDoi) {
+      const doiUrl = `https://api.semanticscholar.org/graph/v1/paper/DOI:${encodeURIComponent(cleanDoi)}?fields=title,openAccessPdf,externalIds`;
+      const json = await fetchJsonViaZoteroHttp(doiUrl, timeoutMs);
+      const urls = parseSemanticScholarPdfUrls(json);
+      if (urls.length > 0) return urls;
+    }
+    const cleanTitle = input.title?.replace(/\s+/g, " ").trim() ?? "";
+    if (cleanTitle.length >= 12) {
+      const searchUrl = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(cleanTitle.slice(0, 140))}&limit=3&fields=title,openAccessPdf,externalIds`;
+      const json = await fetchJsonViaZoteroHttp(searchUrl, timeoutMs);
+      return parseSemanticScholarPdfUrls(json, cleanTitle);
+    }
+  } catch (err) {
+    logger.debug(`Semantic Scholar OA PDF lookup skipped: ${String(err)}`);
+  }
+  return [];
+}
+
+async function lookupEuropePmcPdfUrls(doi: string, timeoutMs = 5_000): Promise<string[]> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!cleanDoi) return [];
+  try {
+    const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:%22${encodeURIComponent(cleanDoi)}%22&format=json&resultType=core`;
+    const json = await fetchJsonViaZoteroHttp(url, timeoutMs);
+    return parseEuropePmcPdfUrls(json);
+  } catch (err) {
+    logger.debug(`Europe PMC PDF lookup skipped for DOI ${cleanDoi}: ${String(err)}`);
+    return [];
+  }
+}
+
+async function lookupUnpaywallPdfUrls(doi: string, timeoutMs = 6_000): Promise<string[]> {
+  const cleanDoi = normalizeDoi(doi);
+  if (!cleanDoi) return [];
+  try {
+    const url = `https://api.unpaywall.org/v2/${encodeURIComponent(cleanDoi)}?email=prism-plugin@users.noreply.github.com`;
+    const json = (await fetchJsonViaZoteroHttp(url, timeoutMs)) as {
+      best_oa_location?: { url_for_pdf?: string | null };
+      oa_locations?: Array<{ url_for_pdf?: string | null }>;
+    } | null;
+    if (!json || typeof json !== "object") return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string | null) => {
+      if (typeof raw !== "string") return;
+      const trimmed = raw.trim();
+      if (isSafeHttpUrl(trimmed) && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    };
+    add(json.best_oa_location?.url_for_pdf);
+    for (const loc of json.oa_locations ?? []) {
+      add(loc?.url_for_pdf);
+    }
+    return out;
+  } catch (err) {
+    logger.debug(`Unpaywall PDF lookup skipped for DOI ${cleanDoi}: ${String(err)}`);
+    return [];
+  }
+}
+
+async function lookupArxivPdfByTitle(title: string, timeoutMs = 6_000): Promise<string | null> {
+  const cleanTitle = title.replace(/["\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (cleanTitle.length < 10) return null;
+  try {
+    const query = `ti:"${cleanTitle.slice(0, 140)}"`;
+    const url = `https://export.arxiv.org/api/query?search_query=${encodeURIComponent(query)}&max_results=3`;
+    const res = await fetchTextViaZoteroHttp(url, "application/atom+xml, application/xml, text/xml", timeoutMs);
+    if (!res || !res.ok || !res.text) return null;
+    return extractArxivPdfFromAtomXml(res.text, cleanTitle);
+  } catch (err) {
+    logger.debug(`arXiv title PDF lookup skipped for "${cleanTitle.slice(0, 60)}": ${String(err)}`);
+    return null;
+  }
+}
+
+async function lookupHtmlLandingPagePdfUrls(
+  landingUrl: string,
+  expectedTitle?: string,
+  timeoutMs = 8_000,
+): Promise<string[]> {
+  if (!isSafeHttpUrl(landingUrl)) return [];
+  try {
+    const res = await fetchTextViaZoteroHttp(
+      landingUrl,
+      "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+      timeoutMs,
+    );
+    if (!res || !res.ok || !res.text) return [];
+    return extractPdfUrlsFromHtml(res.text.slice(0, 250_000), res.finalUrl, expectedTitle);
+  } catch (err) {
+    logger.debug(`Landing page PDF metadata lookup skipped for ${landingUrl}: ${String(err)}`);
+    return [];
+  }
+}
+
+async function downloadVerifiedPdfBytes(
+  pdfUrl: string,
+  timeoutMs = SINGLE_PDF_DOWNLOAD_TIMEOUT_MS,
+  expectedTitle?: string,
+): Promise<{ bytes: Uint8Array; finalUrl: string } | null> {
+  if (!isSafeHttpUrl(pdfUrl) || timeoutMs < 1_000) return null;
+  const preCheckReason = getNonPaperUrlReason(pdfUrl, expectedTitle);
+  if (preCheckReason) {
+    logger.debug(`Skipping non-paper PDF URL (${preCheckReason}): ${pdfUrl}`);
+    return null;
+  }
+  const zoteroHttp =
+    typeof Zotero !== "undefined"
+      ? (
+          Zotero as unknown as {
+            HTTP?: {
+              request?: (
+                method: string,
+                u: string,
+                opts: Record<string, unknown>,
+              ) => Promise<{
+                status: number;
+                response?: unknown;
+                responseURL?: string;
+              }>;
+            };
+          }
+        ).HTTP
+      : undefined;
+
+  try {
+    let result: { bytes: Uint8Array; finalUrl: string } | null = null;
+
+    if (zoteroHttp && typeof zoteroHttp.request === "function") {
+      let cancelRequest: (() => void) | undefined;
+      const mainWinU8 = (
+        Zotero.getMainWindow?.() as unknown as { Uint8Array?: typeof Uint8Array } | null
+      )?.Uint8Array;
+      const reqPromise = zoteroHttp
+        .request("GET", pdfUrl, {
+          responseType: "arraybuffer",
+          followRedirects: true,
+          headers: {
+            Accept: "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8",
+          },
+          timeout: timeoutMs,
+          noCache: true,
+          successCodes: false,
+          cancellerReceiver: (canceller: unknown) => {
+            if (typeof canceller === "function") {
+              cancelRequest = canceller as () => void;
+            }
+          },
+        })
+        .then((res) => {
+          if (res.status < 200 || res.status >= 300) {
+            return null;
+          }
+          const finalUrl =
+            typeof res.responseURL === "string" && res.responseURL ? res.responseURL : pdfUrl;
+          const bytes = extractBytesFromHttpResponse(res.response, mainWinU8);
+          if (!bytes || bytes.byteLength > MAX_IMPORT_PDF_BYTES) {
+            return null;
+          }
+          const verdict = inspectDownloadedPdfIsPaper(bytes, { expectedTitle, url: finalUrl });
+          if (!verdict.isPaper) {
+            logger.debug(`Rejected downloaded PDF from ${finalUrl}: ${verdict.reason}`);
+            return null;
+          }
+          return { bytes, finalUrl };
+        });
+      result = await withTimeout(reqPromise, timeoutMs + 500, null, () => cancelRequest?.());
+    } else {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const fetchPromise = fetch(pdfUrl, {
+        headers: { Accept: "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8" },
+        redirect: "follow",
+        signal: controller?.signal,
+      }).then(async (resp) => {
+        if (!resp.ok) return null;
+        const finalUrl = resp.url || pdfUrl;
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        if (bytes.byteLength > MAX_IMPORT_PDF_BYTES) {
+          return null;
+        }
+        const verdict = inspectDownloadedPdfIsPaper(bytes, { expectedTitle, url: finalUrl });
+        if (!verdict.isPaper) {
+          logger.debug(`Rejected downloaded PDF from ${finalUrl}: ${verdict.reason}`);
+          return null;
+        }
+        return { bytes, finalUrl };
+      });
+      result = await withTimeout(fetchPromise, timeoutMs + 500, null, () => controller?.abort());
+    }
+
+    return result;
+  } catch (err) {
+    logger.debug(`PDF download failed for ${pdfUrl}: ${String(err)}`);
+    return null;
+  }
+}
+
+interface ResolvedPdfDownload {
+  bytes: Uint8Array;
+  finalUrl: string;
+}
+
+/**
+ * Network-only PDF discovery & download with a strict per-paper wall-clock budget
+ * (`PER_PAPER_PDF_BUDGET_MS`, max 3 download attempts) so unreachable or paywalled publishers
+ * fail fast and never stall an import batch.
+ */
+async function resolveAndDownloadPdfBytes(
+  spec: ProposedPaperImport,
+): Promise<ResolvedPdfDownload | null> {
+  const deadline = Date.now() + PER_PAPER_PDF_BUDGET_MS;
+  const remainingMs = () => deadline - Date.now();
+  const tried = new Set<string>();
+  let downloadAttempts = 0;
+  const MAX_DOWNLOAD_ATTEMPTS = 3;
+
+  const tryDirectPdfUrl = async (candidateUrl: string): Promise<ResolvedPdfDownload | null> => {
+    const cleanUrl = candidateUrl.trim();
+    if (
+      !cleanUrl ||
+      tried.has(cleanUrl) ||
+      !isSafeHttpUrl(cleanUrl) ||
+      isLikelyNonPaperPdfUrl(cleanUrl, spec.title) ||
+      downloadAttempts >= MAX_DOWNLOAD_ATTEMPTS
+    ) {
+      return null;
+    }
+    const budget = Math.min(SINGLE_PDF_DOWNLOAD_TIMEOUT_MS, remainingMs());
+    if (budget < 1_500) return null;
+    tried.add(cleanUrl);
+    downloadAttempts += 1;
+    return downloadVerifiedPdfBytes(cleanUrl, budget, spec.title);
+  };
+
+  // Tier 1: Deterministic & pre-resolved direct PDF URLs (arXiv, SpringerOpen/BMC, OpenReview, ACL, CVF, NeurIPS, PMLR, bioRxiv, ACM OA, Crossref/Unpaywall)
+  const initialCandidates = [
+    ...(spec.resolvedPdfUrl ? [spec.resolvedPdfUrl] : []),
+    ...deriveCandidatePdfUrls({
+      doi: spec.doi,
+      url: spec.url,
+      openAccessPdfUrl: spec.openAccessPdfUrl,
+      title: spec.title,
+    }),
+  ];
+  for (const url of initialCandidates) {
+    const hit = await tryDirectPdfUrl(url);
+    if (hit) return hit;
+    if (remainingMs() < 2_500 || downloadAttempts >= MAX_DOWNLOAD_ATTEMPTS) break;
+  }
+
+  // Tier 2: Free open-access aggregators in parallel (Semantic Scholar Graph API + Unpaywall + Europe PMC)
+  if (remainingMs() >= 3_500 && downloadAttempts < MAX_DOWNLOAD_ATTEMPTS) {
+    const oaTimeout = Math.min(4_500, remainingMs() - 1_500);
+    const [s2Urls, unpaywallUrls, epmcUrls] = await Promise.all([
+      lookupSemanticScholarPdfUrls({ doi: spec.doi, title: spec.title }, oaTimeout),
+      spec.doi ? lookupUnpaywallPdfUrls(spec.doi, oaTimeout) : Promise.resolve([]),
+      spec.doi ? lookupEuropePmcPdfUrls(spec.doi, oaTimeout) : Promise.resolve([]),
+    ]);
+    for (const url of [...s2Urls, ...unpaywallUrls, ...epmcUrls]) {
+      const hit = await tryDirectPdfUrl(url);
+      if (hit) return hit;
+      if (remainingMs() < 2_500 || downloadAttempts >= MAX_DOWNLOAD_ATTEMPTS) break;
+    }
+  }
+
+  // Tier 3: Landing page HTML `<meta name="citation_pdf_url">` (only first high-confidence PDF link)
+  if (remainingMs() >= 4_000 && downloadAttempts < MAX_DOWNLOAD_ATTEMPTS) {
+    const primaryLanding =
+      spec.url && isSafeHttpUrl(spec.url)
+        ? spec.url
+        : spec.doi
+          ? `https://doi.org/${encodeURIComponent(spec.doi)}`
+          : null;
+    if (primaryLanding) {
+      const htmlPdfUrls = await lookupHtmlLandingPagePdfUrls(
+        primaryLanding,
+        spec.title,
+        Math.min(4_500, remainingMs() - 1_500),
+      );
+      if (htmlPdfUrls[0]) {
+        const hit = await tryDirectPdfUrl(htmlPdfUrls[0]);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // Tier 4: Exact-title arXiv preprint lookup (great for ACM/IEEE conference papers with arXiv versions)
+  if (spec.title && remainingMs() >= 3_500 && downloadAttempts < MAX_DOWNLOAD_ATTEMPTS) {
+    const arxivPdf = await lookupArxivPdfByTitle(
+      spec.title,
+      Math.min(4_500, remainingMs() - 1_500),
+    );
+    if (arxivPdf) {
+      const hit = await tryDirectPdfUrl(arxivPdf);
+      if (hit) return hit;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Serialized, error-isolated Zotero attachment writer: attaches pre-downloaded verified PDF
+ * bytes (or invokes Zotero's native PDF Finder fallback) ONE item at a time with transient
+ * SQLite backoff retry so concurrent SQLite writes never trigger `disk I/O error` and a
+ * single attachment failure never aborts an already-committed paper import.
+ */
+async function attachDownloadedPdfToZoteroItem(
+  item: Zotero.Item,
+  spec: ProposedPaperImport,
+  downloaded: ResolvedPdfDownload | null,
+  libraryID: number,
+): Promise<{ attached: boolean; attachmentId?: number; detail: string; sourceUrl?: string }> {
+  const fileBaseName = buildSafePdfBaseName(spec.title, spec.authors[0], spec.year);
+  const attachmentsApi = Zotero.Attachments as unknown as {
+    importFromFile?: (opts: Record<string, unknown>) => Promise<Zotero.Item>;
+    importFromURL?: (opts: Record<string, unknown>) => Promise<Zotero.Item>;
+    downloadFile?: (
+      url: string,
+      path: string,
+      opts?: { referrer?: string; isPDF?: boolean },
+    ) => Promise<boolean>;
+    addAvailableFile?: (target: Zotero.Item) => Promise<Zotero.Item | false>;
+    addAvailablePDF?: (target: Zotero.Item) => Promise<Zotero.Item | false>;
+  };
+
+  if (downloaded) {
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+      try {
+        let attachment: Zotero.Item | null = null;
+        const io = getGlobalIoUtils();
+        const pathUtils = getGlobalPathUtils();
+
+        if (
+          io &&
+          pathUtils &&
+          typeof Zotero.getTempDirectory === "function" &&
+          typeof attachmentsApi.importFromFile === "function"
+        ) {
+          const tempDir = Zotero.getTempDirectory();
+          const tempPath = pathUtils.join(
+            tempDir.path,
+            `prism-import-${item.key}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.pdf`,
+          );
+          await io.write(tempPath, downloaded.bytes);
+          try {
+            attachment = await attachmentsApi.importFromFile({
+              file: tempPath,
+              libraryID,
+              parentItemID: item.id,
+              title: "Full Text PDF",
+              contentType: "application/pdf",
+              fileBaseName,
+            });
+          } finally {
+            await io.remove(tempPath, { ignoreAbsent: true }).catch(() => {});
+          }
+        } else if (typeof attachmentsApi.importFromURL === "function") {
+          attachment = await attachmentsApi.importFromURL({
+            libraryID,
+            url: downloaded.finalUrl,
+            parentItemID: item.id,
+            title: "Full Text PDF",
+            contentType: "application/pdf",
+            fileBaseName,
+          });
+        }
+
+        if (attachment) {
+          const host = extractHostnameLabel(downloaded.finalUrl);
+          return {
+            attached: true,
+            attachmentId: attachment.id,
+            detail: `PDF attached (${host})`,
+            sourceUrl: downloaded.finalUrl,
+          };
+        }
+      } catch (err) {
+        lastErr = err;
+        logger.debug(
+          `PDF importFromFile attempt ${attempt + 1} failed for "${spec.title}": ${formatZoteroError(err)}`,
+        );
+        if (!isTransientSqliteError(err)) {
+          break;
+        }
+      }
+    }
+
+    if (lastErr) {
+      logger.error(lastErr, `Failed attaching downloaded PDF for "${spec.title}"`);
+      return {
+        attached: false,
+        detail: `Metadata saved, but PDF attach failed: ${formatZoteroError(lastErr)}`,
+      };
+    }
+  }
+
+  // Tier 4B: Native Zotero.Attachments.downloadFile({ isPDF: true }) backup for known direct PDF URLs
+  // (downloads inside Zotero's native compartment with Zotero's cookie jar and built-in %PDF verification).
+  const io = getGlobalIoUtils();
+  const pathUtils = getGlobalPathUtils();
+  if (
+    io &&
+    pathUtils &&
+    typeof Zotero.getTempDirectory === "function" &&
+    typeof attachmentsApi.downloadFile === "function" &&
+    typeof attachmentsApi.importFromFile === "function"
+  ) {
+    const directCandidates = Array.from(
+      new Set([
+        ...(spec.resolvedPdfUrl ? [spec.resolvedPdfUrl] : []),
+        ...deriveCandidatePdfUrls({
+          doi: spec.doi,
+          url: spec.url,
+          openAccessPdfUrl: spec.openAccessPdfUrl,
+          title: spec.title,
+        }),
+      ]),
+    )
+      .filter((u) => !isLikelyNonPaperPdfUrl(u, spec.title))
+      .slice(0, 2);
+
+    for (const candidateUrl of directCandidates) {
+      if (!isSafeHttpUrl(candidateUrl)) continue;
+      const tempDir = Zotero.getTempDirectory();
+      const tempPath = pathUtils.join(
+        tempDir.path,
+        `prism-dl-${item.key}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.pdf`,
+      );
+      try {
+        const ok = await withTimeout(
+          attachmentsApi.downloadFile(candidateUrl, tempPath, {
+            referrer: spec.url,
+            isPDF: true,
+          }),
+          SINGLE_PDF_DOWNLOAD_TIMEOUT_MS,
+          false,
+        );
+        const fileExists = ok && (io.exists ? await io.exists(tempPath) : true);
+        if (fileExists) {
+          if (typeof io.read === "function") {
+            const downloadedBytes = await io.read(tempPath);
+            const verdict = inspectDownloadedPdfIsPaper(downloadedBytes, {
+              expectedTitle: spec.title,
+              url: candidateUrl,
+            });
+            if (!verdict.isPaper) {
+              logger.debug(`Rejected Zotero downloadFile PDF (${candidateUrl}): ${verdict.reason}`);
+              continue;
+            }
+          }
+          const attachment = await attachmentsApi.importFromFile({
+            file: tempPath,
+            libraryID,
+            parentItemID: item.id,
+            title: "Full Text PDF",
+            contentType: "application/pdf",
+            fileBaseName,
+          });
+          if (attachment) {
+            return {
+              attached: true,
+              attachmentId: attachment.id,
+              detail: `PDF attached (${extractHostnameLabel(candidateUrl)})`,
+              sourceUrl: candidateUrl,
+            };
+          }
+        }
+      } catch (err) {
+        logger.debug(`Zotero downloadFile fallback skipped for ${candidateUrl}: ${formatZoteroError(err)}`);
+      } finally {
+        await io.remove(tempPath, { ignoreAbsent: true }).catch(() => {});
+      }
+    }
+  }
+
+  // Tier 5: Zotero's own built-in PDF finder (serialized, bounded by strict 10s timeout so
+  // hidden browser translators / Cloudflare challenges can never hang an import batch).
+  try {
+    const canFind = (
+      Zotero.Attachments as unknown as { canFindPDFForItem?: (target: Zotero.Item) => boolean }
+    ).canFindPDFForItem;
+    const allowed = typeof canFind === "function" ? canFind.call(Zotero.Attachments, item) : true;
+    const findFn = attachmentsApi.addAvailableFile ?? attachmentsApi.addAvailablePDF;
+    if (allowed && typeof findFn === "function") {
+      const nativeAtt = await withTimeout(
+        Promise.resolve(findFn.call(Zotero.Attachments, item)),
+        NATIVE_PDF_FINDER_TIMEOUT_MS,
+        false as Zotero.Item | false,
+      );
+      if (nativeAtt && typeof nativeAtt === "object") {
+        // Verify that Zotero Finder did not attach presentation slides or a poster
+        if (io && typeof io.read === "function") {
+          try {
+            const attPath = await (
+              nativeAtt as Zotero.Item & { getFilePathAsync?: () => Promise<string | false> }
+            ).getFilePathAsync?.();
+            if (typeof attPath === "string" && attPath) {
+              const bytes = await io.read(attPath);
+              const verdict = inspectDownloadedPdfIsPaper(bytes, { expectedTitle: spec.title });
+              if (!verdict.isPaper) {
+                logger.debug(`Removed non-paper PDF attached by Zotero Finder: ${verdict.reason}`);
+                const itemsApi = Zotero.Items as unknown as { eraseTx?: (ids: number[]) => Promise<void> };
+                if (typeof itemsApi.eraseTx === "function") {
+                  await itemsApi.eraseTx([nativeAtt.id]);
+                } else {
+                  nativeAtt.deleted = true;
+                  await nativeAtt.saveTx?.();
+                }
+                return {
+                  attached: false,
+                  detail: verdict.reason || "Skipped non-paper PDF (slides/poster)",
+                };
+              }
+            }
+          } catch {
+            // Non-fatal verification fallback
+          }
+        }
+        return {
+          attached: true,
+          attachmentId: nativeAtt.id,
+          detail: "PDF attached via Zotero Finder",
+        };
+      }
+    }
+  } catch (err) {
+    logger.debug(`Zotero native addAvailableFile fallback skipped for "${spec.title}": ${formatZoteroError(err)}`);
+  }
+
+  return {
+    attached: false,
+    detail: "No open-access PDF found (metadata saved; right-click → Find Available PDF in Zotero)",
+  };
 }
 
 /**
@@ -98,6 +773,7 @@ export async function lookupExternalMetadataRepair(input: {
 }): Promise<ExternalMetadataCandidate | null> {
   const mergedFields: Record<string, string> = {};
   const sources: string[] = [];
+  const pdfUrls: string[] = [];
 
   const cleanDoi = input.doi ? normalizeDoi(input.doi) : "";
 
@@ -156,6 +832,22 @@ export async function lookupExternalMetadataRepair(input: {
           if (typeof work.abstract === "string" && work.abstract.trim()) {
             mergedFields.abstractNote = work.abstract.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
           }
+          if (Array.isArray(work.link)) {
+            for (const link of work.link) {
+              if (!link || typeof link !== "object") continue;
+              const rec = link as { URL?: string; "content-type"?: string };
+              const ctype = String(rec["content-type"] ?? "").toLowerCase();
+              const linkUrl = typeof rec.URL === "string" ? rec.URL.trim() : "";
+              if (
+                linkUrl &&
+                isSafeHttpUrl(linkUrl) &&
+                !isLikelyNonPaperPdfUrl(linkUrl, input.title) &&
+                (ctype.includes("pdf") || /\.pdf(?:[?#]|$)/i.test(linkUrl))
+              ) {
+                pdfUrls.push(linkUrl);
+              }
+            }
+          }
         }
       }
     }
@@ -163,24 +855,36 @@ export async function lookupExternalMetadataRepair(input: {
     logger.debug(`Crossref metadata lookup skipped: ${String(err)}`);
   }
 
-  if (Object.keys(mergedFields).length === 0) {
+  if (Object.keys(mergedFields).length === 0 && pdfUrls.length === 0) {
     return null;
   }
 
   return {
     source: Array.from(new Set(sources)).join(" + ") || "External lookup",
     fields: mergedFields,
+    ...(pdfUrls.length > 0 ? { pdfUrls: Array.from(new Set(pdfUrls)) } : {}),
   };
 }
 
-function getAllUserCollections(): Array<{ id: number; key: string; name: string }> {
+function getAllUserCollections(): Array<{
+  id: number;
+  key: string;
+  name: string;
+  parentKey?: string;
+}> {
   if (typeof Zotero === "undefined") return [];
-  const out: Array<{ id: number; key: string; name: string }> = [];
+  const out: Array<{ id: number; key: string; name: string; parentKey?: string }> = [];
   try {
     const cols = Zotero.Collections.getByLibrary(Zotero.Libraries.userLibraryID, true) ?? [];
     for (const c of cols) {
       if (c && !c.deleted) {
-        out.push({ id: c.id, key: c.key, name: c.name });
+        const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+        out.push({
+          id: c.id,
+          key: c.key,
+          name: c.name,
+          parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+        });
       }
     }
   } catch {
@@ -232,10 +936,28 @@ async function runAtomicZoteroTransaction(fn: () => Promise<void>): Promise<void
   const dbApi = Zotero.DB as unknown as {
     executeTransaction?: (cb: () => Promise<void>) => Promise<void>;
   };
-  if (typeof dbApi?.executeTransaction === "function") {
-    await dbApi.executeTransaction(fn);
-  } else {
-    await fn();
+  const runOnce = async () => {
+    if (typeof dbApi?.executeTransaction === "function") {
+      await dbApi.executeTransaction(fn);
+    } else {
+      await fn();
+    }
+  };
+  const backoffs = [350, 800];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await runOnce();
+      return;
+    } catch (err) {
+      if (attempt < backoffs.length && isTransientSqliteError(err)) {
+        logger.debug(
+          `Transient Zotero SQLite error on transaction attempt ${attempt + 1}; retrying in ${backoffs[attempt]}ms: ${formatZoteroError(err)}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, backoffs[attempt]));
+        continue;
+      }
+      throw err;
+    }
   }
 }
 
@@ -295,12 +1017,12 @@ class LibraryMutationManager {
           libId: number,
           onlyTopLevel?: boolean,
           includeDeleted?: boolean,
-          excludeAnnotations?: boolean,
+          asIDs?: boolean,
         ) => Promise<Zotero.Item[]>;
       };
       const allTop =
         typeof itemsApi.getAll === "function"
-          ? await itemsApi.getAll(libraryID, true, false, true)
+          ? await itemsApi.getAll(libraryID, true, false, false)
           : [];
       for (const it of allTop) {
         if (!it || it.deleted || !it.isRegularItem?.() || isInternalItem(it)) continue;
@@ -912,7 +1634,8 @@ class LibraryMutationManager {
 
   /**
    * Phase 1 (`propose()`): `import_paper` — prepares discovered web-search / arXiv / DOI papers
-   * with target collection classification for explicit user approval prior to writing (`FR-8.1`).
+   * with content-based target collection classification and direct PDF URL resolution for
+   * explicit user approval prior to writing (`FR-8.1`).
    */
   public async proposeImportPapers(input: {
     summary?: string;
@@ -925,8 +1648,10 @@ class LibraryMutationManager {
       abstractText?: string;
       url?: string;
       openAccessPdfUrl?: string;
+      collections?: string[];
       collectionKey?: string;
       collectionName?: string;
+      parentCollectionKey?: string;
       reason?: string;
     }>;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
@@ -950,19 +1675,20 @@ class LibraryMutationManager {
       let venue = spec.venue?.trim();
       let abstractText = spec.abstractText?.trim();
       const url = spec.url?.trim();
-      const openAccessPdfUrl = spec.openAccessPdfUrl?.trim();
+      let openAccessPdfUrl = spec.openAccessPdfUrl?.trim();
       let doi = spec.doi ? normalizeDoi(spec.doi) : undefined;
+      const discoveredPdfUrls: string[] = [];
 
       // Auto-derive canonical arXiv DOI from arXiv landing/PDF URLs when DOI was omitted
       if (!doi && url) {
-        const arxivMatch = url.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})(?:v\d+)?/i);
+        const arxivMatch = url.match(/arxiv\.org\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5})(?:v\d+)?/i);
         if (arxivMatch?.[1]) {
           doi = `10.48550/arXiv.${arxivMatch[1]}`;
         }
       }
 
-      // Lightweight Crossref enrichment if web-search metadata is missing DOI, venue, year, or abstract
-      if ((doi || title) && (!doi || !venue || !year || !abstractText)) {
+      // Lightweight Crossref enrichment for missing metadata AND any publisher PDF links
+      if ((doi || title) && (!doi || !venue || !year || !abstractText || !openAccessPdfUrl)) {
         try {
           const repair = await lookupExternalMetadataRepair({
             doi,
@@ -977,6 +1703,9 @@ class LibraryMutationManager {
               const yMatch = repair.fields.date.match(/\b(19|20)\d{2}\b/);
               if (yMatch?.[0]) year = Number(yMatch[0]);
             }
+          }
+          if (repair?.pdfUrls && repair.pdfUrls.length > 0) {
+            discoveredPdfUrls.push(...repair.pdfUrls);
           }
         } catch {
           // Non-fatal: web-search metadata alone is still valid for import
@@ -1027,17 +1756,50 @@ class LibraryMutationManager {
         seenNormalizedTitles.add(titleNorm);
       }
 
-      const rawColCandidates = [spec.collectionKey?.trim(), spec.collectionName?.trim()].filter(
-        (v): v is string => Boolean(v),
+      // Derive deterministic PDF candidates (arXiv, OpenReview, ACL, CVF, NeurIPS, PMLR, ACM OA, Crossref, etc.),
+      // filtering out any non-paper PDF links (slides, posters, supplementary decks) up front.
+      if (openAccessPdfUrl && isLikelyNonPaperPdfUrl(openAccessPdfUrl, title)) {
+        openAccessPdfUrl = undefined;
+      }
+      const derivedPdfs = deriveCandidatePdfUrls({ doi, url, openAccessPdfUrl, title });
+      let resolvedPdfUrl =
+        derivedPdfs[0] ?? discoveredPdfUrls.find((u) => !isLikelyNonPaperPdfUrl(u, title));
+
+      // Fast OA pre-resolution for non-arXiv papers so the Approval Card previews PDF readiness accurately
+      if (!resolvedPdfUrl && (doi || title)) {
+        const [s2Urls, oaUrls] = await Promise.all([
+          lookupSemanticScholarPdfUrls({ doi, title }, 4_000),
+          doi ? lookupUnpaywallPdfUrls(doi, 4_000) : Promise.resolve([]),
+        ]);
+        resolvedPdfUrl = [...s2Urls, ...oaUrls].find((u) => !isLikelyNonPaperPdfUrl(u, title));
+      }
+      if (!resolvedPdfUrl && doi) {
+        const epmcUrls = await lookupEuropePmcPdfUrls(doi, 4_000);
+        const filteredEpmc = epmcUrls.find((u) => !isLikelyNonPaperPdfUrl(u, title));
+        if (filteredEpmc) resolvedPdfUrl = filteredEpmc;
+      }
+      if (!resolvedPdfUrl && title) {
+        const arxivPdf = await lookupArxivPdfByTitle(title, 4_000);
+        if (arxivPdf) resolvedPdfUrl = arxivPdf;
+      }
+      if (!openAccessPdfUrl && resolvedPdfUrl) {
+        openAccessPdfUrl = resolvedPdfUrl;
+      }
+
+      // Resolve one or more target collections (existing keys, full paths, nested new subcollections, or content fallback)
+      const resolvedCollections = resolvePaperImportCollections(
+        {
+          collections: spec.collections,
+          collectionKey: spec.collectionKey,
+          collectionName: spec.collectionName,
+          parentCollectionKey: spec.parentCollectionKey,
+          title,
+          abstractText,
+          venue,
+        },
+        allCols,
       );
-      const resolvedCol =
-        rawColCandidates.length > 0
-          ? resolveCollectionInput(rawColCandidates, allCols)[0]
-          : undefined;
-      const requestedNewColName =
-        !resolvedCol && spec.collectionName?.trim()
-          ? spec.collectionName.trim().slice(0, 80)
-          : undefined;
+      const primaryCol = resolvedCollections[0];
 
       imports.push({
         id: `imp-${createUuid().slice(0, 10)}`,
@@ -1049,9 +1811,15 @@ class LibraryMutationManager {
         abstractText: abstractText?.slice(0, 1500),
         url: url || (doi ? `https://doi.org/${doi}` : undefined),
         openAccessPdfUrl,
-        collectionKey: resolvedCol?.key,
-        collectionName: resolvedCol?.name ?? requestedNewColName,
-        isNewCollection: Boolean(requestedNewColName),
+        resolvedPdfUrl,
+        pdfImportStatus: resolvedPdfUrl ? "available" : "lookup_on_import",
+        pdfImportDetail: resolvedPdfUrl
+          ? `PDF source: ${extractHostnameLabel(resolvedPdfUrl)}`
+          : "Will search publisher OA & Zotero PDF Finder on import",
+        collections: resolvedCollections.length > 0 ? resolvedCollections : undefined,
+        collectionKey: primaryCol?.key,
+        collectionName: primaryCol?.path ?? primaryCol?.name,
+        isNewCollection: primaryCol?.isNew,
         reason: spec.reason?.trim()?.slice(0, 240) || undefined,
         selected: true,
       });
@@ -1073,7 +1841,7 @@ class LibraryMutationManager {
       title: `Import ${imports.length} ${imports.length === 1 ? "Paper" : "Papers"} to Zotero`,
       summary:
         input.summary?.trim() ||
-        `Create ${imports.length} new bibliographic item${imports.length === 1 ? "" : "s"} in your Zotero library.`,
+        `Import ${imports.length} paper${imports.length === 1 ? "" : "s"} with PDFs and collection assignments into Zotero.`,
       status: "pending",
       items: [],
       paperImports: imports,
@@ -1115,6 +1883,7 @@ class LibraryMutationManager {
       selectedItemIds?: string[];
       selectedOccurrenceIndex?: number | "all";
       fallbackProposal?: ApprovalProposal;
+      onProgress?: (proposal: ApprovalProposal) => void;
     },
   ): Promise<ApprovalProposal | null> {
     const existing = this.proposals.get(proposalId) ?? options.fallbackProposal;
@@ -1147,17 +1916,15 @@ class LibraryMutationManager {
           return this.failPending(existing, "Select at least one metadata update before approving.");
         }
 
-        const resolvedItems: Array<{ diff: ProposedMetadataDiff; item: Zotero.Item }> = [];
-        for (const diff of targets) {
-          const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
-          if (item && !item.deleted) resolvedItems.push({ diff, item });
-        }
-
         const previousItems: Array<{ itemKey: string; previousFields: Record<string, string> }> = [];
         let changedFieldCount = 0;
 
         await runAtomicZoteroTransaction(async () => {
-          for (const { diff, item } of resolvedItems) {
+          previousItems.length = 0;
+          changedFieldCount = 0;
+          for (const diff of targets) {
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
+            if (!item || item.deleted) continue;
             const prevFields: Record<string, string> = {};
             for (const ch of diff.changes) {
               try {
@@ -1245,16 +2012,13 @@ class LibraryMutationManager {
           return this.failPending(existing, "Select at least one paper before approving.");
         }
 
-        const resolvedItems: Array<{ diff: ProposedCollectionDiff; item: Zotero.Item }> = [];
-        for (const diff of targets) {
-          const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
-          if (item && !item.deleted) resolvedItems.push({ diff, item });
-        }
-
         const undoItems: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }> = [];
 
         await runAtomicZoteroTransaction(async () => {
-          for (const { diff, item } of resolvedItems) {
+          undoItems.length = 0;
+          for (const diff of targets) {
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
+            if (!item || item.deleted) continue;
             const addedKeys: string[] = [];
             const removedKeys: string[] = [];
             for (const c of diff.addCollections) {
@@ -1373,32 +2137,81 @@ class LibraryMutationManager {
 
         const createdIds: number[] = [];
         const createdKeys: string[] = [];
+        const createdAttachmentIds: number[] = [];
         const createdCollectionIds: number[] = [];
         const createdCollectionKeys: string[] = [];
-        const existingCols = getAllUserCollections();
-        const newlyCreatedColByLowerName = new Map<string, string>();
+        const createdItemRecords: Array<{ spec: ProposedPaperImport; item: Zotero.Item }> = [];
 
+        // Step 1: Atomically create any new collections (including nested subcollections) & bibliographic items.
+        // State arrays are reset at the start of the transaction closure so transient SQLite retries stay clean.
         await runAtomicZoteroTransaction(async () => {
+          createdIds.length = 0;
+          createdKeys.length = 0;
+          createdCollectionIds.length = 0;
+          createdCollectionKeys.length = 0;
+          createdItemRecords.length = 0;
+          const existingCols = getAllUserCollections();
+          const existingColByKey = new Map(existingCols.map((c) => [c.key, c]));
+          const newlyCreatedColByComposite = new Map<string, { id: number; key: string }>();
+
           for (const spec of targets) {
-            let targetCollectionKey = spec.collectionKey;
-            if (!targetCollectionKey && spec.collectionName?.trim()) {
-              const lower = spec.collectionName.trim().toLowerCase();
-              const matchedExisting = existingCols.find((c) => c.name.toLowerCase() === lower);
-              if (matchedExisting) {
-                targetCollectionKey = matchedExisting.key;
-              } else if (newlyCreatedColByLowerName.has(lower)) {
-                targetCollectionKey = newlyCreatedColByLowerName.get(lower);
-              } else if (typeof Zotero.Collection === "function") {
-                const col = new Zotero.Collection({
-                  libraryID,
-                  name: spec.collectionName.trim(),
-                } as never);
-                col.name = spec.collectionName.trim();
-                await saveItemInsideTx(col as unknown as Zotero.Item);
-                targetCollectionKey = col.key;
-                newlyCreatedColByLowerName.set(lower, col.key);
-                createdCollectionIds.push(col.id);
-                createdCollectionKeys.push(col.key);
+            const requestedTargets: ProposedImportCollectionTarget[] =
+              spec.collections && spec.collections.length > 0
+                ? spec.collections
+                : spec.collectionKey || spec.collectionName
+                  ? [
+                      {
+                        key: spec.collectionKey,
+                        name: spec.collectionName ?? spec.collectionKey ?? "",
+                        isNew: spec.isNewCollection,
+                      },
+                    ]
+                  : [];
+
+            const targetCollectionKeys: string[] = [];
+            for (const colTarget of requestedTargets) {
+              let resolvedKey = colTarget.key;
+              if (!resolvedKey && colTarget.name.trim()) {
+                const cleanName = colTarget.name.trim();
+                const lower = cleanName.toLowerCase();
+                const parentKey = colTarget.parentKey?.trim() || "";
+                const composite = `${parentKey}::${lower}`;
+
+                const matchedExisting = existingCols.find(
+                  (c) =>
+                    c.name.toLowerCase() === lower &&
+                    (!parentKey || c.parentKey === parentKey),
+                );
+                if (matchedExisting) {
+                  resolvedKey = matchedExisting.key;
+                } else if (newlyCreatedColByComposite.has(composite)) {
+                  resolvedKey = newlyCreatedColByComposite.get(composite)!.key;
+                } else if (typeof Zotero.Collection === "function") {
+                  const parentColObj = parentKey ? existingColByKey.get(parentKey) : undefined;
+                  const col = new Zotero.Collection({
+                    libraryID,
+                    name: cleanName,
+                    ...(parentColObj ? { parentID: parentColObj.id } : {}),
+                  } as never);
+                  col.name = cleanName;
+                  if (parentColObj) {
+                    (col as unknown as { parentID?: number | false }).parentID = parentColObj.id;
+                  }
+                  await saveItemInsideTx(col as unknown as Zotero.Item);
+                  resolvedKey = col.key;
+                  newlyCreatedColByComposite.set(composite, { id: col.id, key: col.key });
+                  existingColByKey.set(col.key, {
+                    id: col.id,
+                    key: col.key,
+                    name: cleanName,
+                    parentKey: parentKey || undefined,
+                  });
+                  createdCollectionIds.push(col.id);
+                  createdCollectionKeys.push(col.key);
+                }
+              }
+              if (resolvedKey && !targetCollectionKeys.includes(resolvedKey)) {
+                targetCollectionKeys.push(resolvedKey);
               }
             }
 
@@ -1411,7 +2224,7 @@ class LibraryMutationManager {
               );
             const isConference =
               !isPreprint &&
-              /\b(?:proceedings|conference|symposium|workshop|neurips|icml|iclr|cvpr|iccv|eccv|acl|emnlp|naacl|aaai|ijcai|ccs|sp|usenix|ndss|chi|uist|sigcomm|sosp|osdi|icse|fse|ase|kdd|www|sigir)\b/i.test(
+              /\b(?:proceedings|conference|symposium|workshop|neurips|icml|iclr|cvpr|iccv|eccv|acl|emnlp|naacl|aaai|ijcai|ccs|sp|usenix|ndss|chi|uist|sigcomm|sosp|osdi|icse|fse|ase|kdd|www|sigir|sensys|mobicom|mobisys|ipsn|ubicomp|infocom|nsdi|eurosys|asplos|isca|micro|hpca|dac|icra|iros|rss)\b/i.test(
                 venueStr,
               );
             const itemType = isPreprint
@@ -1462,26 +2275,114 @@ class LibraryMutationManager {
                 }),
               );
             }
-            if (targetCollectionKey) {
-              item.addToCollection(targetCollectionKey);
+            for (const colKey of targetCollectionKeys) {
+              item.addToCollection(colKey);
             }
             await saveItemInsideTx(item);
             createdIds.push(item.id);
             createdKeys.push(item.key);
+            createdItemRecords.push({ spec, item });
           }
         });
+
+        const pdfOutcomeBySpecId = new Map<
+          string,
+          { status: "attached" | "unavailable"; detail: string; resolvedUrl?: string }
+        >();
+        const emitImportProgress = (label: string) => {
+          options.onProgress?.({
+            ...existing,
+            status: "applying",
+            applyingProgress: label,
+            paperImports: (existing.paperImports ?? []).map((p) => {
+              const isSelected = selectedSet ? selectedSet.has(p.id) : p.selected !== false;
+              const pdfOutcome = pdfOutcomeBySpecId.get(p.id);
+              return {
+                ...p,
+                selected: isSelected,
+                ...(pdfOutcome
+                  ? {
+                      pdfImportStatus: pdfOutcome.status,
+                      pdfImportDetail: pdfOutcome.detail,
+                      ...(pdfOutcome.resolvedUrl ? { resolvedPdfUrl: pdfOutcome.resolvedUrl } : {}),
+                    }
+                  : {}),
+              };
+            }),
+            updatedAt: Date.now(),
+          });
+        };
+
+        const totalCreated = createdItemRecords.length;
+        emitImportProgress(
+          `Saved ${totalCreated} ${totalCreated === 1 ? "item" : "items"} — downloading PDFs (0/${totalCreated})…`,
+        );
+
+        // Step 2A: Parallel network-only PDF fetching (bounded concurrency of 3, strict 16s cap per paper)
+        const downloadedBySpecId = new Map<string, ResolvedPdfDownload | null>();
+        const batchSize = 3;
+        let fetchedCount = 0;
+        for (let i = 0; i < createdItemRecords.length; i += batchSize) {
+          const chunk = createdItemRecords.slice(i, i + batchSize);
+          await Promise.all(
+            chunk.map(async ({ spec }) => {
+              const dl = await resolveAndDownloadPdfBytes(spec);
+              downloadedBySpecId.set(spec.id, dl);
+              fetchedCount += 1;
+              emitImportProgress(`Downloading PDFs (${fetchedCount}/${totalCreated})…`);
+            }),
+          );
+        }
+
+        // Step 2B: Strictly serialized Zotero PDF attachment writes (one item at a time so
+        // concurrent importFromFile / SQLite writes never collide or trigger disk I/O errors,
+        // and each paper is isolated in its own try/catch with live progress updates).
+        let processedCount = 0;
+        for (const { spec, item } of createdItemRecords) {
+          emitImportProgress(`Attaching PDF (${processedCount + 1}/${totalCreated})…`);
+          const outcome = await attachDownloadedPdfToZoteroItem(
+            item,
+            spec,
+            downloadedBySpecId.get(spec.id) ?? null,
+            libraryID,
+          );
+          if (outcome.attachmentId) {
+            createdAttachmentIds.push(outcome.attachmentId);
+          }
+          pdfOutcomeBySpecId.set(spec.id, {
+            status: outcome.attached ? "attached" : "unavailable",
+            detail: outcome.detail,
+            resolvedUrl: outcome.sourceUrl,
+          });
+          processedCount += 1;
+          emitImportProgress(`Attached PDFs (${processedCount}/${totalCreated})…`);
+        }
 
         return this.storeUpdated({
           ...existing,
           status: "committed",
-          paperImports: (existing.paperImports ?? []).map((p) => ({
-            ...p,
-            selected: selectedSet ? selectedSet.has(p.id) : p.selected !== false,
-          })),
+          applyingProgress: undefined,
+          paperImports: (existing.paperImports ?? []).map((p) => {
+            const isSelected = selectedSet ? selectedSet.has(p.id) : p.selected !== false;
+            const pdfOutcome = pdfOutcomeBySpecId.get(p.id);
+            return {
+              ...p,
+              selected: isSelected,
+              ...(pdfOutcome
+                ? {
+                    pdfImportStatus: pdfOutcome.status,
+                    pdfImportDetail: pdfOutcome.detail,
+                    ...(pdfOutcome.resolvedUrl ? { resolvedPdfUrl: pdfOutcome.resolvedUrl } : {}),
+                  }
+                : {}),
+            };
+          }),
           undoSnapshot: {
             kind: "import_paper",
             createdItemIds: createdIds,
             createdItemKeys: createdKeys,
+            createdAttachmentIds:
+              createdAttachmentIds.length > 0 ? createdAttachmentIds : undefined,
             createdCollectionIds:
               createdCollectionIds.length > 0 ? createdCollectionIds : undefined,
             createdCollectionKeys:
@@ -1638,8 +2539,11 @@ class LibraryMutationManager {
           });
         }
       } else if (snap.kind === "import_paper") {
-        const idsToErase = new Set<number>(snap.createdItemIds ?? []);
-        if (idsToErase.size === 0) {
+        const idsToErase = new Set<number>([
+          ...(snap.createdAttachmentIds ?? []),
+          ...(snap.createdItemIds ?? []),
+        ]);
+        if ((snap.createdItemIds ?? []).length === 0) {
           for (const k of snap.createdItemKeys ?? []) {
             const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, k);
             if (it && !it.deleted) idsToErase.add(it.id);
@@ -1660,10 +2564,10 @@ class LibraryMutationManager {
             }
           }
         }
-        // Also remove any brand-new collections created solely by this import batch
-        const colIds = new Set<number>(snap.createdCollectionIds ?? []);
+        // Also remove any brand-new collections created solely by this import batch (children before parents)
+        const colIds = new Set<number>([...(snap.createdCollectionIds ?? [])].reverse());
         if (colIds.size === 0) {
-          for (const k of snap.createdCollectionKeys ?? []) {
+          for (const k of [...(snap.createdCollectionKeys ?? [])].reverse()) {
             const col = Zotero.Collections.getByLibraryAndKey(libraryID, k);
             if (col && typeof col === "object" && !col.deleted) {
               colIds.add(col.id);

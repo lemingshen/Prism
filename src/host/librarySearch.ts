@@ -211,12 +211,12 @@ async function queryZoteroCandidateItems(
             libId: number,
             onlyTopLevel?: boolean,
             includeDeleted?: boolean,
-            excludeAnnotations?: boolean,
+            asIDs?: boolean,
           ) => Promise<Zotero.Item[]>;
         };
         pool =
           typeof itemsApi.getAll === "function"
-            ? await itemsApi.getAll(libraryID, true, false, true)
+            ? await itemsApi.getAll(libraryID, true, false, false)
             : [];
       }
       for (const it of pool) {

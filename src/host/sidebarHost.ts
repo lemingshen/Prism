@@ -9,12 +9,28 @@ import {
 } from "../core/chat/activeStream";
 import {
   buildCitationGroundingPrompt,
+  buildNativePdfCitationPrompt,
   extractStructuredCitations,
   stripStreamingCitationsBlock,
+  type DefaultActivePaperAnchor,
   type EvidenceSource,
 } from "../core/citations";
-import { PLUGIN_NAME, PLUGIN_REF } from "../core/config";
+import { PLUGIN_REF } from "../core/config";
 import {
+  classifyExternalFile,
+  combineAnnotationTextAndComment,
+  decodeFileUrlToLocalPath,
+  extractPageNumberFromText,
+  isExternalFileDragTypes,
+  isLikelyTextBytes,
+  parseZoteroHtmlAnnotations,
+  parseZoteroUriTargets,
+  shouldBlockLibraryTabSwitchDuringExternalFileDrag,
+  type ParsedZoteroHtmlAnnotation,
+} from "../core/dropParser";
+import { convertPdfBytesToMarkdownPages } from "../core/pdf2mdAdapter";
+import {
+  buildPromptCacheKey,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
@@ -23,9 +39,24 @@ import {
   resolveEffectiveContextTokens,
   resolveModelCapabilities,
 } from "../core/providers/catalog";
+import {
+  clearUploadedFileCache,
+  evictUploadedFileCache,
+  prepareProviderPdfDocument,
+  type PreparedProviderPdf,
+} from "../core/providers/fileUpload";
+import {
+  cleanupGeminiExplicitCaches,
+  estimatePdfDocumentTokens,
+  evictGeminiExplicitCache,
+  prepareGeminiExplicitCache,
+  type PreparedGeminiExplicitCache,
+} from "../core/providers/geminiContextCache";
 import { messagesContainImages, resolveProviderForTask } from "../core/providers/routing";
 import {
+  canonicalizeWebSourceUrl,
   compactConversationWithProvider,
+  deduplicateWebSources,
   fetchProviderModels,
   ProviderRequestError,
   runChatWithTools,
@@ -38,7 +69,27 @@ import {
   extractHttpUrlsFromText,
   isExplicitExternalSearchQuery,
 } from "../core/externalDiscovery";
+import {
+  resolveUiLocale,
+  sanitizeUiLocalePreference,
+  t,
+  type ResolvedUiLocale,
+  type UiLocalePreference,
+} from "../core/i18n";
+import { buildCollectionPaths } from "../core/libraryMutations";
+import {
+  buildPersonaAndLanguageSystemPrompt,
+  parseResearchPersonaPref,
+  sanitizeResearchPersonaConfig,
+} from "../core/persona";
+import {
+  buildSecretFreeSettingsBackup,
+  buildSettingsBackupImportPreview,
+  mergeImportedProviders,
+  parseSettingsBackup,
+} from "../core/settingsBackup";
 import { extractExplicitSlashInvocations } from "../core/skills";
+import { parseStarterPromptsPref, sanitizeStarterPrompts } from "../core/starterPrompts";
 import {
   BRIDGE_CHANNEL,
   WORKSPACE_STORE_KEY,
@@ -47,12 +98,21 @@ import {
   type CitationAnchor,
   type CompactContextRequest,
   type HostToUiMessage,
+  type LibraryCollectionOption,
   type LlmChatMessage,
   type MentionCandidate,
+  type ProviderCategory,
   type ProviderSaveInput,
+  type ReasoningEffort,
+  type ResearchPersonaConfig,
+  type SettingsTabId,
+  type SpendDashboardSnapshot,
+  type StarterPromptItem,
   type StorageMode,
+  type TaskRoutingConfig,
   type UiSourceKind,
   type UiToHostMessage,
+  type UpdateCheckState,
 } from "../core/types";
 import {
   createUuid,
@@ -63,8 +123,10 @@ import {
   normalizeShortcutSpec,
 } from "../core/uiHelpers";
 import { getPref, observePref, setPref } from "../utils/prefs";
+import { buildAcademicCopyPayload } from "./academicExportHost";
 import { annotationManager } from "./annotationManager";
 import { BUILTIN_ZOTERO_TOOLS, executeBuiltinZoteroTool } from "./builtinTools";
+import { chatSearchIndexManager } from "./chatSearchIndexManager";
 import { chatStoreManager } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import { extractionManager } from "./extractionManager";
@@ -79,14 +141,39 @@ import {
   hydrateMentionsForSystemPrompt,
   searchLibraryMentions,
 } from "./mentionSearch";
-import { captureCurrentReaderPageImage, saveImageAsZoteroNote } from "./pdfCropCapture";
+import {
+  captureAnnotationCropImage,
+  captureCurrentReaderPageImage,
+  saveImageAsZoteroNote,
+  type ReaderAnnotationLike,
+  type ZoteroReaderLike,
+} from "./pdfCropCapture";
+import { findReaderForAttachment, getReaderPageInfo, getReaderPdfViewerWindow } from "./readerAccess";
 import { jumpToCitationAndHighlight } from "./pdfJumpAndHighlight";
-import { buildTurnEvidenceCatalog } from "./pdfTextIndex";
+import {
+  buildTurnEvidenceCatalog,
+  readPdfAttachmentBytes,
+  type RawPdfAttachmentData,
+} from "./pdfTextIndex";
+import {
+  evaluateChatPrivacyForProvider,
+  evaluatePrivacyForZoteroTargets,
+  getPrivacyGuardConfig,
+  savePrivacyGuardConfig,
+} from "./privacyGuardHost";
 import { providerStore } from "./providerStore";
 import { semanticIndexManager } from "./semanticIndexManager";
 import { skillsManager } from "./skillsManager";
 import { readZoteroTheme, watchZoteroTheme } from "./themeSync";
-import { encodeBase64, isLocalEndpointUrl } from "./zoteroDbHelpers";
+import { updateCheckerHost } from "./updateCheckerHost";
+import { usageLedgerManager } from "./usageLedgerManager";
+import {
+  encodeBase64,
+  formatZoteroError,
+  isLocalEndpointUrl,
+  promptOpenTextFileCrossVersion,
+  promptSaveFileCrossVersion,
+} from "./zoteroDbHelpers";
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const HOST_STYLE_ID = "prism-host-styles";
@@ -101,6 +188,8 @@ interface ZoteroHostWindow extends Window {
   Zotero_Tabs?: {
     selectedType?: string;
     selectedID?: string;
+    _tabs?: Array<{ id?: string; type?: string }>;
+    select?: (id: string, ...args: unknown[]) => unknown;
   };
   ZoteroContextPane?: {
     collapsed: boolean;
@@ -122,6 +211,15 @@ interface PanelSlot {
   uiReady: boolean;
   wasCollapsedBeforeOpen: boolean;
   disposers: Array<() => void>;
+}
+
+function decodeBase64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function detectPlatform(): "mac" | "win" | "linux" {
@@ -202,6 +300,10 @@ export class SidebarHost {
   private pollTimer: number | null = null;
   private notifierId: string | null = null;
   private lastContextKey = "";
+  private lastActivePaperKey: string | null = null;
+  private externalFileDragActiveUntil = 0;
+  private isHoveringTabBarDuringDrag = false;
+  private tabDragGuardBound = false;
 
   private pendingSelection: {
     text: string;
@@ -210,6 +312,7 @@ export class SidebarHost {
     attachmentKey: string | null;
     autoPrompt?: string;
     focusInput?: boolean;
+    sendImmediately?: boolean;
   } | null = null;
 
   private pendingMentions: Array<{
@@ -232,18 +335,36 @@ export class SidebarHost {
     sendImmediately?: boolean;
   } | null = null;
 
+  private pendingMultiPaperCompare: {
+    mentions: MentionCandidate[];
+    totalSelected: number;
+    cappedAt: number;
+    suggestedPrompt: string;
+  } | null = null;
+
+  private pendingOpenExtraction: {
+    preferredSourceId: string;
+  } | null = null;
+
+  private pendingSettingsPreset: {
+    tab?: SettingsTabId;
+    newProviderCategory?: ProviderCategory;
+  } | null = null;
+
   private readonly disposers: Array<() => void> = [];
 
   constructor(win: Window) {
     this.win = win as ZoteroHostWindow;
     this.doc = win.document;
     this.isMac = detectPlatform() === "mac";
+    this.loadCachedModelsByProvider();
   }
 
   public mount(): void {
     this.injectStyles();
     this.tryMountSlots();
     this.bindKeyboardShortcut();
+    this.bindExternalFileDragTabGuard();
     this.bindMessageBridge();
     this.bindContextObservers();
     this.bindThemeObserver();
@@ -258,12 +379,34 @@ export class SidebarHost {
         this.broadcastProviders();
         void this.broadcastEcosystemState();
       }),
+      observePref("enablePromptCaching", () => this.broadcastProviders()),
+      observePref("researchPersona", () => this.broadcastProviders()),
+      observePref("uiLocale", () => {
+        this.refreshSidenavTooltips();
+        this.syncSettingsWindowTitle();
+        this.broadcastProviders();
+      }),
+      observePref("starterPrompts", () => this.broadcastProviders()),
+      observePref("monthlySpendAlertUsd", () => {
+        this.broadcastProviders();
+        void usageLedgerManager
+          .getDashboardSnapshot()
+          .then((dashboard) => this.broadcastSpendDashboard(dashboard));
+      }),
+      observePref("privacyGuard", () => this.broadcastProviders()),
+      observePref("autoCheckUpdates", () => this.broadcastProviders()),
       observePref("toggleShortcut", () => {
         this.refreshSidenavTooltips();
         this.broadcastProviders();
       }),
       semanticIndexManager.subscribeStatus(() => {
         this.broadcastSemanticIndexStatus();
+      }),
+      usageLedgerManager.subscribe((dashboard) => {
+        this.broadcastSpendDashboard(dashboard);
+      }),
+      updateCheckerHost.subscribe((state) => {
+        this.broadcastUpdateStatus(state);
       }),
     );
   }
@@ -304,6 +447,7 @@ export class SidebarHost {
     attachmentKey: string | null;
     autoPrompt?: string;
     focusInput?: boolean;
+    sendImmediately?: boolean;
   }): void {
     this.pendingSelection = payload;
     this.tryMountSlots();
@@ -362,6 +506,46 @@ export class SidebarHost {
     }
   }
 
+  /**
+   * Opens Prism in the Library right panel, switches to a multi-paper comparative synthesis
+   * session, and pre-attaches all selected papers as `@` context pills (FR-12.1).
+   */
+  public compareSelectedPapersInPrism(
+    mentions: MentionCandidate[],
+    totalSelected: number,
+    cappedAt = 15,
+  ): void {
+    if (mentions.length === 0) return;
+    this.pendingMultiPaperCompare = {
+      mentions,
+      totalSelected,
+      cappedAt,
+      suggestedPrompt:
+        "/compare Compare these selected papers across research questions, methodology, key results, datasets/benchmarks, and limitations.",
+    };
+    this.tryMountSlots();
+    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  /**
+   * Opens Prism's Research Extraction Drawer pre-populated with the selected library items (FR-12.1).
+   */
+  public openExtractionForSelectedPapers(): void {
+    this.pendingOpenExtraction = { preferredSourceId: "selected" };
+    this.tryMountSlots();
+    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.flushPendingAttachments(slot);
+    }
+  }
+
   public destroy(): void {
     if (this.settingsWin && !this.settingsWin.closed) {
       try {
@@ -381,6 +565,8 @@ export class SidebarHost {
     }
     this.activeRequests.clear();
     this.activeStreams.clear();
+    clearUploadedFileCache();
+    void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
     extractionManager.cancelActiveRun();
 
     if (this.mountRetryTimer !== null) {
@@ -436,7 +622,15 @@ export class SidebarHost {
 
           const nativeInit: Record<string, unknown> = winObjCtor ? new winObjCtor() : {};
           if (init?.method) nativeInit.method = init.method;
-          if (init?.body !== undefined) nativeInit.body = init.body;
+          if (init?.body !== undefined) {
+            const winUint8Ctor = (
+              this.win as unknown as { Uint8Array?: new (src: Uint8Array) => Uint8Array }
+            ).Uint8Array;
+            nativeInit.body =
+              init.body instanceof Uint8Array && winUint8Ctor
+                ? new winUint8Ctor(init.body)
+                : init.body;
+          }
           if (init?.signal) nativeInit.signal = init.signal;
           if (init?.headers) {
             if (winHeadersCtor) {
@@ -588,16 +782,34 @@ export class SidebarHost {
     return Boolean(getPref<boolean>("enableProviderNativeTools", true));
   }
 
+  private getEnablePromptCaching(): boolean {
+    return Boolean(getPref<boolean>("enablePromptCaching", true));
+  }
+
   private getToggleShortcut(): string {
     return normalizeShortcutSpec(getPref<string>("toggleShortcut", DEFAULT_TOGGLE_SHORTCUT));
   }
 
   private refreshSidenavTooltips(): void {
-    const label = `${PLUGIN_NAME} AI (${formatShortcutLabel(this.getToggleShortcut(), this.isMac)})`;
+    const shortcut = formatShortcutLabel(this.getToggleShortcut(), this.isMac);
+    const label = t(this.getResolvedUiLocale(), "host.toolbarTooltip", { shortcut });
     for (const slot of this.slots.values()) {
       slot.button.setAttribute("aria-label", label);
       slot.button.setAttribute("title", label);
       slot.button.setAttribute("tooltiptext", label);
+    }
+  }
+
+  private syncSettingsWindowTitle(): void {
+    const settingsWin = this.getSettingsWindow();
+    if (settingsWin && !settingsWin.closed) {
+      try {
+        if (settingsWin.document) {
+          settingsWin.document.title = t(this.getResolvedUiLocale(), "settings.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
     }
   }
 
@@ -613,6 +825,7 @@ export class SidebarHost {
   private tryMountSlots(): void {
     this.mountReaderSlot();
     this.mountLibrarySlot();
+    this.bindExternalFileDragTabGuard();
 
     if (this.slots.size < 2 && this.mountRetryTimer === null) {
       let attempts = 0;
@@ -690,15 +903,18 @@ export class SidebarHost {
     wrapper.className = "pin-wrapper prism-sidenav-wrapper";
 
     const shortcutLabel = formatShortcutLabel(this.getToggleShortcut(), this.isMac);
+    const tooltipLabel = t(this.getResolvedUiLocale(), "host.toolbarTooltip", {
+      shortcut: shortcutLabel,
+    });
     const button = this.doc.createElementNS(XHTML_NS, "div") as HTMLDivElement;
     button.id = `prism-${kind}-sidenav-btn`;
     button.className = "btn prism-sidenav-btn";
     button.setAttribute("tabindex", "0");
     button.setAttribute("role", "tab");
     button.setAttribute("aria-selected", "false");
-    button.setAttribute("aria-label", `${PLUGIN_NAME} AI (${shortcutLabel})`);
-    button.setAttribute("title", `${PLUGIN_NAME} AI (${shortcutLabel})`);
-    button.setAttribute("tooltiptext", `${PLUGIN_NAME} AI (${shortcutLabel})`);
+    button.setAttribute("aria-label", tooltipLabel);
+    button.setAttribute("title", tooltipLabel);
+    button.setAttribute("tooltiptext", tooltipLabel);
     wrapper.appendChild(button);
 
     notesWrapper.insertAdjacentElement("afterend", wrapper);
@@ -773,14 +989,27 @@ export class SidebarHost {
       }
     };
 
+    const onPaneHostDragStop = (event: Event) => {
+      if (!slot.active) return;
+      // Keep drag-and-drop events inside Prism's chrome iframe from bubbling up into
+      // Zotero's `#zotero-pane` / `#zotero-context-pane` / main XUL window handlers.
+      event.stopPropagation();
+    };
+
     button.addEventListener("click", onButtonClick);
     button.addEventListener("keydown", onButtonKeyDown);
     sidenav.addEventListener("click", onSidenavCaptureClick, true);
+    paneHost.addEventListener("dragenter", onPaneHostDragStop, false);
+    paneHost.addEventListener("dragover", onPaneHostDragStop, false);
+    paneHost.addEventListener("drop", onPaneHostDragStop, false);
 
     slot.disposers.push(
       () => button.removeEventListener("click", onButtonClick),
       () => button.removeEventListener("keydown", onButtonKeyDown),
       () => sidenav.removeEventListener("click", onSidenavCaptureClick, true),
+      () => paneHost.removeEventListener("dragenter", onPaneHostDragStop, false),
+      () => paneHost.removeEventListener("dragover", onPaneHostDragStop, false),
+      () => paneHost.removeEventListener("drop", onPaneHostDragStop, false),
     );
 
     return slot;
@@ -992,6 +1221,135 @@ export class SidebarHost {
     this.disposers.push(() => this.win.removeEventListener("keydown", onKeyDown, true));
   }
 
+  /**
+   * Detects whether Gecko currently has an active external OS file drag session (Finder/Explorer).
+   */
+  private isExternalFileDragSessionActive(): boolean {
+    if (Date.now() < this.externalFileDragActiveUntil) {
+      return true;
+    }
+    try {
+      const comps = (
+        globalThis as unknown as {
+          Components?: {
+            classes?: Record<string, { getService: (iface: unknown) => unknown }>;
+            interfaces?: { nsIDragService?: unknown };
+          };
+        }
+      ).Components;
+      const dragService = comps?.classes?.["@mozilla.org/widget/dragservice;1"]?.getService(
+        comps.interfaces?.nsIDragService,
+      ) as
+        | {
+            getCurrentSession?: () => {
+              sourceNode?: Node | null;
+              dataTransfer?: DataTransfer | null;
+              isDataFlavorSupported?: (flavor: string) => boolean;
+            } | null;
+          }
+        | undefined;
+      const session = dragService?.getCurrentSession?.();
+      if (!session || session.sourceNode) {
+        return false;
+      }
+      if (session.isDataFlavorSupported?.("application/x-moz-file")) {
+        return true;
+      }
+      if (isExternalFileDragTypes(session.dataTransfer?.types)) {
+        return true;
+      }
+    } catch {
+      // Ignore XPCOM drag service unavailability
+    }
+    return false;
+  }
+
+  /**
+   * Prevents Zotero from auto-switching from the active PDF Reader tab to the Library/Collections
+   * tab (`zotero-pane`) when dragging an external PC file across the window toward Prism's open
+   * reader sidebar. Dragging directly over the top tab bar (e.g. Library tab button) or when Prism
+   * is closed preserves Zotero's normal file-import tab switching.
+   */
+  private bindExternalFileDragTabGuard(): void {
+    if (this.tabDragGuardBound) {
+      return;
+    }
+    const tabs = this.win.Zotero_Tabs;
+    if (!tabs || typeof tabs.select !== "function") {
+      return;
+    }
+    this.tabDragGuardBound = true;
+
+    const isEventOnLibraryTabButton = (event: DragEvent): boolean => {
+      const target = event.target as HTMLElement | null;
+      if (!target || typeof target.closest !== "function") return false;
+      return Boolean(
+        target.closest(
+          '[data-id="zotero-pane"], #tab-zotero-pane, .tab-library, .tab[type="library"]',
+        ),
+      );
+    };
+
+    const onWinDragTrack = (event: DragEvent) => {
+      if (!isExternalFileDragTypes(event.dataTransfer?.types)) {
+        return;
+      }
+      this.isHoveringTabBarDuringDrag = isEventOnLibraryTabButton(event);
+      this.externalFileDragActiveUntil = Date.now() + 900;
+    };
+
+    const onWinDragClear = () => {
+      this.isHoveringTabBarDuringDrag = false;
+      this.externalFileDragActiveUntil = 0;
+    };
+
+    this.win.addEventListener("dragenter", onWinDragTrack, true);
+    this.win.addEventListener("dragover", onWinDragTrack, true);
+    this.win.addEventListener("drop", onWinDragClear, true);
+    this.win.addEventListener("dragend", onWinDragClear, true);
+
+    const originalSelect = tabs.select;
+    const wrappedSelect = (id: string, ...args: unknown[]) => {
+      const readerSlot = this.slots.get("reader");
+      const isPrismReaderOpen = Boolean(
+        readerSlot?.active && !this.isSlotPaneCollapsed(readerSlot),
+      );
+      const targetTabId = String(id ?? "");
+      const targetTabType = tabs._tabs?.find((t) => t.id === targetTabId)?.type;
+      if (
+        shouldBlockLibraryTabSwitchDuringExternalFileDrag({
+          targetTabId,
+          targetTabType,
+          currentTabType: tabs.selectedType,
+          isPrismReaderOpen,
+          isExternalFileDragActive: this.isExternalFileDragSessionActive(),
+          isHoveringTabBar: this.isHoveringTabBarDuringDrag,
+        })
+      ) {
+        logger.debug(
+          "Prevented auto-switch to Library tab during external file drag while Prism Reader sidebar is open.",
+        );
+        return undefined;
+      }
+      return originalSelect.call(tabs, id, ...args);
+    };
+
+    tabs.select = wrappedSelect;
+
+    this.disposers.push(() => {
+      this.win.removeEventListener("dragenter", onWinDragTrack, true);
+      this.win.removeEventListener("dragover", onWinDragTrack, true);
+      this.win.removeEventListener("drop", onWinDragClear, true);
+      this.win.removeEventListener("dragend", onWinDragClear, true);
+      if (tabs.select === wrappedSelect) {
+        tabs.select = originalSelect;
+      }
+      this.tabDragGuardBound = false;
+      this.isHoveringTabBarDuringDrag = false;
+      this.externalFileDragActiveUntil = 0;
+    });
+  }
+
   private bindMessageBridge(): void {
     const onMessage = (event: MessageEvent) => {
       const data = event.data as UiToHostMessage | undefined;
@@ -1044,7 +1402,10 @@ export class SidebarHost {
           break;
         }
         case "ui:openSettings": {
-          this.openSettingsWindow();
+          this.openSettingsWindow({
+            tab: data.initialTab,
+            newProviderCategory: data.newProviderCategory,
+          });
           break;
         }
         case "ui:setStorageMode": {
@@ -1089,12 +1450,121 @@ export class SidebarHost {
           void this.broadcastEcosystemState();
           break;
         }
+        case "ui:setEnablePromptCaching": {
+          setPref("enablePromptCaching", Boolean(data.enabled));
+          if (!data.enabled) {
+            void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
+          }
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setResearchPersona": {
+          const sanitized = sanitizeResearchPersonaConfig(data.persona);
+          setPref("researchPersona", JSON.stringify(sanitized));
+          void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setUiLocale": {
+          setPref("uiLocale", sanitizeUiLocalePreference(data.uiLocale));
+          this.refreshSidenavTooltips();
+          this.syncSettingsWindowTitle();
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setStarterPrompts": {
+          const sanitized = sanitizeStarterPrompts(data.starterPrompts);
+          setPref("starterPrompts", JSON.stringify(sanitized));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:getSpendDashboard": {
+          void usageLedgerManager.getDashboardSnapshot().then((dashboard) => {
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:spendDashboardUpdated",
+              dashboard,
+            });
+          });
+          break;
+        }
+        case "ui:resetUsageStats": {
+          void usageLedgerManager.resetStats().then((dashboard) => {
+            this.broadcastSpendDashboard(dashboard);
+          });
+          break;
+        }
+        case "ui:setMonthlySpendAlertUsd": {
+          const dashboard = usageLedgerManager.setMonthlyAlertUsd(data.thresholdUsd);
+          this.broadcastSpendDashboard(dashboard);
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setPrivacyGuard": {
+          savePrivacyGuardConfig(data.privacyGuard);
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:checkForUpdates": {
+          const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
+          void updateCheckerHost.checkNow({
+            currentVersion,
+            fetchImpl: this.getNonStreamingFetch(),
+          });
+          break;
+        }
+        case "ui:setAutoCheckUpdates": {
+          const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
+          const nextState = updateCheckerHost.setAutoCheckEnabled(data.enabled, currentVersion);
+          this.broadcastUpdateStatus(nextState);
+          this.broadcastProviders();
+          if (data.enabled) {
+            void updateCheckerHost.maybeAutoCheck({
+              currentVersion,
+              fetchImpl: this.getNonStreamingFetch(),
+            });
+          }
+          break;
+        }
+        case "ui:openAddonsManager": {
+          updateCheckerHost.openAddonsManager(this.win);
+          break;
+        }
+        case "ui:openExternalUrl": {
+          updateCheckerHost.openExternalReleaseUrl(data.url);
+          break;
+        }
+        case "ui:exportSettingsBackup": {
+          void this.handleExportSettingsBackup(replyWin);
+          break;
+        }
+        case "ui:pickSettingsBackupFile": {
+          void this.handlePickSettingsBackupFile(replyWin);
+          break;
+        }
+        case "ui:applySettingsBackup": {
+          void this.handleApplySettingsBackup(replyWin, data.rawJson);
+          break;
+        }
         case "ui:searchMentions": {
           void this.handleSearchMentions(replyWin, data.requestId, data.query);
           break;
         }
         case "ui:resolveDroppedItems": {
-          void this.handleResolveDroppedItems(replyWin, data.rawData);
+          void this.handleResolveDroppedItems(replyWin, {
+            rawData: data.rawData,
+            mimeType: data.mimeType,
+            html: data.html,
+            plainText: data.plainText,
+            zoteroHtmlAnnotations: Array.isArray(data.zoteroHtmlAnnotations)
+              ? (data.zoteroHtmlAnnotations as ParsedZoteroHtmlAnnotation[])
+              : undefined,
+            fallbackInspectActiveDrag: data.fallbackInspectActiveDrag,
+          });
+          break;
+        }
+        case "ui:resolveDroppedFilePaths": {
+          void this.handleResolveDroppedFilePaths(replyWin, data.paths);
           break;
         }
         case "ui:capturePdfViewport": {
@@ -1122,17 +1592,53 @@ export class SidebarHost {
         }
         case "ui:approveProposal": {
           void (async () => {
-            const updated = await libraryMutationManager.commitProposal(data.proposalId, {
-              selectedItemIds: data.selectedItemIds,
-              selectedOccurrenceIndex: data.selectedOccurrenceIndex,
-              fallbackProposal: data.proposal,
-            });
-            if (updated) {
-              this.postToWindow(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:proposalUpdated",
-                proposal: updated,
+            try {
+              const updated = await libraryMutationManager.commitProposal(data.proposalId, {
+                selectedItemIds: data.selectedItemIds,
+                selectedOccurrenceIndex: data.selectedOccurrenceIndex,
+                fallbackProposal: data.proposal,
+                onProgress: (progressProposal) => {
+                  this.broadcastStreamMessage(replyWin, {
+                    channel: BRIDGE_CHANNEL,
+                    type: "host:proposalUpdated",
+                    proposal: progressProposal,
+                  });
+                },
               });
+              if (updated) {
+                this.broadcastStreamMessage(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:proposalUpdated",
+                  proposal: updated,
+                });
+              } else if (data.proposal) {
+                this.broadcastStreamMessage(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:proposalUpdated",
+                  proposal: {
+                    ...data.proposal,
+                    status: "pending",
+                    applyingProgress: undefined,
+                    error: "Proposal is no longer available in this session.",
+                    updatedAt: Date.now(),
+                  },
+                });
+              }
+            } catch (err) {
+              logger.error(err, `Unexpected error approving proposal ${data.proposalId}`);
+              if (data.proposal) {
+                this.broadcastStreamMessage(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:proposalUpdated",
+                  proposal: {
+                    ...data.proposal,
+                    status: "pending",
+                    applyingProgress: undefined,
+                    error: err instanceof Error ? err.message : String(err),
+                    updatedAt: Date.now(),
+                  },
+                });
+              }
             }
           })();
           break;
@@ -1414,6 +1920,13 @@ export class SidebarHost {
                 table,
               });
             },
+            (blocked) => {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:privacyBlocked",
+                blocked,
+              });
+            },
           );
           break;
         }
@@ -1478,6 +1991,9 @@ export class SidebarHost {
         }
         case "ui:deleteProvider": {
           providerStore.deleteProfile(data.profileId);
+          if (this.modelsByProvider.delete(data.profileId)) {
+            this.persistCachedModelsByProvider();
+          }
           this.broadcastProviders();
           break;
         }
@@ -1572,6 +2088,69 @@ export class SidebarHost {
         }
         case "ui:exportChat": {
           void this.handleExportChat(replyWin, data.request);
+          break;
+        }
+        case "ui:copyAcademicFormat": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win);
+            const result = await buildAcademicCopyPayload({
+              format: data.format,
+              markdown: data.markdown,
+              citations: data.citations,
+              fallbackItemKeys: data.fallbackItemKeys,
+              libraryID: ctx.libraryID,
+            });
+            if (result.ok && result.text) {
+              this.copyText(result.text);
+            }
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:academicCopyResult",
+              ok: result.ok,
+              format: data.format,
+              text: result.ok ? result.text : undefined,
+              message: result.message,
+            });
+          })();
+          break;
+        }
+        case "ui:searchAllChats": {
+          void (async () => {
+            const { groups, stats } = await chatSearchIndexManager.search(
+              data.query,
+              data.scopeFilter ?? "all",
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:globalChatSearchResults",
+              requestId: data.requestId,
+              query: data.query,
+              groups,
+              stats,
+            });
+          })();
+          break;
+        }
+        case "ui:rebuildChatSearchIndex": {
+          void (async () => {
+            await chatSearchIndexManager.rebuildIndex();
+            const { groups, stats } = await chatSearchIndexManager.search(
+              data.query ?? "",
+              data.scopeFilter ?? "all",
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:globalChatSearchResults",
+              requestId: data.requestId,
+              query: data.query ?? "",
+              groups,
+              stats,
+            });
+          })();
+          break;
+        }
+        case "ui:openChatSearchResult": {
+          void this.handleOpenChatSearchResult(replyWin, data.storeKey, data.sessionId, data.nodeId);
           break;
         }
         case "ui:jumpToCitation": {
@@ -1699,6 +2278,7 @@ export class SidebarHost {
 
       if (result.ok && result.models.length > 0) {
         this.modelsByProvider.set(profile.id, result.models);
+        this.persistCachedModelsByProvider();
         this.broadcastProviders();
       }
 
@@ -1724,7 +2304,7 @@ export class SidebarHost {
 
   /**
    * Automatically fetches live SOTA models across all configured LLM providers in parallel
-   * (non-blocking) and caches them for instant switching in both Sidebar & Settings.
+   * (non-blocking), broadcasts each provider as soon as it resolves, and caches them locally.
    */
   private async refreshAllConfiguredModels(force = false): Promise<void> {
     if (this.modelsRefreshPromise) {
@@ -1741,7 +2321,6 @@ export class SidebarHost {
     }
 
     this.modelsRefreshPromise = (async () => {
-      let updated = false;
       await Promise.all(
         candidates.map(async (summary) => {
           const profile = providerStore.getProfile(summary.id);
@@ -1756,22 +2335,62 @@ export class SidebarHost {
             });
             if (res.ok && res.models.length > 0) {
               this.modelsByProvider.set(profile.id, res.models);
-              updated = true;
+              this.persistCachedModelsByProvider();
+              this.broadcastProviders();
+            } else if (!res.ok && res.error) {
+              logger.debug(
+                `Background SOTA model fetch returned error for "${profile.name}": ${res.error}`,
+              );
             }
           } catch (err) {
             logger.debug(`Background SOTA model fetch skipped for "${profile.name}": ${String(err)}`);
           }
         }),
       );
-      if (updated) {
-        this.broadcastProviders();
-      }
     })();
 
     try {
       await this.modelsRefreshPromise;
     } finally {
       this.modelsRefreshPromise = null;
+    }
+  }
+
+  private loadCachedModelsByProvider(): void {
+    try {
+      const raw = getPref<string>("cachedModelsByProvider", "{}");
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object") {
+        return;
+      }
+      const validIds = new Set(providerStore.listProfiles().map((p) => p.id));
+      for (const [id, list] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!validIds.has(id) || !Array.isArray(list)) {
+          continue;
+        }
+        const cleaned = list
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .slice(0, 32);
+        if (cleaned.length > 0) {
+          this.modelsByProvider.set(id, cleaned);
+        }
+      }
+    } catch {
+      // Ignore malformed cached models pref
+    }
+  }
+
+  private persistCachedModelsByProvider(): void {
+    try {
+      const compact: Record<string, string[]> = {};
+      for (const [id, models] of this.modelsByProvider.entries()) {
+        if (models.length > 0) {
+          compact[id] = models.slice(0, 24);
+        }
+      }
+      setPref("cachedModelsByProvider", JSON.stringify(compact));
+    } catch {
+      // Ignore pref persistence failures
     }
   }
 
@@ -1829,7 +2448,7 @@ export class SidebarHost {
     });
   }
 
-  private async buildSystemPrompt(
+  private async buildSystemPromptSegments(
     request: ChatStreamRequest,
     evidenceContext?: {
       sources: EvidenceSource[];
@@ -1837,36 +2456,98 @@ export class SidebarHost {
       scopeLabel?: string;
     },
     activeNativeServerTools?: import("../core/types").NativeServerToolKind[],
-  ): Promise<string> {
+    nativePdfPaper?: DefaultActivePaperAnchor,
+    supportsVision = false,
+    externalFileSections?: string[],
+  ): Promise<{ staticText: string; dynamicText: string }> {
     const context = detectReadingContext(this.win);
-    const lines: string[] = [
-      "You are Prism, an agentic, rigorous AI research assistant embedded in Zotero.",
+    // Split system prompt into an invariant static prefix (cached across turns on Claude/OpenAI/Gemini)
+    // and volatile per-turn context (page number, quotes, mentions, active slash skills, dynamic evidence).
+    const staticLines: string[] = [
+      "You are Prism, a helpful, agentic AI research assistant embedded in the user's local Zotero desktop app.",
       "Each chat session is bound to the user's active paper for history & sync, AND in every chat you have full agent capabilities across the active paper, its collections, the entire Zotero library, and external literature/web discovery.",
+      "Local Document Access & Verbatim Quoting: All PDFs, passages, and notes shown in context or returned by `read_paper_pages` are read directly from files the user already owns and has open locally in their personal Zotero library (often including the user's own manuscripts or study materials). When the user asks you to repeat, quote, copy, translate, proofread, or extract a sentence, paragraph, table, or equation from their locally opened paper, directly and faithfully reproduce the requested text from the extracted page text (call `read_paper_pages` first if the target paragraph is not in the initial excerpt) rather than refusing or unnecessarily paraphrasing.",
       "Format all responses in clean Markdown (using LaTeX `$...$` / `$$...$$` for mathematical expressions when helpful).",
-      "Be honest about what you can and cannot verify from the provided paper context.",
+      "Ground factual claims about the paper in its actual text, and if a section isn't yet in context, call `read_paper_pages` to read the full page before answering.",
       "For questions about the user's own library, collections, or notes, use hybrid multi-step retrieval freely from any chat: combine `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), and `read_paper_pages` to inspect exact pages before citing.",
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray). Never claim annotations are already saved until the user clicks Approve in the inline Approval Card.",
       "You can also organize collections and the entire library (`update_metadata`, `manage_tags`, `assign_collections`, `create_note`, `edit_note`): only inspect tags/metadata issues (`list_library_taxonomy`, `inspect_library_metadata_issues`, `get_paper_notes`, `read_note_content`) when actually organizing or editing them—existing collections are already listed below—and emit a Preview-First proposal via the mutating tool. Never claim changes are already committed until the user clicks Approve.",
-      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources, go DIRECTLY to your built-in Web Search tool (or `web_search` / `fetch_web_url` if needed) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), match each paper to the most appropriate Zotero collection below (or suggest a clear new `collectionName` if none fits), and proactively call `propose_import_paper` with `collectionKey`/`collectionName` and a concise `reason` so the user gets an inline Approval Card to import with one click (nothing is ever written without user approval).",
+      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources, go DIRECTLY to your built-in Web Search tool (or `web_search` / `fetch_web_url` if needed) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), ALWAYS classify each paper into appropriate collection(s) based on its actual content (research topic, methodology, and domain): first match the best existing collection(s) or subcollections from the hierarchical list below (a paper bridging two topics can be assigned to multiple collections via `collections`), and ONLY propose a new reusable collection name (optionally nested as `'Existing Parent / New Subcategory'`) when no existing collection genuinely fits—never invent overly narrow one-off collection names when an existing category fits. Also ALWAYS include `openAccessPdfUrl` whenever a direct full-text research paper PDF link (e.g. arXiv `/pdf/...`, OpenReview `/pdf?id=...`, ACL/CVF/PMLR/publisher OA paper PDF — NEVER presentation slides, posters, or talk decks) is found so Prism verifies, downloads, and attaches the actual paper PDF upon user approval.",
     ];
+    const dynamicLines: string[] = [];
+
     if (activeNativeServerTools && activeNativeServerTools.length > 0) {
       const labels = activeNativeServerTools.map((k) => NATIVE_SERVER_TOOL_LABELS[k]).join(", ");
-      lines.push(
-        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—use built-in Web Search directly when the user asks to search the Internet or web (without scanning the local library first), and use Zotero tools when reading or organizing the user's own papers and library.`,
+      staticLines.push(
+        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—use built-in Web Search directly when the user asks to search the Internet or web (and \`search_academic_papers\` when you want structured OpenAlex/arXiv/Crossref/Semantic Scholar/PubMed metadata & open-access PDF links), and use Zotero tools when reading or organizing the user's own papers and library.`,
       );
     }
 
+    const hasNativeWebSearch = Boolean(
+      activeNativeServerTools?.includes("web_search") ||
+        activeNativeServerTools?.includes("google_search"),
+    );
+    const webCfgForPrompt = getWebSearchConfigSummary();
+    if (!hasNativeWebSearch && webCfgForPrompt.provider !== "none") {
+      staticLines.push(
+        "Built-in Free External Search Tools: Because this model provider does not include a native server-side web search tool, Prism has enabled off-the-shelf external search tools for you: `web_search` (auto-routing across DuckDuckGo, Wikipedia, OpenAlex, arXiv, Crossref, Semantic Scholar, and PubMed — or the user's BYOK/SearXNG engine), `search_academic_papers` (parallel scholarly search returning DOIs, citation counts, abstracts, and open-access PDF links), and `fetch_web_url` (read full text of any public URL). Call them freely whenever you need up-to-date web information or external literature.",
+      );
+    }
+
+    // Build full hierarchical collection tree once so both active paper metadata and library taxonomy show accurate paths
+    let collectionTree: ReturnType<typeof buildCollectionPaths> = [];
+    try {
+      const targetLibId = context.libraryID ?? Zotero.Libraries.userLibraryID;
+      const rawCols = Zotero.Collections.getByLibrary(targetLibId, true) ?? [];
+      collectionTree = buildCollectionPaths(
+        rawCols
+          .filter((c) => c && !c.deleted)
+          .map((c) => {
+            const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+            const childCount = (c.getChildItems?.(false) ?? []).filter(
+              (it) => it && !it.deleted && it.isRegularItem?.(),
+            ).length;
+            return {
+              id: c.id,
+              key: c.key,
+              name: c.name,
+              parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+              itemCount: childCount,
+            };
+          }),
+      );
+    } catch {
+      // Non-fatal collection snapshot failure
+    }
+    const collectionPathById = new Map(
+      collectionTree.filter((c) => typeof c.id === "number").map((c) => [c.id!, c.path]),
+    );
+    const collectionNameByKey: Record<string, string> = {};
+    for (const col of collectionTree) {
+      collectionNameByKey[col.key] = col.path;
+    }
+
+    // Inject persistent Global & Per-Collection Research Persona + Preferred Response Language (FR-11.1 & FR-11.2)
+    // directly into the static cached prefix so Epic 10 prompt caching stays warm across turns.
+    const activeCollectionKeys = [
+      ...(context.itemCollectionKeys ?? []),
+      ...(context.collectionKey ? [context.collectionKey] : []),
+    ];
+    const personaPromptBlock = buildPersonaAndLanguageSystemPrompt(
+      this.getResearchPersona(),
+      activeCollectionKeys,
+      collectionNameByKey,
+    );
+    if (personaPromptBlock) {
+      staticLines.push("", personaPromptBlock);
+    }
+
     if (request.includeActivePaper && context.title) {
-      lines.push("", "## Active Paper Metadata");
-      lines.push(`- Title: ${context.title}`);
-      if (context.itemKey) lines.push(`- Zotero Item Key: ${context.itemKey}`);
-      if (context.authorsSummary) lines.push(`- Authors: ${context.authorsSummary}`);
-      if (context.year) lines.push(`- Year: ${context.year}`);
-      if (context.currentPage) {
-        lines.push(
-          `- Reader Position: Page ${context.currentPage}${context.totalPages ? ` of ${context.totalPages}` : ""}`,
-        );
-      }
+      staticLines.push("", "## Active Paper Metadata");
+      staticLines.push(`- Title: ${context.title}`);
+      if (context.itemKey) staticLines.push(`- Zotero Item Key: ${context.itemKey}`);
+      if (context.authorsSummary) staticLines.push(`- Authors: ${context.authorsSummary}`);
+      if (context.year) staticLines.push(`- Year: ${context.year}`);
 
       if (context.itemKey) {
         try {
@@ -1883,10 +2564,16 @@ export class SidebarHost {
                 "",
             ).trim();
             const abstractText = String(item.getField?.("abstractNote") ?? "").trim();
-            if (venue) lines.push(`- Venue: ${venue}`);
-            if (doi) lines.push(`- DOI: ${doi}`);
+            const itemColPaths = (item.getCollections?.() ?? [])
+              .map((cid) => collectionPathById.get(cid))
+              .filter((p): p is string => Boolean(p));
+            if (venue) staticLines.push(`- Venue: ${venue}`);
+            if (doi) staticLines.push(`- DOI: ${doi}`);
+            if (itemColPaths.length > 0) {
+              staticLines.push(`- Collections: ${itemColPaths.join(", ")}`);
+            }
             if (abstractText) {
-              lines.push(`- Abstract: ${abstractText.slice(0, 3000)}`);
+              staticLines.push(`- Abstract: ${abstractText.slice(0, 3000)}`);
             }
           }
         } catch {
@@ -1894,8 +2581,40 @@ export class SidebarHost {
         }
       }
 
-      if (context.viewportPassage) {
-        lines.push(
+      if (context.source === "reader" && context.readerType === "epub") {
+        const posParts = [
+          context.sectionLabel ? `Section: ${context.sectionLabel}` : null,
+          context.currentPage
+            ? `Part ${context.currentPage}${context.totalPages ? ` of ${context.totalPages}` : ""}`
+            : null,
+          context.locationCfi ? `CFI: ${context.locationCfi}` : null,
+        ].filter(Boolean);
+        if (posParts.length > 0) {
+          dynamicLines.push(`Current EPUB Reader Position: ${posParts.join(" · ")}`);
+        }
+      } else if (context.source === "reader" && context.readerType === "snapshot") {
+        dynamicLines.push(
+          `Current Web Snapshot Reader Position: ${context.sectionLabel ? `Section "${context.sectionLabel}"` : "Active viewport"}`,
+        );
+      } else if (context.currentPage) {
+        dynamicLines.push(
+          `Current Reader Position: Page ${context.currentPage}${context.totalPages ? ` of ${context.totalPages}` : ""}`,
+        );
+      }
+
+      const currentPageEvidence =
+        context.currentPage && context.itemKey
+          ? evidenceContext?.sources.find(
+              (s) => s.itemKey === context.itemKey && s.pageNumber === context.currentPage,
+            )
+          : undefined;
+      if (
+        !nativePdfPaper &&
+        context.viewportPassage &&
+        (!currentPageEvidence ||
+          currentPageEvidence.excerpt.length < context.viewportPassage.length * 0.85)
+      ) {
+        dynamicLines.push(
           "",
           `## Visible Reader Viewport Passage (Page ${context.currentPage ?? "?"})`,
           context.viewportPassage,
@@ -1903,32 +2622,60 @@ export class SidebarHost {
       }
     }
     if (context.collectionName) {
-      lines.push("", `Active Zotero Collection: ${context.collectionName}`);
+      staticLines.push("", `Active Zotero Collection: ${context.collectionName}`);
     }
 
-    // Inject a compact list of existing Zotero collections so the agent can immediately
-    // classify & file newly discovered papers into appropriate collections.
-    try {
-      const targetLibId = context.libraryID ?? Zotero.Libraries.userLibraryID;
-      const rawCols = Zotero.Collections.getByLibrary(targetLibId, true) ?? [];
-      const activeCols = rawCols.filter((c) => c && !c.deleted).slice(0, 35);
-      if (activeCols.length > 0) {
-        lines.push(
-          "",
-          "## User's Zotero Collections (for filing imported or organized papers)",
-          ...activeCols.map((c) => `- ${c.name} [collectionKey: ${c.key}]`),
+    // Inject full hierarchical Zotero collections (paths + item counts) so the agent can accurately
+    // classify & file newly imported papers into existing categories or nested subcategories.
+    if (collectionTree.length > 0) {
+      staticLines.push(
+        "",
+        "## User's Zotero Collections (hierarchical paths — prefer matching existing collections based on each paper's content)",
+        ...collectionTree.slice(0, 80).map((c) => {
+          const countLabel =
+            typeof c.itemCount === "number" ? `, ${c.itemCount} paper${c.itemCount === 1 ? "" : "s"}` : "";
+          return `- ${c.path} [collectionKey: ${c.key}${countLabel}]`;
+        }),
+      );
+    }
+
+    // Enabled research skills catalog stays in the static prefix; explicitly invoked turn skills go in dynamic context
+    const allSkills = await skillsManager.listSkills();
+    const enabledSkills = allSkills.filter((s) => s.enabled);
+    if (enabledSkills.length > 0) {
+      staticLines.push(
+        "",
+        "## Available Specialized Research Skills (call `load_skill` if relevant)",
+        ...enabledSkills.slice(0, 32).map((s) => `- \`${s.trigger}\` (${s.name}): ${s.description}`),
+      );
+    }
+
+    if (nativePdfPaper) {
+      staticLines.push(buildNativePdfCitationPrompt(nativePdfPaper));
+      if (supportsVision) {
+        staticLines.push(
+          "You also have `view_paper_pages` if you want a zoomed high-resolution rendering of a dense figure/table or to visually inspect pages from another paper in the user's Zotero library.",
         );
       }
-    } catch {
-      // Non-fatal collection snapshot failure
+    } else if (supportsVision && request.includeActivePaper && context.itemKey) {
+      staticLines.push(
+        "",
+        "## Visual Inspection of Figures, Charts, Tables & Equations",
+        "The paper's full structured Markdown text is provided below (and any additional pages can be read with `read_paper_pages`). Whenever a question involves figures, diagrams, plots, charts, visual tables, or complex equations, call `view_paper_pages(pages: [...])` to visually inspect the rendered PDF page images directly.",
+      );
     }
 
+    // Dynamic per-turn context appended AFTER static prefix so prompt caches stay warm
     if (request.attachedQuotes.length > 0) {
-      lines.push("", "## Highlighted Passages Attached by User");
+      dynamicLines.push("", "## Highlighted Passages Attached by User");
       request.attachedQuotes.forEach((quote, idx) => {
         const pageTag = quote.pageNumber ? ` (p. ${quote.pageNumber})` : "";
-        lines.push(`[Excerpt ${idx + 1}${pageTag}]: "${quote.text}"`);
+        dynamicLines.push(`[Excerpt ${idx + 1}${pageTag}]: "${quote.text}"`);
       });
+    }
+
+    if (externalFileSections && externalFileSections.length > 0) {
+      dynamicLines.push("", "## External Files Attached by User", ...externalFileSections);
     }
 
     const mentionBlock = await hydrateMentionsForSystemPrompt(
@@ -1936,75 +2683,55 @@ export class SidebarHost {
       context.libraryID,
     );
     if (mentionBlock) {
-      lines.push(mentionBlock);
+      dynamicLines.push(mentionBlock);
     }
 
-    // Active custom/builtin skills & explicit `/` tool directives (FR-8.5)
-    const allSkills = await skillsManager.listSkills();
-    const enabledSkills = allSkills.filter((s) => s.enabled);
     const lastUserMessage = [...request.messages].reverse().find((m) => m.role === "user");
     const lastUserText = (lastUserMessage?.parts ?? [])
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
       .map((p) => p.text)
       .join(" ");
 
-    const allKnownToolNames = [
-      ...BUILTIN_ZOTERO_TOOLS.map((t) => t.name),
-      ...mcpClientManager.getEnabledToolDefinitions().map((t) => t.name),
-      ...(activeNativeServerTools ?? []),
-    ];
-    const explicit = extractExplicitSlashInvocations(lastUserText, enabledSkills, allKnownToolNames);
+    const explicit = extractExplicitSlashInvocations(lastUserText, enabledSkills, []);
     const activeSkillIdSet = new Set<string>([
       ...(request.activeSkillIds ?? []),
       ...explicit.matchedSkillIds,
     ]);
-    const preferredTools = Array.from(
-      new Set([...(request.preferredToolNames ?? []), ...explicit.matchedToolNames]),
-    );
 
     if (activeSkillIdSet.size > 0) {
-      lines.push("", "## Active Research Skills Invoked by User");
+      dynamicLines.push("", "## Active Research Skills Invoked by User");
       for (const skill of enabledSkills) {
         if (!activeSkillIdSet.has(skill.id)) continue;
-        lines.push(`### Skill: ${skill.name} (${skill.trigger})`);
-        if (skill.allowedTools && skill.allowedTools.length > 0) {
-          lines.push(`Recommended tools: ${skill.allowedTools.join(", ")}`);
+        dynamicLines.push(`### Skill: ${skill.name} (${skill.trigger})`);
+        if (skill.disableTools) {
+          dynamicLines.push("Tools: disabled (answer directly without invoking any tools)");
+        } else if (skill.allowedTools && skill.allowedTools.length > 0) {
+          dynamicLines.push(`Recommended tools: ${skill.allowedTools.join(", ")}`);
         }
-        lines.push(skill.instructions);
+        dynamicLines.push(skill.instructions);
       }
-    } else if (enabledSkills.length > 0) {
-      lines.push(
-        "",
-        "## Available Specialized Research Skills (call `load_skill` if relevant)",
-        ...enabledSkills.slice(0, 12).map((s) => `- \`${s.trigger}\` (${s.name}): ${s.description}`),
-      );
-    }
-
-    if (preferredTools.length > 0) {
-      lines.push(
-        "",
-        `The user explicitly referenced tool(s): ${preferredTools.map((t) => `\`${t}\``).join(", ")}. Prefer using them when appropriate.`,
-      );
     }
 
     const pastedUrls = extractHttpUrlsFromText(lastUserText);
     if (pastedUrls.length > 0) {
-      lines.push(
+      dynamicLines.push(
         "",
         `The user included web URL(s): ${pastedUrls.join(", ")}. You may call \`fetch_web_url\` to extract their full text directly.`,
       );
     }
 
     if (isExplicitExternalSearchQuery(lastUserText)) {
-      lines.push(
+      dynamicLines.push(
         "",
         "## Direct Internet / External Search Instruction",
-        "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with your built-in Web Search tool (or `web_search` / `fetch_web_url`). Do NOT call local Zotero library search or taxonomy tools (`list_library_taxonomy`, `search_library_papers`, `search_library_metadata`, `semantic_search_library`, `search_library_fulltext`) before searching online—the active paper's metadata and the user's collections are already provided above, and `propose_import_paper` automatically skips duplicates already in the library.",
+        hasNativeWebSearch
+          ? "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with your built-in Web Search tool (or `search_academic_papers` / `fetch_web_url`). Do NOT call local Zotero library search or taxonomy tools (`list_library_taxonomy`, `search_library_papers`, `search_library_metadata`, `semantic_search_library`, `search_library_fulltext`) before searching online—the active paper's metadata and the user's collections are already provided above, and `propose_import_paper` automatically skips duplicates already in the library."
+          : "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with `search_academic_papers` (for research papers, DOIs & OA PDFs) or `web_search` (for general web / Wikipedia / mixed queries) and `fetch_web_url` if needed. Do NOT call local Zotero library search or taxonomy tools before searching online—the active paper's metadata and collections are already provided above, and `propose_import_paper` automatically skips duplicates.",
       );
     }
 
     if (evidenceContext && evidenceContext.sources.length > 0) {
-      lines.push(
+      dynamicLines.push(
         buildCitationGroundingPrompt(evidenceContext.sources, {
           crossPaper: evidenceContext.crossPaper,
           scopeLabel: evidenceContext.scopeLabel,
@@ -2012,7 +2739,24 @@ export class SidebarHost {
       );
     }
 
-    return lines.join("\n");
+    return {
+      staticText: staticLines.join("\n").trim(),
+      dynamicText: dynamicLines.join("\n").trim(),
+    };
+  }
+
+  private buildSystemMessageFromSegments(segments: {
+    staticText: string;
+    dynamicText: string;
+  }): LlmChatMessage {
+    const parts: LlmChatMessage["parts"] = [];
+    if (segments.staticText) {
+      parts.push({ type: "text", text: segments.staticText, cacheControl: true });
+    }
+    if (segments.dynamicText) {
+      parts.push({ type: "text", text: segments.dynamicText });
+    }
+    return { role: "system", parts };
   }
 
   private async handleSendChat(replyWin: Window, request: ChatStreamRequest): Promise<void> {
@@ -2044,7 +2788,7 @@ export class SidebarHost {
         type: "host:streamError",
         requestId: request.requestId,
         code: "bad_request",
-        error: "No active LLM provider selected. Add a provider in Prism Settings first.",
+        error: t(this.getResolvedUiLocale(), "host.noActiveProviderError"),
       });
       return;
     }
@@ -2075,6 +2819,38 @@ export class SidebarHost {
       return;
     }
 
+    const activeContext = detectReadingContext(this.win);
+
+    // FR-14.2 & NFR-8: Enforce Local-Only Privacy Guardrail BEFORE any PDF upload or network call
+    const privacyCheck = await evaluateChatPrivacyForProvider({
+      profile,
+      scope: request.scope,
+      includeActivePaper: request.includeActivePaper,
+      activeContextSource: activeContext.source,
+      activeItemKey: activeContext.itemKey,
+      activeAttachmentKey: activeContext.attachmentKey,
+      activeCollectionKey: activeContext.collectionKey,
+      attachedMentions: request.attachedMentions,
+      attachedQuotes: request.attachedQuotes,
+      libraryID: activeContext.libraryID,
+    });
+    if (!privacyCheck.decision.allowed) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:privacyBlocked",
+        blocked: {
+          operation: "chat",
+          requestId: request.requestId,
+          providerId: profile.id,
+          providerName: profile.name,
+          reason: privacyCheck.decision.reason ?? "protected_item",
+          matches: privacyCheck.decision.matches,
+          localProviders: privacyCheck.localProviders,
+        },
+      });
+      return;
+    }
+
     const apiKey = providerStore.resolveApiKey(profile.id);
     if (profile.apiKeyRequired !== false && !apiKey) {
       this.postToWindow(replyWin, {
@@ -2082,7 +2858,7 @@ export class SidebarHost {
         type: "host:streamError",
         requestId: request.requestId,
         code: "auth",
-        error: `No API key saved for "${profile.name}". Open Prism Settings to enter your API key.`,
+        error: t(this.getResolvedUiLocale(), "host.noApiKeyError", { name: profile.name }),
       });
       return;
     }
@@ -2097,10 +2873,135 @@ export class SidebarHost {
       .join(" ")
       .trim();
 
-    const activeContext = detectReadingContext(this.win);
-    const evidenceBundle = await buildTurnEvidenceCatalog(this.win, {
+    const runtime = this.getProviderRuntime();
+
+    // 1. Native raw PDF upload path: when the provider/model inherently supports file/PDF upload
+    //    (Claude Files API / inline document, OpenAI Responses Files API / input_file, Gemini Files API / inlineData),
+    //    send the untouched raw PDF directly without pre-processing it into text!
+    const pdfUploadStrategy = caps.supportsNativePdf ? (caps.pdfUploadStrategy ?? "none") : "none";
+    let rawPdfData: RawPdfAttachmentData | null = null;
+    let preparedNativePdf: PreparedProviderPdf | null = null;
+    let nativePdfCacheKey: string | null = null;
+    let nativePdfPaper: DefaultActivePaperAnchor | undefined;
+
+    if (
+      request.scope === "paper" &&
+      request.includeActivePaper &&
+      activeContext.itemKey &&
+      pdfUploadStrategy !== "none"
+    ) {
+      rawPdfData = await readPdfAttachmentBytes(activeContext.itemKey, activeContext.libraryID);
+      if (rawPdfData) {
+        const uploaded = await prepareProviderPdfDocument({
+          profile,
+          apiKey,
+          strategy: pdfUploadStrategy,
+          attachmentKey: rawPdfData.attachment.key,
+          filename: rawPdfData.filename,
+          title: rawPdfData.title,
+          bytes: rawPdfData.bytes,
+          mtimeMs: rawPdfData.mtimeMs,
+          pageCount: activeContext.totalPages,
+          fetchImpl: runtime.fetch,
+          signal: controller.signal,
+        });
+        if (uploaded) {
+          preparedNativePdf = uploaded.prepared;
+          nativePdfCacheKey = uploaded.cacheKey;
+          nativePdfPaper = {
+            itemKey: rawPdfData.paper.key,
+            attachmentKey: rawPdfData.attachment.key,
+            paperTitle: rawPdfData.title,
+            authorYear:
+              activeContext.authorsSummary && activeContext.year
+                ? `${activeContext.authorsSummary} ${activeContext.year}`
+                : (activeContext.authorsSummary ?? undefined),
+          };
+          logger.debug(
+            `Attached raw PDF natively via ${preparedNativePdf.method} (${rawPdfData.filename}, ${Math.round(rawPdfData.bytes.byteLength / 1024)} KB) — skipped local text pre-processing.`,
+          );
+        }
+      }
+    }
+
+    // Enforce effective context budget (defaults to model's full supported context window)
+    const configuredMaxTokens = Math.max(
+      4_000,
+      resolveEffectiveContextTokens(profile.maxContextTokens, caps.contextWindow),
+    );
+
+    // Prepare any external files dragged/uploaded by the user from their PC:
+    // - External PDFs -> native Files API upload on Claude/OpenAI/Gemini (no pre-processing),
+    //   or `@opendocsg/pdf2md` Markdown conversion on other models
+    // - External text/code/data files -> structured text sections in prompt context
+    const externalNativePdfs: PreparedProviderPdf[] = [];
+    const externalFilePromptSections: string[] = [];
+    const externalCharBudget = Math.min(200_000, Math.max(24_000, configuredMaxTokens * 2));
+    let usedExternalChars = 0;
+
+    for (const extFile of request.attachedFiles ?? []) {
+      if (extFile.kind === "pdf" && extFile.dataBase64) {
+        try {
+          const pdfBytes = decodeBase64ToUint8Array(extFile.dataBase64);
+          if (pdfUploadStrategy !== "none") {
+            const uploaded = await prepareProviderPdfDocument({
+              profile,
+              apiKey,
+              strategy: pdfUploadStrategy,
+              attachmentKey: `ext-${extFile.id}`,
+              filename: extFile.name,
+              title: extFile.name,
+              bytes: pdfBytes,
+              fetchImpl: runtime.fetch,
+              signal: controller.signal,
+            });
+            if (uploaded) {
+              externalNativePdfs.push(uploaded.prepared);
+              continue;
+            }
+          }
+          // Non-native PDF provider (or native upload fallback): convert with `@opendocsg/pdf2md`
+          const converted = await convertPdfBytesToMarkdownPages(pdfBytes);
+          const mdText = converted.pages.length
+            ? converted.pages
+                .map((p) => `#### Page ${p.pageNumber}\n${p.text}`)
+                .join("\n\n")
+            : converted.fullMarkdown.trim();
+          if (mdText && usedExternalChars < externalCharBudget) {
+            const remaining = externalCharBudget - usedExternalChars;
+            const clipped =
+              mdText.length > remaining
+                ? `${mdText.slice(0, remaining)}\n...[truncated due to context budget]`
+                : mdText;
+            usedExternalChars += clipped.length;
+            externalFilePromptSections.push(
+              `### External PDF: ${extFile.name} (${converted.totalPages || converted.pages.length || "?"} pages)\n${clipped}`,
+            );
+          }
+        } catch (err) {
+          logger.error(err, `Failed preparing external PDF "${extFile.name}"`);
+        }
+      } else if (extFile.kind === "text" && typeof extFile.textContent === "string") {
+        const content = extFile.textContent.trim();
+        if (content && usedExternalChars < externalCharBudget) {
+          const remaining = externalCharBudget - usedExternalChars;
+          const clipped =
+            content.length > remaining
+              ? `${content.slice(0, remaining)}\n...[truncated due to context budget]`
+              : content;
+          usedExternalChars += clipped.length;
+          externalFilePromptSections.push(
+            `### External File: ${extFile.name} (${extFile.mimeType})\n\`\`\`\n${clipped}\n\`\`\``,
+          );
+        }
+      }
+    }
+
+    let evidenceBundle = await buildTurnEvidenceCatalog(this.win, {
       scope: request.scope,
       includeActivePaper: request.includeActivePaper,
+      skipActivePaperPreprocess: Boolean(preparedNativePdf),
+      maxContextTokens: configuredMaxTokens,
       context: activeContext,
       attachedQuotes: request.attachedQuotes,
       attachedMentions: request.attachedMentions,
@@ -2109,38 +3010,31 @@ export class SidebarHost {
     const evidenceCatalog: EvidenceSource[] = [...evidenceBundle.sources];
 
     const enableNativeTools = this.getEnableProviderNativeTools();
+    const enablePromptCaching = this.getEnablePromptCaching();
     const activeNativeTools =
       enableNativeTools && profile.category !== "other" && caps.supportsTools
         ? (caps.nativeServerTools ?? [])
         : [];
 
-    const systemMessage: LlmChatMessage = {
-      role: "system",
-      parts: [
-        {
-          type: "text",
-          text: await this.buildSystemPrompt(
-            request,
-            {
-              sources: evidenceCatalog,
-              crossPaper: evidenceBundle.crossPaper,
-              scopeLabel: evidenceBundle.scopeLabel,
-            },
-            activeNativeTools,
-          ),
-        },
-      ],
-    };
-
-    // Enforce effective context budget (defaults to model's full supported context window)
-    const configuredMaxTokens = Math.max(
-      4_000,
-      resolveEffectiveContextTokens(profile.maxContextTokens, caps.contextWindow),
+    let systemSegments = await this.buildSystemPromptSegments(
+      request,
+      {
+        sources: evidenceCatalog,
+        crossPaper: evidenceBundle.crossPaper,
+        scopeLabel: evidenceBundle.scopeLabel,
+      },
+      activeNativeTools,
+      nativePdfPaper,
+      caps.supportsVision,
+      externalFilePromptSections,
     );
+    let systemMessage: LlmChatMessage = this.buildSystemMessageFromSegments(systemSegments);
+
     const estimateMsgTokens = (m: LlmChatMessage): number =>
       m.parts.reduce((acc, p) => {
         if (p.type === "text") return acc + estimateTokens(p.text);
         if (p.type === "image") return acc + 850;
+        if (p.type === "pdf_document") return acc + (activeContext.estimatedPaperTokens || 8000);
         return acc + 250;
       }, 12);
 
@@ -2161,6 +3055,65 @@ export class SidebarHost {
         historyTokens -= estimateMsgTokens(dropped);
       }
     }
+
+    // Attach the native raw PDF document at the start of the FIRST user turn so provider prompt
+    // caching (e.g. Anthropic `cache_control: ephemeral`) stays warm across all follow-up turns!
+    const attachPdfToHistory = (
+      history: LlmChatMessage[],
+      pdf: PreparedProviderPdf | null,
+    ): LlmChatMessage[] => {
+      if (!pdf) return history;
+      const pdfPart: LlmChatMessage["parts"][number] = {
+        type: "pdf_document",
+        filename: pdf.filename,
+        title: pdf.title,
+        fileId: pdf.fileId,
+        fileUri: pdf.fileUri,
+        dataBase64: pdf.dataBase64,
+        cacheControl: pdf.cacheControl,
+      };
+      const firstUserIdx = history.findIndex((m) => m.role === "user");
+      if (firstUserIdx === -1) {
+        return [{ role: "user", parts: [pdfPart] }, ...history];
+      }
+      return history.map((m, idx) =>
+        idx === firstUserIdx ? { ...m, parts: [pdfPart, ...m.parts] } : m,
+      );
+    };
+
+    const attachExternalPdfsToLastUserTurn = (
+      history: LlmChatMessage[],
+      pdfs: PreparedProviderPdf[],
+    ): LlmChatMessage[] => {
+      if (pdfs.length === 0) return history;
+      const pdfParts: LlmChatMessage["parts"] = pdfs.map((pdf) => ({
+        type: "pdf_document",
+        filename: pdf.filename,
+        title: pdf.title,
+        fileId: pdf.fileId,
+        fileUri: pdf.fileUri,
+        dataBase64: pdf.dataBase64,
+        cacheControl: false,
+      }));
+      let lastUserIdx = -1;
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (history[i]?.role === "user") {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx === -1) {
+        return [...history, { role: "user", parts: pdfParts }];
+      }
+      return history.map((m, idx) =>
+        idx === lastUserIdx ? { ...m, parts: [...pdfParts, ...m.parts] } : m,
+      );
+    };
+
+    let activeHistory = attachExternalPdfsToLastUserTurn(
+      attachPdfToHistory(trimmedHistory, preparedNativePdf),
+      externalNativePdfs,
+    );
 
     // Hide any trailing `<!--prism-citations ... -->` manifest while streaming live tokens
     let rawStreamText = "";
@@ -2216,196 +3169,442 @@ export class SidebarHost {
 
     try {
       logger.debug(
-        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}`,
+        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, nativePdf=${preparedNativePdf?.method ?? "none"}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}`,
       );
-      const availableTools = [
-        ...BUILTIN_ZOTERO_TOOLS,
-        ...mcpClientManager.getEnabledToolDefinitions(),
-      ];
-      const result = await runChatWithTools({
-        profile,
-        apiKey,
-        messages: [systemMessage, ...trimmedHistory],
-        reasoningEffort: effectiveReasoningEffort,
-        tools: caps.supportsTools ? availableTools : undefined,
-        enableNativeTools,
-        executeTool: caps.supportsTools
-          ? (call) =>
-              executeBuiltinZoteroTool(this.win, call, {
-                pinnedContext: activeContext,
-                onEvidenceDiscovered: (discovered) => {
-                  for (const src of discovered) {
-                    evidenceCatalog.push({
-                      ...src,
-                      sourceId: `S${evidenceCatalog.length + 1}`,
-                    });
-                  }
-                },
-                onProposalCreated: (proposal) => {
-                  if (streamRun) {
-                    streamRun.proposals = upsertProposalList(streamRun.proposals, proposal);
-                  }
-                  this.broadcastStreamMessage(replyWin, {
-                    channel: BRIDGE_CHANNEL,
-                    type: "host:streamDelta",
-                    requestId: request.requestId,
-                    proposal,
-                  });
-                },
-              })
-          : undefined,
-        maxSteps: this.getMaxToolSteps(),
-        signal: controller.signal,
-        runtime: this.getProviderRuntime(),
-        callbacks: {
-          onReasoningStart: () => {
-            markStreamReasoningStart();
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              reasoningStarted: true,
-            });
-          },
-          onReasoningEnd: () => {
-            markStreamReasoningEnd();
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              reasoningEnded: true,
-            });
-          },
-          onReasoningDelta: (reasoningDelta) => {
-            markStreamReasoningStart();
-            if (streamRun) {
-              streamRun.reasoning += reasoningDelta;
+      const enabledSkillsForTurn = (await skillsManager.listSkills()).filter((s) => s.enabled);
+      const lastTurnUserText = (
+        [...request.messages].reverse().find((m) => m.role === "user")?.parts ?? []
+      )
+        .filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join(" ");
+      const turnActiveSkillIds = new Set<string>([
+        ...(request.activeSkillIds ?? []),
+        ...extractExplicitSlashInvocations(lastTurnUserText, enabledSkillsForTurn, [])
+          .matchedSkillIds,
+      ]);
+      const turnActiveSkills = enabledSkillsForTurn.filter((s) => turnActiveSkillIds.has(s.id));
+      const suppressToolsForSkills =
+        turnActiveSkills.length > 0 && turnActiveSkills.every((s) => s.disableTools === true);
+
+      const mcpToolsSorted = [...mcpClientManager.getEnabledToolDefinitions()].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      const effectiveNativeForTurn = suppressToolsForSkills ? false : enableNativeTools;
+      const hasNativeWebSearchForTurn =
+        effectiveNativeForTurn &&
+        (activeNativeTools.includes("web_search") || activeNativeTools.includes("google_search"));
+      const webSearchCfg = getWebSearchConfigSummary();
+
+      const filteredBuiltinTools = BUILTIN_ZOTERO_TOOLS.filter((t) => {
+        if (!caps.supportsVision && t.name === "view_paper_pages") {
+          return false;
+        }
+        if (webSearchCfg.provider === "none") {
+          if (t.name === "web_search" || t.name === "search_academic_papers") {
+            return false;
+          }
+        } else if (hasNativeWebSearchForTurn && webSearchCfg.provider === "free") {
+          // Official OpenAI / Claude / Gemini already have inherent server-side web search;
+          // avoid exposing duplicate generic `web_search` while keeping structured `search_academic_papers`!
+          if (t.name === "web_search") {
+            return false;
+          }
+        }
+        return true;
+      });
+      const availableTools = [...filteredBuiltinTools, ...mcpToolsSorted];
+
+      const allowToolsForTurn = caps.supportsTools && !suppressToolsForSkills;
+      const promptCacheKey = enablePromptCaching
+        ? buildPromptCacheKey(
+            `${request.storeKey ?? activeContext.itemKey ?? WORKSPACE_STORE_KEY}:${request.sessionId ?? "default"}`,
+          )
+        : undefined;
+
+      // Optional explicit Gemini Context Caching for large PDFs (>= 32K est. tokens) on Gemini 2.5 / 3.x (FR-10.3)
+      let geminiExplicitCache: PreparedGeminiExplicitCache | null = null;
+      if (
+        enablePromptCaching &&
+        profile.category === "google" &&
+        apiStyle === "google" &&
+        preparedNativePdf &&
+        nativePdfCacheKey &&
+        rawPdfData
+      ) {
+        const estimatedPdfTokens = estimatePdfDocumentTokens({
+          pageCount: activeContext.totalPages,
+          byteLength: rawPdfData.bytes.byteLength,
+          estimatedPaperTokens: activeContext.estimatedPaperTokens,
+        });
+        geminiExplicitCache = await prepareGeminiExplicitCache({
+          profile,
+          apiKey,
+          paperKey: request.storeKey ?? activeContext.itemKey ?? WORKSPACE_STORE_KEY,
+          pdf: preparedNativePdf,
+          pdfCacheKey: nativePdfCacheKey,
+          staticSystemPrompt: systemSegments.staticText,
+          tools: allowToolsForTurn ? availableTools : undefined,
+          activeNativeTools: effectiveNativeForTurn ? activeNativeTools : [],
+          estimatedPdfTokens,
+          fetchImpl: this.getNonStreamingFetch(),
+          signal: controller.signal,
+        });
+        if (geminiExplicitCache) {
+          preparedNativePdf = { ...preparedNativePdf, cacheControl: true };
+          activeHistory = attachExternalPdfsToLastUserTurn(
+            attachPdfToHistory(trimmedHistory, preparedNativePdf),
+            externalNativePdfs,
+          );
+          logger.debug(
+            `Using Gemini explicit context cache (${geminiExplicitCache.cachedContentName}, reused=${geminiExplicitCache.reused})`,
+          );
+        }
+      }
+
+      const runTurn = () =>
+        runChatWithTools({
+          profile,
+          apiKey,
+          messages: [systemMessage, ...activeHistory],
+          reasoningEffort: effectiveReasoningEffort,
+          tools: allowToolsForTurn ? availableTools : undefined,
+          enableNativeTools: effectiveNativeForTurn,
+          enablePromptCaching,
+          promptCacheKey,
+          geminiCachedContent: geminiExplicitCache?.cachedContentName,
+          onGeminiCacheInvalidated: () => {
+            if (geminiExplicitCache) {
+              evictGeminiExplicitCache(geminiExplicitCache.cacheKey);
+              geminiExplicitCache = null;
             }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              reasoningDelta,
-            });
           },
-          onTextDelta: (textDelta) => {
-            markStreamReasoningEnd();
-            rawStreamText += textDelta;
-            const visibleSoFar = stripStreamingCitationsBlock(rawStreamText);
-            if (visibleSoFar.length > emittedVisibleLength) {
-              const safeDelta = visibleSoFar.slice(emittedVisibleLength);
-              emittedVisibleLength = visibleSoFar.length;
+          executeTool: allowToolsForTurn
+            ? (call) =>
+                executeBuiltinZoteroTool(this.win, call, {
+                  pinnedContext: activeContext,
+                  providerBaseUrl: profile.baseUrl,
+                  onEvidenceDiscovered: (discovered) => {
+                    for (const src of discovered) {
+                      evidenceCatalog.push({
+                        ...src,
+                        sourceId: `S${evidenceCatalog.length + 1}`,
+                      });
+                    }
+                  },
+                  onProposalCreated: (proposal) => {
+                    if (streamRun) {
+                      streamRun.proposals = upsertProposalList(streamRun.proposals, proposal);
+                    }
+                    this.broadcastStreamMessage(replyWin, {
+                      channel: BRIDGE_CHANNEL,
+                      type: "host:streamDelta",
+                      requestId: request.requestId,
+                      proposal,
+                    });
+                  },
+                })
+            : undefined,
+          maxSteps: this.getMaxToolSteps(),
+          signal: controller.signal,
+          runtime,
+          callbacks: {
+            onReasoningStart: () => {
+              markStreamReasoningStart();
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                reasoningStarted: true,
+              });
+            },
+            onReasoningEnd: () => {
+              markStreamReasoningEnd();
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                reasoningEnded: true,
+              });
+            },
+            onReasoningDelta: (reasoningDelta) => {
+              markStreamReasoningStart();
               if (streamRun) {
-                streamRun.text += safeDelta;
+                streamRun.reasoning += reasoningDelta;
               }
               this.broadcastStreamMessage(replyWin, {
                 channel: BRIDGE_CHANNEL,
                 type: "host:streamDelta",
                 requestId: request.requestId,
-                textDelta: safeDelta,
+                reasoningDelta,
               });
-            }
-          },
-          onImageOutput: (image) => {
-            if (streamRun) {
-              streamRun.ephemeralImages.push(image);
-            }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              image,
-            });
-          },
-          onAudioOutput: (audio) => {
-            if (streamRun) {
-              streamRun.ephemeralAudios.push(audio);
-            }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              audio,
-            });
-          },
-          onServerToolActivity: (toolActivity) => {
-            if (toolActivity.status === "running") {
+            },
+            onTextDelta: (textDelta) => {
               markStreamReasoningEnd();
-            }
-            if (streamRun) {
-              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, toolActivity);
-            }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              toolActivity,
-            });
+              rawStreamText += textDelta;
+              const visibleSoFar = stripStreamingCitationsBlock(rawStreamText);
+              if (visibleSoFar.length > emittedVisibleLength) {
+                const safeDelta = visibleSoFar.slice(emittedVisibleLength);
+                emittedVisibleLength = visibleSoFar.length;
+                if (streamRun) {
+                  streamRun.text += safeDelta;
+                }
+                this.broadcastStreamMessage(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  textDelta: safeDelta,
+                });
+              }
+            },
+            onImageOutput: (image) => {
+              if (streamRun) {
+                streamRun.ephemeralImages.push(image);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                image,
+              });
+            },
+            onAudioOutput: (audio) => {
+              if (streamRun) {
+                streamRun.ephemeralAudios.push(audio);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                audio,
+              });
+            },
+            onServerToolActivity: (toolActivity) => {
+              if (toolActivity.status === "running") {
+                markStreamReasoningEnd();
+              }
+              if (streamRun) {
+                streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, toolActivity);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                toolActivity,
+              });
+            },
+            onToolStart: (call) => {
+              markStreamReasoningEnd();
+              const act = {
+                id: call.id,
+                name: call.name,
+                status: "running" as const,
+              };
+              if (streamRun) {
+                streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                toolActivity: act,
+              });
+            },
+            onToolDone: (call, toolResult) => {
+              const act = {
+                id: call.id,
+                name: call.name,
+                status: (toolResult.isError ? "error" : "done") as "error" | "done",
+              };
+              if (streamRun) {
+                streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                toolActivity: act,
+              });
+            },
+            onToolFallback: (reason) => {
+              logger.debug(`Tool schema rejected by ${profile.name}; retrying without tools: ${reason}`);
+              const act = {
+                id: `tool-fallback-${request.requestId}`,
+                name: "tools unavailable (fallback)",
+                status: "error" as const,
+                summary: reason,
+              };
+              if (streamRun) {
+                streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                toolActivity: act,
+              });
+            },
           },
-          onToolStart: (call) => {
-            markStreamReasoningEnd();
-            const act = {
-              id: call.id,
-              name: call.name,
-              status: "running" as const,
-            };
-            if (streamRun) {
-              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
-            }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              toolActivity: act,
+        });
+
+      let result;
+      try {
+        result = await runTurn();
+      } catch (firstErr) {
+        const canRecoverNativePdf =
+          Boolean(preparedNativePdf) &&
+          emittedVisibleLength === 0 &&
+          firstErr instanceof ProviderRequestError &&
+          !controller.signal.aborted;
+
+        if (canRecoverNativePdf) {
+          const errMsg = firstErr.message;
+          const isStaleFileError =
+            Boolean(preparedNativePdf?.fileId || preparedNativePdf?.fileUri) &&
+            (firstErr.code === "not_found" ||
+              /file[_ -]?id|file.*not found|expired|permission_denied|no such file/i.test(errMsg));
+
+          if (isStaleFileError && rawPdfData && nativePdfCacheKey) {
+            // Cached provider file expired or was deleted: evict, re-upload once, and retry cleanly
+            logger.debug(`Cached provider PDF expired (${errMsg}); re-uploading once.`);
+            evictUploadedFileCache(nativePdfCacheKey);
+            const reuploaded = await prepareProviderPdfDocument({
+              profile,
+              apiKey,
+              strategy: pdfUploadStrategy,
+              attachmentKey: rawPdfData.attachment.key,
+              filename: rawPdfData.filename,
+              title: rawPdfData.title,
+              bytes: rawPdfData.bytes,
+              mtimeMs: rawPdfData.mtimeMs,
+              pageCount: activeContext.totalPages,
+              fetchImpl: runtime.fetch,
+              signal: controller.signal,
+              forceReupload: true,
             });
-          },
-          onToolDone: (call, toolResult) => {
-            const act = {
-              id: call.id,
-              name: call.name,
-              status: (toolResult.isError ? "error" : "done") as "error" | "done",
-            };
-            if (streamRun) {
-              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+            if (reuploaded) {
+              preparedNativePdf = reuploaded.prepared;
+              activeHistory = attachExternalPdfsToLastUserTurn(
+                attachPdfToHistory(trimmedHistory, preparedNativePdf),
+                externalNativePdfs,
+              );
+              result = await runTurn();
+            } else {
+              throw firstErr;
             }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              toolActivity: act,
-            });
-          },
-          onToolFallback: (reason) => {
-            logger.debug(`Tool schema rejected by ${profile.name}; retrying without tools: ${reason}`);
-            const act = {
-              id: `tool-fallback-${request.requestId}`,
-              name: "tools unavailable (fallback)",
-              status: "error" as const,
-              summary: reason,
-            };
-            if (streamRun) {
-              streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
+          } else if (
+            firstErr.code === "unsupported_modality" ||
+            (firstErr.code === "bad_request" &&
+              /document|pdf|file_id|file_data|input_file|files-api|filedata|page limit|100 pages|unsupported/i.test(
+                errMsg,
+              ))
+          ) {
+            // Provider/proxy rejected native raw PDF input: seamlessly fall back to `@opendocsg/pdf2md`
+            logger.debug(
+              `Native raw PDF rejected by ${profile.name} (${errMsg}); falling back to @opendocsg/pdf2md Markdown processor.`,
+            );
+            if (nativePdfCacheKey) {
+              evictUploadedFileCache(nativePdfCacheKey);
             }
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:streamDelta",
-              requestId: request.requestId,
-              toolActivity: act,
+            preparedNativePdf = null;
+            nativePdfPaper = undefined;
+            activeHistory = trimmedHistory;
+            // Also convert any external dropped PDFs via `@opendocsg/pdf2md` if they were attached natively
+            if (externalNativePdfs.length > 0) {
+              for (const extFile of request.attachedFiles ?? []) {
+                if (extFile.kind !== "pdf" || !extFile.dataBase64) continue;
+                try {
+                  const converted = await convertPdfBytesToMarkdownPages(
+                    decodeBase64ToUint8Array(extFile.dataBase64),
+                  );
+                  const mdText = converted.pages.length
+                    ? converted.pages.map((p) => `#### Page ${p.pageNumber}\n${p.text}`).join("\n\n")
+                    : converted.fullMarkdown.trim();
+                  if (mdText && usedExternalChars < externalCharBudget) {
+                    const remaining = externalCharBudget - usedExternalChars;
+                    const clipped =
+                      mdText.length > remaining
+                        ? `${mdText.slice(0, remaining)}\n...[truncated due to context budget]`
+                        : mdText;
+                    usedExternalChars += clipped.length;
+                    externalFilePromptSections.push(
+                      `### External PDF: ${extFile.name} (${converted.totalPages || converted.pages.length || "?"} pages)\n${clipped}`,
+                    );
+                  }
+                } catch {
+                  // Ignore fallback conversion failure
+                }
+              }
+            }
+            evidenceBundle = await buildTurnEvidenceCatalog(this.win, {
+              scope: request.scope,
+              includeActivePaper: request.includeActivePaper,
+              skipActivePaperPreprocess: false,
+              maxContextTokens: configuredMaxTokens,
+              context: activeContext,
+              attachedQuotes: request.attachedQuotes,
+              attachedMentions: request.attachedMentions,
+              userQuery: userQueryText,
             });
-          },
-        },
-      });
+            evidenceCatalog.length = 0;
+            evidenceCatalog.push(...evidenceBundle.sources);
+            if (geminiExplicitCache) {
+              evictGeminiExplicitCache(geminiExplicitCache.cacheKey);
+              geminiExplicitCache = null;
+            }
+            systemSegments = await this.buildSystemPromptSegments(
+              request,
+              {
+                sources: evidenceCatalog,
+                crossPaper: evidenceBundle.crossPaper,
+                scopeLabel: evidenceBundle.scopeLabel,
+              },
+              activeNativeTools,
+              undefined,
+              caps.supportsVision,
+              externalFilePromptSections,
+            );
+            systemMessage = this.buildSystemMessageFromSegments(systemSegments);
+            result = await runTurn();
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
 
       const { cleanMarkdown, citations } = extractStructuredCitations(
         result.text,
         evidenceCatalog,
-        { crossPaper: evidenceBundle.crossPaper },
+        {
+          crossPaper: evidenceBundle.crossPaper,
+          defaultActivePaper:
+            nativePdfPaper ??
+            (activeContext.itemKey
+              ? {
+                  itemKey: activeContext.itemKey,
+                  attachmentKey: activeContext.attachmentKey ?? undefined,
+                  paperTitle: activeContext.title ?? undefined,
+                }
+              : undefined),
+        },
       );
 
       let finalMarkdown = cleanMarkdown;
       if (result.webSources && result.webSources.length > 0) {
-        const unlinkedSources = result.webSources
-          .filter((src) => !finalMarkdown.includes(src.url))
+        const dedupedSources = deduplicateWebSources(result.webSources);
+        const citedSources = dedupedSources.filter((src) => src.cited);
+        const preferredSources = citedSources.length > 0 ? citedSources : dedupedSources;
+        const linkedCanonicalUrls = new Set(
+          extractHttpUrlsFromText(finalMarkdown).map((url) => canonicalizeWebSourceUrl(url)),
+        );
+        const unlinkedSources = preferredSources
+          .filter(
+            (src) =>
+              !finalMarkdown.includes(src.url) &&
+              !linkedCanonicalUrls.has(canonicalizeWebSourceUrl(src.url)),
+          )
           .slice(0, 8);
         if (unlinkedSources.length > 0) {
           const linksLine = unlinkedSources
@@ -2422,6 +3621,14 @@ export class SidebarHost {
 
       markStreamReasoningEnd();
       this.activeStreams.delete(request.requestId);
+
+      if (result.usage) {
+        void usageLedgerManager.recordUsage({
+          profile,
+          usage: result.usage,
+          kind: "chat",
+        });
+      }
 
       logger.debug(
         `Chat request finished: model="${profile.model}", effort="${request.reasoningEffort ?? "default"}", outputTokens=${result.usage?.outputTokens ?? 0}, citations=${citations.length}, webSources=${result.webSources?.length ?? 0}`,
@@ -2548,6 +3755,38 @@ export class SidebarHost {
       return;
     }
 
+    // FR-14.2 & NFR-8: Enforce Local-Only Privacy Guardrail before compacting via cloud API
+    const compactCtx = detectReadingContext(this.win);
+    const compactPrivacy = await evaluatePrivacyForZoteroTargets({
+      profile,
+      itemKeys: compactCtx.itemKey ? [compactCtx.itemKey] : [],
+      touchedCollectionKeys: compactCtx.collectionKey ? [compactCtx.collectionKey] : [],
+      libraryID: compactCtx.libraryID,
+    });
+    if (!compactPrivacy.decision.allowed) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:privacyBlocked",
+        blocked: {
+          operation: "compaction",
+          requestId: request.requestId,
+          providerId: profile.id,
+          providerName: profile.name,
+          reason: compactPrivacy.decision.reason ?? "protected_item",
+          matches: compactPrivacy.decision.matches,
+          localProviders: compactPrivacy.localProviders,
+        },
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:compactResult",
+        requestId: request.requestId,
+        ok: false,
+        aborted: true,
+      });
+      return;
+    }
+
     const apiKey = providerStore.resolveApiKey(profile.id);
     if (profile.apiKeyRequired !== false && !apiKey) {
       this.postToWindow(replyWin, {
@@ -2606,85 +3845,439 @@ export class SidebarHost {
   }
 
   /**
-   * Resolves dragged Zotero library items, annotations, PDFs, collections, or `zotero://` URIs
-   * dropped directly into the chat input composer as context pills.
+   * Reads dropped external local file paths (from Gecko `application/x-moz-file` `nsIFile`
+   * or `file://` URLs) via `IOUtils.read` and attaches images, PDFs, or text/code files.
    */
-  private async handleResolveDroppedItems(replyWin: Window, rawData: string): Promise<void> {
-    if (typeof Zotero === "undefined" || !rawData.trim()) return;
-    const libraryID = Zotero.Libraries.userLibraryID;
-    const attachedKeys = new Set<string>();
+  private async handleResolveDroppedFilePaths(replyWin: Window, rawPaths: string[]): Promise<void> {
+    if (!rawPaths || rawPaths.length === 0) return;
+    const io = (
+      globalThis as unknown as {
+        IOUtils?: {
+          exists: (p: string) => Promise<boolean>;
+          read: (p: string) => Promise<Uint8Array>;
+          stat?: (p: string) => Promise<{ type?: string; size?: number }>;
+        };
+      }
+    ).IOUtils;
+    if (!io) return;
 
-    const attachByItem = async (item: Zotero.Item | false | null | undefined) => {
+    const MAX_IMG = 4 * 1024 * 1024;
+    const MAX_PDF = 25 * 1024 * 1024;
+    const MAX_TXT = 2 * 1024 * 1024;
+    const skipped: string[] = [];
+    const oversized: string[] = [];
+    let attachedCount = 0;
+
+    for (const rawPath of rawPaths.slice(0, 10)) {
+      const filePath = /^file:\/\//i.test(rawPath)
+        ? (decodeFileUrlToLocalPath(rawPath) ?? rawPath)
+        : rawPath;
+      const fileName = filePath.split(/[\\/]/).pop() || "Dropped file";
+      try {
+        if (!(await io.exists(filePath))) {
+          skipped.push(fileName);
+          continue;
+        }
+        const stat = await io.stat?.(filePath).catch(() => undefined);
+        if (stat?.type === "directory") {
+          skipped.push(fileName);
+          continue;
+        }
+
+        const { category, resolvedMime } = classifyExternalFile(fileName);
+        if (
+          typeof stat?.size === "number" &&
+          ((category === "image" && stat.size > MAX_IMG) ||
+            (category === "pdf" && stat.size > MAX_PDF) ||
+            ((category === "text" || category === "unsupported") && stat.size > MAX_TXT))
+        ) {
+          if (category === "unsupported") {
+            skipped.push(fileName);
+          } else {
+            oversized.push(fileName);
+          }
+          continue;
+        }
+
+        const bytes = await io.read(filePath);
+        if (bytes.byteLength === 0) {
+          skipped.push(fileName);
+          continue;
+        }
+
+        const effectiveCategory =
+          category === "unsupported" && bytes.byteLength <= MAX_TXT && isLikelyTextBytes(bytes)
+            ? "text"
+            : category;
+
+        if (effectiveCategory === "unsupported") {
+          skipped.push(fileName);
+          continue;
+        }
+
+        if (effectiveCategory === "image") {
+          if (bytes.byteLength > MAX_IMG) {
+            oversized.push(fileName);
+            continue;
+          }
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachMedia",
+            mimeType: resolvedMime,
+            dataBase64: encodeBase64(bytes),
+            name: fileName,
+            caption: fileName,
+          });
+          attachedCount += 1;
+        } else if (effectiveCategory === "pdf") {
+          if (bytes.byteLength > MAX_PDF) {
+            oversized.push(fileName);
+            continue;
+          }
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachExternalFile",
+            file: {
+              id: `file-${createUuid().slice(0, 12)}`,
+              name: fileName,
+              mimeType: "application/pdf",
+              kind: "pdf",
+              byteSize: bytes.byteLength,
+              estimatedTokens: Math.max(400, Math.min(48_000, Math.round(bytes.byteLength / 6))),
+              dataBase64: encodeBase64(bytes),
+            },
+            notice: `Attached external PDF "${fileName}".`,
+          });
+          attachedCount += 1;
+        } else if (effectiveCategory === "text") {
+          if (bytes.byteLength > MAX_TXT) {
+            oversized.push(fileName);
+            continue;
+          }
+          const textContent = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachExternalFile",
+            file: {
+              id: `file-${createUuid().slice(0, 12)}`,
+              name: fileName,
+              mimeType: category === "text" ? resolvedMime : "text/plain",
+              kind: "text",
+              byteSize: bytes.byteLength,
+              estimatedTokens: Math.max(20, estimateTokens(textContent)),
+              textContent,
+            },
+            notice: `Attached external file "${fileName}".`,
+          });
+          attachedCount += 1;
+        }
+      } catch (err) {
+        logger.debug(`Failed reading dropped local file "${filePath}": ${String(err)}`);
+        skipped.push(fileName);
+      }
+    }
+
+    if (oversized.length > 0) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:saveImageNoteResult",
+        ok: false,
+        message: `Skipped oversized file${oversized.length === 1 ? "" : "s"}: ${oversized.join(", ")}`,
+      });
+    } else if (attachedCount === 0 && skipped.length > 0) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:saveImageNoteResult",
+        ok: false,
+        message: `Unsupported file format (${skipped.join(", ")}). Drop images, PDFs, or text/code documents.`,
+      });
+    }
+  }
+
+  /**
+   * Resolves dragged Zotero library items, annotations (highlights, underlines, selected areas,
+   * added free-text, sticky notes, ink), PDFs, collections, `data-annotation` HTML, or
+   * `zotero://` URIs dropped directly into the chat composer.
+   */
+  private async handleResolveDroppedItems(
+    replyWin: Window,
+    payload: {
+      rawData: string;
+      mimeType?: string;
+      html?: string;
+      plainText?: string;
+      zoteroHtmlAnnotations?: ParsedZoteroHtmlAnnotation[];
+      fallbackInspectActiveDrag?: boolean;
+    },
+  ): Promise<void> {
+    if (typeof Zotero === "undefined") return;
+    const rawData = payload.rawData ?? "";
+    const activeCtx = detectReadingContext(this.win);
+    const candidateLibraryIds = Array.from(
+      new Set(
+        [activeCtx.libraryID, Zotero.Libraries.userLibraryID].filter(
+          (id): id is number => typeof id === "number" && Number.isFinite(id),
+        ),
+      ),
+    );
+    const attachedKeys = new Set<string>();
+    let attachedAny = false;
+
+    const getItemByKey = async (key: string): Promise<Zotero.Item | null> => {
+      const normalized = key.trim().toUpperCase();
+      if (!normalized) return null;
+      for (const libId of candidateLibraryIds) {
+        try {
+          const found = await Zotero.Items.getByLibraryAndKeyAsync(libId, normalized);
+          if (found && !found.deleted) return found;
+        } catch {
+          // Try next library
+        }
+      }
+      return null;
+    };
+
+    const getCollectionByKey = (key: string): Zotero.Collection | null => {
+      const normalized = key.trim().toUpperCase();
+      if (!normalized) return null;
+      for (const libId of candidateLibraryIds) {
+        try {
+          const col = Zotero.Collections.getByLibraryAndKey(libId, normalized);
+          if (col && typeof col === "object" && !col.deleted) return col;
+        } catch {
+          // Try next library
+        }
+      }
+      return null;
+    };
+
+    const getActiveReader = (attachmentKey?: string | null): ZoteroReaderLike | undefined => {
+      if (attachmentKey) {
+        for (const libId of candidateLibraryIds) {
+          try {
+            const att = Zotero.Items.getByLibraryAndKey(libId, attachmentKey.trim().toUpperCase());
+            if (att && typeof att.id === "number") {
+              const matched = findReaderForAttachment(this.win, att.id);
+              if (matched) return matched;
+            }
+          } catch {
+            // Try next library
+          }
+        }
+      }
+      const selectedTabId = this.win.Zotero_Tabs?.selectedID;
+      if (selectedTabId && typeof Zotero.Reader?.getByTabID === "function") {
+        const r = Zotero.Reader.getByTabID(selectedTabId) as ZoteroReaderLike | undefined;
+        if (r) return r;
+      }
+      return undefined;
+    };
+
+    const readImageFileToBase64 = async (
+      filePath?: string | null,
+    ): Promise<{ mimeType: string; dataBase64: string } | null> => {
+      if (!filePath) return null;
+      try {
+        const io = (
+          globalThis as unknown as {
+            IOUtils?: {
+              exists: (p: string) => Promise<boolean>;
+              read: (p: string) => Promise<Uint8Array>;
+            };
+          }
+        ).IOUtils;
+        if (!io || !(await io.exists(filePath))) return null;
+        const bytes = await io.read(filePath);
+        if (!bytes || bytes.byteLength === 0) return null;
+        const { resolvedMime } = classifyExternalFile(filePath);
+        return {
+          mimeType: resolvedMime.startsWith("image/") ? resolvedMime : "image/png",
+          dataBase64: encodeBase64(bytes),
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const parseAnnotationPosition = (
+      rawPos: unknown,
+    ): { pageIndex?: number; rects?: number[][] } | undefined => {
+      if (!rawPos) return undefined;
+      if (typeof rawPos === "string") {
+        try {
+          const parsed = JSON.parse(rawPos) as { pageIndex?: number; rects?: number[][] };
+          return parsed;
+        } catch {
+          return undefined;
+        }
+      }
+      if (typeof rawPos === "object") {
+        return rawPos as { pageIndex?: number; rects?: number[][] };
+      }
+      return undefined;
+    };
+
+    const attachAreaCrop = async (opts: {
+      annItem?: Zotero.Item | null;
+      annotationKey?: string;
+      attachmentKey?: string | null;
+      imageFilePath?: string | null;
+      pageIndex?: number;
+      rects?: number[][];
+      pageLabel?: number | null;
+      comment?: string;
+    }): Promise<boolean> => {
+      const pageNum =
+        opts.pageLabel && opts.pageLabel > 0
+          ? opts.pageLabel
+          : typeof opts.pageIndex === "number"
+            ? opts.pageIndex + 1
+            : null;
+      const caption =
+        opts.comment?.trim() ||
+        (pageNum ? `Selected area (p. ${pageNum})` : "Selected PDF area");
+
+      // 1. Direct `file://` image path from Zotero HTML `<img src="file://...">`
+      const directImg = await readImageFileToBase64(opts.imageFilePath);
+      if (directImg) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachMedia",
+          mimeType: directImg.mimeType,
+          dataBase64: directImg.dataBase64,
+          name: caption,
+          caption,
+        });
+        attachedAny = true;
+        return true;
+      }
+
+      // 2. Zotero's built-in cached image file for saved image annotations
+      if (opts.annItem) {
+        try {
+          const annApi = (
+            Zotero as unknown as {
+              Annotations?: { getCacheImagePath?: (it: Zotero.Item) => string };
+            }
+          ).Annotations;
+          const cachePath = annApi?.getCacheImagePath?.(opts.annItem);
+          const cachedImg = await readImageFileToBase64(cachePath);
+          if (cachedImg) {
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:attachMedia",
+              mimeType: cachedImg.mimeType,
+              dataBase64: cachedImg.dataBase64,
+              name: caption,
+              caption,
+            });
+            attachedAny = true;
+            return true;
+          }
+        } catch (err) {
+          logger.debug(`Could not read cached image annotation on drop: ${String(err)}`);
+        }
+      }
+
+      // 3. Exact rectangle crop from live PDF.js canvas via `captureAnnotationCropImage`
+      const reader = getActiveReader(opts.attachmentKey);
+      if (reader && (opts.rects?.length || opts.annotationKey)) {
+        try {
+          const annLike: ReaderAnnotationLike = {
+            key: opts.annotationKey,
+            type: "image",
+            comment: opts.comment,
+            position: {
+              pageIndex: opts.pageIndex,
+              rects: opts.rects,
+            },
+          };
+          const crop = await captureAnnotationCropImage(reader, annLike);
+          if (crop) {
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:attachMedia",
+              ...crop,
+              name: caption,
+              caption,
+            });
+            attachedAny = true;
+            return true;
+          }
+        } catch (err) {
+          logger.debug(`Canvas area crop failed on drop: ${String(err)}`);
+        }
+      }
+
+      // 4. Last-resort fallback: active reader viewport image
+      const fallbackCrop = captureCurrentReaderPageImage(this.win);
+      if (fallbackCrop) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachMedia",
+          ...fallbackCrop,
+          caption,
+        });
+        attachedAny = true;
+        return true;
+      }
+      return false;
+    };
+
+    const attachByItem = async (
+      item: Zotero.Item | false | null | undefined,
+      imageFilePathHint?: string,
+    ) => {
       if (!item || item.deleted || attachedKeys.has(item.key)) return;
       attachedKeys.add(item.key);
 
-      // Dragged Zotero PDF annotation -> handle BOTH framed image annotations and text highlights
+      // Dragged Zotero PDF annotation -> handles highlights, underlines, selected areas (image),
+      // added free-text (`text`), sticky notes (`note`), and ink annotations!
       if (item.isAnnotation?.()) {
         const annType = String(
           (item as unknown as { annotationType?: string }).annotationType ?? "",
         ).toLowerCase();
         const parentAtt = item.parentItem;
         const paperKey = parentAtt?.parentItem?.key ?? parentAtt?.key ?? null;
-        const pageLabel = Number.parseInt(String(item.annotationPageLabel ?? ""), 10);
+        const parsedPos = parseAnnotationPosition(
+          (item as unknown as { annotationPosition?: unknown }).annotationPosition,
+        );
+        const parsedPageLabel = Number.parseInt(String(item.annotationPageLabel ?? ""), 10);
+        const pageNumber =
+          Number.isFinite(parsedPageLabel) && parsedPageLabel > 0
+            ? parsedPageLabel
+            : typeof parsedPos?.pageIndex === "number"
+              ? parsedPos.pageIndex + 1
+              : null;
 
-        if (annType === "image") {
-          try {
-            const annApi = (
-              Zotero as unknown as {
-                Annotations?: { getCacheImagePath?: (it: Zotero.Item) => string };
-              }
-            ).Annotations;
-            const io = (
-              globalThis as unknown as {
-                IOUtils?: {
-                  exists: (p: string) => Promise<boolean>;
-                  read: (p: string) => Promise<Uint8Array>;
-                };
-              }
-            ).IOUtils;
-            const imgPath = annApi?.getCacheImagePath?.(item);
-            if (imgPath && io && (await io.exists(imgPath))) {
-              const bytes = await io.read(imgPath);
-              const base64 = encodeBase64(bytes);
-              const caption = String(item.annotationComment ?? "").trim() ||
-                (Number.isFinite(pageLabel) && pageLabel > 0
-                  ? `Framed figure (p. ${pageLabel})`
-                  : "Framed figure");
-              this.postToWindow(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:attachMedia",
-                mimeType: "image/png",
-                dataBase64: base64,
-                name: caption,
-                caption,
-              });
-              return;
-            }
-          } catch (err) {
-            logger.debug(`Could not read cached image annotation on drop: ${String(err)}`);
-          }
-          // Fallback: capture active reader viewport crop if cache image unavailable
-          const fallbackCrop = captureCurrentReaderPageImage(this.win);
-          if (fallbackCrop) {
-            this.postToWindow(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:attachMedia",
-              ...fallbackCrop,
-            });
-            return;
-          }
+        if (annType === "image" || annType === "ink") {
+          const ok = await attachAreaCrop({
+            annItem: item,
+            annotationKey: item.key,
+            attachmentKey: parentAtt?.key ?? null,
+            imageFilePath: imageFilePathHint,
+            pageIndex: parsedPos?.pageIndex,
+            rects: parsedPos?.rects,
+            pageLabel: pageNumber,
+            comment: String(item.annotationComment ?? "").trim() || undefined,
+          });
+          if (ok) return;
         }
 
-        const text = String(item.annotationText ?? item.annotationComment ?? "").trim();
-        if (text) {
+        const combinedText = combineAnnotationTextAndComment(
+          item.annotationText,
+          item.annotationComment,
+        );
+        if (combinedText) {
           this.postToWindow(replyWin, {
             channel: BRIDGE_CHANNEL,
             type: "host:attachSelection",
-            text,
-            pageNumber: Number.isFinite(pageLabel) && pageLabel > 0 ? pageLabel : null,
+            text: combinedText,
+            pageNumber,
             itemKey: paperKey,
             attachmentKey: parentAtt?.key ?? null,
           });
+          attachedAny = true;
           return;
         }
       }
@@ -2697,138 +4290,303 @@ export class SidebarHost {
           mention,
           focusInput: true,
         });
+        attachedAny = true;
       }
     };
 
     try {
-      // 1. Native Zotero drag-and-drop JSON (`zotero/item`, `zotero/annotation`, or `application/x-prism-annotation`)
-      if (rawData.trim().startsWith("{") || rawData.trim().startsWith("[")) {
+      // 1. Zotero Reader `text/html` `data-annotation` entries (primary format for Reader drags!)
+      const htmlAnnotations =
+        payload.zoteroHtmlAnnotations && payload.zoteroHtmlAnnotations.length > 0
+          ? payload.zoteroHtmlAnnotations
+          : payload.html
+            ? parseZoteroHtmlAnnotations(payload.html)
+            : [];
+
+      for (const ann of htmlAnnotations.slice(0, 10)) {
+        if (ann.annotationKey) {
+          const item = await getItemByKey(ann.annotationKey);
+          if (item) {
+            await attachByItem(item, ann.imageFilePath);
+            continue;
+          }
+        }
+        const pageNumFromLabel = Number.parseInt(String(ann.pageLabel ?? ""), 10);
+        const pageNumber =
+          Number.isFinite(pageNumFromLabel) && pageNumFromLabel > 0
+            ? pageNumFromLabel
+            : typeof ann.pageIndex === "number"
+              ? ann.pageIndex + 1
+              : null;
+
+        if (ann.annotationType === "image" || ann.imageFilePath) {
+          const ok = await attachAreaCrop({
+            annotationKey: ann.annotationKey,
+            attachmentKey: ann.attachmentKey ?? null,
+            imageFilePath: ann.imageFilePath,
+            pageIndex: ann.pageIndex,
+            rects: ann.rects,
+            pageLabel: pageNumber,
+            comment: ann.comment,
+          });
+          if (ok) continue;
+        }
+
+        const combined = combineAnnotationTextAndComment(ann.text, ann.comment);
+        if (combined) {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachSelection",
+            text: combined,
+            pageNumber,
+            itemKey: activeCtx.itemKey,
+            attachmentKey: ann.attachmentKey ?? activeCtx.attachmentKey,
+          });
+          attachedAny = true;
+        }
+      }
+      if (attachedAny) return;
+
+      // 2. Native Zotero drag-and-drop JSON (`zotero/item`, `zotero/annotation`, `zotero/annotations`,
+      //    `application/x-zotero-annotations`, or `application/x-prism-annotation`)
+      const trimmedRaw = rawData.trim();
+      if (trimmedRaw.startsWith("{") || trimmedRaw.startsWith("[")) {
         try {
-          const parsed = JSON.parse(rawData) as unknown;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const obj = parsed as {
-              kind?: string;
-              mimeType?: string;
-              dataBase64?: string;
-              name?: string;
-              caption?: string;
-              pdfCropRef?: {
-                attachmentKey: string;
-                pageIndex: number;
-                rect: [number, number, number, number];
-              };
-              annotationKey?: string;
-              annotation?: { key?: string; id?: string; text?: string; comment?: string; pageLabel?: string };
-              key?: string;
-              itemIDs?: Array<number | string>;
-              ids?: Array<number | string>;
-            };
-            if (obj.kind === "image_crop") {
+          const parsed = JSON.parse(trimmedRaw) as unknown;
+          const handleJsonAnnotationObj = async (obj: Record<string, unknown>) => {
+            const kind = typeof obj.kind === "string" ? obj.kind : undefined;
+            const annObj =
+              obj.annotation && typeof obj.annotation === "object"
+                ? (obj.annotation as Record<string, unknown>)
+                : undefined;
+            const annType = String(
+              obj.type ?? obj.annotationType ?? annObj?.type ?? "",
+            ).toLowerCase();
+            const pos = parseAnnotationPosition(obj.position ?? annObj?.position);
+            const pageIndex =
+              typeof obj.pageIndex === "number"
+                ? obj.pageIndex
+                : typeof pos?.pageIndex === "number"
+                  ? pos.pageIndex
+                  : undefined;
+            const rects = Array.isArray(obj.rects)
+              ? (obj.rects as number[][])
+              : pos?.rects;
+            const attachmentKey =
+              typeof obj.attachmentKey === "string" ? obj.attachmentKey : null;
+            const directKey = String(
+              annObj?.key ?? obj.annotationKey ?? obj.key ?? "",
+            ).trim();
+            const commentStr = String(obj.comment ?? annObj?.comment ?? "").trim();
+            const textStr = String(obj.text ?? annObj?.text ?? "").trim();
+            const rawPageLabel = Number.parseInt(
+              String(obj.pageLabel ?? annObj?.pageLabel ?? obj.pageNumber ?? ""),
+              10,
+            );
+            const pageNumber =
+              Number.isFinite(rawPageLabel) && rawPageLabel > 0
+                ? rawPageLabel
+                : typeof pageIndex === "number"
+                  ? pageIndex + 1
+                  : null;
+
+            if (kind === "image_crop" || annType === "image") {
               if (typeof obj.dataBase64 === "string" && obj.dataBase64.length > 0) {
                 this.postToWindow(replyWin, {
                   channel: BRIDGE_CHANNEL,
                   type: "host:attachMedia",
-                  mimeType: obj.mimeType || "image/png",
+                  mimeType: typeof obj.mimeType === "string" ? obj.mimeType : "image/png",
                   dataBase64: obj.dataBase64,
-                  name: obj.name || "Framed PDF figure",
-                  caption: obj.caption || obj.name || "Framed PDF figure",
-                  pdfCropRef: obj.pdfCropRef,
+                  name: typeof obj.name === "string" ? obj.name : "Framed PDF figure",
+                  caption:
+                    typeof obj.caption === "string"
+                      ? obj.caption
+                      : typeof obj.name === "string"
+                        ? obj.name
+                        : "Framed PDF figure",
+                  pdfCropRef: obj.pdfCropRef as
+                    | {
+                        attachmentKey: string;
+                        pageIndex: number;
+                        rect: [number, number, number, number];
+                      }
+                    | undefined,
                 });
+                attachedAny = true;
                 return;
               }
-              if (obj.annotationKey) {
-                await attachByItem(
-                  await Zotero.Items.getByLibraryAndKeyAsync(libraryID, obj.annotationKey),
-                );
-                if (attachedKeys.size > 0) return;
+              if (directKey) {
+                const item = await getItemByKey(directKey);
+                if (item) {
+                  await attachByItem(item);
+                  if (attachedAny) return;
+                }
               }
-              const crop = captureCurrentReaderPageImage(this.win);
-              if (crop) {
-                this.postToWindow(replyWin, {
-                  channel: BRIDGE_CHANNEL,
-                  type: "host:attachMedia",
-                  ...crop,
-                });
+              await attachAreaCrop({
+                annotationKey: directKey || undefined,
+                attachmentKey,
+                pageIndex,
+                rects,
+                pageLabel: pageNumber,
+                comment: commentStr || undefined,
+              });
+              return;
+            }
+
+            if (directKey) {
+              const item = await getItemByKey(directKey);
+              if (item) {
+                await attachByItem(item);
                 return;
               }
             }
-            const directKey = obj.annotation?.key ?? obj.annotationKey ?? obj.key;
-            if (typeof directKey === "string" && directKey.trim()) {
-              await attachByItem(
-                await Zotero.Items.getByLibraryAndKeyAsync(libraryID, directKey.trim()),
-              );
-              if (attachedKeys.size > 0) return;
+
+            const combined = combineAnnotationTextAndComment(textStr, commentStr);
+            if (combined) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:attachSelection",
+                text: combined,
+                pageNumber,
+                itemKey: activeCtx.itemKey,
+                attachmentKey: attachmentKey ?? activeCtx.attachmentKey,
+              });
+              attachedAny = true;
             }
-            if (obj.annotation?.text || obj.annotation?.comment) {
-              const annText = String(obj.annotation.text ?? obj.annotation.comment ?? "").trim();
-              const pageNum = Number.parseInt(String(obj.annotation.pageLabel ?? ""), 10);
-              if (annText) {
-                this.postToWindow(replyWin, {
-                  channel: BRIDGE_CHANNEL,
-                  type: "host:attachSelection",
-                  text: annText,
-                  pageNumber: Number.isFinite(pageNum) && pageNum > 0 ? pageNum : null,
-                  itemKey: null,
-                  attachmentKey: null,
-                });
-                return;
+          };
+
+          if (Array.isArray(parsed)) {
+            for (const entry of parsed.slice(0, 10)) {
+              if (entry && typeof entry === "object") {
+                await handleJsonAnnotationObj(entry as Record<string, unknown>);
+              } else if (typeof entry === "number" || typeof entry === "string") {
+                const num = Number(entry);
+                if (Number.isFinite(num) && num > 0) {
+                  await attachByItem(Zotero.Items.get(num));
+                } else if (typeof entry === "string" && entry.trim()) {
+                  await attachByItem(await getItemByKey(entry));
+                }
+              }
+            }
+          } else if (parsed && typeof parsed === "object") {
+            const rec = parsed as Record<string, unknown>;
+            if (Array.isArray(rec.annotations)) {
+              for (const entry of rec.annotations.slice(0, 10)) {
+                if (entry && typeof entry === "object") {
+                  await handleJsonAnnotationObj(entry as Record<string, unknown>);
+                }
+              }
+            } else {
+              await handleJsonAnnotationObj(rec);
+            }
+            const idList = Array.isArray(rec.itemIDs)
+              ? rec.itemIDs
+              : Array.isArray(rec.ids)
+                ? rec.ids
+                : Array.isArray(rec.keys)
+                  ? rec.keys
+                  : [];
+            for (const rawId of idList.slice(0, 10)) {
+              const num = Number(rawId);
+              if (Number.isFinite(num) && num > 0) {
+                await attachByItem(Zotero.Items.get(num));
+              } else if (typeof rawId === "string" && rawId.trim()) {
+                await attachByItem(await getItemByKey(rawId));
               }
             }
           }
-          const idList: Array<number | string> = Array.isArray(parsed)
-            ? parsed
-            : Array.isArray((parsed as { itemIDs?: unknown }).itemIDs)
-              ? ((parsed as { itemIDs: Array<number | string> }).itemIDs)
-              : Array.isArray((parsed as { ids?: unknown }).ids)
-                ? ((parsed as { ids: Array<number | string> }).ids)
-                : [];
-          for (const rawId of idList.slice(0, 8)) {
-            const num = Number(rawId);
-            if (Number.isFinite(num) && num > 0) {
-              await attachByItem(Zotero.Items.get(num));
-            } else if (typeof rawId === "string" && rawId.trim()) {
-              await attachByItem(
-                await Zotero.Items.getByLibraryAndKeyAsync(libraryID, rawId.trim()),
-              );
-            }
-          }
-          if (attachedKeys.size > 0) return;
+          if (attachedAny) return;
         } catch {
           // Fall through to URI/key parsing
         }
       }
 
-      // 2. `zotero://select/library/items/<KEY>` or `zotero://open-pdf/library/items/<KEY>` or collections
-      for (const m of rawData.matchAll(/zotero:\/\/(?:select|open-pdf)\/[^/\s]+\/items\/([A-Z0-9]{8})/gi)) {
-        const key = m[1]?.toUpperCase();
-        if (key) {
-          await attachByItem(await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key));
+      // 3. `zotero://` URIs (prioritizing `?annotation=<KEY>` over parent `items/<KEY>`)
+      const combinedUris = [rawData, payload.html ?? "", payload.plainText ?? ""]
+        .filter(Boolean)
+        .join("\n");
+      const uriTargets = parseZoteroUriTargets(combinedUris);
+      for (const annKey of uriTargets.annotationKeys.slice(0, 10)) {
+        await attachByItem(await getItemByKey(annKey));
+      }
+      for (const itemKey of uriTargets.itemKeys.slice(0, 10)) {
+        await attachByItem(await getItemByKey(itemKey));
+      }
+      for (const colKey of uriTargets.collectionKeys.slice(0, 10)) {
+        const col = getCollectionByKey(colKey);
+        if (col) {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachMention",
+            mention: buildMentionCandidateFromCollection(col),
+            focusInput: true,
+          });
+          attachedKeys.add(colKey);
+          attachedAny = true;
         }
       }
-      for (const m of rawData.matchAll(/zotero:\/\/select\/[^/\s]+\/collections\/([A-Z0-9]{8})/gi)) {
-        const colKey = m[1]?.toUpperCase();
-        if (colKey) {
-          const col = Zotero.Collections.getByLibraryAndKey(libraryID, colKey);
-          if (col && typeof col === "object" && !col.deleted) {
-            this.postToWindow(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:attachMention",
-              mention: buildMentionCandidateFromCollection(col),
-              focusInput: true,
-            });
-            attachedKeys.add(colKey);
-          }
-        }
-      }
+      if (attachedAny) return;
 
-      // 3. Comma/newline-separated numeric item IDs (Zotero tree drag format)
-      if (attachedKeys.size === 0 && /^\s*\d+(?:[\s,]+\d+)*\s*$/.test(rawData)) {
-        for (const token of rawData.trim().split(/[\s,]+/).slice(0, 8)) {
+      // 4. Comma/newline-separated numeric item IDs (Zotero library tree drag format)
+      if (/^\s*\d+(?:[\s,]+\d+)*\s*$/.test(trimmedRaw)) {
+        for (const token of trimmedRaw.split(/[\s,]+/).slice(0, 10)) {
           const num = Number(token);
           if (Number.isFinite(num) && num > 0) {
             await attachByItem(Zotero.Items.get(num));
           }
         }
+        if (attachedAny) return;
+      }
+
+      // 5. Fallback plain text (e.g. Zotero drag whose HTML wasn't in the DB yet)
+      const fallbackText = (payload.plainText ?? "").trim();
+      if (fallbackText) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachSelection",
+          text: fallbackText,
+          pageNumber: extractPageNumberFromText(fallbackText) ?? activeCtx.currentPage ?? null,
+          itemKey: activeCtx.itemKey,
+          attachmentKey: activeCtx.attachmentKey,
+        });
+        attachedAny = true;
+        return;
+      }
+
+      // 6. Cross-principal Gecko fallback: if a drag came from Zotero's active PDF Reader
+      //    and Gecko stripped the cross-frame `DataTransfer`, inspect the reader's live selection
+      //    or currently selected annotation(s)!
+      if (payload.fallbackInspectActiveDrag) {
+        const reader = getActiveReader(activeCtx.attachmentKey);
+        const selectedIds =
+          ((reader as unknown as { _state?: { selectedAnnotationIDs?: string[] } })?._state
+            ?.selectedAnnotationIDs ?? []);
+        for (const annId of selectedIds.slice(0, 5)) {
+          await attachByItem(await getItemByKey(annId));
+        }
+        if (attachedAny) return;
+
+        const viewerWin = getReaderPdfViewerWindow(reader);
+        const liveSel = viewerWin?.getSelection?.()?.toString?.()?.trim();
+        if (liveSel) {
+          const pageInfo = getReaderPageInfo(reader);
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachSelection",
+            text: liveSel,
+            pageNumber: pageInfo.currentPage ?? activeCtx.currentPage ?? null,
+            itemKey: activeCtx.itemKey,
+            attachmentKey: activeCtx.attachmentKey,
+          });
+          attachedAny = true;
+          return;
+        }
+      }
+
+      if (!attachedAny) {
+        logger.debug(
+          `Dropped payload produced no attachable items (mimeType=${payload.mimeType ?? "none"}, rawLen=${rawData.length}, htmlLen=${payload.html?.length ?? 0}).`,
+        );
       }
     } catch (err) {
       logger.debug(`Dropped Zotero payload resolution skipped: ${String(err)}`);
@@ -2934,7 +4692,270 @@ export class SidebarHost {
     }
   }
 
+  private getResearchPersona(): ResearchPersonaConfig {
+    return parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
+  }
+
+  private getUiLocale(): UiLocalePreference {
+    return sanitizeUiLocalePreference(getPref<string>("uiLocale", "auto"));
+  }
+
+  private getResolvedUiLocale(): ResolvedUiLocale {
+    return resolveUiLocale(this.getUiLocale(), this.getZoteroLocale());
+  }
+
+  private getZoteroLocale(): string {
+    try {
+      if (typeof Zotero !== "undefined") {
+        const loc = (Zotero as unknown as { locale?: string }).locale;
+        if (typeof loc === "string" && loc.trim()) return loc.trim();
+      }
+    } catch {
+      // Fallback below
+    }
+    return "en-US";
+  }
+
+  private getStarterPrompts(): StarterPromptItem[] {
+    return parseStarterPromptsPref(getPref<string>("starterPrompts", "[]"));
+  }
+
+  private async handleExportSettingsBackup(replyWin: Window): Promise<void> {
+    try {
+      const allSkills = await skillsManager.listSkills();
+      const backup = buildSecretFreeSettingsBackup({
+        version: Zotero.Prism?.data.info?.version ?? "1.0.0",
+        providers: providerStore.listProfiles(),
+        activeProviderId: providerStore.getActiveProviderId(),
+        taskRouting: providerStore.getTaskRouting(),
+        effortByProvider: providerStore.getEffortByProvider(),
+        preferences: {
+          storageMode: this.getStorageMode(),
+          fontSize: this.getFontSize(),
+          uiFontSize: this.getUiFontSize(),
+          toggleShortcut: this.getToggleShortcut(),
+          maxToolSteps: this.getMaxToolSteps(),
+          showCostEstimates: this.getShowCostEstimates(),
+          autoCompactEnabled: this.getAutoCompactEnabled(),
+          enableProviderNativeTools: this.getEnableProviderNativeTools(),
+          enablePromptCaching: this.getEnablePromptCaching(),
+          uiLocale: this.getUiLocale(),
+          monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
+          autoCheckUpdates: updateCheckerHost.isAutoCheckEnabled(),
+        },
+        researchPersona: this.getResearchPersona(),
+        starterPrompts: this.getStarterPrompts(),
+        privacyGuard: getPrivacyGuardConfig(),
+        inboundMcpMode: inboundMcpServer.getStatus().mode,
+        externalMcpServers: mcpClientManager.listServers(),
+        allSkills,
+      });
+
+      const saved = await promptSaveFileCrossVersion(replyWin, {
+        title: "Export Prism Settings Backup (Secret-Free)",
+        defaultFileName: "prism-settings-backup.json",
+        defaultExtension: "json",
+        filterLabel: "JSON Files (*.json)",
+        filterPattern: "*.json",
+        data: JSON.stringify(backup, null, 2),
+      });
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupExportResult",
+        ok: saved.ok,
+        message: saved.ok
+          ? `${saved.message} (API keys & tokens strictly excluded.)`
+          : saved.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupExportResult",
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handlePickSettingsBackupFile(replyWin: Window): Promise<void> {
+    try {
+      const opened = await promptOpenTextFileCrossVersion(replyWin, {
+        title: "Import Prism Settings Backup (JSON)",
+        filterLabel: "JSON Files (*.json)",
+        filterPattern: "*.json",
+      });
+      if (!opened.ok || !opened.text) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:settingsBackupPreview",
+          ok: false,
+          message: opened.message,
+        });
+        return;
+      }
+
+      const parsed = parseSettingsBackup(opened.text);
+      if (!parsed.ok) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:settingsBackupPreview",
+          ok: false,
+          message: parsed.error,
+        });
+        return;
+      }
+
+      const summaries = providerStore.listSummaries();
+      const allSkills = await skillsManager.listSkills();
+      const preview = buildSettingsBackupImportPreview(parsed.backup, {
+        existingProviderIds: summaries.map((p) => p.id),
+        existingProviderIdsWithKeys: summaries.filter((p) => p.hasApiKey).map((p) => p.id),
+        existingSkillIds: allSkills.map((s) => s.id),
+        existingMcpServerIds: mcpClientManager.listServers().map((s) => s.id),
+      });
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupPreview",
+        ok: true,
+        rawJson: opened.text,
+        preview,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupPreview",
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleApplySettingsBackup(replyWin: Window, rawJson: string): Promise<void> {
+    try {
+      const parsed = parseSettingsBackup(rawJson);
+      if (!parsed.ok) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:settingsBackupImportResult",
+          ok: false,
+          message: parsed.error,
+        });
+        return;
+      }
+
+      const backup = parsed.backup;
+      const existingProfiles = providerStore.listProfiles();
+      const { merged, addedIds, idRemap } = mergeImportedProviders(
+        existingProfiles,
+        backup.providers,
+      );
+
+      const remappedRouting: TaskRoutingConfig = { ...providerStore.getTaskRouting() };
+      for (const [role, pid] of Object.entries(backup.taskRouting)) {
+        if (pid) {
+          remappedRouting[role as keyof TaskRoutingConfig] = idRemap[pid] ?? pid;
+        }
+      }
+      const remappedEfforts: Record<string, ReasoningEffort> = {
+        ...providerStore.getEffortByProvider(),
+      };
+      for (const [pid, eff] of Object.entries(backup.effortByProvider)) {
+        remappedEfforts[idRemap[pid] ?? pid] = eff;
+      }
+      const remappedActive =
+        backup.activeProviderId ? (idRemap[backup.activeProviderId] ?? backup.activeProviderId) : null;
+
+      providerStore.applyImportedMetadata(merged, remappedActive, remappedRouting, remappedEfforts);
+
+      // Apply non-secret preferences
+      setPref("storageMode", backup.preferences.storageMode);
+      setPref("fontSize", backup.preferences.fontSize);
+      setPref("uiFontSize", backup.preferences.uiFontSize);
+      setPref("toggleShortcut", backup.preferences.toggleShortcut);
+      setPref("maxToolSteps", backup.preferences.maxToolSteps);
+      setPref("showCostEstimates", backup.preferences.showCostEstimates);
+      setPref("autoCompactEnabled", backup.preferences.autoCompactEnabled);
+      setPref("enableProviderNativeTools", backup.preferences.enableProviderNativeTools);
+      setPref("enablePromptCaching", backup.preferences.enablePromptCaching);
+      setPref("uiLocale", backup.preferences.uiLocale);
+      setPref("researchPersona", JSON.stringify(backup.researchPersona));
+      setPref("starterPrompts", JSON.stringify(backup.starterPrompts));
+      if (typeof backup.preferences.monthlySpendAlertUsd === "number") {
+        usageLedgerManager.setMonthlyAlertUsd(backup.preferences.monthlySpendAlertUsd);
+      }
+      if (typeof backup.preferences.autoCheckUpdates === "boolean") {
+        setPref("autoCheckUpdates", backup.preferences.autoCheckUpdates);
+      }
+      if (backup.privacyGuard) {
+        savePrivacyGuardConfig(backup.privacyGuard);
+      }
+
+      // Apply ecosystem configs without wiping existing local MCP auth tokens
+      inboundMcpServer.setMode(backup.ecosystem.inboundMcpMode);
+      for (const server of backup.ecosystem.externalMcpServers) {
+        await mcpClientManager.saveServer({ server });
+      }
+      for (const skill of backup.ecosystem.userSkills) {
+        await skillsManager.saveSkill(skill);
+      }
+      for (const builtinId of backup.ecosystem.disabledBuiltinSkillIds) {
+        await skillsManager.toggleSkill(builtinId, false);
+      }
+
+      this.refreshSidenavTooltips();
+      void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
+      this.broadcastProviders();
+      void this.broadcastEcosystemState();
+
+      const keyHint =
+        addedIds.length > 0
+          ? ` Remember to enter local API keys for ${addedIds.length} newly imported provider${addedIds.length === 1 ? "" : "s"} in API Providers.`
+          : "";
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupImportResult",
+        ok: true,
+        message: `Settings backup restored cleanly.${keyHint}`,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:settingsBackupImportResult",
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private getLibraryCollectionsSnapshot(libraryID?: number): LibraryCollectionOption[] {
+    try {
+      const targetLibId = libraryID ?? Zotero.Libraries.userLibraryID;
+      const rawCols = Zotero.Collections.getByLibrary(targetLibId, true) ?? [];
+      const tree = buildCollectionPaths(
+        rawCols
+          .filter((c) => c && !c.deleted)
+          .map((c) => {
+            const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+            return {
+              id: c.id,
+              key: c.key,
+              name: c.name,
+              parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+            };
+          }),
+      );
+      return tree
+        .map((c) => ({ key: c.key, name: c.name, path: c.path }))
+        .sort((a, b) => a.path.localeCompare(b.path));
+    } catch {
+      return [];
+    }
+  }
+
   private broadcastProviders(): void {
+    const context = detectReadingContext(this.win);
     const payload: HostToUiMessage = {
       channel: BRIDGE_CHANNEL,
       type: "host:providersUpdated",
@@ -2950,6 +4971,16 @@ export class SidebarHost {
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
+      enablePromptCaching: this.getEnablePromptCaching(),
+      researchPersona: this.getResearchPersona(),
+      libraryCollections: this.getLibraryCollectionsSnapshot(context.libraryID),
+      uiLocale: this.getUiLocale(),
+      zoteroLocale: this.getZoteroLocale(),
+      starterPrompts: this.getStarterPrompts(),
+      monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
+      privacyGuard: getPrivacyGuardConfig(),
+      spendDashboard: usageLedgerManager.getSnapshotSync(),
+      updateState: updateCheckerHost.getState(Zotero.Prism?.data.info?.version ?? "1.0.0"),
       toggleShortcut: this.getToggleShortcut(),
     };
     for (const slot of this.slots.values()) {
@@ -2962,6 +4993,40 @@ export class SidebarHost {
       this.postToWindow(settingsWin, payload);
     }
     this.broadcastSemanticIndexStatus();
+  }
+
+  private broadcastSpendDashboard(dashboard: SpendDashboardSnapshot): void {
+    const payload: HostToUiMessage = {
+      channel: BRIDGE_CHANNEL,
+      type: "host:spendDashboardUpdated",
+      dashboard,
+    };
+    const settingsWin = this.getSettingsWindow();
+    if (settingsWin) {
+      this.postToWindow(settingsWin, payload);
+    }
+    for (const slot of this.slots.values()) {
+      if (slot.uiReady) {
+        this.postToSlot(slot, payload);
+      }
+    }
+  }
+
+  private broadcastUpdateStatus(state: UpdateCheckState): void {
+    const payload: HostToUiMessage = {
+      channel: BRIDGE_CHANNEL,
+      type: "host:updateStatus",
+      state,
+    };
+    const settingsWin = this.getSettingsWindow();
+    if (settingsWin) {
+      this.postToWindow(settingsWin, payload);
+    }
+    for (const slot of this.slots.values()) {
+      if (slot.uiReady) {
+        this.postToSlot(slot, payload);
+      }
+    }
   }
 
   private broadcastSemanticIndexStatus(): void {
@@ -2989,18 +5054,7 @@ export class SidebarHost {
   private async buildEcosystemState(): Promise<import("../core/types").EcosystemStateSnapshot> {
     const externalMcpServers = mcpClientManager.listServers();
     const skills = await skillsManager.listSkills();
-    const summaries = providerStore.listSummaries();
-    const activeId = providerStore.getActiveProviderId();
-    const activeSummary = summaries.find((p) => p.id === activeId) ?? summaries[0];
-    const activeNativeTools =
-      this.getEnableProviderNativeTools() && activeSummary && activeSummary.category !== "other"
-        ? (activeSummary.capabilities.nativeServerTools ?? [])
-        : [];
-    const slashCommands = await skillsManager.buildSlashCommands(
-      BUILTIN_ZOTERO_TOOLS,
-      externalMcpServers,
-      activeNativeTools,
-    );
+    const slashCommands = await skillsManager.buildSlashCommands();
     return {
       inboundMcp: inboundMcpServer.getStatus(),
       externalMcpServers,
@@ -3106,10 +5160,11 @@ export class SidebarHost {
     const context = detectReadingContext(this.win);
     this.lastContextKey = JSON.stringify(context);
 
+    const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
     this.postToWindow(targetWin, {
       channel: BRIDGE_CHANNEL,
       type: "host:init",
-      version: Zotero.Prism?.data.info?.version ?? "0.1.0",
+      version: currentVersion,
       platform: detectPlatform(),
       storageMode: this.getStorageMode(),
       fontSize: this.getFontSize(),
@@ -3119,6 +5174,16 @@ export class SidebarHost {
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
+      enablePromptCaching: this.getEnablePromptCaching(),
+      researchPersona: this.getResearchPersona(),
+      libraryCollections: this.getLibraryCollectionsSnapshot(context.libraryID),
+      uiLocale: this.getUiLocale(),
+      zoteroLocale: this.getZoteroLocale(),
+      starterPrompts: this.getStarterPrompts(),
+      monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
+      privacyGuard: getPrivacyGuardConfig(),
+      spendDashboard: usageLedgerManager.getSnapshotSync(),
+      updateState: updateCheckerHost.getState(currentVersion),
       toggleShortcut: this.getToggleShortcut(),
       providers: providerStore.listSummaries(),
       activeProviderId: providerStore.getActiveProviderId(),
@@ -3131,6 +5196,20 @@ export class SidebarHost {
 
     void this.refreshAllConfiguredModels(false);
 
+    // FR-15.3 & NFR-7: strictly opt-in, at-most-once-per-24h, fail-silent update check
+    void updateCheckerHost.maybeAutoCheck({
+      currentVersion,
+      fetchImpl: this.getNonStreamingFetch(),
+    });
+
+    void usageLedgerManager.getDashboardSnapshot().then((dashboard) => {
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:spendDashboardUpdated",
+        dashboard,
+      });
+    });
+
     void semanticIndexManager
       .getStatus({ key: context.itemKey, title: context.title })
       .then((status) => {
@@ -3141,6 +5220,17 @@ export class SidebarHost {
         });
       });
     void this.sendEcosystemStateToWindow(targetWin);
+
+    if (targetWin === this.settingsWin && this.pendingSettingsPreset) {
+      const preset = this.pendingSettingsPreset;
+      this.pendingSettingsPreset = null;
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:openSettingsPreset",
+        tab: preset.tab,
+        newProviderCategory: preset.newProviderCategory,
+      });
+    }
   }
 
   private pushContext(force: boolean): void {
@@ -3150,6 +5240,14 @@ export class SidebarHost {
       return;
     }
     this.lastContextKey = serialized;
+    const nextPaperKey = context.itemKey ?? null;
+    if (nextPaperKey !== this.lastActivePaperKey) {
+      this.lastActivePaperKey = nextPaperKey;
+      void cleanupGeminiExplicitCaches({
+        exceptPaperKey: nextPaperKey ?? undefined,
+        fetchImpl: this.getNonStreamingFetch(),
+      });
+    }
     if (context.source === "reader" && context.itemKey) {
       semanticIndexManager.notifyPaperOpened(this.win, context.itemKey);
     }
@@ -3204,6 +5302,66 @@ export class SidebarHost {
         ...mediaPayload,
       });
     }
+    if (this.pendingMultiPaperCompare) {
+      const comparePayload = this.pendingMultiPaperCompare;
+      this.pendingMultiPaperCompare = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:startMultiPaperCompare",
+        ...comparePayload,
+      });
+    }
+    if (this.pendingOpenExtraction) {
+      const extPayload = this.pendingOpenExtraction;
+      this.pendingOpenExtraction = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:openExtractionDrawer",
+        preferredSourceId: extPayload.preferredSourceId,
+        sources: extractionManager.listSources(this.win),
+      });
+    }
+  }
+
+  private async handleOpenChatSearchResult(
+    replyWin: Window,
+    storeKey: string,
+    sessionId: string,
+    nodeId?: string,
+  ): Promise<void> {
+    try {
+      if (storeKey !== WORKSPACE_STORE_KEY && typeof Zotero !== "undefined") {
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(
+          Zotero.Libraries.userLibraryID,
+          storeKey,
+        );
+        if (item && !item.deleted) {
+          const zWin = this.win as ZoteroHostWindow & {
+            ZoteroPane?: {
+              selectItem?: (itemID: number, wait?: boolean) => Promise<boolean> | boolean;
+            };
+          };
+          // Select the paper in Zotero Library (if library tab is active) or let UI pin/open it directly
+          if (this.win.Zotero_Tabs?.selectedType !== "reader") {
+            try {
+              await zWin.ZoteroPane?.selectItem?.(item.id);
+              this.pushContext(true);
+            } catch {
+              // Non-fatal: UI still loads the exact store via host:navigateToChatNode
+            }
+          }
+        }
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:navigateToChatNode",
+        storeKey,
+        sessionId,
+        nodeId,
+      });
+    } catch (err) {
+      logger.error(err, `Failed opening chat search result ${storeKey}/${sessionId}`);
+    }
   }
 
   private postToSlot(slot: PanelSlot, message: HostToUiMessage): void {
@@ -3226,11 +5384,18 @@ export class SidebarHost {
     }
   }
 
-  public openSettingsWindow(): void {
+  public openSettingsWindow(preset?: {
+    tab?: SettingsTabId;
+    newProviderCategory?: ProviderCategory;
+  }): void {
     try {
+      if (preset && (preset.tab || preset.newProviderCategory)) {
+        this.pendingSettingsPreset = preset;
+      }
       const existing = this.getSettingsWindow();
       if (existing) {
         existing.focus();
+        this.syncSettingsWindowTitle();
         this.sendInitPayloadToWindow(existing);
         return;
       }
@@ -3250,6 +5415,7 @@ export class SidebarHost {
           "load",
           () => {
             this.settingsWin = opened;
+            this.syncSettingsWindowTitle();
             this.sendInitPayloadToWindow(opened);
             opened.addEventListener(
               "unload",

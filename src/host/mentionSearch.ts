@@ -3,7 +3,7 @@
  * Searches library items, PDF attachments, HTML snapshots, notes, tags, and collections.
  */
 
-import { scoreAndFilterMentions } from "../core/mentions";
+import { selectBalancedMentionCandidates } from "../core/mentions";
 import type { AttachedMentionContext, MentionCandidate } from "../core/types";
 import { estimateTokens } from "../core/uiHelpers";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
@@ -63,14 +63,32 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
     if (item.isRegularItem?.()) {
       const title = String(item.getField?.("title") ?? "").trim() || "Untitled item";
       const abstractText = String(item.getField?.("abstractNote") ?? "");
+      let hasPdf = false;
+      try {
+        const attIds = item.getAttachments?.() ?? [];
+        for (const attId of attIds) {
+          const att = Zotero.Items.get(attId);
+          if (att && !att.deleted && (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")) {
+            hasPdf = true;
+            break;
+          }
+        }
+      } catch {
+        // Ignore attachment check errors
+      }
+      const metaSummary = summarizeItemMeta(item);
+      const subtitleParts = [
+        metaSummary || String(item.itemType ?? "Paper"),
+        ...(hasPdf ? ["PDF"] : []),
+      ];
       return {
         id: `item:${item.key}`,
         kind: "item",
         key: item.key,
         libraryID: item.libraryID,
         label: title,
-        subtitle: summarizeItemMeta(item) || String(item.itemType ?? "Paper"),
-        estimatedTokens: Math.max(180, estimateTokens(title + " " + abstractText)),
+        subtitle: subtitleParts.join(" · "),
+        estimatedTokens: Math.max(hasPdf ? 650 : 180, estimateTokens(title + " " + abstractText)),
       };
     }
 
@@ -98,9 +116,11 @@ export function buildMentionCandidateFromItem(item: Zotero.Item): MentionCandida
         : "";
       const kind: MentionCandidate["kind"] = isPdf ? "pdf" : "snapshot";
       const fileTypeHint = isPdf
-        ? "PDF attachment"
+        ? parentTitle
+          ? "PDF"
+          : "Standalone PDF"
         : isHtml
-          ? "HTML web snapshot"
+          ? "HTML snapshot"
           : isImageFile
             ? "Image file"
             : "File attachment";
@@ -226,39 +246,87 @@ export async function searchLibraryMentions(
   }
 
   // 3. Regular items, PDF attachments, HTML snapshots, and notes
+  // NOTE: `Zotero.Items.getAll(libraryID, onlyTopLevel, includeDeleted, asIDs)` — 4th param MUST be `false`
+  // so Zotero returns hydrated `Zotero.Item[]` instead of numeric item IDs!
   try {
     const itemsApi = Zotero.Items as unknown as {
       getAll?: (
         libId: number,
         onlyTopLevel?: boolean,
         includeDeleted?: boolean,
-        excludeAnnotations?: boolean,
-      ) => Promise<Zotero.Item[]>;
+        asIDs?: boolean,
+      ) => Promise<Array<Zotero.Item | number>>;
     };
-    const allItems =
+    const rawItems =
       typeof itemsApi?.getAll === "function"
-        ? await itemsApi.getAll(libraryID, false, false, true)
+        ? await itemsApi.getAll(libraryID, false, false, false)
         : [];
+    const allItems: Zotero.Item[] = [];
+    for (const entry of rawItems) {
+      if (typeof entry === "number") {
+        const resolved = Zotero.Items.get(entry);
+        if (resolved) allItems.push(resolved);
+      } else if (entry && typeof entry === "object") {
+        allItems.push(entry);
+      }
+    }
 
     // When query is empty, scan recent items for instant popup (<15ms);
     // when query is non-empty, scan across the full library so older items remain discoverable.
     const trimmedQuery = query.trim().toLowerCase();
     const scanItems =
       !trimmedQuery && allItems.length > 900 ? allItems.slice(allItems.length - 900) : allItems;
+
+    // Collect each regular paper's primary PDF attachment key so we don't list a redundant
+    // duplicate child PDF alongside the parent paper (since `@Paper` already attaches metadata + PDF).
+    // Standalone PDFs, secondary/supplementary PDFs, and web/file attachments remain directly listed.
+    const redundantPrimaryPdfKeys = new Set<string>();
+    const paperPdfFilenames = new Map<string, string>();
+    for (const item of scanItems) {
+      if (!item || item.deleted || !item.isRegularItem?.()) continue;
+      try {
+        const attIds = item.getAttachments?.() ?? [];
+        for (const attId of attIds) {
+          const att = Zotero.Items.get(attId);
+          if (
+            att &&
+            !att.deleted &&
+            (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")
+          ) {
+            redundantPrimaryPdfKeys.add(att.key);
+            const fname = String(att.attachmentFilename ?? att.getField?.("title") ?? "").toLowerCase();
+            if (fname) paperPdfFilenames.set(item.key, fname);
+            break;
+          }
+        }
+      } catch {
+        // Ignore attachment scan errors
+      }
+    }
+
     for (let i = scanItems.length - 1; i >= 0; i -= 1) {
       const item = scanItems[i];
-      if (!item) continue;
+      if (!item || item.isAnnotation?.()) continue;
+      if (item.isAttachment?.() && redundantPrimaryPdfKeys.has(item.key)) continue;
       if (trimmedQuery) {
         const quickTitle = String(
           item.getField?.("title") ?? item.attachmentFilename ?? "",
         ).toLowerCase();
+        const parentTitle = item.parentItem
+          ? String(item.parentItem.getField?.("title") ?? "").toLowerCase()
+          : "";
+        const attachedPdfName = paperPdfFilenames.get(item.key) ?? "";
         const quickMatch =
           quickTitle.includes(trimmedQuery) ||
+          parentTitle.includes(trimmedQuery) ||
+          attachedPdfName.includes(trimmedQuery) ||
           item.key.toLowerCase().includes(trimmedQuery) ||
           Boolean(item.isNote?.());
         if (!quickMatch) {
-          // Also check first author's last name before skipping
-          const firstAuthor = String(item.getCreators?.()?.[0]?.lastName ?? "").toLowerCase();
+          // Also check first author's last name (on item or parent paper) before skipping
+          const authorSource =
+            item.isRegularItem?.() || !item.parentItem ? item : item.parentItem;
+          const firstAuthor = String(authorSource.getCreators?.()?.[0]?.lastName ?? "").toLowerCase();
           if (!firstAuthor.includes(trimmedQuery)) {
             continue;
           }
@@ -273,7 +341,7 @@ export async function searchLibraryMentions(
     logger.debug(`Mention search items skipped: ${String(err)}`);
   }
 
-  return scoreAndFilterMentions(candidates, query, { limit: 24 });
+  return selectBalancedMentionCandidates(candidates, query, { perKindLimit: 24, maxTotal: 96 });
 }
 
 async function readAttachmentTextExcerpt(att: Zotero.Item, maxChars = 4200): Promise<string> {
@@ -382,14 +450,20 @@ export async function hydrateMentionsForSystemPrompt(
               : isHtml
                 ? "HTML Snapshot"
                 : "File Attachment";
+        const parent = att.parentItem && att.parentItem.isRegularItem?.() ? att.parentItem : null;
+        const parentMeta = parent ? summarizeItemMeta(parent) : "";
+        const parentLine = parent
+          ? `- Parent Paper: ${String(parent.getField?.("title") ?? "").trim()}${parentMeta ? ` (${parentMeta})` : ""} (itemKey: ${parent.key})`
+          : "";
         sections.push(
           [
             `### @${kindLabel}: ${mention.label} (attachmentKey: ${att.key})`,
+            ...(parentLine ? [parentLine] : []),
             excerpt
               ? excerpt
               : isImageFile
                 ? `(Image attachment "${filename || mention.label}", MIME: ${mime || "image/*"}. Drag or attach the image directly to inspect pixels visually.)`
-                : `(No cached full text available yet for "${filename || mention.label}"; inspect parent paper metadata or ask user to index attachment.)`,
+                : `(No cached full text available yet for "${filename || mention.label}"; call read_paper_pages${parent ? ` with itemKey "${parent.key}"` : ""} or inspect parent paper metadata.)`,
           ].join("\n"),
         );
         continue;

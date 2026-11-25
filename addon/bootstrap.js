@@ -29,6 +29,14 @@ async function startup({ id, version, rootURI }, _reason) {
     chromeHandle = aomStartup.registerChrome(manifestURI, [
       ["content", "__addonRef__", "content/"],
       ["locale", "__addonRef__", "en-US", "locale/en-US/"],
+      ["locale", "__addonRef__", "en-GB", "locale/en-GB/"],
+      ["locale", "__addonRef__", "zh-CN", "locale/zh-CN/"],
+      ["locale", "__addonRef__", "zh-HK", "locale/zh-HK/"],
+      ["locale", "__addonRef__", "zh-TW", "locale/zh-HK/"],
+      ["locale", "__addonRef__", "ja-JP", "locale/ja-JP/"],
+      ["locale", "__addonRef__", "ja", "locale/ja-JP/"],
+      ["locale", "__addonRef__", "ko-KR", "locale/ko-KR/"],
+      ["locale", "__addonRef__", "ko", "locale/ko-KR/"],
     ]);
   } catch (err) {
     log(`registerChrome failed: ${err}`);

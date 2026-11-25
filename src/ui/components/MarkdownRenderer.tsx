@@ -7,6 +7,7 @@ import {
 } from "../../core/markdown/markdownItEngine";
 import type { MermaidDiagramSvg } from "../../core/markdown/mermaidSvg";
 import type { CitationAnchor } from "../../core/types";
+import { useI18n } from "../i18nContext";
 import { CheckIcon, CopyIcon } from "./Icons";
 
 export function MathFormula({
@@ -207,6 +208,7 @@ function InteractiveDiagramBlock({
   entry: RenderedCodeBlockEntry;
   onCopy: (text: string) => void;
 }): JSX.Element {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
 
@@ -220,7 +222,7 @@ function InteractiveDiagramBlock({
             class="prism-code-copy"
             onClick={() => setShowSource((v) => !v)}
           >
-            <span>{showSource ? "Preview" : "Source"}</span>
+            <span>{showSource ? t("common.preview") : t("common.source")}</span>
           </button>
           <button
             type="button"
@@ -232,7 +234,7 @@ function InteractiveDiagramBlock({
             }}
           >
             {copied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span>{copied ? t("common.copied") : t("common.copy")}</span>
           </button>
         </div>
       </div>
@@ -303,6 +305,7 @@ export function MarkdownRenderer({
   onCopy,
   onOpenImage,
 }: MarkdownRendererProps): JSX.Element {
+  const { t } = useI18n();
   const doc = useMemo(
     () => renderMarkdownDocument(content, citations),
     [content, citations],
@@ -347,9 +350,9 @@ export function MarkdownRenderer({
         event.preventDefault();
         onCopy(block.code);
         const orig = copyBtn.textContent;
-        copyBtn.textContent = "Copied ✓";
+        copyBtn.textContent = `${t("common.copied")} ✓`;
         setTimeout(() => {
-          copyBtn.textContent = orig || "Copy";
+          copyBtn.textContent = orig || t("common.copy");
         }, 1200);
       }
       return;
@@ -430,13 +433,13 @@ export function MarkdownRenderer({
         >
           <span class="prism-popover-head">
             <span class="prism-popover-title">
-              {hoveredCitation.citation.paperTitle ?? "Cited Passage"}
+              {hoveredCitation.citation.paperTitle ?? t("msg.citedPassage")}
             </span>
             <span class="prism-popover-page">p. {hoveredCitation.citation.pageNumber}</span>
           </span>
           <span class="prism-popover-quote">“{hoveredCitation.citation.quoteSnippet}”</span>
           <span class="prism-popover-hint">
-            Click to jump &amp; highlight sentence on p. {hoveredCitation.citation.pageNumber}
+            {t("msg.popoverJumpHint", { page: hoveredCitation.citation.pageNumber })}
           </span>
         </span>
       )}

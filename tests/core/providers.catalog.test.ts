@@ -5,11 +5,13 @@ import {
   clampUiFontSize,
   estimateUsageCostUsd,
   formatCompactModelName,
+  getPresetModelsForProfile,
   isLikelyEmbeddingModel,
   normalizeBaseUrl,
   resolveApiStyle,
   resolveEffectiveContextTokens,
   resolveModelCapabilities,
+  resolveSelectorModelsForProfile,
 } from "../../src/core/providers/catalog";
 
 describe("provider catalog & model capabilities (4-category model)", () => {
@@ -205,5 +207,68 @@ describe("provider catalog & model capabilities (4-category model)", () => {
     expect(resolveModelCapabilities("other", "openai", "nomic-embed-text").supportsTools).toBe(
       false,
     );
+  });
+
+  it("provides multi-model lineups for all four model families in the selector with live-model preference and fallback", () => {
+    // Built-in presets exist for all four families (OpenAI, Claude, Google, Others/DeepSeek)
+    expect(getPresetModelsForProfile("openai", "openai").length).toBeGreaterThan(4);
+    expect(getPresetModelsForProfile("claude", "claude").length).toBeGreaterThan(4);
+    expect(getPresetModelsForProfile("google", "google").length).toBeGreaterThan(4);
+    expect(
+      getPresetModelsForProfile("other", "openai", "https://api.deepseek.com/v1"),
+    ).toEqual(["deepseek-chat", "deepseek-reasoner"]);
+
+    // When live fetch hasn't populated models yet, official families still expose up to 6 chat models (no embeddings)
+    const claudeFallback = resolveSelectorModelsForProfile(
+      { category: "claude", apiStyle: "claude", model: "claude-sonnet-5-5" },
+      undefined,
+      6,
+    );
+    expect(claudeFallback).toHaveLength(6);
+    expect(claudeFallback).toContain("claude-opus-5-5");
+    expect(claudeFallback).toContain("claude-sonnet-5-5");
+    expect(claudeFallback).toContain("claude-haiku-5-5");
+
+    const openaiFallback = resolveSelectorModelsForProfile(
+      { category: "openai", apiStyle: "openai", model: "gpt-6.2-astra" },
+      [],
+      6,
+    );
+    expect(openaiFallback).toHaveLength(6);
+    expect(openaiFallback).toContain("gpt-6.2-astra");
+    expect(openaiFallback).toContain("gpt-6.2-sol");
+    expect(openaiFallback.some((m) => /embed/i.test(m))).toBe(false);
+
+    const googleFallback = resolveSelectorModelsForProfile(
+      { category: "google", apiStyle: "google", model: "gemini-4-argon" },
+      [],
+      6,
+    );
+    expect(googleFallback).toHaveLength(6);
+    expect(googleFallback).toContain("gemini-4-argon");
+    expect(googleFallback).toContain("gemini-3.8-flash");
+    expect(googleFallback.some((m) => /embed/i.test(m))).toBe(false);
+
+    // When live fetch returns >= 2 models (e.g., DeepSeek live endpoints), prefer live models directly
+    const deepseekLive = resolveSelectorModelsForProfile(
+      {
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-flash",
+      },
+      ["deepseek-v4-pro", "deepseek-flash"],
+      6,
+    );
+    expect(deepseekLive).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
+
+    // Active custom/older model is always preserved inside the selector chips
+    const activePreserved = resolveSelectorModelsForProfile(
+      { category: "claude", apiStyle: "claude", model: "claude-haiku-4-5" },
+      undefined,
+      4,
+    );
+    expect(activePreserved).toHaveLength(4);
+    expect(activePreserved).toContain("claude-haiku-4-5");
   });
 });

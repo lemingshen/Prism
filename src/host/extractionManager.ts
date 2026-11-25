@@ -24,12 +24,15 @@ import type {
   ExtractionRow,
   ExtractionSourceOption,
   ExtractionTableState,
+  PrivacyBlockedEvent,
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import { extractPaperBundle, selectRelevantPagesFromBundle } from "./pdfTextIndex";
+import { evaluatePrivacyForZoteroTargets } from "./privacyGuardHost";
 import { providerStore } from "./providerStore";
+import { usageLedgerManager } from "./usageLedgerManager";
 import { promptSaveFileCrossVersion } from "./zoteroDbHelpers";
 
 function isInternalItem(item: Zotero.Item): boolean {
@@ -214,6 +217,7 @@ class ExtractionManager {
     },
     runtime: ProviderRuntime,
     onUpdate: (table: ExtractionTableState) => void,
+    onPrivacyBlocked?: (blocked: PrivacyBlockedEvent) => void,
   ): Promise<ExtractionTableState> {
     this.cancelActiveRun();
     const controller = new win.AbortController();
@@ -311,6 +315,37 @@ class ExtractionManager {
       return this.latestTable!;
     }
 
+    // FR-14.2 & NFR-8: Enforce Local-Only Privacy Guardrail BEFORE any extraction network calls
+    const privacyCheck = await evaluatePrivacyForZoteroTargets({
+      profile,
+      items: papers,
+      touchedCollectionKeys:
+        request.sourceKind === "collection" && request.sourceKey ? [request.sourceKey] : [],
+    });
+    if (!privacyCheck.decision.allowed) {
+      table.running = false;
+      if (this.activeAbort === controller) {
+        this.activeAbort = null;
+      }
+      onPrivacyBlocked?.({
+        operation: "extraction",
+        providerId: profile.id,
+        providerName: profile.name,
+        reason: privacyCheck.decision.reason ?? "protected_item",
+        matches: privacyCheck.decision.matches,
+        localProviders: privacyCheck.localProviders,
+        retryContext: {
+          extractionRequest: {
+            sourceKind: request.sourceKind,
+            sourceKey: request.sourceKey,
+            sourceLabel: request.sourceLabel,
+            columns: cleanCols,
+          },
+        },
+      });
+      return this.latestTable ?? table;
+    }
+
     const apiKey = providerStore.resolveApiKey(profile.id);
     if (profile.apiKeyRequired !== false && !apiKey) {
       table.running = false;
@@ -377,6 +412,14 @@ class ExtractionManager {
             signal: controller.signal,
             runtime,
           });
+
+          if (res.usage) {
+            void usageLedgerManager.recordUsage({
+              profile,
+              usage: res.usage,
+              kind: "extraction",
+            });
+          }
 
           if (res.aborted || controller.signal.aborted) {
             row.status = "error";

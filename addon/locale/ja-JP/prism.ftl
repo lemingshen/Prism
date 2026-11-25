@@ -1,0 +1,23 @@
+prism-name = Prism
+prism-description = Zotero 向けのローカル優先・BYOK マルチモーダル AI リサーチアシスタント
+prism-toggle-sidebar = Prism AI サイドバーを切り替え
+prism-toolbar-tooltip = Prism AI リサーチアシスタント
+prism-menu-ask-selection = 選択箇所を Prism に質問
+prism-menu-translate-selection = Prism で翻訳
+prism-prefs-title = Prism AI 設定
+prism-prefs-intro = ローカルまたはクラウド LLM プロバイダー（BYOK）、履歴同期モード、読解アシスタント設定を構成します。
+prism-prefs-storage-mode = チャット履歴の同期モード
+prism-prefs-storage-attachment = 子添付ファイル（WebDAV / Zotero ストレージ）
+prism-prefs-storage-note = 子ノート（Zotero データ同期 / グループライブラリ）
+prism-prefs-font-size = チャット本文フォントサイズ
+prism-prefs-ui-font-size = プラグイン UI フォントサイズ
+prism-prefs-default-size = 13px（既定）
+prism-prefs-open-settings =
+    .label = Prism 設定ウィンドウを開く…
+prism-prefs-window-desc = OpenAI・Claude・Google・その他（カスタム URL / ローカル）、モデルルーティング、表示言語、文字サイズ、エージェント制御は専用の設定ウィンドウで設定できます。API キーはローカルの Zotero ログインマネージャーに暗号化保存され、同期されません。
+
+prism-menu-ask-item = この論文を Prism に質問
+prism-menu-add-to-chat = Prism チャットに追加
+prism-menu-compare-papers = 選択した論文を Prism で比較
+prism-menu-extract-selected = Prism で比較表を抽出
+prism-menu-ask-collection = このコレクションを Prism に質問

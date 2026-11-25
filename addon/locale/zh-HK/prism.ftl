@@ -1,0 +1,23 @@
+prism-name = Prism
+prism-description = 專為 Zotero 打造的本機優先、BYOK 多模態 AI 研究助手
+prism-toggle-sidebar = 切換 Prism AI 側邊欄
+prism-toolbar-tooltip = Prism AI 研究助手
+prism-menu-ask-selection = 向 Prism 提問所選內容
+prism-menu-translate-selection = 使用 Prism 翻譯
+prism-prefs-title = Prism AI 設定
+prism-prefs-intro = 設定本機或雲端大模型服務商（BYOK）、對話同步模式與閱讀助手預設值。
+prism-prefs-storage-mode = 對話紀錄同步模式
+prism-prefs-storage-attachment = 儲存為子附件（WebDAV / Zotero 檔案同步）
+prism-prefs-storage-note = 儲存為子筆記（Zotero 資料同步 / 群組文獻庫）
+prism-prefs-font-size = 對話內文字號
+prism-prefs-ui-font-size = 附加元件介面字號
+prism-prefs-default-size = 13px（預設）
+prism-prefs-open-settings =
+    .label = 開啟 Prism 設定視窗…
+prism-prefs-window-desc = 請在 Prism 專屬設定視窗中設定 OpenAI、Claude、Google 與其他（自訂網址或本機）模型、任務模型路由、介面語言、字號及安全護欄。所有 API 金鑰均加密儲存於本機 Zotero 密碼管理員，絕不同步。
+
+prism-menu-ask-item = 向 Prism 提問此文獻
+prism-menu-add-to-chat = 加入 Prism 對話
+prism-menu-compare-papers = 在 Prism 中對比所選文獻
+prism-menu-extract-selected = 在 Prism 中擷取對比表格
+prism-menu-ask-collection = 向 Prism 提問此分類

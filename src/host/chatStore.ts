@@ -20,6 +20,7 @@ import {
   type PaperChatStore,
   type StorageMode,
 } from "../core/types";
+import { chatSearchIndexManager } from "./chatSearchIndexManager";
 import { logger } from "./logger";
 import {
   decodeBase64,
@@ -466,6 +467,10 @@ export class ChatStoreManager {
       finalStore = { ...finalStore, activeSessionId: newest?.id ?? null };
     }
 
+    if (hasStoreMeaningfulContent(finalStore)) {
+      void chatSearchIndexManager.indexStore(finalStore, libraryID);
+    }
+
     return { store: finalStore, mergedConflict, mediaDataUrls };
   }
 
@@ -486,6 +491,9 @@ export class ChatStoreManager {
 
     // Fast non-synced local cache updates right away (marked unsynced until Zotero write completes)
     void this.writeLocalCache(cleanStore, false);
+    if (hasStoreMeaningfulContent(cleanStore)) {
+      void chatSearchIndexManager.indexStore(cleanStore, libraryID);
+    }
 
     const existing = this.pendingFlushes.get(storeKey);
     if (existing?.timer) {
@@ -779,6 +787,7 @@ export class ChatStoreManager {
       if (io && cachePath) {
         await io.remove(cachePath, { ignoreAbsent: true }).catch(() => {});
       }
+      void chatSearchIndexManager.removeStore(storeKey);
 
       let purgedItem = false;
       const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
@@ -876,6 +885,7 @@ export class ChatStoreManager {
    * Tears down pending timers and flushes all queued stores cleanly on plugin shutdown (`NFR-2`).
    */
   public destroy(): void {
+    chatSearchIndexManager.destroy();
     void this.flushAll().finally(() => {
       this.inFlightWrites.clear();
     });

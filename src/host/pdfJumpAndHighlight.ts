@@ -14,6 +14,9 @@ import type { CitationAnchor } from "../core/types";
 import { computeWorkerClient } from "./computeWorkerClient";
 import { logger } from "./logger";
 import {
+  findAndFlashDomQuoteInReader,
+  getReaderContentWindows,
+  getReaderDocumentType,
   getReaderPdfViewerApp,
   getReaderPdfViewerWindow,
   type ZoteroReaderCompat,
@@ -201,8 +204,55 @@ export async function jumpToCitationAndHighlight(
 
     const safePageIndex = Math.max(0, Number.isFinite(citation.pageIndex) ? citation.pageIndex : 0);
     const pageNumber = Math.max(1, citation.pageNumber || safePageIndex + 1);
+    const mime = String(attachment.attachmentContentType ?? "").toLowerCase();
+    const isNonPdfAttachment =
+      citation.readerType === "epub" ||
+      citation.readerType === "snapshot" ||
+      mime.includes("epub") ||
+      mime.includes("html") ||
+      mime.includes("xhtml");
 
-    await Zotero.Reader.open(attachment.id, { pageIndex: safePageIndex });
+    const openParams: Record<string, unknown> = citation.cfi
+      ? { cfi: citation.cfi }
+      : { pageIndex: safePageIndex };
+    await Zotero.Reader.open(attachment.id, openParams as never);
+
+    if (isNonPdfAttachment) {
+      let reader: ZoteroReaderCompat | null = null;
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        reader = findReaderByAttachmentId(attachment.id);
+        if (reader && getReaderContentWindows(reader).length > 0) {
+          break;
+        }
+        await sleep(win, 120);
+      }
+      if (reader) {
+        if (citation.cfi) {
+          const navFn =
+            reader.navigate ?? reader._internalReader?.navigate ?? reader._primaryView?.navigate;
+          if (typeof navFn === "function") {
+            try {
+              await navFn.call(reader, { cfi: citation.cfi });
+              await sleep(win, 180);
+            } catch {
+              // Non-fatal CFI navigation failure
+            }
+          }
+        }
+        const docType = getReaderDocumentType(reader, attachment);
+        const toast = citation.label
+          ? `Cited · ${citation.label}`
+          : citation.sectionTitle
+            ? `Cited · ${citation.sectionTitle}`
+            : docType === "epub"
+              ? `Cited · EPUB Sec ${pageNumber}`
+              : `Cited · Snapshot`;
+        if (citation.quoteSnippet?.trim()) {
+          findAndFlashDomQuoteInReader(reader, citation.quoteSnippet, toast);
+        }
+      }
+      return true;
+    }
 
     // Poll briefly (non-blocking) until the reader viewer iframe & target page textLayer finish rendering
     let reader: ZoteroReaderCompat | null = null;
