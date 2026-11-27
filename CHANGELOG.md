@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-27
+
 ### Added
 - **Provider-Native Prompt Caching (Epic 10):**
   - Automatic Anthropic `cache_control` ephemeral breakpoints for system instructions, tools, attached PDFs, and rolling conversation prefixes (with Settings toggle).
@@ -15,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Cache-read/cache-write token telemetry and cache-adjusted USD cost estimation on every turn.
 - **Research Persona, Response Language & Bilingual Reading (Epic 11):**
   - Persistent global and per-collection Research Persona system instructions with quick enable/disable indicator.
-  - Configurable preferred response language (`Auto`, English, Simplified/Traditional Chinese, Japanese, German, French, Spanish, or custom).
+  - Configurable preferred response language (`Auto`, English, Simplified/Traditional Chinese, Japanese, German, French, Spanish, or custom) plus independent `/translate` target language configuration.
   - Reader text-selection **Translate with Prism** action and built-in `/translate` academic translation skill.
 - **Multi-Paper Workflows, Academic Citation Export & Reader Parity (Epic 12):**
   - Right-click multi-select Zotero Library actions: **Compare Selected Papers in Prism** and **Extract Comparison Table in Prism**.
@@ -34,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - GitHub Actions CI (`.github/workflows/ci.yml`) and automated Release + Zotero Auto-Update manifest publishing (`.github/workflows/release.yml`).
   - Opt-in, fail-silent **Check for Updates** indicator in Settings (at most once per 24 hours) with quick access to Zotero's Add-ons Manager.
   - Added public repository `README.md`, `CHANGELOG.md`, and `LICENSE`.
+- **Proactive Agent, Split Read/Write Permissions & Chat Navigation:**
+  - Granular **Read** vs. **Write** tool approval controls for built-in Zotero tools and external MCP servers, with automatic continuation right after user approval or clarification.
+  - Hierarchical Zotero collection tree recognition and nested path-safe collection management.
+  - Gemini-style right-side **Chat History Turn Navigator** minimap & hover outline for jumping cleanly between conversation turns.
+  - Real-time sticky auto-scroll during live generation with instant upward-scroll yield and a floating **Scroll to latest** button.
+
+### Changed
+- **API-Accurate Model Context Windows:** Live `/models` metadata extraction and up-to-date defaults (including 1M context windows for DeepSeek Flash/V4-class models).
+- **Cross-Model Multimodal Context Continuity:** Full multimodal conversation history (text, images, tool outputs, and attachments) is preserved consistently when switching models or providers mid-thread.
+- **Smooth Composer Typing & Lower Latency:** Eliminated per-keystroke full-tree re-renders and Markdown re-serialization in both the main composer and inline message editor, memoized `MarkdownRenderer`, and parallelized agent tool initialization for faster first response.
 
 ## [1.0.0] - 2026-11-24
 
