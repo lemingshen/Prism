@@ -18,6 +18,7 @@ declare namespace _ZoteroTypes {
       "autoCompactEnabled": boolean;
       "enableProviderNativeTools": boolean;
       "enablePromptCaching": boolean;
+      "autoTaskRouting": boolean;
       "webSearchProvider": string;
       "webSearchMaxResults": number;
       "webSearchSearxngUrl": string;

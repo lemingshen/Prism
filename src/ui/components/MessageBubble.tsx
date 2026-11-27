@@ -2,32 +2,44 @@ import type { JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { getNodeMarkdownText, type SiblingInfo } from "../../core/chat/tree";
 import { getReasoningEffortLabel } from "../../core/i18n";
+import { isDedicatedImageGenerationModel } from "../../core/providers/catalog";
 import type {
   AcademicCopyFormat,
   ApprovalProposal,
+  AttachedMentionContext,
+  AttachedSlashCommand,
   ChatNode,
   CitationAnchor,
+  ClarificationAnswer,
+  MentionCandidate,
+  SlashCommandCandidate,
+  StreamStatusPhase,
   ToolActivityRecord,
 } from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import { ApprovalCard } from "./ApprovalCard";
+import { ClarificationCard } from "./ClarificationCard";
 import {
   BookIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloseIcon,
   CodeIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
   FileTextIcon,
+  FolderIcon,
+  GlobeIcon,
   MoreHorizontalIcon,
   NoteIcon,
   PrismIcon,
   QuoteIcon,
   RefreshIcon,
   SparklesIcon,
+  TagIcon,
 } from "./Icons";
 import { MarkdownComposer, type DraftMediaAttachment } from "./MarkdownComposer";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -38,20 +50,42 @@ interface MessageBubbleProps {
   mediaDataUrls?: Record<string, string>;
   isStreaming?: boolean;
   isReasoningStreaming?: boolean;
+  streamStatusPhase?: StreamStatusPhase | null;
   initialReasoningElapsedMs?: number;
   disabledActions?: boolean;
   showCostEstimates?: boolean;
   onCopy: (text: string) => void;
   onOpenUrl: (url: string) => void;
-  onOpenImage?: (src: string, alt: string) => void;
+  onOpenImage?: (
+    src: string,
+    alt: string,
+    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+  ) => void;
   onSaveImageToNote?: (src: string, alt: string) => void;
+  onDownloadImage?: (src: string, alt: string) => void;
   onSwitchBranch: (delta: -1 | 1) => void;
-  onEditUserMessage?: (newText: string, addedImages?: DraftMediaAttachment[]) => void;
+  onEditUserMessage?: (
+    newText: string,
+    addedImages?: DraftMediaAttachment[],
+    options?: {
+      attachedMentions?: AttachedMentionContext[];
+      attachedCommands?: AttachedSlashCommand[];
+    },
+  ) => void;
+  mentionCandidates?: MentionCandidate[];
+  mentionLoading?: boolean;
+  onSearchMentions?: (query: string) => void;
+  slashCommands?: SlashCommandCandidate[];
   onRegenerate?: () => void;
   onOpenSettings?: () => void;
   onCompactContext?: () => void;
   onSwitchToLocalProvider?: () => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
+  onOpenImportedPaper?: (target: {
+    itemKey: string;
+    attachmentKey?: string;
+    libraryID?: number;
+  }) => void;
   onApproveProposal?: (
     proposalId: string,
     selectedItemIds: string[],
@@ -60,6 +94,11 @@ interface MessageBubbleProps {
   ) => void;
   onRejectProposal?: (proposalId: string, proposal: ApprovalProposal) => void;
   onUndoProposal?: (proposalId: string, proposal: ApprovalProposal) => void;
+  onSubmitClarification?: (
+    clarificationId: string,
+    answers: ClarificationAnswer[],
+    skipped?: boolean,
+  ) => void;
   hasActivePaper?: boolean;
   onSaveReplyAsNote?: (input: {
     title: string;
@@ -185,6 +224,9 @@ function ThinkingDisclosure({
   toolActivities,
   isStreaming,
   isThinkingActive,
+  streamStatusPhase,
+  hasPendingClarification,
+  hasPendingApproval,
   onCopy,
   onOpenUrl,
   onOpenImage,
@@ -197,9 +239,16 @@ function ThinkingDisclosure({
   toolActivities?: ToolActivityRecord[];
   isStreaming: boolean;
   isThinkingActive: boolean;
+  streamStatusPhase?: StreamStatusPhase | null;
+  hasPendingClarification?: boolean;
+  hasPendingApproval?: boolean;
   onCopy: (text: string) => void;
   onOpenUrl: (url: string) => void;
-  onOpenImage?: (src: string, alt: string) => void;
+  onOpenImage?: (
+    src: string,
+    alt: string,
+    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+  ) => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -209,9 +258,25 @@ function ThinkingDisclosure({
   const hasExpandableContent = hasText || hasTools;
   const runningTools = isStreaming ? tools.filter((t) => t.status === "running") : [];
   const hasRunningTools = runningTools.length > 0;
-  const isLive = isThinkingActive || hasRunningTools;
+  const isPhaseActive =
+    isStreaming &&
+    Boolean(streamStatusPhase) &&
+    !isThinkingActive &&
+    !hasRunningTools &&
+    !hasPendingClarification &&
+    !hasPendingApproval;
+  const isContinuingAfterTools =
+    isStreaming &&
+    !isThinkingActive &&
+    !isPhaseActive &&
+    !hasRunningTools &&
+    !hasPendingClarification &&
+    !hasPendingApproval &&
+    hasTools;
+  const isLive = isThinkingActive || isPhaseActive || hasRunningTools || isContinuingAfterTools;
   const [expanded, setExpanded] = useState<boolean>(false);
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(initialElapsedMs ?? 0);
+  const [phaseElapsedMs, setPhaseElapsedMs] = useState<number>(0);
   const [copiedThoughts, setCopiedThoughts] = useState(false);
   const accumulatedMsRef = useRef<number>(initialElapsedMs ?? 0);
   const segmentStartRef = useRef<number | null>(null);
@@ -231,7 +296,7 @@ function ThinkingDisclosure({
   // Collapsed by default (both while streaming and once finished); user can expand/collapse anytime
   const isExpanded = expanded && hasExpandableContent;
 
-  // Smooth cumulative elapsed timer across multiple thinking steps & interleaved tool rounds
+  // Smooth cumulative elapsed timer strictly covering actual reasoning segments (never inflated by pre-flight/HTTP wait)
   useEffect(() => {
     if (!isThinkingActive) {
       if (segmentStartRef.current !== null) {
@@ -262,6 +327,20 @@ function ThinkingDisclosure({
     };
   }, [isThinkingActive]);
 
+  // Separate live per-phase wait timer (resets on each phase transition; never mixed into saved thinking time)
+  useEffect(() => {
+    if (!isPhaseActive || !streamStatusPhase) {
+      setPhaseElapsedMs(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setPhaseElapsedMs(0);
+    const timer = setInterval(() => {
+      setPhaseElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isPhaseActive, streamStatusPhase]);
+
   // Smooth auto-scroll inside the live reasoning viewport when expanded during streaming
   useEffect(() => {
     if (isLive && isExpanded && bodyScrollRef.current) {
@@ -276,8 +355,25 @@ function ThinkingDisclosure({
     ? liveElapsedMs
     : (reasoningDurationMs ?? (liveElapsedMs > 0 ? liveElapsedMs : undefined));
 
+  const phaseLabel =
+    streamStatusPhase === "uploading_pdf"
+      ? t("msg.phaseUploadingPdf")
+      : streamStatusPhase === "discovering_mcp"
+        ? t("msg.phaseDiscoveringMcp")
+        : streamStatusPhase === "connecting_model"
+          ? t("msg.phaseConnectingModel")
+          : streamStatusPhase === "preparing_tools"
+            ? t("msg.phasePreparingTools")
+            : streamStatusPhase === "preparing_context"
+              ? t("msg.phasePreparingContext")
+              : null;
+
   const summaryMetaParts: string[] = [];
-  if (displayDurationMs && displayDurationMs >= 100) {
+  if (isPhaseActive) {
+    if (phaseElapsedMs >= 1000) {
+      summaryMetaParts.push(formatDurationSeconds(phaseElapsedMs));
+    }
+  } else if (displayDurationMs && displayDurationMs >= 100) {
     summaryMetaParts.push(formatDurationSeconds(displayDurationMs));
   }
   if (hasTools) {
@@ -295,15 +391,25 @@ function ThinkingDisclosure({
     ? activeStepHeading
       ? t("msg.thinkingStep", { step: activeStepHeading })
       : t("msg.thinking")
-    : hasRunningTools && latestRunningTool
-      ? t("msg.runningTool", { name: latestRunningTool.name })
-      : displayDurationMs && displayDurationMs >= 100
-        ? t("msg.thoughtFor", { duration: formatDurationSeconds(displayDurationMs) })
-        : hasTools && !hasText
-          ? tools.length === 1
-            ? t("msg.usedToolsOne")
-            : t("msg.usedTools", { count: tools.length })
-          : t("msg.thoughtProcess");
+    : isStreaming && hasPendingClarification
+      ? t("clarify.waitingHeader")
+      : isStreaming && hasPendingApproval
+        ? t("approval.waitingHeader")
+        : hasRunningTools && latestRunningTool
+          ? latestRunningTool.name === "ask_user_questions"
+            ? t("clarify.waitingHeader")
+            : t("msg.runningTool", { name: latestRunningTool.name })
+          : isPhaseActive && phaseLabel
+            ? phaseLabel
+            : isContinuingAfterTools
+              ? t("msg.continuing")
+              : displayDurationMs && displayDurationMs >= 100
+                ? t("msg.thoughtFor", { duration: formatDurationSeconds(displayDurationMs) })
+                : hasTools && !hasText
+                  ? tools.length === 1
+                    ? t("msg.usedToolsOne")
+                    : t("msg.usedTools", { count: tools.length })
+                  : t("msg.thoughtProcess");
 
   return (
     <div
@@ -365,18 +471,28 @@ function ThinkingDisclosure({
                     {t("msg.toolCalls", { count: tools.length })}
                   </div>
                   <div class="prism-tool-row">
-                    {tools.map((act) => (
-                      <span
-                        key={act.id}
-                        class={`prism-tool-chip status-${act.status}`}
-                        title={act.summary ?? act.name}
-                      >
-                        <span class="prism-tool-name">{act.name}</span>
-                        <span>
-                          {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
+                    {tools.map((act) => {
+                      const isAutoRoute = act.name.startsWith("auto_route:");
+                      const displayLabel = isAutoRoute
+                        ? act.summary
+                          ? t("msg.autoRoutedTool", { target: act.summary })
+                          : act.name
+                        : act.name === "generate_image" && act.summary
+                          ? `${t("providers.native.image_generation")} · ${act.summary}`
+                          : act.name;
+                      return (
+                        <span
+                          key={act.id}
+                          class={`prism-tool-chip status-${act.status} ${isAutoRoute ? "is-route" : ""}`}
+                          title={act.summary ?? act.name}
+                        >
+                          <span class="prism-tool-name">{displayLabel}</span>
+                          <span>
+                            {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
+                          </span>
                         </span>
-                      </span>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -434,6 +550,7 @@ export function MessageBubble({
   mediaDataUrls,
   isStreaming = false,
   isReasoningStreaming = false,
+  streamStatusPhase = null,
   initialReasoningElapsedMs,
   disabledActions = false,
   showCostEstimates = true,
@@ -441,16 +558,23 @@ export function MessageBubble({
   onOpenUrl,
   onOpenImage,
   onSaveImageToNote,
+  onDownloadImage,
   onSwitchBranch,
   onEditUserMessage,
+  mentionCandidates = [],
+  mentionLoading = false,
+  onSearchMentions,
+  slashCommands = [],
   onRegenerate,
   onOpenSettings,
   onCompactContext,
   onSwitchToLocalProvider,
   onJumpToCitation,
+  onOpenImportedPaper,
   onApproveProposal,
   onRejectProposal,
   onUndoProposal,
+  onSubmitClarification,
   hasActivePaper = false,
   onSaveReplyAsNote,
   onExportReplyDocx,
@@ -474,10 +598,11 @@ export function MessageBubble({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [compactionExpanded, setCompactionExpanded] = useState(false);
-  const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editText, setEditText] = useState(content);
   const [editImages, setEditImages] = useState<DraftMediaAttachment[]>([]);
+  const [editMentions, setEditMentions] = useState<AttachedMentionContext[]>([]);
+  const [editCommands, setEditCommands] = useState<AttachedSlashCommand[]>([]);
 
   const closeMoreMenu = useCallback(() => {
     setMoreMenuOpen(false);
@@ -574,7 +699,44 @@ export function MessageBubble({
   const handleStartEdit = () => {
     setEditText(content);
     setEditImages([]);
+    setEditMentions(node.attachedMentions ? [...node.attachedMentions] : []);
+    setEditCommands(node.attachedCommands ? [...node.attachedCommands] : []);
     setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditImages([]);
+    setEditMentions([]);
+    setEditCommands([]);
+  };
+
+  const handleSelectEditMention = (candidate: MentionCandidate) => {
+    setEditMentions((prev) =>
+      prev.some((m) => m.id === candidate.id) ? prev : [...prev, candidate],
+    );
+  };
+
+  const handleSelectEditSlashCommand = (cmd: SlashCommandCandidate) => {
+    if (cmd.kind !== "skill" && cmd.kind !== "mcp" && cmd.kind !== "tool") return;
+    setEditCommands((prev) =>
+      prev.some((c) => c.id === cmd.id)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: cmd.id,
+              kind: cmd.kind,
+              trigger: cmd.trigger,
+              label: cmd.label,
+              badge: cmd.badge,
+              skillId: cmd.skillId,
+              toolName: cmd.toolName,
+              serverId: cmd.serverId,
+              serverName: cmd.serverName,
+            },
+          ],
+    );
   };
 
   if (node.kind === "compaction") {
@@ -619,13 +781,52 @@ export function MessageBubble({
     );
   }
 
-  const displayImageUrls: Array<{ src: string; alt: string }> = [];
+  // Legacy fallback for older saved images that lacked `part.model`:
+  // 1) Check if this turn recorded a `generate_image` tool call with an explicit target summary (`Provider · model`).
+  // 2) Only fall back to `node.model` when `node.model` itself is an image-generation model (never blame Claude/DeepSeek!).
+  const legacyImageGenSummary = node.toolActivities
+    ?.find((act) => act.name === "generate_image" && typeof act.summary === "string" && act.summary.trim().length > 0)
+    ?.summary?.trim();
+  const parseToolSummaryAttribution = (
+    summary?: string,
+  ): { provider?: string; model?: string } => {
+    if (!summary) return {};
+    const sep = summary.indexOf("·");
+    if (sep >= 0) {
+      const provider = summary.slice(0, sep).trim();
+      const model = summary.slice(sep + 1).trim();
+      return {
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+      };
+    }
+    return { model: summary };
+  };
+  const fallbackImageAttribution = (() => {
+    if (node.role !== "assistant") return {};
+    if (legacyImageGenSummary) {
+      return parseToolSummaryAttribution(legacyImageGenSummary);
+    }
+    if (node.model && isDedicatedImageGenerationModel(node.model)) {
+      return { model: node.model };
+    }
+    return {};
+  })();
+
+  const displayImageUrls: Array<{
+    src: string;
+    alt: string;
+    model?: string;
+    provider?: string;
+  }> = [];
   const displayAudioUrls: Array<{ src: string; label: string; transcript?: string }> = [];
   if (node.ephemeralImages) {
     node.ephemeralImages.forEach((img, idx) => {
       displayImageUrls.push({
         src: `data:${img.mimeType};base64,${img.dataBase64}`,
-        alt: `Generated output ${idx + 1}`,
+        alt: img.caption?.trim() || `Generated output ${idx + 1}`,
+        model: img.model ?? fallbackImageAttribution.model,
+        provider: img.provider ?? (img.model ? undefined : fallbackImageAttribution.provider),
       });
     });
   }
@@ -651,6 +852,8 @@ export function MessageBubble({
           displayImageUrls.push({
             src: hydrated,
             alt: part.caption ?? `Attachment ${part.assetId}`,
+            model: part.model ?? fallbackImageAttribution.model,
+            provider: part.provider ?? (part.model ? undefined : fallbackImageAttribution.provider),
           });
         }
       }
@@ -658,7 +861,10 @@ export function MessageBubble({
   }
 
   const canConfirmEdit =
-    editText.trim().length > 0 || editImages.length > 0 || displayImageUrls.length > 0;
+    editText.trim().length > 0 ||
+    editImages.length > 0 ||
+    displayImageUrls.length > 0 ||
+    editCommands.length > 0;
 
   const handleConfirmEdit = () => {
     const trimmed = editText.trim();
@@ -666,14 +872,76 @@ export function MessageBubble({
       return;
     }
     const added = editImages;
+    const nextMentions = editMentions;
+    const nextCommands = editCommands;
     setIsEditing(false);
     setEditImages([]);
-    onEditUserMessage?.(trimmed, added.length > 0 ? added : undefined);
+    setEditMentions([]);
+    setEditCommands([]);
+    onEditUserMessage?.(trimmed, added.length > 0 ? added : undefined, {
+      attachedMentions: nextMentions,
+      attachedCommands: nextCommands,
+    });
   };
 
   if (node.role === "user") {
+    const hasCommands = Boolean(node.attachedCommands && node.attachedCommands.length > 0);
+    const hasMentions = Boolean(node.attachedMentions && node.attachedMentions.length > 0);
+    const hasEditChips = editCommands.length > 0 || editMentions.length > 0;
     return (
       <article class="prism-msg prism-msg-user">
+        {!isEditing && (hasCommands || hasMentions) && (
+          <div class="prism-user-mentions">
+            {node.attachedCommands?.map((cmd) => (
+              <span
+                key={cmd.id}
+                class={`prism-slash-pill prism-user-command-pill kind-${cmd.kind}`}
+                title={
+                  cmd.kind === "mcp"
+                    ? cmd.toolName
+                      ? `${cmd.serverName ? `${cmd.serverName} · ` : ""}${cmd.label} (${cmd.trigger})`
+                      : `MCP Server · ${cmd.serverName ?? cmd.label} (${cmd.trigger})`
+                    : `${cmd.label}${cmd.badge ? ` · ${cmd.badge}` : ""} (${cmd.trigger})`
+                }
+              >
+                {cmd.kind === "mcp" ? <GlobeIcon size={10} /> : <SparklesIcon size={10} />}
+                <span class="prism-pill-label">
+                  {cmd.kind === "mcp"
+                    ? cmd.toolName
+                      ? cmd.serverName
+                        ? `${cmd.serverName}: ${cmd.label}`
+                        : cmd.trigger
+                      : `MCP · ${cmd.serverName ?? cmd.label}`
+                    : cmd.trigger}
+                </span>
+              </span>
+            ))}
+            {node.attachedMentions?.map((mention) => (
+              <span
+                key={mention.id}
+                class={`prism-context-pill prism-user-mention-pill kind-${mention.kind}`}
+                title={mention.subtitle ? `${mention.label} — ${mention.subtitle}` : mention.label}
+              >
+                {mention.kind === "collection" ? (
+                  <FolderIcon size={11} class="prism-pill-icon" />
+                ) : mention.kind === "tag" ? (
+                  <TagIcon size={11} class="prism-pill-icon" />
+                ) : mention.kind === "note" ? (
+                  <NoteIcon size={11} class="prism-pill-icon" />
+                ) : mention.kind === "snapshot" ? (
+                  <GlobeIcon size={11} class="prism-pill-icon" />
+                ) : (
+                  <FileTextIcon size={11} class="prism-pill-icon" />
+                )}
+                <span class="prism-user-mention-at" aria-hidden="true">
+                  @
+                </span>
+                <span class="prism-pill-label">{mention.label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
         {node.attachedQuotes && node.attachedQuotes.length > 0 && (
           <div class="prism-user-quotes">
             {node.attachedQuotes.map((quote, idx) => (
@@ -690,6 +958,79 @@ export function MessageBubble({
 
         {isEditing ? (
           <div class="prism-inline-edit-box">
+            {hasEditChips && (
+              <div class="prism-inline-edit-chips">
+                {editCommands.map((cmd) => (
+                  <span
+                    key={cmd.id}
+                    class={`prism-slash-pill kind-${cmd.kind}`}
+                    title={
+                      cmd.kind === "mcp"
+                        ? cmd.toolName
+                          ? `${cmd.serverName ? `${cmd.serverName} · ` : ""}${cmd.label} (${cmd.trigger})`
+                          : `MCP Server · ${cmd.serverName ?? cmd.label} (${cmd.trigger})`
+                        : `${cmd.label}${cmd.badge ? ` · ${cmd.badge}` : ""} (${cmd.trigger})`
+                    }
+                  >
+                    {cmd.kind === "mcp" ? <GlobeIcon size={10} /> : <SparklesIcon size={10} />}
+                    <span class="prism-pill-label">
+                      {cmd.kind === "mcp"
+                        ? cmd.toolName
+                          ? cmd.serverName
+                            ? `${cmd.serverName}: ${cmd.label}`
+                            : cmd.trigger
+                          : `MCP · ${cmd.serverName ?? cmd.label}`
+                        : cmd.trigger}
+                    </span>
+                    <button
+                      type="button"
+                      class="prism-pill-remove"
+                      title={t("composer.removeItem", { name: cmd.trigger })}
+                      onClick={() =>
+                        setEditCommands((prev) => prev.filter((c) => c.id !== cmd.id))
+                      }
+                    >
+                      <CloseIcon size={9} />
+                    </button>
+                  </span>
+                ))}
+                {editMentions.map((mention) => (
+                  <span
+                    key={mention.id}
+                    class={`prism-context-pill prism-user-mention-pill kind-${mention.kind}`}
+                    title={
+                      mention.subtitle ? `${mention.label} — ${mention.subtitle}` : mention.label
+                    }
+                  >
+                    {mention.kind === "collection" ? (
+                      <FolderIcon size={11} class="prism-pill-icon" />
+                    ) : mention.kind === "tag" ? (
+                      <TagIcon size={11} class="prism-pill-icon" />
+                    ) : mention.kind === "note" ? (
+                      <NoteIcon size={11} class="prism-pill-icon" />
+                    ) : mention.kind === "snapshot" ? (
+                      <GlobeIcon size={11} class="prism-pill-icon" />
+                    ) : (
+                      <FileTextIcon size={11} class="prism-pill-icon" />
+                    )}
+                    <span class="prism-user-mention-at" aria-hidden="true">
+                      @
+                    </span>
+                    <span class="prism-pill-label">{mention.label}</span>
+                    <button
+                      type="button"
+                      class="prism-pill-remove"
+                      title={t("composer.removeItem", { name: `@${mention.label}` })}
+                      onClick={() =>
+                        setEditMentions((prev) => prev.filter((m) => m.id !== mention.id))
+                      }
+                    >
+                      <CloseIcon size={9} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <MarkdownComposer
               value={editText}
               placeholder={t("composer.editPlaceholder")}
@@ -697,13 +1038,17 @@ export function MessageBubble({
               maxHeightPx={180}
               resizable
               resizeDirection="bottom"
+              pickerPlacement="auto"
               autoFocus
+              mentionCandidates={mentionCandidates}
+              mentionLoading={mentionLoading}
+              onSearchMentions={onSearchMentions}
+              onSelectMention={handleSelectEditMention}
+              slashCommands={slashCommands}
+              onSelectSlashCommand={handleSelectEditSlashCommand}
               onChange={setEditText}
               onSubmit={handleConfirmEdit}
-              onEscape={() => {
-                setIsEditing(false);
-                setEditImages([]);
-              }}
+              onEscape={handleCancelEdit}
               onAddImages={(items) => setEditImages((prev) => [...prev, ...items])}
               onRemoveImage={(id) => setEditImages((prev) => prev.filter((item) => item.id !== id))}
               onOpenImage={onOpenImage}
@@ -717,10 +1062,7 @@ export function MessageBubble({
                 <button
                   type="button"
                   class="prism-btn-mini"
-                  onClick={() => {
-                    setIsEditing(false);
-                    setEditImages([]);
-                  }}
+                  onClick={handleCancelEdit}
                 >
                   {t("common.cancel")}
                 </button>
@@ -798,13 +1140,12 @@ export function MessageBubble({
     );
   }
 
-  const expectsReasoning = Boolean(node.reasoningEffort && node.reasoningEffort !== "off");
   const hasToolActivities = Boolean(node.toolActivities && node.toolActivities.length > 0);
-  const isThinkingActive =
-    isStreaming &&
-    (isReasoningStreaming || (!content && !hasToolActivities && expectsReasoning));
+  const hasActivePhase = isStreaming && Boolean(streamStatusPhase);
+  const isThinkingActive = isStreaming && isReasoningStreaming;
   const hasThinkingDisclosure =
     isThinkingActive ||
+    hasActivePhase ||
     hasToolActivities ||
     Boolean(node.reasoning && node.reasoning.trim().length > 0) ||
     Boolean(node.usage?.reasoningTokens && node.usage.reasoningTokens > 0);
@@ -835,6 +1176,9 @@ export function MessageBubble({
             toolActivities={node.toolActivities}
             isStreaming={isStreaming}
             isThinkingActive={isThinkingActive}
+            streamStatusPhase={streamStatusPhase}
+            hasPendingClarification={Boolean(node.clarifications?.some((c) => c.status === "pending"))}
+            hasPendingApproval={Boolean(node.proposals?.some((p) => p.status === "pending"))}
             onCopy={onCopy}
             onOpenUrl={onOpenUrl}
             onOpenImage={onOpenImage}
@@ -850,6 +1194,8 @@ export function MessageBubble({
             onOpenUrl={onOpenUrl}
             onCopy={onCopy}
             onOpenImage={onOpenImage}
+            onDownloadImage={onDownloadImage}
+            onSaveImageToNote={onSaveImageToNote}
           />
         ) : (
           isStreaming &&
@@ -867,29 +1213,64 @@ export function MessageBubble({
                   src={img.src}
                   alt={img.alt}
                   title={t("composer.zoomImage", { name: img.alt })}
-                  onClick={() => onOpenImage?.(img.src, img.alt)}
+                  onClick={() =>
+                    onOpenImage?.(img.src, img.alt, {
+                      model: img.model,
+                      provider: img.provider,
+                    })
+                  }
                 />
                 <div class="prism-output-image-bar">
-                  {onSaveImageToNote && img.src.startsWith("data:image/") && (
+                  {img.model ? (
+                    <span
+                      class="prism-output-image-model"
+                      title={
+                        img.provider
+                          ? `${img.provider} · ${img.model}`
+                          : img.model
+                      }
+                    >
+                      <SparklesIcon size={11} />
+                      <span>
+                        {t("msg.generatedWithModel", {
+                          model: img.provider ? `${img.provider} · ${img.model}` : img.model,
+                        })}
+                      </span>
+                    </span>
+                  ) : (
+                    <span class="prism-output-image-spacer" />
+                  )}
+                  <div class="prism-output-image-actions">
+                    {onSaveImageToNote && img.src.startsWith("data:image/") && (
+                      <button
+                        type="button"
+                        class="prism-img-bar-btn"
+                        title={t("msg.saveImageToNote")}
+                        onClick={() => onSaveImageToNote(img.src, img.alt)}
+                      >
+                        <NoteIcon size={11} />
+                        <span>{t("msg.saveToNote")}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       class="prism-img-bar-btn"
-                      title={t("msg.saveImageToNote")}
-                      onClick={() => onSaveImageToNote(img.src, img.alt)}
+                      title={t("msg.downloadImage")}
+                      onClick={() => {
+                        if (onDownloadImage) {
+                          onDownloadImage(img.src, img.alt);
+                          return;
+                        }
+                        const a = document.createElement("a");
+                        a.href = img.src;
+                        a.download = `${img.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`;
+                        a.click();
+                      }}
                     >
-                      <NoteIcon size={11} />
-                      <span>{t("msg.saveToNote")}</span>
+                      <DownloadIcon size={11} />
+                      <span>{t("common.save")}</span>
                     </button>
-                  )}
-                  <a
-                    href={img.src}
-                    download={`${img.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`}
-                    class="prism-img-bar-btn"
-                    title={t("msg.downloadImage")}
-                  >
-                    <DownloadIcon size={11} />
-                    <span>{t("common.save")}</span>
-                  </a>
+                  </div>
                 </div>
               </div>
             ))}
@@ -907,95 +1288,71 @@ export function MessageBubble({
           </div>
         )}
 
-        {node.proposals && node.proposals.length > 0 && (
+        {((node.clarifications && node.clarifications.length > 0) ||
+          (node.proposals && node.proposals.length > 0)) && (
           <div class="prism-proposals-stack">
-            {node.proposals.map((proposal) => (
-              <ApprovalCard
-                key={proposal.id}
-                proposal={proposal}
-                disabled={isStreaming}
-                onApprove={(id, selectedIds, prop, occIdx) =>
-                  onApproveProposal?.(id, selectedIds, prop, occIdx)
-                }
-                onReject={(id, prop) => onRejectProposal?.(id, prop)}
-                onUndo={(id, prop) => onUndoProposal?.(id, prop)}
-                onPreviewAnnotation={(item) =>
-                  onJumpToCitation({
-                    id: item.id,
-                    itemKey: item.itemKey,
-                    attachmentKey: item.attachmentKey,
-                    pageNumber: item.pageNumber,
-                    pageIndex: item.pageIndex,
-                    quoteSnippet: item.text,
-                    paperTitle: item.paperTitle,
-                    label: `p. ${item.pageNumber}`,
-                  })
-                }
-              />
-            ))}
-          </div>
-        )}
-
-        {!isStreaming && node.citations && node.citations.length > 0 && (
-          <div class="prism-sources-panel">
-            <button
-              type="button"
-              class="prism-sources-toggle"
-              aria-expanded={sourcesExpanded}
-              onClick={() => setSourcesExpanded((v) => !v)}
-            >
-              <QuoteIcon size={11} class="prism-sources-icon" />
-              <span class="prism-sources-summary">
-                {(() => {
-                  const uniquePapers = new Set(node.citations.map((c) => c.itemKey)).size;
-                  const count = node.citations.length;
-                  return uniquePapers > 1
-                    ? t("msg.citationsMultiPaper", { count, papers: uniquePapers })
-                    : count === 1
-                      ? t("msg.citationsOne")
-                      : t("msg.citationsCount", { count });
-                })()}
-              </span>
-              <span class={`prism-thinking-chevron ${sourcesExpanded ? "is-open" : ""}`}>
-                <ChevronRightIcon size={11} />
-              </span>
-            </button>
-
-            {sourcesExpanded && (
-              <div class="prism-sources-list">
-                {node.citations.map((cit, idx) => (
-                  <button
-                    key={`${cit.id}-${idx}`}
-                    type="button"
-                    class="prism-source-card"
-                    title={
-                      cit.paperTitle
-                        ? t("msg.jumpToPageInPaper", {
-                            page: cit.pageNumber,
-                            paper: cit.paperTitle,
-                          })
-                        : t("msg.jumpToPage", { page: cit.pageNumber })
+            {[
+              ...(node.clarifications ?? []).map((clarification, idx) => ({
+                kind: "clarification" as const,
+                createdAt: clarification.createdAt ?? 0,
+                order: idx,
+                clarification,
+              })),
+              ...(node.proposals ?? []).map((proposal, idx) => ({
+                kind: "proposal" as const,
+                createdAt: proposal.createdAt ?? 0,
+                order: 10_000 + idx,
+                proposal,
+              })),
+            ]
+              .sort((a, b) => a.createdAt - b.createdAt || a.order - b.order)
+              .map((entry) =>
+                entry.kind === "clarification" ? (
+                  <ClarificationCard
+                    key={entry.clarification.id}
+                    clarification={entry.clarification}
+                    onSubmit={(clarificationId, answers, skipped) =>
+                      onSubmitClarification?.(clarificationId, answers, skipped)
                     }
-                    onClick={() => onJumpToCitation(cit)}
-                  >
-                    <div class="prism-source-card-head">
-                      <span class="prism-source-chip">{cit.label ?? cit.id}</span>
-                      <span class="prism-source-title">
-                        {cit.paperTitle ?? `${t("scope.itemBadge")} ${cit.itemKey}`}
-                      </span>
-                      <span class="prism-source-page">p. {cit.pageNumber}</span>
-                    </div>
-                    {cit.quoteSnippet && (
-                      <div class="prism-source-quote">“{cit.quoteSnippet}”</div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
+                  />
+                ) : (
+                  <ApprovalCard
+                    key={entry.proposal.id}
+                    proposal={entry.proposal}
+                    disabled={isStreaming && entry.proposal.status !== "pending"}
+                    onApprove={(id, selectedIds, prop, occIdx) =>
+                      onApproveProposal?.(id, selectedIds, prop, occIdx)
+                    }
+                    onReject={(id, prop) => onRejectProposal?.(id, prop)}
+                    onUndo={(id, prop) => onUndoProposal?.(id, prop)}
+                    onPreviewAnnotation={(item) =>
+                      onJumpToCitation({
+                        id: item.id,
+                        itemKey: item.itemKey,
+                        libraryID: item.libraryID,
+                        attachmentKey: item.attachmentKey,
+                        pageNumber: item.pageNumber,
+                        pageIndex: item.pageIndex,
+                        quoteSnippet: item.text,
+                        paperTitle: item.paperTitle,
+                        label: `p. ${item.pageNumber}`,
+                        rects: item.rects,
+                        highlightColor: item.color,
+                        matchConfidence: item.matchConfidence,
+                      })
+                    }
+                    onOpenImportedPaper={onOpenImportedPaper}
+                  />
+                ),
+              )}
           </div>
         )}
 
-        {isStreaming && <span class="prism-stream-cursor" aria-hidden="true" />}
+        {isStreaming &&
+          !node.clarifications?.some((c) => c.status === "pending") &&
+          !node.proposals?.some((p) => p.status === "pending") && (
+            <span class="prism-stream-cursor" aria-hidden="true" />
+          )}
 
         {node.error && (
           <div class="prism-error-banner">

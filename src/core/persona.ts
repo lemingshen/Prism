@@ -35,6 +35,7 @@ export const RESPONSE_LANGUAGE_OPTIONS: ResponseLanguageOption[] = [
     promptName: "Traditional Chinese (繁體中文)",
   },
   { value: "ja", label: "日本語 (Japanese)", shortBadge: "日本語", promptName: "Japanese (日本語)" },
+  { value: "ko", label: "한국어 (Korean)", shortBadge: "한국어", promptName: "Korean (한국어)" },
   { value: "de", label: "Deutsch (German)", shortBadge: "DE", promptName: "German (Deutsch)" },
   { value: "fr", label: "Français (French)", shortBadge: "FR", promptName: "French (Français)" },
   { value: "es", label: "Español (Spanish)", shortBadge: "ES", promptName: "Spanish (Español)" },
@@ -51,6 +52,8 @@ export const DEFAULT_RESEARCH_PERSONA: ResearchPersonaConfig = {
   collectionInstructions: {},
   responseLanguage: "auto",
   customResponseLanguage: "",
+  translationLanguage: "auto",
+  customTranslationLanguage: "",
 };
 
 /**
@@ -97,12 +100,30 @@ export function sanitizeResearchPersonaConfig(raw: unknown): ResearchPersonaConf
       ? obj.customResponseLanguage.replace(/\s+/g, " ").trim().slice(0, MAX_CUSTOM_LANGUAGE_CHARS)
       : "";
 
+  const rawTransLang =
+    typeof obj.translationLanguage === "string"
+      ? (obj.translationLanguage.trim() as ResponseLanguagePreset)
+      : "auto";
+  const translationLanguage: ResponseLanguagePreset = VALID_LANGUAGE_PRESETS.has(rawTransLang)
+    ? rawTransLang
+    : "auto";
+
+  const customTranslationLanguage =
+    typeof obj.customTranslationLanguage === "string"
+      ? obj.customTranslationLanguage
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, MAX_CUSTOM_LANGUAGE_CHARS)
+      : "";
+
   return {
     enabled,
     globalInstructions,
     collectionInstructions,
     responseLanguage,
     customResponseLanguage,
+    translationLanguage,
+    customTranslationLanguage,
   };
 }
 
@@ -157,6 +178,57 @@ export function resolveTargetResponseLanguage(
     displayLabel: found.label,
     shortBadge: found.shortBadge,
     promptLanguageName: found.promptName,
+  };
+}
+
+export interface ResolvedTranslationLanguage extends ResolvedResponseLanguage {
+  /** True when translation target language inherits Preferred Response Language (`translationLanguage === "auto"`) */
+  followsResponseLanguage: boolean;
+}
+
+/**
+ * Resolves the target language for `/translate` and "Translate with Prism".
+ * When `translationLanguage` is `"auto"` (or empty custom), falls back cleanly to `responseLanguage`.
+ * Setting `translationLanguage` explicitly never alters regular chat response language.
+ */
+export function resolveTargetTranslationLanguage(
+  config: ResearchPersonaConfig,
+): ResolvedTranslationLanguage {
+  const preset = config.translationLanguage ?? "auto";
+  if (preset === "auto") {
+    return {
+      ...resolveTargetResponseLanguage(config),
+      followsResponseLanguage: true,
+    };
+  }
+  if (preset === "custom") {
+    const custom = (config.customTranslationLanguage ?? "").trim();
+    if (!custom) {
+      return {
+        ...resolveTargetResponseLanguage(config),
+        followsResponseLanguage: true,
+      };
+    }
+    return {
+      isAuto: false,
+      preset: "custom",
+      displayLabel: custom,
+      shortBadge: custom.length > 10 ? `${custom.slice(0, 9).trimEnd()}…` : custom,
+      promptLanguageName: custom,
+      followsResponseLanguage: false,
+    };
+  }
+
+  const found =
+    RESPONSE_LANGUAGE_OPTIONS.find((opt) => opt.value === preset) ??
+    RESPONSE_LANGUAGE_OPTIONS[0]!;
+  return {
+    isAuto: found.value === "auto",
+    preset: found.value,
+    displayLabel: found.label,
+    shortBadge: found.shortBadge,
+    promptLanguageName: found.promptName,
+    followsResponseLanguage: found.value === "auto",
   };
 }
 
@@ -256,7 +328,7 @@ export function buildPersonaAndLanguageSystemPrompt(
  * "Translate with Prism" on a PDF text selection or saved highlight (FR-11.3).
  */
 export function buildTranslateSelectionPrompt(config: ResearchPersonaConfig): string {
-  const lang = resolveTargetResponseLanguage(config);
+  const lang = resolveTargetTranslationLanguage(config);
   if (!lang.isAuto && lang.promptLanguageName) {
     return `/translate Translate the attached passage into ${lang.promptLanguageName}, preserving all equations, symbols, citations, and domain terminology.`;
   }
@@ -299,6 +371,11 @@ export function summarizeActivePersonaTooltip(
 
   if (!resolved.language.isAuto) {
     parts.push(`Response language: ${resolved.language.displayLabel}`);
+  }
+
+  const transLang = resolveTargetTranslationLanguage(config);
+  if (!transLang.followsResponseLanguage && !transLang.isAuto) {
+    parts.push(`Translation target: ${transLang.displayLabel}`);
   }
 
   return parts.join("\n");

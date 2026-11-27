@@ -1,15 +1,36 @@
+import {
+  getBuiltinReadOperationForTool,
+  parseAgentApprovalPolicyPref,
+  shouldAutoExecuteOperation,
+} from "../core/agentApproval";
 import type { EvidenceSource } from "../core/citations";
+import {
+  formatClarificationToolResult,
+  parseClarificationToolArgs,
+} from "../core/clarification";
+import {
+  buildCollectionPaths,
+  getDescendantCollectionKeys,
+  getVenueFieldForItemType,
+  parseEditNoteOccurrenceIndex,
+  resolveCollectionReferences,
+} from "../core/libraryMutations";
 import { isLocalEndpointUrl, isPrivacyGuardActive } from "../core/privacyGuard";
 import type {
+  AgentApprovalOperation,
+  AgentApprovalPolicyConfig,
   AnnotationKind,
   ApprovalProposal,
+  ClarificationAnswer,
+  ClarificationQuestion,
   ReadingContextSnapshot,
   ToolCall,
   ToolDefinition,
   ToolResult,
 } from "../core/types";
+import { getPref } from "../utils/prefs";
 import { annotationManager, type ProposeAnnotationSpec } from "./annotationManager";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import {
   fetchWebUrlContent,
@@ -42,10 +63,15 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "get_active_paper_metadata",
     description:
-      "Retrieve bibliographic metadata (title, creators, year, venue, DOI, abstract, tags, current reader page) for the paper currently open or selected in Zotero.",
+      "Retrieve bibliographic metadata (title, itemType, creators, year, venue, DOI, abstract, tags, collections, current reader page) for the paper currently open or selected in Zotero (or a specific paper by `itemKey`).",
     parameters: {
       type: "object",
-      properties: {},
+      properties: {
+        itemKey: {
+          type: "string",
+          description: "Optional Zotero itemKey of a specific paper. Defaults to the currently active paper.",
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -147,10 +173,14 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "get_paper_annotations",
     description:
-      "Retrieve existing PDF highlights, comments, and annotations on the currently active paper's PDF attachment.",
+      "Retrieve existing PDF highlights, comments, and annotations on the currently active paper (or specified `itemKey`).",
     parameters: {
       type: "object",
       properties: {
+        itemKey: {
+          type: "string",
+          description: "Optional Zotero itemKey of the paper. Defaults to the currently active paper.",
+        },
         maxAnnotations: {
           type: "integer",
           description: "Maximum number of annotations to return (default 30).",
@@ -403,7 +433,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "list_library_taxonomy",
     description:
-      "List existing Zotero collections (keys, names, counts) and existing library tags (names, counts) so you can auto-tag papers using the user's taxonomy or assign papers to existing collections.",
+      "List existing Zotero collections (keys, names, full hierarchical paths, item counts) and existing library tags (names, counts) so you can auto-tag papers using the user's taxonomy or assign papers to collections accurately.",
     parameters: {
       type: "object",
       properties: {},
@@ -424,7 +454,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
         },
         collectionKey: {
           type: "string",
-          description: "Optional Zotero collectionKey to audit.",
+          description: "Optional Zotero collectionKey (or collection path/name) to audit.",
         },
         lookupExternal: {
           type: "boolean",
@@ -441,7 +471,7 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "update_metadata",
     description:
-      "Propose metadata repairs or edits (venue normalization, missing DOIs/abstracts/dates/pages via Crossref or explicit field values). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+      "Propose metadata repairs or edits (title, date, venue/publicationTitle/proceedingsTitle/repository, DOI, abstractNote, volume, issue, pages, publisher, url, authors, or itemType, via Crossref auto-lookup or explicit values). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
     parameters: {
       type: "object",
       properties: {
@@ -467,9 +497,19 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
                 type: "boolean",
                 description: "Allow overwriting already-populated fields (default false for external lookup, true for explicit fields).",
               },
+              itemType: {
+                type: "string",
+                description: "Optional Zotero regular item type to convert the item to (e.g. 'journalArticle', 'conferencePaper', 'preprint', 'book', 'bookSection', 'thesis', 'report').",
+              },
+              authors: {
+                type: "array",
+                items: { type: "string" },
+                description: "Optional ordered list of author full names (e.g. ['Jane Smith', 'Alex Doe']) to replace item creators.",
+              },
               fields: {
                 type: "object",
-                description: "Explicit Zotero field map (e.g. title, date, publicationTitle, DOI, abstractNote, volume, issue, pages, publisher).",
+                description: "Explicit Zotero field map (e.g. title, date, publicationTitle, proceedingsTitle, conferenceName, repository, DOI, url, abstractNote, volume, issue, pages, publisher, language, shortTitle, extra).",
+                additionalProperties: { type: "string" },
               },
             },
             additionalProperties: false,
@@ -526,13 +566,17 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
   {
     name: "assign_collections",
     description:
-      "Propose adding or removing papers in existing Zotero collections (by collectionKey or exact collection name from `list_library_taxonomy`). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
+      "Propose adding or removing papers in Zotero collections by collectionKey, full hierarchical path (e.g. 'AIoT / Sensing'), or exact collection name from `list_library_taxonomy`. Optionally set `createIfMissing: true` when the user explicitly wants to create a new collection (supports `'Existing Parent / New Child'`). Preview-First: renders an inline Approval Card diff and writes NOTHING until user approves.",
     parameters: {
       type: "object",
       properties: {
         summary: {
           type: "string",
           description: "Brief explanation of the collection assignments.",
+        },
+        createIfMissing: {
+          type: "boolean",
+          description: "Set true ONLY when the user wants to create new collection(s) if an entry in `addCollections` does not exist yet.",
         },
         assignments: {
           type: "array",
@@ -546,12 +590,16 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
               addCollections: {
                 type: "array",
                 items: { type: "string" },
-                description: "Collection keys or exact collection names to add the paper to.",
+                description: "Collection keys, hierarchical paths (e.g. 'Parent / Child'), or exact collection names to add the paper to.",
               },
               removeCollections: {
                 type: "array",
                 items: { type: "string" },
-                description: "Collection keys or exact collection names to remove the paper from.",
+                description: "Collection keys, hierarchical paths, or exact collection names to remove the paper from.",
+              },
+              createIfMissing: {
+                type: "boolean",
+                description: "Optional per-item override to create missing collections in `addCollections`.",
               },
               reason: {
                 type: "string",
@@ -797,6 +845,78 @@ export const BUILTIN_ZOTERO_TOOLS: ToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "ask_user_questions",
+    description:
+      "Proactively render 1 to 6 interactive multiple-choice clarification cards directly in the chat window BEFORE executing or staging any action/write tool (built-in or external MCP) or open-ended deliverable whenever meaningful parameters, destination/containers, timing/schedule, tags/labels, priority, scope, or candidate disambiguation were not specified by the user. Follow Discover → Clarify → Act: first call available read-only discovery tools (Prism automatically pauses for approval when needed and resumes with the real output) to inspect the user's real existing groups/lists/collections/tags/items, then populate these options with real choices rather than guessing or leaving fields blank with 'tell me later'. An Approval Card only confirms final execution and is NEVER a substitute for `ask_user_questions` when parameters are missing. The UI automatically appends a custom 'Other' input to every question (never add 'Other' manually), and NEVER output clarifying questions as plain text instead of calling this tool. Skip only for pure factual/reading questions, read-only queries, or actions where the user already specified all meaningful parameters.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description:
+            "Optional concise heading for the clarification card (e.g. 'Before I organize these papers').",
+        },
+        questions: {
+          type: "array",
+          description: "Ordered list of 1 to 6 clarifying questions for the user to answer.",
+          items: {
+            type: "object",
+            properties: {
+              header: {
+                type: "string",
+                description:
+                  "Short 1-3 word label shown on the question tab/pill (e.g. 'Scope', 'Output format', 'Collection').",
+              },
+              question: {
+                type: "string",
+                description:
+                  "Clear, concise question text ending with '?' (do not include 'select all that apply' — the UI shows that automatically).",
+              },
+              multiSelect: {
+                type: "boolean",
+                description:
+                  "Set true if the user can select multiple options; false (default) for single-choice.",
+              },
+              allowOther: {
+                type: "boolean",
+                description:
+                  "Whether to include the automatic custom 'Other...' text option (default true).",
+              },
+              options: {
+                type: "array",
+                description:
+                  "2 to 6 distinct answer choices. Put the best default first and mark it with `recommended: true` when applicable.",
+                items: {
+                  type: "object",
+                  properties: {
+                    label: {
+                      type: "string",
+                      description: "Concise choice label (1-8 words, unnumbered).",
+                    },
+                    description: {
+                      type: "string",
+                      description: "Optional brief explanation of this choice or its trade-off.",
+                    },
+                    recommended: {
+                      type: "boolean",
+                      description: "Set true on the recommended default choice if one exists.",
+                    },
+                  },
+                  required: ["label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["question", "options"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["questions"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 function stripHtml(html: string): string {
@@ -808,29 +928,462 @@ function stripHtml(html: string): string {
     .trim();
 }
 
+function safeReadZoteroField(item: Zotero.Item, field: string): string {
+  try {
+    return String(item.getField?.(field) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function parsePositiveIntArg(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const n = Number.parseInt(raw.trim(), 10);
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
+}
+
+function normalizeStringArrayArg(raw: unknown): string[] | undefined {
+  if (Array.isArray(raw)) {
+    const out = raw.map((x) => String(x ?? "").trim()).filter(Boolean);
+    return out.length > 0 ? out : undefined;
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    return [raw.trim()];
+  }
+  return undefined;
+}
+
+async function hydrateItemsByIdsLocal(ids: number[]): Promise<Zotero.Item[]> {
+  const unique = Array.from(
+    new Set(ids.filter((id) => typeof id === "number" && Number.isInteger(id) && id > 0)),
+  );
+  if (unique.length === 0) return [];
+  const itemsApi = Zotero.Items as unknown as {
+    getAsync?: (itemIds: number | number[]) => Promise<Zotero.Item | Zotero.Item[] | false>;
+    get?: (itemId: number) => Zotero.Item | false | undefined;
+  };
+  if (typeof itemsApi.getAsync === "function") {
+    try {
+      const loaded = await itemsApi.getAsync(unique);
+      if (Array.isArray(loaded)) {
+        return loaded.filter((it): it is Zotero.Item => Boolean(it && typeof it === "object"));
+      }
+    } catch {
+      // Fall back to synchronous get
+    }
+  }
+  return unique
+    .map((id) => itemsApi.get?.(id))
+    .filter((it): it is Zotero.Item => Boolean(it && typeof it === "object"));
+}
+
+function getLibraryCollectionsWithPaths(libraryId: number): Array<{
+  id: number;
+  key: string;
+  name: string;
+  path: string;
+  parentKey?: string;
+}> {
+  try {
+    const rawCols = (Zotero.Collections.getByLibrary(libraryId, true) ?? [])
+      .filter((c) => Boolean(c && !c.deleted))
+      .map((c) => {
+        const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+        return {
+          id: c.id,
+          key: c.key,
+          name: c.name,
+          parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+        };
+      });
+    return buildCollectionPaths(rawCols).map((c) => ({
+      id: c.id ?? 0,
+      key: c.key,
+      name: c.name,
+      path: c.path,
+      parentKey: c.parentKey,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 function isInternalItem(item: Zotero.Item): boolean {
   try {
     return Boolean(
-      item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG),
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+        item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+        item.hasTag?.(PRISM_WORKSPACE_TAG),
     );
   } catch {
     return false;
   }
 }
 
+/**
+ * Dynamically attached tool when an Image Generation model/route is available.
+ * Lets any tool-capable Chat/Reasoning model (Claude, GPT, Gemini, DeepSeek, etc.)
+ * ground a detailed visual prompt in the paper and delegate rendering to the user's
+ * configured Image Generation route.
+ */
+export const GENERATE_IMAGE_TOOL: ToolDefinition = {
+  name: "generate_image",
+  description:
+    "Generate a clean visual image, scientific schematic, architecture diagram, or illustration using the user's configured Image Generation model. Use this whenever the user asks to generate, draw, illustrate, visualize, or create an image or diagram. Ground the prompt accurately in the paper's concepts and labels.",
+  parameters: {
+    type: "object",
+    properties: {
+      prompt: {
+        type: "string",
+        description:
+          "Detailed visual prompt describing layout, scientific components, labels, visual style, and color palette.",
+      },
+      aspectRatio: {
+        type: "string",
+        enum: ["1:1", "16:9", "4:3", "3:4", "9:16"],
+        description:
+          "Optional aspect ratio (default 1:1; use 16:9 or 4:3 for architecture diagrams/flowcharts).",
+      },
+      caption: {
+        type: "string",
+        description: "Optional concise caption displayed beneath the generated image.",
+      },
+    },
+    required: ["prompt"],
+    additionalProperties: false,
+  },
+};
+
 export interface BuiltinToolRuntimeOptions {
   /** Snapshot of the reading context captured when the chat turn began so background turns stay bound to their paper even if the user switches tabs/collections. */
   pinnedContext?: ReadingContextSnapshot;
   /** Target LLM provider base URL for enforcing Local-Only Privacy Guardrails on tool reads (FR-14.2). */
   providerBaseUrl?: string;
+  /** Per-operation approval policy overriding persisted user preferences when provided. */
+  agentApprovalPolicy?: Partial<AgentApprovalPolicyConfig>;
   onEvidenceDiscovered?: (sources: Omit<EvidenceSource, "sourceId">[]) => void;
   onProposalCreated?: (proposal: ApprovalProposal) => void;
+  /**
+   * Pauses the active tool turn while an inline Approval Card awaits user Approve / Reject
+   * (or stream abort), returning the settled proposal so the agent immediately receives the
+   * real execution outcome and continues automatically without manual "continue".
+   */
+  onAwaitProposalApproval?: (proposal: ApprovalProposal) => Promise<ApprovalProposal | null>;
+  /** Pauses the active tool turn to present interactive clarification questions in chat and awaits the user's selections. */
+  onRequestClarification?: (input: {
+    title: string;
+    questions: ClarificationQuestion[];
+  }) => Promise<{
+    id: string;
+    status: "answered" | "skipped" | "cancelled";
+    answers: ClarificationAnswer[];
+  }>;
+  /** Called after an auto-approved operation commits directly to Zotero so host UI context refreshes. */
+  onLibraryMutated?: () => void;
+  onGenerateImage?: (args: {
+    prompt: string;
+    aspectRatio?: string;
+    caption?: string;
+  }) => Promise<{
+    ok: boolean;
+    model?: string;
+    provider?: string;
+    text?: string;
+    revisedPrompt?: string;
+    imageCount?: number;
+    error?: string;
+  }>;
+}
+
+type StagedProposalFinalStatus =
+  | "auto_applied"
+  | "approved_and_applied"
+  | "rejected_by_user"
+  | "pending_user_approval"
+  | "cancelled";
+
+function computeCommittedAppliedCount(proposal: ApprovalProposal): number {
+  return proposal.kind === "create_annotations"
+    ? (proposal.createdAnnotationKeys?.length ?? proposal.items.length)
+    : (proposal.appliedCount ?? 1);
+}
+
+async function awaitUserDecisionForProposal(
+  proposal: ApprovalProposal,
+  options?: BuiltinToolRuntimeOptions,
+  autoApplyError?: string,
+): Promise<{
+  proposal: ApprovalProposal;
+  status: StagedProposalFinalStatus;
+  autoApplied: boolean;
+  wasInteractiveHumanStep: boolean;
+  appliedCount: number;
+  autoApplyError?: string;
+}> {
+  if (!options?.onAwaitProposalApproval) {
+    return {
+      proposal,
+      status: "pending_user_approval",
+      autoApplied: false,
+      wasInteractiveHumanStep: false,
+      appliedCount: 0,
+      ...(autoApplyError ? { autoApplyError } : {}),
+    };
+  }
+  const decided = await options.onAwaitProposalApproval(proposal);
+  if (decided && decided.status === "committed") {
+    return {
+      proposal: decided,
+      status: "approved_and_applied",
+      autoApplied: false,
+      wasInteractiveHumanStep: true,
+      appliedCount: computeCommittedAppliedCount(decided),
+      ...(autoApplyError ? { autoApplyError } : {}),
+    };
+  }
+  if (decided && decided.status === "rejected") {
+    return {
+      proposal: decided,
+      status: "rejected_by_user",
+      autoApplied: false,
+      wasInteractiveHumanStep: true,
+      appliedCount: 0,
+      ...(autoApplyError ? { autoApplyError } : {}),
+    };
+  }
+  return {
+    proposal: decided ?? proposal,
+    status: "cancelled",
+    autoApplied: false,
+    wasInteractiveHumanStep: false,
+    appliedCount: 0,
+    ...(autoApplyError ? { autoApplyError } : {}),
+  };
+}
+
+async function finalizeStagedProposal(
+  proposal: ApprovalProposal,
+  operation: AgentApprovalOperation,
+  libraryId: number,
+  options?: BuiltinToolRuntimeOptions,
+): Promise<{
+  proposal: ApprovalProposal;
+  status: StagedProposalFinalStatus;
+  autoApplied: boolean;
+  wasInteractiveHumanStep: boolean;
+  appliedCount: number;
+  autoApplyError?: string;
+}> {
+  const effectivePolicy =
+    options?.agentApprovalPolicy ??
+    parseAgentApprovalPolicyPref(getPref<string>("agentApprovalPolicy", ""));
+
+  if (!shouldAutoExecuteOperation(effectivePolicy, operation)) {
+    options?.onProposalCreated?.(proposal);
+    return awaitUserDecisionForProposal(proposal, options);
+  }
+
+  options?.onProposalCreated?.({
+    ...proposal,
+    status: "applying",
+    autoApplied: true,
+    updatedAt: Date.now(),
+  });
+
+  try {
+    const committed = await libraryMutationManager.commitProposal(proposal.id, {
+      libraryID: libraryId,
+      fallbackProposal: proposal,
+      onProgress: (progressProposal) => {
+        options?.onProposalCreated?.({ ...progressProposal, autoApplied: true });
+      },
+    });
+    if (committed && committed.status === "committed") {
+      const finalCommitted: ApprovalProposal = {
+        ...committed,
+        autoApplied: true,
+        updatedAt: Date.now(),
+      };
+      options?.onProposalCreated?.(finalCommitted);
+      options?.onLibraryMutated?.();
+      return {
+        proposal: finalCommitted,
+        status: "auto_applied",
+        autoApplied: true,
+        wasInteractiveHumanStep: false,
+        appliedCount: computeCommittedAppliedCount(finalCommitted),
+      };
+    }
+    const errMsg = committed?.error || "Failed to auto-apply changes to Zotero.";
+    const fallbackPending: ApprovalProposal = {
+      ...(committed ?? proposal),
+      status: "pending",
+      autoApplied: false,
+      applyingProgress: undefined,
+      error: errMsg,
+      updatedAt: Date.now(),
+    };
+    options?.onProposalCreated?.(fallbackPending);
+    return awaitUserDecisionForProposal(fallbackPending, options, errMsg);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const fallbackPending: ApprovalProposal = {
+      ...proposal,
+      status: "pending",
+      autoApplied: false,
+      applyingProgress: undefined,
+      error: errMsg,
+      updatedAt: Date.now(),
+    };
+    options?.onProposalCreated?.(fallbackPending);
+    return awaitUserDecisionForProposal(fallbackPending, options, errMsg);
+  }
 }
 
 const PRIVACY_TOOL_BLOCK_MESSAGE =
   "Blocked by Local-Only Privacy Guardrail: this item matches a protected tag or collection and cannot be sent to a cloud LLM. Switch to a local provider (e.g., Ollama or LM Studio) to access it.";
 
+function summarizeReadToolOutput(result: ToolResult): string {
+  const raw = (result.content ?? "").trim();
+  if (!raw) {
+    return result.images?.length ? `Loaded ${result.images.length} page image(s).` : "Completed.";
+  }
+  return raw.length > 500 ? `${raw.slice(0, 500)}…` : raw;
+}
+
 export async function executeBuiltinZoteroTool(
+  win: Window,
+  call: ToolCall,
+  options?: BuiltinToolRuntimeOptions,
+): Promise<ToolResult> {
+  if (call.name === "ask_user_questions") {
+    const parsed = parseClarificationToolArgs(call.parsedArguments);
+    if (!parsed.ok) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: parsed.error }),
+        isError: true,
+      };
+    }
+    if (!options?.onRequestClarification) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          error:
+            "Interactive clarification UI is unavailable in this context. Ask the user directly in your text reply.",
+        }),
+        isError: true,
+      };
+    }
+    const resolution = await options.onRequestClarification({
+      title: parsed.title,
+      questions: parsed.questions,
+    });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      wasInteractiveHumanStep:
+        resolution.status === "answered" || resolution.status === "skipped",
+      content: formatClarificationToolResult(
+        {
+          id: resolution.id,
+          title: parsed.title,
+          questions: parsed.questions,
+        },
+        {
+          status: resolution.status,
+          answers: resolution.answers,
+        },
+      ),
+    };
+  }
+
+  const readOp = getBuiltinReadOperationForTool(call.name);
+  if (readOp) {
+    const effectivePolicy =
+      options?.agentApprovalPolicy ??
+      parseAgentApprovalPolicyPref(getPref<string>("agentApprovalPolicy", ""));
+    if (!shouldAutoExecuteOperation(effectivePolicy, readOp)) {
+      const toolDef = BUILTIN_ZOTERO_TOOLS.find((t) => t.name === call.name);
+      const proposal = libraryMutationManager.proposeReadToolCall({
+        operation: readOp,
+        toolName: call.name,
+        description: toolDef?.description,
+        argumentsJson: call.argumentsJson,
+        parsedArguments: call.parsedArguments,
+      });
+      options?.onProposalCreated?.(proposal);
+      const decision = await awaitUserDecisionForProposal(proposal, options);
+      if (decision.status === "pending_user_approval") {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({
+            status: "pending_user_approval",
+            proposalId: proposal.id,
+            toolName: call.name,
+            category: "read",
+            operation: readOp,
+            note: `Read action "${call.name}" requires user approval under the current Read permissions setting. An inline Approval Card has been presented to the user.`,
+          }),
+        };
+      }
+      if (decision.status === "rejected_by_user") {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          wasInteractiveHumanStep: true,
+          content: JSON.stringify({
+            status: "rejected_by_user",
+            proposalId: decision.proposal.id,
+            toolName: call.name,
+            category: "read",
+            operation: readOp,
+            note: `The user declined read action "${call.name}". Do not retry it without asking; acknowledge the decision or continue without this data.`,
+          }),
+        };
+      }
+      if (decision.status === "cancelled") {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({
+            status: "cancelled",
+            proposalId: proposal.id,
+            toolName: call.name,
+            category: "read",
+            operation: readOp,
+            note: `Approval for read action "${call.name}" was cancelled before execution.`,
+          }),
+        };
+      }
+      const res = await runBuiltinZoteroToolBody(win, call, options);
+      const updated = libraryMutationManager.recordReadToolResult(
+        decision.proposal.id,
+        summarizeReadToolOutput(res),
+        res.isError,
+      );
+      if (updated) {
+        options?.onProposalCreated?.(updated);
+      }
+      return {
+        ...res,
+        wasInteractiveHumanStep: true,
+      };
+    }
+  }
+
+  return runBuiltinZoteroToolBody(win, call, options);
+}
+
+async function runBuiltinZoteroToolBody(
   win: Window,
   call: ToolCall,
   options?: BuiltinToolRuntimeOptions,
@@ -871,20 +1424,70 @@ export async function executeBuiltinZoteroTool(
     }
   };
 
+  if (call.name === "generate_image") {
+    const args = call.parsedArguments ?? {};
+    const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+    const aspectRatio =
+      typeof args.aspectRatio === "string" ? args.aspectRatio.trim() : undefined;
+    const caption = typeof args.caption === "string" ? args.caption.trim() : undefined;
+    if (!prompt) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: "Missing required `prompt` argument for generate_image." }),
+        isError: true,
+      };
+    }
+    if (!options?.onGenerateImage) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          error:
+            "No Image Generation model is currently configured. Assign an image-generation model in Prism Settings → Model Routing.",
+        }),
+        isError: true,
+      };
+    }
+    const genRes = await options.onGenerateImage({ prompt, aspectRatio, caption });
+    return {
+      toolCallId: call.id,
+      name: call.name,
+      content: JSON.stringify(
+        genRes.ok
+          ? {
+              status: "generated",
+              imageCount: genRes.imageCount ?? 1,
+              provider: genRes.provider,
+              model: genRes.model,
+              ...(genRes.revisedPrompt ? { revisedPrompt: genRes.revisedPrompt } : {}),
+              ...(genRes.text ? { modelNote: genRes.text } : {}),
+              note: `The generated image has already been rendered inline in the user's chat bubble. Briefly summarize or explain it and explicitly state that it was generated using ${genRes.model ?? "the configured image model"}${genRes.provider ? ` (${genRes.provider})` : ""}, without attempting to embed raw base64 or fake markdown image links.`,
+            }
+          : { error: genRes.error ?? "Image generation failed." },
+      ),
+      isError: !genRes.ok,
+    };
+  }
+
   if (call.name === "get_active_paper_metadata") {
-    if (!context.itemKey) {
+    const targetKey =
+      typeof call.parsedArguments.itemKey === "string" && call.parsedArguments.itemKey.trim()
+        ? call.parsedArguments.itemKey.trim()
+        : context.itemKey;
+    if (!targetKey) {
       return {
         toolCallId: call.id,
         name: call.name,
         content: JSON.stringify({ error: "No active paper selected or open in Zotero." }),
       };
     }
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, context.itemKey);
-    if (!item) {
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, targetKey);
+    if (!item || item.deleted) {
       return {
         toolCallId: call.id,
         name: call.name,
-        content: JSON.stringify({ error: "Paper item not found in library." }),
+        content: JSON.stringify({ error: `Paper item "${targetKey}" not found in library.` }),
       };
     }
     if (isItemProtected(item)) {
@@ -895,22 +1498,68 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
+    const venueField = getVenueFieldForItemType(item.itemType);
+    const allCols = getLibraryCollectionsWithPaths(item.libraryID || libraryId);
+    const colById = new Map(allCols.map((c) => [c.id, c]));
+    const itemCollections = (item.getCollections?.() ?? [])
+      .map((cid) => {
+        const matched = colById.get(cid);
+        if (matched) {
+          return { key: matched.key, name: matched.name, path: matched.path };
+        }
+        const raw = Zotero.Collections.get(cid);
+        if (raw && typeof raw === "object" && !raw.deleted) {
+          return { key: raw.key, name: raw.name, path: raw.name };
+        }
+        return null;
+      })
+      .filter((c): c is { key: string; name: string; path: string } => Boolean(c));
+
+    const venueValue =
+      safeReadZoteroField(item, venueField) ||
+      safeReadZoteroField(item, "publicationTitle") ||
+      safeReadZoteroField(item, "proceedingsTitle") ||
+      safeReadZoteroField(item, "conferenceName") ||
+      safeReadZoteroField(item, "repository");
+
     const payload = {
       itemKey: item.key,
+      libraryID: item.libraryID || libraryId,
       itemType: item.itemType,
-      title: String(item.getField?.("title") ?? ""),
+      title: safeReadZoteroField(item, "title"),
       authorYear: formatAuthorYear(item),
       creators: (item.getCreators?.() ?? []).map((c) =>
         [c.firstName, c.lastName].filter(Boolean).join(" ").trim(),
       ),
-      date: String(item.getField?.("date") ?? ""),
-      publicationTitle: String(item.getField?.("publicationTitle") ?? ""),
-      DOI: String(item.getField?.("DOI") ?? ""),
-      url: String(item.getField?.("url") ?? ""),
-      abstract: String(item.getField?.("abstractNote") ?? ""),
-      tags: (item.getTags?.() ?? []).map((t) => t.tag),
-      currentPage: context.currentPage,
-      totalPages: context.totalPages,
+      date: safeReadZoteroField(item, "date"),
+      venueField,
+      venue: venueValue,
+      publicationTitle: safeReadZoteroField(item, "publicationTitle"),
+      ...(safeReadZoteroField(item, "proceedingsTitle")
+        ? { proceedingsTitle: safeReadZoteroField(item, "proceedingsTitle") }
+        : {}),
+      ...(safeReadZoteroField(item, "conferenceName")
+        ? { conferenceName: safeReadZoteroField(item, "conferenceName") }
+        : {}),
+      ...(safeReadZoteroField(item, "repository")
+        ? { repository: safeReadZoteroField(item, "repository") }
+        : {}),
+      DOI: safeReadZoteroField(item, "DOI"),
+      url: safeReadZoteroField(item, "url"),
+      ...(safeReadZoteroField(item, "volume") ? { volume: safeReadZoteroField(item, "volume") } : {}),
+      ...(safeReadZoteroField(item, "issue") ? { issue: safeReadZoteroField(item, "issue") } : {}),
+      ...(safeReadZoteroField(item, "pages") ? { pages: safeReadZoteroField(item, "pages") } : {}),
+      ...(safeReadZoteroField(item, "publisher")
+        ? { publisher: safeReadZoteroField(item, "publisher") }
+        : {}),
+      abstract: safeReadZoteroField(item, "abstractNote"),
+      tags: (item.getTags?.() ?? [])
+        .map((t) => t.tag)
+        .filter((t) => Boolean(t) && !t.startsWith("_ai_")),
+      collections: itemCollections,
+      ...(targetKey === context.itemKey
+        ? { currentPage: context.currentPage, totalPages: context.totalPages }
+        : {}),
     };
     return {
       toolCallId: call.id,
@@ -949,14 +1598,8 @@ export async function executeBuiltinZoteroTool(
       };
     }
 
-    const startPage =
-      typeof call.parsedArguments.startPage === "number" && call.parsedArguments.startPage > 0
-        ? Math.floor(call.parsedArguments.startPage)
-        : undefined;
-    const endPage =
-      typeof call.parsedArguments.endPage === "number" && call.parsedArguments.endPage > 0
-        ? Math.floor(call.parsedArguments.endPage)
-        : undefined;
+    const startPage = parsePositiveIntArg(call.parsedArguments.startPage);
+    const endPage = parsePositiveIntArg(call.parsedArguments.endPage);
     const query =
       typeof call.parsedArguments.query === "string" ? call.parsedArguments.query.trim() : "";
 
@@ -1009,6 +1652,7 @@ export async function executeBuiltinZoteroTool(
         totalPages: bundle.totalPages ?? bundle.pages.length,
         totalExtractedPages: bundle.pages.length,
         extractionSource: bundle.extractionSource ?? "pdfjs",
+        citationReminder: `Cite claims from these pages inline as [1], [2], ... and include them in the hidden <!--prism-citations [...] --> JSON at the end with itemKey="${bundle.itemKey}"${bundle.authorYear ? `, authorYear="${bundle.authorYear}"` : ""}, pageNumber, and a 10-35 word verbatim quoteSnippet.`,
         pages: selectedPages.map((p) => ({
           pageNumber: p.pageNumber,
           charCount: p.text.length,
@@ -1097,16 +1741,36 @@ export async function executeBuiltinZoteroTool(
 
     let pool: Zotero.Item[];
     if (collectionKey) {
-      const rawCol = Zotero.Collections.getByLibraryAndKey(libraryId, collectionKey);
-      pool = rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
+      const allCols = getLibraryCollectionsWithPaths(libraryId);
+      let rawCol = Zotero.Collections.getByLibraryAndKey(libraryId, collectionKey);
+      if (!rawCol || typeof rawCol !== "object") {
+        const { matched } = resolveCollectionReferences([collectionKey], allCols);
+        if (matched[0]?.key) {
+          rawCol = Zotero.Collections.getByLibraryAndKey(libraryId, matched[0].key);
+        }
+      }
+      if (rawCol && typeof rawCol === "object") {
+        const descendantKeys = getDescendantCollectionKeys(rawCol.key, allCols);
+        const byItemKey = new Map<string, Zotero.Item>();
+        for (const ck of descendantKeys) {
+          const targetCol = Zotero.Collections.getByLibraryAndKey(libraryId, ck);
+          if (!targetCol || typeof targetCol !== "object") continue;
+          for (const it of targetCol.getChildItems?.(false) ?? []) {
+            if (it && !it.deleted && !byItemKey.has(it.key)) {
+              byItemKey.set(it.key, it);
+            }
+          }
+        }
+        pool = Array.from(byItemKey.values());
+      } else {
+        pool = [];
+      }
     } else if (tag) {
       const search = new Zotero.Search({ libraryID: libraryId });
       search.addCondition("tag", "is", tag);
       search.addCondition("deleted", "false");
       const ids = await search.search();
-      pool = ids
-        .map((id) => Zotero.Items.get(id))
-        .filter((it): it is Zotero.Item => Boolean(it));
+      pool = await hydrateItemsByIdsLocal(ids);
     } else {
       const itemsApi = Zotero.Items as unknown as {
         getAll?: (
@@ -1217,14 +1881,34 @@ export async function executeBuiltinZoteroTool(
       };
     }
     const maxNotes = Math.min(25, Math.max(1, Number(call.parsedArguments.maxNotes) || 10));
-    const noteIds = (item.getNotes?.() ?? []).slice(0, maxNotes);
-    const notes = noteIds
-      .map((id) => Zotero.Items.get(id))
-      .filter((n): n is Zotero.Item => Boolean(n && !isInternalItem(n)))
-      .map((n) => ({
-        key: n.key,
-        text: stripHtml(String(n.getNote?.() ?? "")).slice(0, 4000),
-      }));
+    const loadable = item as Zotero.Item & { loadDataType?: (type: string) => Promise<void> };
+    if (typeof loadable.loadDataType === "function") {
+      await loadable.loadDataType("childItems").catch(() => {});
+    }
+    const noteIds = (item.getNotes?.(false) ?? []).slice(0, maxNotes);
+    const hydratedNotes = await hydrateItemsByIdsLocal(noteIds);
+    const notes = hydratedNotes
+      .filter((n) => {
+        if (!n || n.deleted || isInternalItem(n)) return false;
+        return !String(n.getNote?.() ?? "").includes('data-prism-chat-store="1"');
+      })
+      .map((n) => {
+        const html = String(n.getNote?.() ?? "");
+        const text = stripHtml(html).slice(0, 4000);
+        const title =
+          String((n as unknown as { getNoteTitle?: () => string }).getNoteTitle?.() ?? "").trim() ||
+          text.slice(0, 80) ||
+          "Untitled Note";
+        return {
+          noteKey: n.key,
+          key: n.key,
+          title,
+          tags: (n.getTags?.() ?? [])
+            .map((t) => t.tag)
+            .filter((t) => Boolean(t) && !t.startsWith("_ai_")),
+          text,
+        };
+      });
     return {
       toolCallId: call.id,
       name: call.name,
@@ -1233,23 +1917,26 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "get_paper_annotations") {
-    const attKey = context.attachmentKey;
-    if (!attKey) {
+    const requestedItemKey =
+      typeof call.parsedArguments.itemKey === "string" && call.parsedArguments.itemKey.trim()
+        ? call.parsedArguments.itemKey.trim()
+        : undefined;
+    const targetItemKey = requestedItemKey || context.itemKey || undefined;
+    const targetAttachmentKey =
+      !requestedItemKey || requestedItemKey === context.itemKey
+        ? (context.attachmentKey ?? undefined)
+        : undefined;
+    if (!targetItemKey && !targetAttachmentKey) {
       return {
         toolCallId: call.id,
         name: call.name,
-        content: JSON.stringify({ annotations: [], message: "No PDF attachment found for active paper." }),
+        content: JSON.stringify({
+          annotations: [],
+          message: "No active paper or itemKey provided.",
+        }),
       };
     }
-    const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, attKey);
-    if (!att || !att.isAttachment?.()) {
-      return {
-        toolCallId: call.id,
-        name: call.name,
-        content: JSON.stringify({ annotations: [] }),
-      };
-    }
-    if (isItemProtected(att)) {
+    if (await isItemKeyProtected(targetItemKey ?? targetAttachmentKey)) {
       return {
         toolCallId: call.id,
         name: call.name,
@@ -1258,14 +1945,26 @@ export async function executeBuiltinZoteroTool(
       };
     }
     const maxAnn = Math.min(80, Math.max(1, Number(call.parsedArguments.maxAnnotations) || 30));
-    const rawAnns = (att.getAnnotations?.() ?? []).slice(0, maxAnn);
-    const annotations = rawAnns.map((ann) => ({
-      key: ann.key,
+    const { results } = await annotationManager.searchPaperAnnotations(
+      win,
+      {
+        itemKey: targetItemKey,
+        attachmentKey: targetAttachmentKey,
+        libraryID: libraryId,
+        limit: maxAnn,
+      },
+      libraryId,
+    );
+    const annotations = results.slice(0, maxAnn).map((ann) => ({
+      key: ann.annotationKey,
       type: ann.annotationType,
-      color: ann.annotationColor,
-      pageLabel: ann.annotationPageLabel,
-      text: ann.annotationText,
-      comment: ann.annotationComment,
+      color: ann.colorName,
+      colorHex: ann.color,
+      pageNumber: ann.pageNumber,
+      pageLabel: String(ann.pageNumber),
+      text: ann.text,
+      comment: ann.comment,
+      tags: ann.tags,
     }));
     return {
       toolCallId: call.id,
@@ -1312,20 +2011,42 @@ export async function executeBuiltinZoteroTool(
 
     const exactMatchedCount = proposed.proposal.items.filter((it) => it.matchConfidence >= 0.5).length;
     const fallbackCount = proposed.proposal.items.length - exactMatchedCount;
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "create_annotations",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const skippedCount = applied
+      ? Math.max(0, proposed.proposal.items.length - finalized.appliedCount)
+      : 0;
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
         proposedCount: proposed.proposal.items.length,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(skippedCount > 0 ? { skippedCount } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
         exactMatchedCount,
         fallbackCount,
         note:
-          fallbackCount > 0
-            ? `An inline Approval Card has been shown to the user (${exactMatchedCount}/${proposed.proposal.items.length} exact PDF text matches; ${fallbackCount} fell back to page anchors because the quote did not verbatim-match the PDF text layer). Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.`
-            : "An inline Approval Card has been shown to the user. Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.",
+          finalized.status === "auto_applied"
+            ? `Auto-applied ${finalized.appliedCount} PDF annotation(s) directly to Zotero per the user's Agent Approval settings (${exactMatchedCount}/${proposed.proposal.items.length} exact PDF text matches). An inline card with one-click Undo is shown to the user.`
+            : finalized.status === "approved_and_applied"
+              ? `User approved and applied ${finalized.appliedCount} PDF annotation(s) to Zotero (${exactMatchedCount}/${proposed.proposal.items.length} exact PDF text matches). Continue your workflow or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the annotation proposal; no annotations were written to Zotero."
+                : finalized.status === "cancelled"
+                  ? "Annotation approval was cancelled before applying."
+                  : fallbackCount > 0
+                    ? `An inline Approval Card has been shown to the user (${exactMatchedCount}/${proposed.proposal.items.length} exact PDF text matches; ${fallbackCount} fell back to page anchors because the quote did not verbatim-match the PDF text layer). Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.`
+                    : "An inline Approval Card has been shown to the user. Nothing has been written to Zotero yet—inform the user they can review, approve, or undo the batch directly in the card.",
       }),
     };
   }
@@ -1334,27 +2055,32 @@ export async function executeBuiltinZoteroTool(
     const rawType = typeof call.parsedArguments.annotationType === "string"
       ? call.parsedArguments.annotationType
       : "all";
-    const { results: rawResults } = await annotationManager.searchLibraryAnnotations({
-      text: typeof call.parsedArguments.text === "string" ? call.parsedArguments.text : undefined,
-      comment:
-        typeof call.parsedArguments.comment === "string" ? call.parsedArguments.comment : undefined,
-      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
-      color: typeof call.parsedArguments.color === "string" ? call.parsedArguments.color : undefined,
-      annotationType: rawType as "all" | AnnotationKind,
-      author:
-        typeof call.parsedArguments.author === "string" ? call.parsedArguments.author : undefined,
-      collectionKey:
-        typeof call.parsedArguments.collectionKey === "string"
-          ? call.parsedArguments.collectionKey
-          : undefined,
-      dateFrom:
-        typeof call.parsedArguments.dateFrom === "string"
-          ? call.parsedArguments.dateFrom
-          : undefined,
-      dateTo:
-        typeof call.parsedArguments.dateTo === "string" ? call.parsedArguments.dateTo : undefined,
-      limit: Math.min(80, Math.max(1, Number(call.parsedArguments.limit) || 25)),
-    });
+    const { results: rawResults } = await annotationManager.searchLibraryAnnotations(
+      {
+        text: typeof call.parsedArguments.text === "string" ? call.parsedArguments.text : undefined,
+        comment:
+          typeof call.parsedArguments.comment === "string"
+            ? call.parsedArguments.comment
+            : undefined,
+        tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+        color: typeof call.parsedArguments.color === "string" ? call.parsedArguments.color : undefined,
+        annotationType: rawType as "all" | AnnotationKind,
+        author:
+          typeof call.parsedArguments.author === "string" ? call.parsedArguments.author : undefined,
+        collectionKey:
+          typeof call.parsedArguments.collectionKey === "string"
+            ? call.parsedArguments.collectionKey
+            : undefined,
+        dateFrom:
+          typeof call.parsedArguments.dateFrom === "string"
+            ? call.parsedArguments.dateFrom
+            : undefined,
+        dateTo:
+          typeof call.parsedArguments.dateTo === "string" ? call.parsedArguments.dateTo : undefined,
+        limit: Math.min(80, Math.max(1, Number(call.parsedArguments.limit) || 25)),
+      },
+      libraryId,
+    );
     const results = [];
     for (const r of rawResults) {
       if (!(await isItemKeyProtected(r.itemKey))) {
@@ -1399,26 +2125,30 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "search_library_metadata") {
-    const rawHits = await searchStructuredLibrary(win, {
-      query: typeof call.parsedArguments.query === "string" ? call.parsedArguments.query : undefined,
-      title: typeof call.parsedArguments.title === "string" ? call.parsedArguments.title : undefined,
-      creator:
-        typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
-      yearFrom:
-        typeof call.parsedArguments.yearFrom === "number"
-          ? call.parsedArguments.yearFrom
-          : undefined,
-      yearTo:
-        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
-      venue: typeof call.parsedArguments.venue === "string" ? call.parsedArguments.venue : undefined,
-      doi: typeof call.parsedArguments.doi === "string" ? call.parsedArguments.doi : undefined,
-      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
-      collectionKey:
-        typeof call.parsedArguments.collectionKey === "string"
-          ? call.parsedArguments.collectionKey
-          : undefined,
-      limit: Math.min(30, Math.max(1, Number(call.parsedArguments.limit) || 12)),
-    });
+    const rawHits = await searchStructuredLibrary(
+      win,
+      {
+        query: typeof call.parsedArguments.query === "string" ? call.parsedArguments.query : undefined,
+        title: typeof call.parsedArguments.title === "string" ? call.parsedArguments.title : undefined,
+        creator:
+          typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
+        yearFrom:
+          typeof call.parsedArguments.yearFrom === "number"
+            ? call.parsedArguments.yearFrom
+            : undefined,
+        yearTo:
+          typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+        venue: typeof call.parsedArguments.venue === "string" ? call.parsedArguments.venue : undefined,
+        doi: typeof call.parsedArguments.doi === "string" ? call.parsedArguments.doi : undefined,
+        tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+        collectionKey:
+          typeof call.parsedArguments.collectionKey === "string"
+            ? call.parsedArguments.collectionKey
+            : undefined,
+        limit: Math.min(30, Math.max(1, Number(call.parsedArguments.limit) || 12)),
+      },
+      libraryId,
+    );
     const hits = [];
     for (const h of rawHits) {
       if (!(await isItemKeyProtected(h.itemKey))) {
@@ -1465,23 +2195,27 @@ export async function executeBuiltinZoteroTool(
       };
     }
 
-    const rawHits = await searchStructuredLibrary(win, {
-      fulltextQuery,
-      creator:
-        typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
-      yearFrom:
-        typeof call.parsedArguments.yearFrom === "number"
-          ? call.parsedArguments.yearFrom
-          : undefined,
-      yearTo:
-        typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
-      tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
-      collectionKey:
-        typeof call.parsedArguments.collectionKey === "string"
-          ? call.parsedArguments.collectionKey
-          : undefined,
-      limit: Math.min(20, Math.max(1, Number(call.parsedArguments.limit) || 10)),
-    });
+    const rawHits = await searchStructuredLibrary(
+      win,
+      {
+        fulltextQuery,
+        creator:
+          typeof call.parsedArguments.creator === "string" ? call.parsedArguments.creator : undefined,
+        yearFrom:
+          typeof call.parsedArguments.yearFrom === "number"
+            ? call.parsedArguments.yearFrom
+            : undefined,
+        yearTo:
+          typeof call.parsedArguments.yearTo === "number" ? call.parsedArguments.yearTo : undefined,
+        tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
+        collectionKey:
+          typeof call.parsedArguments.collectionKey === "string"
+            ? call.parsedArguments.collectionKey
+            : undefined,
+        limit: Math.min(20, Math.max(1, Number(call.parsedArguments.limit) || 10)),
+      },
+      libraryId,
+    );
     const hits = [];
     for (const h of rawHits) {
       if (!(await isItemKeyProtected(h.itemKey))) {
@@ -1533,12 +2267,25 @@ export async function executeBuiltinZoteroTool(
         ? call.parsedArguments.tier
         : "all";
 
+    const rawCollectionRef =
+      typeof call.parsedArguments.collectionKey === "string"
+        ? call.parsedArguments.collectionKey.trim()
+        : "";
+    let resolvedCollectionKey = rawCollectionRef || undefined;
+    let resolvedCollectionKeys: string[] | undefined;
+    if (rawCollectionRef) {
+      const cols = getLibraryCollectionsWithPaths(libraryId);
+      const { matched } = resolveCollectionReferences([rawCollectionRef], cols);
+      if (matched[0]?.key) {
+        resolvedCollectionKey = matched[0].key;
+        resolvedCollectionKeys = getDescendantCollectionKeys(matched[0].key, cols);
+      }
+    }
+
     const res = await semanticIndexManager.hybridSearch(query, {
       tier: rawTier,
-      collectionKey:
-        typeof call.parsedArguments.collectionKey === "string"
-          ? call.parsedArguments.collectionKey
-          : undefined,
+      collectionKey: resolvedCollectionKey,
+      collectionKeys: resolvedCollectionKeys,
       tag: typeof call.parsedArguments.tag === "string" ? call.parsedArguments.tag : undefined,
       yearFrom:
         typeof call.parsedArguments.yearFrom === "number"
@@ -1586,7 +2333,7 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "list_library_taxonomy") {
-    const taxonomy = await libraryMutationManager.getLibraryTaxonomy();
+    const taxonomy = await libraryMutationManager.getLibraryTaxonomy(libraryId);
     return {
       toolCallId: call.id,
       name: call.name,
@@ -1609,11 +2356,22 @@ export async function executeBuiltinZoteroTool(
         ? [context.itemKey]
         : undefined;
 
+    if (itemKeys && itemKeys.length === 1 && (await isItemKeyProtected(itemKeys[0]))) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
+
     const report = await libraryMutationManager.inspectMetadataIssues({
       itemKeys,
       collectionKey,
       lookupExternal: Boolean(call.parsedArguments.lookupExternal),
       limit: Number(call.parsedArguments.limit) || 10,
+      libraryID: libraryId,
+      excludeItemPredicate: isItemProtected,
     });
     return {
       toolCallId: call.id,
@@ -1623,25 +2381,47 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "update_metadata") {
-    const rawUpdates = Array.isArray(call.parsedArguments.updates)
-      ? (call.parsedArguments.updates as Array<{
-          itemKey?: string;
-          fields?: Record<string, string>;
-          autoLookupExternal?: boolean;
-          overwriteExisting?: boolean;
-        }>)
-      : [];
+    const args = call.parsedArguments ?? {};
+    type RawUpdateSpec = {
+      itemKey?: string;
+      fields?: Record<string, unknown>;
+      authors?: string[];
+      itemType?: string;
+      autoLookupExternal?: boolean;
+      overwriteExisting?: boolean;
+    };
+    const rawUpdates: RawUpdateSpec[] = Array.isArray(args.updates)
+      ? (args.updates as RawUpdateSpec[])
+      : args.fields || args.authors || args.itemType || args.autoLookupExternal
+        ? [
+            {
+              itemKey: typeof args.itemKey === "string" ? args.itemKey : undefined,
+              fields:
+                args.fields && typeof args.fields === "object"
+                  ? (args.fields as Record<string, unknown>)
+                  : undefined,
+              authors: normalizeStringArrayArg(args.authors),
+              itemType: typeof args.itemType === "string" ? args.itemType : undefined,
+              autoLookupExternal: Boolean(args.autoLookupExternal),
+              overwriteExisting:
+                typeof args.overwriteExisting === "boolean" ? args.overwriteExisting : undefined,
+            },
+          ]
+        : [];
     const normalizedUpdates = rawUpdates
       .map((u) => ({
         itemKey: (typeof u.itemKey === "string" && u.itemKey.trim()) || context.itemKey || "",
         fields: u.fields,
+        authors: normalizeStringArrayArg(u.authors),
+        itemType: typeof u.itemType === "string" ? u.itemType : undefined,
         autoLookupExternal: u.autoLookupExternal,
         overwriteExisting: u.overwriteExisting,
       }))
       .filter((u) => Boolean(u.itemKey));
 
     const proposed = await libraryMutationManager.proposeUpdateMetadata({
-      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      summary: typeof args.summary === "string" ? args.summary : undefined,
+      libraryID: libraryId,
       updates: normalizedUpdates,
     });
     if (proposed.error || !proposed.proposal) {
@@ -1652,39 +2432,82 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "update_metadata",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const metaDiffs = finalized.proposal.metadataDiffs ?? [];
+    const appliedItemKeys = applied
+      ? metaDiffs.filter((d) => d.selected !== false).map((d) => d.itemKey)
+      : [];
+    const skippedItemKeys = applied
+      ? metaDiffs.filter((d) => d.selected === false).map((d) => d.itemKey)
+      : [];
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        affectedItems: proposed.proposal.metadataDiffs?.length ?? 0,
-        note: "An inline Metadata Diff Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        affectedItems: metaDiffs.length,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(appliedItemKeys.length > 0 ? { appliedItemKeys } : {}),
+        ...(skippedItemKeys.length > 0 ? { skippedItemKeys } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
+        ...(proposed.skippedUnsupportedFields?.length
+          ? { skippedUnsupportedFields: proposed.skippedUnsupportedFields }
+          : {}),
+        note:
+          finalized.status === "auto_applied"
+            ? `Auto-applied metadata updates to ${finalized.appliedCount} item(s) in Zotero per the user's Agent Approval settings. An inline summary card with one-click Undo is shown to the user.`
+            : finalized.status === "approved_and_applied"
+              ? `User approved and applied metadata updates to ${finalized.appliedCount} item(s) in Zotero. Continue your workflow or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the metadata update proposal; no fields were modified."
+                : finalized.status === "cancelled"
+                  ? "Metadata update approval was cancelled before applying."
+                  : "An inline Metadata Diff Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
       }),
     };
   }
 
   if (call.name === "manage_tags") {
-    const rawChanges = Array.isArray(call.parsedArguments.changes)
-      ? (call.parsedArguments.changes as Array<{
-          itemKey?: string;
-          addTags?: string[];
-          removeTags?: string[];
-          reason?: string;
-        }>)
-      : [];
+    const args = call.parsedArguments ?? {};
+    type RawTagChange = {
+      itemKey?: string;
+      addTags?: unknown;
+      removeTags?: unknown;
+      reason?: string;
+    };
+    const rawChanges: RawTagChange[] = Array.isArray(args.changes)
+      ? (args.changes as RawTagChange[])
+      : args.addTags || args.removeTags
+        ? [
+            {
+              itemKey: typeof args.itemKey === "string" ? args.itemKey : undefined,
+              addTags: args.addTags,
+              removeTags: args.removeTags,
+              reason: typeof args.reason === "string" ? args.reason : undefined,
+            },
+          ]
+        : [];
     const normalized = rawChanges
       .map((c) => ({
         itemKey: (typeof c.itemKey === "string" && c.itemKey.trim()) || context.itemKey || "",
-        addTags: Array.isArray(c.addTags) ? c.addTags.map(String) : undefined,
-        removeTags: Array.isArray(c.removeTags) ? c.removeTags.map(String) : undefined,
+        addTags: normalizeStringArrayArg(c.addTags),
+        removeTags: normalizeStringArrayArg(c.removeTags),
         reason: typeof c.reason === "string" ? c.reason : undefined,
       }))
       .filter((c) => Boolean(c.itemKey));
 
     const proposed = await libraryMutationManager.proposeManageTags({
-      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      summary: typeof args.summary === "string" ? args.summary : undefined,
+      libraryID: libraryId,
       changes: normalized,
     });
     if (proposed.error || !proposed.proposal) {
@@ -1695,41 +2518,84 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "manage_tags",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const tagDiffs = finalized.proposal.tagDiffs ?? [];
+    const appliedItemKeys = applied
+      ? tagDiffs.filter((d) => d.selected !== false).map((d) => d.itemKey)
+      : [];
+    const skippedItemKeys = applied
+      ? tagDiffs.filter((d) => d.selected === false).map((d) => d.itemKey)
+      : [];
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        affectedItems: proposed.proposal.tagDiffs?.length ?? 0,
-        note: "An inline Tag Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        affectedItems: tagDiffs.length,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(appliedItemKeys.length > 0 ? { appliedItemKeys } : {}),
+        ...(skippedItemKeys.length > 0 ? { skippedItemKeys } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
+        note:
+          finalized.status === "auto_applied"
+            ? `Auto-applied tag updates to ${finalized.appliedCount} item(s) in Zotero per the user's Agent Approval settings. An inline summary card with one-click Undo is shown to the user.`
+            : finalized.status === "approved_and_applied"
+              ? `User approved and applied tag updates to ${finalized.appliedCount} item(s) in Zotero. Continue your workflow or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the tag update proposal; no tags were modified."
+                : finalized.status === "cancelled"
+                  ? "Tag update approval was cancelled before applying."
+                  : "An inline Tag Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
       }),
     };
   }
 
   if (call.name === "assign_collections") {
-    const rawAssignments = Array.isArray(call.parsedArguments.assignments)
-      ? (call.parsedArguments.assignments as Array<{
-          itemKey?: string;
-          addCollections?: string[];
-          removeCollections?: string[];
-          reason?: string;
-        }>)
-      : [];
+    const args = call.parsedArguments ?? {};
+    type RawAssignment = {
+      itemKey?: string;
+      addCollections?: unknown;
+      removeCollections?: unknown;
+      createIfMissing?: boolean;
+      reason?: string;
+    };
+    const rawAssignments: RawAssignment[] = Array.isArray(args.assignments)
+      ? (args.assignments as RawAssignment[])
+      : args.addCollections || args.removeCollections
+        ? [
+            {
+              itemKey: typeof args.itemKey === "string" ? args.itemKey : undefined,
+              addCollections: args.addCollections,
+              removeCollections: args.removeCollections,
+              createIfMissing: Boolean(args.createIfMissing),
+              reason: typeof args.reason === "string" ? args.reason : undefined,
+            },
+          ]
+        : [];
     const normalized = rawAssignments
       .map((a) => ({
         itemKey: (typeof a.itemKey === "string" && a.itemKey.trim()) || context.itemKey || "",
-        addCollections: Array.isArray(a.addCollections) ? a.addCollections.map(String) : undefined,
-        removeCollections: Array.isArray(a.removeCollections)
-          ? a.removeCollections.map(String)
-          : undefined,
+        addCollections: normalizeStringArrayArg(a.addCollections),
+        removeCollections: normalizeStringArrayArg(a.removeCollections),
+        createIfMissing:
+          typeof a.createIfMissing === "boolean" ? a.createIfMissing : undefined,
         reason: typeof a.reason === "string" ? a.reason : undefined,
       }))
       .filter((a) => Boolean(a.itemKey));
 
     const proposed = await libraryMutationManager.proposeAssignCollections({
-      summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      summary: typeof args.summary === "string" ? args.summary : undefined,
+      libraryID: libraryId,
+      createIfMissing: Boolean(args.createIfMissing),
       assignments: normalized,
     });
     if (proposed.error || !proposed.proposal) {
@@ -1738,19 +2604,53 @@ export async function executeBuiltinZoteroTool(
         name: call.name,
         content: JSON.stringify({
           error: proposed.error ?? "Failed to create collection assignment proposal.",
+          ...(proposed.unresolvedCollections?.length
+            ? { unresolvedCollections: proposed.unresolvedCollections }
+            : {}),
         }),
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "assign_collections",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const colDiffs = finalized.proposal.collectionDiffs ?? [];
+    const appliedItemKeys = applied
+      ? colDiffs.filter((d) => d.selected !== false).map((d) => d.itemKey)
+      : [];
+    const skippedItemKeys = applied
+      ? colDiffs.filter((d) => d.selected === false).map((d) => d.itemKey)
+      : [];
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        affectedItems: proposed.proposal.collectionDiffs?.length ?? 0,
-        note: "An inline Collection Assignment Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        affectedItems: colDiffs.length,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(appliedItemKeys.length > 0 ? { appliedItemKeys } : {}),
+        ...(skippedItemKeys.length > 0 ? { skippedItemKeys } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
+        ...(proposed.unresolvedCollections?.length
+          ? { unresolvedCollections: proposed.unresolvedCollections }
+          : {}),
+        note:
+          finalized.status === "auto_applied"
+            ? `Auto-applied collection assignments to ${finalized.appliedCount} item(s) in Zotero per the user's Agent Approval settings. An inline summary card with one-click Undo is shown to the user.`
+            : finalized.status === "approved_and_applied"
+              ? `User approved and applied collection assignments to ${finalized.appliedCount} item(s) in Zotero. Continue your workflow or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the collection assignment proposal; no collections were changed."
+                : finalized.status === "cancelled"
+                  ? "Collection assignment approval was cancelled before applying."
+                  : "An inline Collection Assignment Approval Card has been shown to the user. Nothing has been modified yet until the user clicks Approve.",
       }),
     };
   }
@@ -1768,10 +2668,9 @@ export async function executeBuiltinZoteroTool(
       markdown: String(call.parsedArguments.markdown ?? ""),
       parentItemKey,
       standalone,
-      tags: Array.isArray(call.parsedArguments.tags)
-        ? call.parsedArguments.tags.map(String)
-        : undefined,
+      tags: normalizeStringArrayArg(call.parsedArguments.tags),
       summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      libraryID: libraryId,
     });
     if (proposed.error || !proposed.proposal) {
       return {
@@ -1781,27 +2680,62 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "create_note",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const createdNoteKey =
+      applied && finalized.proposal.undoSnapshot?.kind === "create_note"
+        ? finalized.proposal.undoSnapshot.createdNoteKey
+        : undefined;
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        standalone: proposed.proposal.noteCreate?.standalone,
-        note: "An inline Create Note Approval Card has been shown to the user. Nothing has been written yet until the user clicks Approve.",
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        standalone: finalized.proposal.noteCreate?.standalone,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(createdNoteKey ? { createdNoteKey } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
+        note:
+          finalized.status === "auto_applied"
+            ? "Auto-created the Zotero note per the user's Agent Approval settings. An inline summary card with one-click Undo is shown to the user."
+            : finalized.status === "approved_and_applied"
+              ? "User approved and created the Zotero note. Continue your workflow or confirm concisely."
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected creating the note; nothing was written to Zotero."
+                : finalized.status === "cancelled"
+                  ? "Create note approval was cancelled before applying."
+                  : "An inline Create Note Approval Card has been shown to the user. Nothing has been written yet until the user clicks Approve.",
       }),
     };
   }
 
   if (call.name === "read_note_content") {
     const noteKey = String(call.parsedArguments.noteKey ?? "").trim();
-    const note = noteKey ? await libraryMutationManager.readNoteByKey(noteKey) : null;
+    const note = noteKey ? await libraryMutationManager.readNoteByKey(noteKey, libraryId) : null;
     if (!note) {
       return {
         toolCallId: call.id,
         name: call.name,
         content: JSON.stringify({ error: `Note "${noteKey}" not found.` }),
+        isError: true,
+      };
+    }
+    if (
+      (await isItemKeyProtected(note.noteKey)) ||
+      (note.parentItemKey && (await isItemKeyProtected(note.parentItemKey)))
+    ) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
         isError: true,
       };
     }
@@ -1820,13 +2754,7 @@ export async function executeBuiltinZoteroTool(
   }
 
   if (call.name === "edit_note") {
-    const occurrenceArg = call.parsedArguments.occurrenceIndex;
-    const occurrenceIndex: number | "all" | undefined =
-      occurrenceArg === "all"
-        ? "all"
-        : typeof occurrenceArg === "number"
-          ? Math.floor(occurrenceArg)
-          : undefined;
+    const occurrenceIndex = parseEditNoteOccurrenceIndex(call.parsedArguments.occurrenceIndex);
 
     const proposed = await libraryMutationManager.proposeEditNote({
       noteKey: String(call.parsedArguments.noteKey ?? "").trim(),
@@ -1834,6 +2762,7 @@ export async function executeBuiltinZoteroTool(
       replaceText: String(call.parsedArguments.replaceText ?? ""),
       occurrenceIndex,
       summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      libraryID: libraryId,
     });
     if (proposed.error || !proposed.proposal) {
       return {
@@ -1843,15 +2772,37 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "edit_note",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        matchCount: proposed.proposal.noteEdit?.occurrences.length ?? 0,
-        note: "An inline Surgical Note Edit Diff Card has been shown to the user (with occurrence disambiguation if multiple matches exist). Nothing has been modified yet until the user clicks Approve.",
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        matchCount: finalized.proposal.noteEdit?.occurrences.length ?? 0,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(applied && finalized.proposal.noteEdit?.selectedOccurrenceIndex !== undefined
+          ? { appliedOccurrenceIndex: finalized.proposal.noteEdit.selectedOccurrenceIndex }
+          : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
+        note:
+          finalized.status === "auto_applied"
+            ? "Auto-applied the note edit in Zotero per the user's Agent Approval settings. An inline diff card with one-click Undo is shown to the user."
+            : finalized.status === "approved_and_applied"
+              ? `User approved and applied the note edit (${finalized.appliedCount} replacement(s)). Continue your workflow or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the note edit proposal; the note was not modified."
+                : finalized.status === "cancelled"
+                  ? "Note edit approval was cancelled before applying."
+                  : "An inline Surgical Note Edit Diff Card has been shown to the user (with occurrence disambiguation if multiple matches exist). Nothing has been modified yet until the user clicks Approve.",
       }),
     };
   }
@@ -1862,7 +2813,7 @@ export async function executeBuiltinZoteroTool(
           doi?: string;
           title?: string;
           authors?: string[];
-          year?: number;
+          year?: number | string;
           venue?: string;
           abstractText?: string;
           url?: string;
@@ -1876,6 +2827,7 @@ export async function executeBuiltinZoteroTool(
       : [];
     const proposed = await libraryMutationManager.proposeImportPapers({
       summary: typeof call.parsedArguments.summary === "string" ? call.parsedArguments.summary : undefined,
+      libraryID: libraryId,
       papers: rawPapers,
     });
     if (proposed.error || !proposed.proposal) {
@@ -1886,19 +2838,55 @@ export async function executeBuiltinZoteroTool(
         isError: true,
       };
     }
-    options?.onProposalCreated?.(proposed.proposal);
-    const pdfReadyCount = (proposed.proposal.paperImports ?? []).filter(
-      (p) => p.pdfImportStatus === "available",
+    const finalized = await finalizeStagedProposal(
+      proposed.proposal,
+      "import_paper",
+      libraryId,
+      options,
+    );
+    const applied =
+      finalized.status === "auto_applied" || finalized.status === "approved_and_applied";
+    const pdfReadyCount = (finalized.proposal.paperImports ?? []).filter(
+      (p) => p.pdfImportStatus === "available" || p.pdfImportStatus === "attached",
     ).length;
+    const importedPapers = applied
+      ? (finalized.proposal.paperImports ?? [])
+          .filter((p) => p.selected !== false && p.importedItemKey)
+          .map((p) => ({
+            title: p.title,
+            itemKey: p.importedItemKey,
+            ...(p.importedAttachmentKey ? { attachmentKey: p.importedAttachmentKey } : {}),
+            ...(p.pdfImportStatus ? { pdfImportStatus: p.pdfImportStatus } : {}),
+          }))
+      : [];
+    const skippedTitles = applied
+      ? (finalized.proposal.paperImports ?? [])
+          .filter((p) => p.selected === false)
+          .map((p) => p.title)
+      : [];
     return {
       toolCallId: call.id,
       name: call.name,
+      ...(finalized.wasInteractiveHumanStep ? { wasInteractiveHumanStep: true } : {}),
       content: JSON.stringify({
-        status: "pending_user_approval",
-        proposalId: proposed.proposal.id,
-        paperCount: proposed.proposal.paperImports?.length ?? 0,
+        status: finalized.status,
+        proposalId: finalized.proposal.id,
+        paperCount: finalized.proposal.paperImports?.length ?? 0,
+        ...(applied ? { appliedCount: finalized.appliedCount } : {}),
+        ...(importedPapers.length > 0 ? { importedPapers } : {}),
+        ...(skippedTitles.length > 0 ? { skippedTitles } : {}),
+        ...(finalized.autoApplyError ? { autoApplyError: finalized.autoApplyError } : {}),
         pdfReadyCount,
-        note: "An inline Paper Import Approval Card has been shown to the user (with proposed collections and automatic PDF download upon approval). Nothing has been added to Zotero yet until the user clicks Approve.",
+        note:
+          finalized.status === "auto_applied"
+            ? `Auto-imported ${finalized.appliedCount} paper(s) into Zotero (with collection filing and open-access PDF attachment) per the user's Agent Approval settings. An inline summary card with one-click Undo is shown to the user.`
+            : finalized.status === "approved_and_applied"
+              ? `User approved and imported ${finalized.appliedCount} paper(s) into Zotero. Use the returned \`importedPapers\` item keys if further steps are requested, or confirm concisely.`
+              : finalized.status === "rejected_by_user"
+                ? "The user rejected the paper import proposal; nothing was added to Zotero."
+                : finalized.status === "cancelled"
+                  ? "Paper import approval was cancelled before importing."
+                  : "An inline Paper Import Approval Card has been shown to the user (with proposed collections and automatic PDF download upon approval). Nothing has been added to Zotero yet until the user clicks Approve.",
       }),
     };
   }
@@ -2008,10 +2996,56 @@ export async function executeBuiltinZoteroTool(
         toolName: tool.name,
         qualifiedName: tool.qualifiedName,
         description: tool.description,
+        readOnlyHint: Boolean(tool.readOnlyHint),
         argumentsJson: call.argumentsJson,
         parsedArguments: call.parsedArguments,
       });
       options?.onProposalCreated?.(proposal);
+      if (options?.onAwaitProposalApproval) {
+        const decided = await options.onAwaitProposalApproval(proposal);
+        if (decided && decided.status === "committed") {
+          const resultText = decided.mcpToolCall?.resultContent?.trim();
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            wasInteractiveHumanStep: true,
+            content:
+              resultText ||
+              JSON.stringify({
+                status: "approved_and_executed",
+                proposalId: decided.id,
+                serverName: server.name,
+                toolName: tool.name,
+              }),
+            isError: Boolean(decided.mcpToolCall?.isError),
+          };
+        }
+        if (decided && decided.status === "rejected") {
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            wasInteractiveHumanStep: true,
+            content: JSON.stringify({
+              status: "rejected_by_user",
+              proposalId: decided.id,
+              serverName: server.name,
+              toolName: tool.name,
+              note: `The user rejected executing external MCP tool "${tool.name}" on "${server.name}". Do not retry it without asking; acknowledge the decision or continue without it.`,
+            }),
+          };
+        }
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({
+            status: "cancelled",
+            proposalId: proposal.id,
+            serverName: server.name,
+            toolName: tool.name,
+            note: `Approval for external MCP tool "${tool.name}" on "${server.name}" was cancelled before execution.`,
+          }),
+        };
+      }
       return {
         toolCallId: call.id,
         name: call.name,

@@ -3,10 +3,11 @@
  * Searches library items, PDF attachments, HTML snapshots, notes, tags, and collections.
  */
 
+import { buildCollectionPaths, getDescendantCollectionKeys } from "../core/libraryMutations";
 import { selectBalancedMentionCandidates } from "../core/mentions";
 import type { AttachedMentionContext, MentionCandidate } from "../core/types";
 import { estimateTokens } from "../core/uiHelpers";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 
 function stripHtml(html: string): string {
@@ -39,7 +40,11 @@ function summarizeItemMeta(item: Zotero.Item): string {
 
 function isPrismInternalItem(item: Zotero.Item): boolean {
   try {
-    if (item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG)) {
+    if (
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+      item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+      item.hasTag?.(PRISM_WORKSPACE_TAG)
+    ) {
       return true;
     }
     if (item.isNote?.()) {
@@ -163,7 +168,7 @@ export function buildMentionCandidateFromCollection(col: Zotero.Collection): Men
   try {
     let parentId = col.parentID;
     let guard = 0;
-    while (parentId && guard < 5) {
+    while (parentId && guard < 12) {
       const parent = Zotero.Collections.get(parentId);
       if (!parent) break;
       pathParts.unshift(parent.name);
@@ -479,18 +484,55 @@ export async function hydrateMentionsForSystemPrompt(
 
       if (mention.kind === "collection") {
         const rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, mention.key);
-        const childItems: Zotero.Item[] =
-          rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
-        const listLines = childItems
-          .filter((it: Zotero.Item) => it && !it.deleted && it.isRegularItem?.() && !isPrismInternalItem(it))
-          .slice(0, 25)
-          .map((it: Zotero.Item) => {
-            const meta = summarizeItemMeta(it);
-            return `- [${it.key}] ${String(it.getField?.("title") ?? "Untitled")}${meta ? ` (${meta})` : ""}`;
+        const allCols = (Zotero.Collections.getByLibrary(libraryID, true) ?? [])
+          .filter((c) => Boolean(c && !c.deleted))
+          .map((c) => {
+            const p = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+            return {
+              id: c.id,
+              key: c.key,
+              name: c.name,
+              parentKey: p && typeof p === "object" ? p.key : undefined,
+            };
           });
+        const builtCols = buildCollectionPaths(allCols);
+        const colMeta = builtCols.find((c) => c.key === mention.key);
+        const descendantKeys = rawCol
+          ? getDescendantCollectionKeys(mention.key, allCols)
+          : [mention.key];
+        const subcolPaths = builtCols
+          .filter((c) => c.key !== mention.key && descendantKeys.includes(c.key))
+          .map((c) => c.path);
+
+        const seenItemKeys = new Set<string>();
+        const childItems: Zotero.Item[] = [];
+        for (const ck of descendantKeys) {
+          const targetCol = Zotero.Collections.getByLibraryAndKey(libraryID, ck);
+          if (!targetCol || typeof targetCol !== "object") continue;
+          for (const it of targetCol.getChildItems?.(false) ?? []) {
+            if (
+              it &&
+              !it.deleted &&
+              it.isRegularItem?.() &&
+              !isPrismInternalItem(it) &&
+              !seenItemKeys.has(it.key)
+            ) {
+              seenItemKeys.add(it.key);
+              childItems.push(it);
+            }
+          }
+        }
+        const listLines = childItems.slice(0, 30).map((it: Zotero.Item) => {
+          const meta = summarizeItemMeta(it);
+          return `- [${it.key}] ${String(it.getField?.("title") ?? "Untitled")}${meta ? ` (${meta})` : ""}`;
+        });
+        const displayTitle = colMeta?.path || mention.label;
         sections.push(
           [
-            `### @Collection Scope Filter: "${mention.label}" (${listLines.length} papers listed)`,
+            `### @Collection Scope Filter: "${displayTitle}" [collectionKey: ${mention.key}] (${childItems.length} paper${childItems.length === 1 ? "" : "s"}${subcolPaths.length > 0 ? ` across ${subcolPaths.length + 1} collections` : ""})`,
+            ...(subcolPaths.length > 0
+              ? [`- Subcollections included: ${subcolPaths.slice(0, 16).join("; ")}`]
+              : []),
             ...listLines,
           ].join("\n"),
         );

@@ -6,6 +6,7 @@
  * Pure TypeScript — zero Zotero/DOM dependencies, 100% unit-testable in Vitest.
  */
 
+import { sanitizeAgentApprovalPolicy, VALID_MCP_SAFETY_POLICIES } from "./agentApproval";
 import { sanitizeUiLocalePreference, type UiLocalePreference } from "./i18n";
 import { sanitizeResearchPersonaConfig } from "./persona";
 import { sanitizePrivacyGuardConfig } from "./privacyGuard";
@@ -17,10 +18,14 @@ import {
   normalizeBaseUrl,
   PROVIDER_CATEGORY_PRESETS,
   resolveApiStyle,
+  sanitizeAddedModels,
+  sanitizeModelContextWindows,
 } from "./providers/catalog";
+import { encodeTaskRouteValue, parseTaskRouteValue } from "./providers/routing";
 import { clampMonthlySpendAlertUsd } from "./spendTracker";
 import { sanitizeStarterPrompts } from "./starterPrompts";
 import type {
+  AgentApprovalPolicyConfig,
   ExternalMcpServerConfig,
   InboundMcpMode,
   McpSafetyPolicy,
@@ -58,14 +63,14 @@ const VALID_EFFORTS = new Set<ReasoningEffort>([
   "xhigh",
   "max",
 ]);
-const VALID_ROLES: TaskRole[] = ["chat", "fast", "vision", "embedding"];
+const VALID_ROLES: TaskRole[] = ["chat", "fast", "vision", "image_generation", "embedding"];
 const VALID_INBOUND_MODES = new Set<InboundMcpMode>([
   "disabled",
   "read-only",
   "additive",
   "ask-for-approval",
 ]);
-const VALID_MCP_POLICIES = new Set<McpSafetyPolicy>(["ask", "auto-read", "trusted"]);
+const VALID_MCP_POLICIES = new Set<McpSafetyPolicy>(VALID_MCP_SAFETY_POLICIES);
 
 export function stripSecretHeaders(
   headers?: Record<string, string>,
@@ -162,6 +167,8 @@ export function sanitizeProviderForBackup(raw: unknown): ProviderProfile | null 
     customHeaders: stripSecretHeaders(obj.customHeaders as Record<string, string> | undefined),
     reasoningEffortsOverride,
     capabilitiesOverride,
+    modelContextWindows: sanitizeModelContextWindows(obj.modelContextWindows),
+    addedModels: sanitizeAddedModels(obj.addedModels),
   };
 }
 
@@ -238,6 +245,7 @@ export interface PrismSettingsBackup {
     autoCompactEnabled: boolean;
     enableProviderNativeTools: boolean;
     enablePromptCaching: boolean;
+    autoTaskRouting?: boolean;
     uiLocale: UiLocalePreference;
     monthlySpendAlertUsd?: number;
     autoCheckUpdates?: boolean;
@@ -245,6 +253,7 @@ export interface PrismSettingsBackup {
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
   privacyGuard?: PrivacyGuardConfig;
+  agentApprovalPolicy?: AgentApprovalPolicyConfig;
   ecosystem: {
     inboundMcpMode: InboundMcpMode;
     externalMcpServers: ExternalMcpServerConfig[];
@@ -263,6 +272,7 @@ export interface BuildSettingsBackupInput {
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
   privacyGuard?: PrivacyGuardConfig;
+  agentApprovalPolicy?: AgentApprovalPolicyConfig;
   inboundMcpMode: InboundMcpMode;
   externalMcpServers: ExternalMcpServerConfig[];
   allSkills: PrismSkill[];
@@ -282,9 +292,9 @@ export function buildSecretFreeSettingsBackup(
   const validProviderIds = new Set(providers.map((p) => p.id));
   const taskRouting: TaskRoutingConfig = {};
   for (const role of VALID_ROLES) {
-    const pid = input.taskRouting[role];
-    if (typeof pid === "string" && validProviderIds.has(pid)) {
-      taskRouting[role] = pid;
+    const target = parseTaskRouteValue(input.taskRouting[role]);
+    if (target && validProviderIds.has(target.profileId)) {
+      taskRouting[role] = encodeTaskRouteValue(target.profileId, target.model);
     }
   }
 
@@ -331,6 +341,7 @@ export function buildSecretFreeSettingsBackup(
       autoCompactEnabled: input.preferences.autoCompactEnabled !== false,
       enableProviderNativeTools: input.preferences.enableProviderNativeTools !== false,
       enablePromptCaching: input.preferences.enablePromptCaching !== false,
+      autoTaskRouting: input.preferences.autoTaskRouting !== false,
       uiLocale: sanitizeUiLocalePreference(input.preferences.uiLocale),
       monthlySpendAlertUsd: clampMonthlySpendAlertUsd(input.preferences.monthlySpendAlertUsd),
       autoCheckUpdates: Boolean(input.preferences.autoCheckUpdates),
@@ -339,6 +350,9 @@ export function buildSecretFreeSettingsBackup(
     starterPrompts: sanitizeStarterPrompts(input.starterPrompts),
     privacyGuard: input.privacyGuard
       ? sanitizePrivacyGuardConfig(input.privacyGuard)
+      : undefined,
+    agentApprovalPolicy: input.agentApprovalPolicy
+      ? sanitizeAgentApprovalPolicy(input.agentApprovalPolicy)
       : undefined,
     ecosystem: {
       inboundMcpMode: VALID_INBOUND_MODES.has(input.inboundMcpMode)
@@ -389,9 +403,11 @@ export function parseSettingsBackup(
       : {};
   const taskRouting: TaskRoutingConfig = {};
   for (const role of VALID_ROLES) {
-    const pid = rawRouting[role];
-    if (typeof pid === "string" && validProviderIds.has(pid)) {
-      taskRouting[role] = pid;
+    const rawVal = rawRouting[role];
+    if (typeof rawVal !== "string") continue;
+    const target = parseTaskRouteValue(rawVal);
+    if (target && validProviderIds.has(target.profileId)) {
+      taskRouting[role] = encodeTaskRouteValue(target.profileId, target.model);
     }
   }
 
@@ -460,6 +476,7 @@ export function parseSettingsBackup(
         autoCompactEnabled: rawPrefs.autoCompactEnabled !== false,
         enableProviderNativeTools: rawPrefs.enableProviderNativeTools !== false,
         enablePromptCaching: rawPrefs.enablePromptCaching !== false,
+        autoTaskRouting: rawPrefs.autoTaskRouting !== false,
         uiLocale: sanitizeUiLocalePreference(rawPrefs.uiLocale),
         monthlySpendAlertUsd: clampMonthlySpendAlertUsd(rawPrefs.monthlySpendAlertUsd),
         autoCheckUpdates: rawPrefs.autoCheckUpdates === true,
@@ -469,6 +486,10 @@ export function parseSettingsBackup(
       privacyGuard:
         obj.privacyGuard && typeof obj.privacyGuard === "object"
           ? sanitizePrivacyGuardConfig(obj.privacyGuard)
+          : undefined,
+      agentApprovalPolicy:
+        obj.agentApprovalPolicy && typeof obj.agentApprovalPolicy === "object"
+          ? sanitizeAgentApprovalPolicy(obj.agentApprovalPolicy)
           : undefined,
       ecosystem: {
         inboundMcpMode: VALID_INBOUND_MODES.has(rawEco.inboundMcpMode as InboundMcpMode)

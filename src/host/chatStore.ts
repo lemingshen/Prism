@@ -9,6 +9,7 @@ import {
   createEmptyStore,
   mergePaperChatStores,
   parsePaperChatStore,
+  preserveExistingMediaRefsInStore,
   sanitizeStoreForPersistence,
 } from "../core/chat/tree";
 import {
@@ -18,6 +19,7 @@ import {
   type ChatScope,
   type ChatSyncStatus,
   type PaperChatStore,
+  type PendingMediaBlob,
   type StorageMode,
 } from "../core/types";
 import { chatSearchIndexManager } from "./chatSearchIndexManager";
@@ -31,16 +33,12 @@ import {
 } from "./zoteroDbHelpers";
 
 export const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
+export const PRISM_CHAT_MEDIA_TAG = "_ai_chat_media";
 export const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
 export const PRISM_CHAT_FILENAME = "prism-chat-history.json";
+export const PRISM_CHAT_MEDIA_PREFIX = "prism-media-";
 const PRISM_WORKSPACE_TITLE = "[Prism AI Research Workspace]";
 const DEFAULT_FLUSH_DEBOUNCE_MS = 1_200;
-
-interface PendingMediaBlob {
-  assetId: string;
-  mimeType: string;
-  dataBase64: string;
-}
 
 interface PendingFlushEntry {
   store: PaperChatStore;
@@ -83,8 +81,10 @@ function mimeToExt(mimeType: string): string {
   if (lower.includes("webp")) return "webp";
   if (lower.includes("gif")) return "gif";
   if (lower.includes("svg")) return "svg";
+  if (lower.includes("pdf")) return "pdf";
   if (lower.includes("audio/mpeg")) return "mp3";
   if (lower.includes("audio/wav")) return "wav";
+  if (lower.startsWith("text/") || lower.includes("json")) return "txt";
   return "bin";
 }
 
@@ -205,7 +205,23 @@ export class ChatStoreManager {
 
     if (storeKey !== WORKSPACE_STORE_KEY) {
       try {
-        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, storeKey);
+        let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, storeKey);
+        if (!item && libraryIDOverride === undefined) {
+          const allLibs =
+            (
+              Zotero.Libraries as unknown as {
+                getAll?: () => Array<{ libraryID: number }>;
+              }
+            ).getAll?.() ?? [];
+          for (const lib of allLibs) {
+            if (lib.libraryID === libraryID) continue;
+            const candidate = await Zotero.Items.getByLibraryAndKeyAsync(lib.libraryID, storeKey);
+            if (candidate && !candidate.deleted) {
+              item = candidate;
+              break;
+            }
+          }
+        }
         if (!item || item.deleted) {
           return null;
         }
@@ -278,6 +294,159 @@ export class ChatStoreManager {
     return this.findAllChatStoreAttachments(parentItem)[0] ?? null;
   }
 
+  private findAllChatMediaAttachments(parentItem: Zotero.Item): Zotero.Item[] {
+    const attachmentIds = parentItem.getAttachments?.() ?? [];
+    const matches: Zotero.Item[] = [];
+    for (const id of attachmentIds) {
+      const att = Zotero.Items.get(id);
+      if (!att || att.deleted) continue;
+      const isStored =
+        att.attachmentLinkMode === Zotero.Attachments.LINK_MODE_IMPORTED_FILE;
+      if (!isStored) continue;
+      const hasTag = att.hasTag?.(PRISM_CHAT_MEDIA_TAG);
+      const filename = String(att.attachmentFilename ?? "");
+      if (hasTag || filename.startsWith(PRISM_CHAT_MEDIA_PREFIX)) {
+        matches.push(att);
+      }
+    }
+    return matches;
+  }
+
+  private extractAssetIdFromMediaAttachment(att: Zotero.Item): string | null {
+    const filename = String(att.attachmentFilename ?? "").trim();
+    if (!filename.startsWith(PRISM_CHAT_MEDIA_PREFIX)) {
+      return null;
+    }
+    const stem = filename.slice(PRISM_CHAT_MEDIA_PREFIX.length).replace(/\.[^.]+$/, "");
+    return stem || null;
+  }
+
+  private getLocalMediaCacheDir(): string | null {
+    const profileDir = getLocalProfileDir();
+    const pathUtils = getPathUtils();
+    if (!profileDir || !pathUtils) return null;
+    return pathUtils.join(profileDir, "prism-cache", "media");
+  }
+
+  private async writeLocalMediaCache(blobs: PendingMediaBlob[]): Promise<void> {
+    if (blobs.length === 0) return;
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    const dir = this.getLocalMediaCacheDir();
+    if (!io || !pathUtils || !dir) return;
+    try {
+      await io.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+      for (const blob of blobs) {
+        const ext = mimeToExt(blob.mimeType);
+        const filePath = pathUtils.join(dir, `${blob.assetId}.${ext}`);
+        await io.write(filePath, decodeBase64(blob.dataBase64));
+      }
+    } catch (err) {
+      logger.debug(`Failed to write local Prism media cache: ${formatZoteroError(err)}`);
+    }
+  }
+
+  private async markAttachmentDirtyForSync(
+    att: Zotero.Item,
+    forceUpload = false,
+  ): Promise<void> {
+    try {
+      const storageLocal = (
+        Zotero as unknown as {
+          Sync?: {
+            Storage?: {
+              Local?: {
+                SYNC_STATE_TO_UPLOAD?: number;
+                checkForUpdatedFiles?: (libraryID: number, itemIDs: number[]) => Promise<boolean>;
+                updateSyncStates?: (
+                  libraryID: number,
+                  itemIDs: number[],
+                  state: number,
+                ) => Promise<void>;
+              };
+            };
+          };
+        }
+      ).Sync?.Storage?.Local;
+
+      let markedDirty = false;
+      if (storageLocal?.checkForUpdatedFiles) {
+        markedDirty = Boolean(await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]));
+      }
+      if ((!markedDirty || forceUpload) && typeof storageLocal?.updateSyncStates === "function") {
+        const uploadState = storageLocal.SYNC_STATE_TO_UPLOAD ?? 0;
+        await storageLocal.updateSyncStates(att.libraryID, [att.id], uploadState);
+      }
+    } catch (err) {
+      logger.debug(`Non-fatal sync-state refresh warning: ${formatZoteroError(err)}`);
+    }
+  }
+
+  /**
+   * Persists every newly generated or pasted media blob as a first-class Zotero stored child
+   * attachment (`_ai_chat_media`) so BOTH Zotero File Sync (ZFS) and WebDAV natively sync
+   * images across devices in Attachment and Note chat storage modes.
+   */
+  private async syncMediaAttachments(
+    parentItem: Zotero.Item,
+    pendingMedia: PendingMediaBlob[],
+  ): Promise<void> {
+    if (pendingMedia.length === 0 || typeof Zotero === "undefined") {
+      return;
+    }
+    const io = getIoUtils();
+    const pathUtils = getPathUtils();
+    if (!io || !pathUtils) {
+      return;
+    }
+
+    const existingIds = new Set<string>();
+    for (const att of this.findAllChatMediaAttachments(parentItem)) {
+      const id = this.extractAssetIdFromMediaAttachment(att);
+      if (id) existingIds.add(id);
+    }
+
+    const tempDir = Zotero.getTempDirectory();
+    for (const blob of pendingMedia) {
+      if (!blob.assetId || !blob.dataBase64 || existingIds.has(blob.assetId)) {
+        continue;
+      }
+      const ext = mimeToExt(blob.mimeType);
+      const baseName = `${PRISM_CHAT_MEDIA_PREFIX}${blob.assetId}`;
+      const tempPath = pathUtils.join(
+        tempDir.path,
+        `${baseName}-${Date.now()}.${ext}`,
+      );
+      try {
+        await io.write(tempPath, decodeBase64(blob.dataBase64));
+        const title = blob.model
+          ? `Prism Image (${blob.model})`
+          : blob.caption?.trim()
+            ? `Prism Media · ${blob.caption.trim().slice(0, 60)}`
+            : "Prism Chat Media";
+        const mediaAtt = await Zotero.Attachments.importFromFile({
+          file: tempPath,
+          parentItemID: parentItem.id,
+          title,
+          contentType: blob.mimeType,
+          fileBaseName: baseName,
+        });
+        if (mediaAtt) {
+          if (!mediaAtt.hasTag?.(PRISM_CHAT_MEDIA_TAG)) {
+            mediaAtt.addTag(PRISM_CHAT_MEDIA_TAG);
+          }
+          await this.markAttachmentDirtyForSync(mediaAtt, true);
+          await mediaAtt.saveTx();
+          existingIds.add(blob.assetId);
+        }
+      } catch (err) {
+        logger.error(err, `Failed saving synced Zotero media attachment ${blob.assetId}`);
+      } finally {
+        await io.remove(tempPath, { ignoreAbsent: true }).catch(() => {});
+      }
+    }
+  }
+
   private findChatStoreNotes(parentItem: Zotero.Item): Zotero.Item[] {
     const noteIds = parentItem.getNotes?.() ?? [];
     const notes: Zotero.Item[] = [];
@@ -301,7 +470,7 @@ export class ChatStoreManager {
   private async readFromAttachmentAdapter(
     parentItem: Zotero.Item,
     storeKey: string,
-  ): Promise<{ store: PaperChatStore; mediaDataUrls: Record<string, string> } | null> {
+  ): Promise<{ store: PaperChatStore; storageDirPath: string | null } | null> {
     const att = this.findChatStoreAttachment(parentItem);
     const io = getIoUtils();
     const pathUtils = getPathUtils();
@@ -321,8 +490,7 @@ export class ChatStoreManager {
         const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
         if (!parsed) return null;
         const fallbackDir = fallbackPath.replace(/[\\/][^\\/]+$/, "");
-        const mediaDataUrls = await this.hydrateMediaAssets(fallbackDir || storageDir.path, parsed);
-        return { store: parsed, mediaDataUrls };
+        return { store: parsed, storageDirPath: fallbackDir || storageDir.path };
       }
 
       const raw = await io.readUTF8(jsonPath);
@@ -331,8 +499,7 @@ export class ChatStoreManager {
         return null;
       }
 
-      const mediaDataUrls = await this.hydrateMediaAssets(storageDir.path, parsed);
-      return { store: parsed, mediaDataUrls };
+      return { store: parsed, storageDirPath: storageDir.path };
     } catch (err) {
       logger.error(err, `Failed reading Prism attachment chat store for ${storeKey}`);
       return null;
@@ -340,15 +507,14 @@ export class ChatStoreManager {
   }
 
   private async hydrateMediaAssets(
-    storageDirPath: string,
+    parentItem: Zotero.Item | null,
+    legacyStorageDirPath: string | null,
     store: PaperChatStore,
+    pendingMedia?: PendingMediaBlob[],
   ): Promise<Record<string, string>> {
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     const result: Record<string, string> = {};
-    if (!io || !pathUtils) {
-      return result;
-    }
 
     const mediaRefs = new Map<string, string>();
     for (const session of Object.values(store.sessions)) {
@@ -356,23 +522,113 @@ export class ChatStoreManager {
         for (const part of node.parts) {
           if (part.type === "media_ref") {
             mediaRefs.set(part.assetId, part.mimeType);
+          } else if (part.type === "file_ref" && part.kind === "pdf" && part.assetId) {
+            mediaRefs.set(part.assetId, part.mimeType || "application/pdf");
           }
         }
       }
     }
+    if (mediaRefs.size === 0) {
+      return result;
+    }
 
-    for (const [assetId, mimeType] of mediaRefs.entries()) {
-      try {
-        const ext = mimeToExt(mimeType);
-        const filePath = pathUtils.join(storageDirPath, "media", `${assetId}.${ext}`);
-        if (await io.exists(filePath)) {
-          const bytes = await io.read(filePath);
-          result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
+    // 1. Hydrate from any in-memory pending media blobs first (instant during debounce/flush)
+    if (pendingMedia && pendingMedia.length > 0) {
+      for (const blob of pendingMedia) {
+        if (mediaRefs.has(blob.assetId) && blob.dataBase64) {
+          result[blob.assetId] = `data:${blob.mimeType};base64,${blob.dataBase64}`;
         }
-      } catch {
-        // Non-fatal: missing media asset degrades gracefully
       }
     }
+
+    if (!io || !pathUtils) {
+      return result;
+    }
+
+    // 2. Hydrate from first-class synced Zotero child media attachments (`_ai_chat_media`)
+    if (parentItem) {
+      const mediaAtts = this.findAllChatMediaAttachments(parentItem);
+      const attByAssetId = new Map<string, Zotero.Item>();
+      for (const att of mediaAtts) {
+        const aid = this.extractAssetIdFromMediaAttachment(att);
+        if (aid) attByAssetId.set(aid, att);
+      }
+
+      const storageLocal = (
+        Zotero as unknown as {
+          Sync?: {
+            Storage?: {
+              Local?: {
+                downloadFile?: (itemID: number) => Promise<unknown>;
+              };
+            };
+          };
+        }
+      ).Sync?.Storage?.Local;
+
+      for (const [assetId, mimeType] of mediaRefs.entries()) {
+        if (result[assetId]) continue;
+        const att = attByAssetId.get(assetId);
+        if (!att) continue;
+        try {
+          let filePath = (await att.getFilePathAsync?.()) || "";
+          if (!filePath || !(await io.exists(filePath))) {
+            // Trigger on-demand download from Zotero Storage / WebDAV if synced metadata exists
+            if (typeof storageLocal?.downloadFile === "function") {
+              await storageLocal.downloadFile(att.id).catch(() => {});
+              filePath = (await att.getFilePathAsync?.()) || filePath;
+            }
+          }
+          if (!filePath || !(await io.exists(filePath))) {
+            const ext = mimeToExt(mimeType);
+            const storageDir = Zotero.Attachments.getStorageDirectory(att);
+            filePath = pathUtils.join(storageDir.path, `${PRISM_CHAT_MEDIA_PREFIX}${assetId}.${ext}`);
+          }
+          if (filePath && (await io.exists(filePath))) {
+            const bytes = await io.read(filePath);
+            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
+          }
+        } catch {
+          // Non-fatal: fall through to legacy/cache recovery
+        }
+      }
+    }
+
+    // 3. Fallback to legacy `storage/<CHAT_ATT_KEY>/media/` directory (pre-existing chats)
+    if (legacyStorageDirPath) {
+      for (const [assetId, mimeType] of mediaRefs.entries()) {
+        if (result[assetId]) continue;
+        try {
+          const ext = mimeToExt(mimeType);
+          const filePath = pathUtils.join(legacyStorageDirPath, "media", `${assetId}.${ext}`);
+          if (await io.exists(filePath)) {
+            const bytes = await io.read(filePath);
+            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    // 4. Fallback to device-local profile media cache (guards against abrupt plugin reload)
+    const localMediaDir = this.getLocalMediaCacheDir();
+    if (localMediaDir) {
+      for (const [assetId, mimeType] of mediaRefs.entries()) {
+        if (result[assetId]) continue;
+        try {
+          const ext = mimeToExt(mimeType);
+          const filePath = pathUtils.join(localMediaDir, `${assetId}.${ext}`);
+          if (await io.exists(filePath)) {
+            const bytes = await io.read(filePath);
+            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
     return result;
   }
 
@@ -407,14 +663,14 @@ export class ChatStoreManager {
 
     const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
     let syncedStore: PaperChatStore | null = null;
-    let mediaDataUrls: Record<string, string> = {};
+    let legacyStorageDirPath: string | null = null;
 
     if (parentItem) {
       const fromAttachment = await this.readFromAttachmentAdapter(parentItem, storeKey);
       const fromNote = this.readFromNoteAdapter(parentItem, storeKey);
 
       if (fromAttachment) {
-        mediaDataUrls = fromAttachment.mediaDataUrls;
+        legacyStorageDirPath = fromAttachment.storageDirPath;
       }
 
       if (fromAttachment && fromNote) {
@@ -471,12 +727,21 @@ export class ChatStoreManager {
       void chatSearchIndexManager.indexStore(finalStore, libraryID);
     }
 
+    const mediaDataUrls = await this.hydrateMediaAssets(
+      parentItem,
+      legacyStorageDirPath,
+      finalStore,
+      pending?.pendingMedia,
+    );
+
     return { store: finalStore, mergedConflict, mediaDataUrls };
   }
 
   /**
    * Writes local cache immediately for instant responsiveness, then debounces writing to
    * Zotero's synced stored attachment or child note to protect WebDAV quotas (FR-2.4).
+   * Whenever new media blobs (`pendingMedia`) are included, flushes immediately so generated
+   * images are committed as synced Zotero child attachments without waiting for the debounce.
    */
   public scheduleSave(
     store: PaperChatStore,
@@ -486,21 +751,36 @@ export class ChatStoreManager {
     onStatus?: (status: ChatSyncStatus) => void,
     libraryID?: number,
   ): void {
-    const cleanStore = sanitizeStoreForPersistence(store);
+    const existing = this.pendingFlushes.get(store.paperItemKey);
+    const mergedIncoming = existing
+      ? preserveExistingMediaRefsInStore(store, existing.store)
+      : store;
+    const cleanStore = sanitizeStoreForPersistence(mergedIncoming);
     const storeKey = cleanStore.paperItemKey;
 
     // Fast non-synced local cache updates right away (marked unsynced until Zotero write completes)
     void this.writeLocalCache(cleanStore, false);
+    if (pendingMedia.length > 0) {
+      void this.writeLocalMediaCache(pendingMedia);
+    }
     if (hasStoreMeaningfulContent(cleanStore)) {
       void chatSearchIndexManager.indexStore(cleanStore, libraryID);
     }
 
-    const existing = this.pendingFlushes.get(storeKey);
     if (existing?.timer) {
       clearTimeout(existing.timer);
     }
 
-    const combinedMedia = [...(existing?.pendingMedia ?? []), ...pendingMedia];
+    const mediaById = new Map<string, PendingMediaBlob>();
+    for (const blob of existing?.pendingMedia ?? []) {
+      mediaById.set(blob.assetId, blob);
+    }
+    for (const blob of pendingMedia) {
+      mediaById.set(blob.assetId, blob);
+    }
+    const combinedMedia = Array.from(mediaById.values());
+    const shouldFlushNow = immediate || combinedMedia.length > 0;
+
     const entry: PendingFlushEntry = {
       store: cleanStore,
       storageMode,
@@ -510,7 +790,7 @@ export class ChatStoreManager {
       onStatus: onStatus ?? existing?.onStatus,
     };
 
-    if (immediate) {
+    if (shouldFlushNow) {
       this.pendingFlushes.set(storeKey, entry);
       void this.executeFlush(storeKey);
       return;
@@ -565,7 +845,7 @@ export class ChatStoreManager {
           if (entry.storageMode === "attachment") {
             await this.writeToAttachmentAdapter(entry.store, entry.pendingMedia, entry.libraryID);
           } else {
-            await this.writeToNoteAdapter(entry.store, entry.libraryID);
+            await this.writeToNoteAdapter(entry.store, entry.pendingMedia, entry.libraryID);
           }
           await this.writeLocalCache(entry.store, true);
 
@@ -640,16 +920,9 @@ export class ChatStoreManager {
       await io.writeUTF8(targetPath, jsonText);
     }
 
-    // Write any newly created multimodal media assets into storage/<ATT_KEY>/media/
-    if (att && pendingMedia.length > 0) {
-      const storageDir = Zotero.Attachments.getStorageDirectory(att);
-      const mediaDir = pathUtils.join(storageDir.path, "media");
-      await io.makeDirectory(mediaDir, { ignoreExisting: true, createAncestors: true });
-      for (const blob of pendingMedia) {
-        const ext = mimeToExt(blob.mimeType);
-        const mediaPath = pathUtils.join(mediaDir, `${blob.assetId}.${ext}`);
-        await io.write(mediaPath, decodeBase64(blob.dataBase64));
-      }
+    // Persist any newly generated/pasted multimodal media as first-class synced Zotero child attachments
+    if (pendingMedia.length > 0) {
+      await this.syncMediaAttachments(parentItem, pendingMedia);
     }
 
     if (att) {
@@ -657,47 +930,20 @@ export class ChatStoreManager {
         att.addTag(PRISM_CHAT_STORE_TAG);
       }
       // Explicitly notify Zotero File Sync / WebDAV that the stored attachment folder changed (FR-2.1)
-      try {
-        const storageLocal = (
-          Zotero as unknown as {
-            Sync?: {
-              Storage?: {
-                Local?: {
-                  SYNC_STATE_TO_UPLOAD?: number;
-                  checkForUpdatedFiles?: (libraryID: number, itemIDs: number[]) => Promise<boolean>;
-                  updateSyncStates?: (
-                    libraryID: number,
-                    itemIDs: number[],
-                    state: number,
-                  ) => Promise<void>;
-                };
-              };
-            };
-          }
-        ).Sync?.Storage?.Local;
-
-        let markedDirty = false;
-        if (storageLocal?.checkForUpdatedFiles) {
-          markedDirty = Boolean(await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]));
-        }
-        if (
-          (!markedDirty || pendingMedia.length > 0) &&
-          typeof storageLocal?.updateSyncStates === "function"
-        ) {
-          const uploadState = storageLocal.SYNC_STATE_TO_UPLOAD ?? 0;
-          await storageLocal.updateSyncStates(att.libraryID, [att.id], uploadState);
-        }
-      } catch (err) {
-        logger.debug(`Non-fatal sync-state refresh warning: ${formatZoteroError(err)}`);
-      }
+      await this.markAttachmentDirtyForSync(att, pendingMedia.length > 0);
       await att.saveTx();
     }
   }
 
   /**
    * Mode B — Tagged Child Note Adapter with automatic <180K char part rollover (FR-2.1 & FR-2.4).
+   * Still persists generated/attached images as synced `_ai_chat_media` child attachments.
    */
-  private async writeToNoteAdapter(store: PaperChatStore, libraryID?: number): Promise<void> {
+  private async writeToNoteAdapter(
+    store: PaperChatStore,
+    pendingMedia: PendingMediaBlob[],
+    libraryID?: number,
+  ): Promise<void> {
     if (typeof Zotero === "undefined") {
       return;
     }
@@ -705,6 +951,10 @@ export class ChatStoreManager {
     const parentItem = await this.resolveHostItem(store.paperItemKey, true, libraryID);
     if (!parentItem) {
       return;
+    }
+
+    if (pendingMedia.length > 0) {
+      await this.syncMediaAttachments(parentItem, pendingMedia);
     }
 
     const paperTitle = String(parentItem.getField?.("title") ?? "").trim() || undefined;
@@ -811,6 +1061,34 @@ export class ChatStoreManager {
             await io.remove(storageDirPath, { ignoreAbsent: true, recursive: true }).catch(() => {});
           }
         }
+        // Erase ALL synced `_ai_chat_media` child attachments for this item/workspace
+        const mediaAttachments = this.findAllChatMediaAttachments(parentItem);
+        const localMediaDir = this.getLocalMediaCacheDir();
+        for (const mAtt of mediaAttachments) {
+          const assetId = this.extractAssetIdFromMediaAttachment(mAtt);
+          let mStorageDirPath: string | null = null;
+          try {
+            mStorageDirPath = Zotero.Attachments.getStorageDirectory(mAtt)?.path ?? null;
+          } catch {
+            // Non-fatal
+          }
+          try {
+            await mAtt.eraseTx?.();
+            purgedItem = true;
+          } catch (err) {
+            logger.error(err, `Failed erasing Prism media attachment for ${storeKey}`);
+          }
+          if (io && mStorageDirPath) {
+            await io.remove(mStorageDirPath, { ignoreAbsent: true, recursive: true }).catch(() => {});
+          }
+          if (io && pathUtils && localMediaDir && assetId) {
+            for (const ext of ["png", "jpg", "webp", "gif", "svg", "mp3", "wav", "bin"]) {
+              await io
+                .remove(pathUtils.join(localMediaDir, `${assetId}.${ext}`), { ignoreAbsent: true })
+                .catch(() => {});
+            }
+          }
+        }
         // Erase any `_ai_chat_store` child notes
         const notes = this.findChatStoreNotes(parentItem);
         for (const note of notes) {
@@ -854,15 +1132,44 @@ export class ChatStoreManager {
       await inFlight.catch(() => {});
     }
 
-    if (io?.getChildren && pathUtils) {
-      try {
-        const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
-        const att = parentItem ? this.findChatStoreAttachment(parentItem) : null;
+    try {
+      const parentItem = await this.resolveHostItem(storeKey, false, libraryID);
+      const referencedIds = collectReferencedMediaAssetIds(cleanStore);
+      const localMediaDir = this.getLocalMediaCacheDir();
+
+      // Prune orphaned synced `_ai_chat_media` child attachments
+      if (parentItem) {
+        for (const mAtt of this.findAllChatMediaAttachments(parentItem)) {
+          const assetId = this.extractAssetIdFromMediaAttachment(mAtt);
+          if (assetId && !referencedIds.has(assetId)) {
+            let mStorageDirPath: string | null = null;
+            try {
+              mStorageDirPath = Zotero.Attachments.getStorageDirectory(mAtt)?.path ?? null;
+            } catch {
+              // Non-fatal
+            }
+            await mAtt.eraseTx?.().catch(() => {});
+            if (io && mStorageDirPath) {
+              await io.remove(mStorageDirPath, { ignoreAbsent: true, recursive: true }).catch(() => {});
+            }
+            if (io && pathUtils && localMediaDir) {
+              for (const ext of ["png", "jpg", "webp", "gif", "svg", "mp3", "wav", "bin"]) {
+                await io
+                  .remove(pathUtils.join(localMediaDir, `${assetId}.${ext}`), { ignoreAbsent: true })
+                  .catch(() => {});
+              }
+            }
+          }
+        }
+      }
+
+      // Also prune legacy `storage/<CHAT_ATT_KEY>/media/` directory if present
+      if (io?.getChildren && pathUtils && parentItem) {
+        const att = this.findChatStoreAttachment(parentItem);
         if (att) {
           const storageDir = Zotero.Attachments.getStorageDirectory(att);
           const mediaDir = pathUtils.join(storageDir.path, "media");
           if (await io.exists(mediaDir)) {
-            const referencedIds = collectReferencedMediaAssetIds(cleanStore);
             const children = await io.getChildren(mediaDir);
             for (const filePath of children) {
               const baseName = filePath.split(/[\\/]/).pop() ?? "";
@@ -873,9 +1180,9 @@ export class ChatStoreManager {
             }
           }
         }
-      } catch (err) {
-        logger.debug(`Non-fatal media cleanup warning after session deletion: ${String(err)}`);
       }
+    } catch (err) {
+      logger.debug(`Non-fatal media cleanup warning after session deletion: ${String(err)}`);
     }
 
     return { purgedItem: false };

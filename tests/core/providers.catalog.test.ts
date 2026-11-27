@@ -5,13 +5,18 @@ import {
   clampUiFontSize,
   estimateUsageCostUsd,
   formatCompactModelName,
-  getPresetModelsForProfile,
+  inferModelFamilyContextWindow,
   isLikelyEmbeddingModel,
+  lookupModelContextWindow,
+  MAX_RECENT_FETCHED_MODELS,
   normalizeBaseUrl,
+  parseModelReleaseTimestampMs,
   resolveApiStyle,
   resolveEffectiveContextTokens,
   resolveModelCapabilities,
   resolveSelectorModelsForProfile,
+  sanitizeAddedModels,
+  sortModelsByReleaseRecency,
 } from "../../src/core/providers/catalog";
 
 describe("provider catalog & model capabilities (4-category model)", () => {
@@ -209,66 +214,205 @@ describe("provider catalog & model capabilities (4-category model)", () => {
     );
   });
 
-  it("provides multi-model lineups for all four model families in the selector with live-model preference and fallback", () => {
-    // Built-in presets exist for all four families (OpenAI, Claude, Google, Others/DeepSeek)
-    expect(getPresetModelsForProfile("openai", "openai").length).toBeGreaterThan(4);
-    expect(getPresetModelsForProfile("claude", "claude").length).toBeGreaterThan(4);
-    expect(getPresetModelsForProfile("google", "google").length).toBeGreaterThan(4);
+  it("only returns fetched live chat models in the selector and never injects unfetched preset models", () => {
+    // Before models have been fetched, return empty so no unverified/invalid preset names appear
     expect(
-      getPresetModelsForProfile("other", "openai", "https://api.deepseek.com/v1"),
-    ).toEqual(["deepseek-chat", "deepseek-reasoner"]);
+      resolveSelectorModelsForProfile(
+        { category: "claude", apiStyle: "claude", model: "claude-sonnet-5-5" },
+        undefined,
+        6,
+      ),
+    ).toEqual([]);
 
-    // When live fetch hasn't populated models yet, official families still expose up to 6 chat models (no embeddings)
-    const claudeFallback = resolveSelectorModelsForProfile(
-      { category: "claude", apiStyle: "claude", model: "claude-sonnet-5-5" },
-      undefined,
-      6,
-    );
-    expect(claudeFallback).toHaveLength(6);
-    expect(claudeFallback).toContain("claude-opus-5-5");
-    expect(claudeFallback).toContain("claude-sonnet-5-5");
-    expect(claudeFallback).toContain("claude-haiku-5-5");
+    expect(
+      resolveSelectorModelsForProfile(
+        { category: "openai", apiStyle: "openai", model: "gpt-6.2-astra" },
+        [],
+        6,
+      ),
+    ).toEqual([]);
 
-    const openaiFallback = resolveSelectorModelsForProfile(
-      { category: "openai", apiStyle: "openai", model: "gpt-6.2-astra" },
-      [],
-      6,
-    );
-    expect(openaiFallback).toHaveLength(6);
-    expect(openaiFallback).toContain("gpt-6.2-astra");
-    expect(openaiFallback).toContain("gpt-6.2-sol");
-    expect(openaiFallback.some((m) => /embed/i.test(m))).toBe(false);
+    expect(
+      resolveSelectorModelsForProfile(
+        { category: "google", apiStyle: "google", model: "gemini-4-argon" },
+        [],
+        6,
+      ),
+    ).toEqual([]);
 
-    const googleFallback = resolveSelectorModelsForProfile(
-      { category: "google", apiStyle: "google", model: "gemini-4-argon" },
-      [],
-      6,
-    );
-    expect(googleFallback).toHaveLength(6);
-    expect(googleFallback).toContain("gemini-4-argon");
-    expect(googleFallback).toContain("gemini-3.8-flash");
-    expect(googleFallback.some((m) => /embed/i.test(m))).toBe(false);
-
-    // When live fetch returns >= 2 models (e.g., DeepSeek live endpoints), prefer live models directly
+    // When live fetch returns only 1 or 2 models (e.g., DeepSeek returning 2 models),
+    // return strictly those fetched models with zero hardcoded preset models appended
     const deepseekLive = resolveSelectorModelsForProfile(
       {
         category: "other",
         apiStyle: "openai",
         baseUrl: "https://api.deepseek.com/v1",
-        model: "deepseek-flash",
+        model: "deepseek-chat",
       },
-      ["deepseek-v4-pro", "deepseek-flash"],
+      ["deepseek-chat", "deepseek-reasoner"],
       6,
     );
-    expect(deepseekLive).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
+    expect(deepseekLive).toEqual(["deepseek-chat", "deepseek-reasoner"]);
 
-    // Active custom/older model is always preserved inside the selector chips
-    const activePreserved = resolveSelectorModelsForProfile(
-      { category: "claude", apiStyle: "claude", model: "claude-haiku-4-5" },
-      undefined,
-      4,
+    const singleLive = resolveSelectorModelsForProfile(
+      { category: "openai", apiStyle: "openai", model: "gpt-5.4" },
+      ["gpt-5.4"],
+      6,
     );
-    expect(activePreserved).toHaveLength(4);
-    expect(activePreserved).toContain("claude-haiku-4-5");
+    expect(singleLive).toEqual(["gpt-5.4"]);
+
+    // Defaults to presenting at most the 5 most recently released live chat models
+    const manyLive = resolveSelectorModelsForProfile(
+      { category: "openai", apiStyle: "openai", model: "model-1" },
+      ["model-1", "model-2", "text-embedding-3-small", "model-3", "model-4", "model-5", "model-6", "model-7"],
+    );
+    expect(MAX_RECENT_FETCHED_MODELS).toBe(5);
+    expect(manyLive).toEqual(["model-1", "model-2", "model-3", "model-4", "model-5"]);
+
+    // Appends any extra models explicitly added by the user in Settings (deduplicated, chat-only)
+    const withAdded = resolveSelectorModelsForProfile(
+      {
+        category: "openai",
+        apiStyle: "openai",
+        model: "model-1",
+        addedModels: ["model-2", "legacy-custom-1", "text-embedding-3-small", "o3-mini"],
+      },
+      ["model-1", "model-2", "model-3", "model-4", "model-5", "model-6"],
+    );
+    expect(withAdded).toEqual([
+      "model-1",
+      "model-2",
+      "model-3",
+      "model-4",
+      "model-5",
+      "legacy-custom-1",
+      "o3-mini",
+    ]);
+
+    // Deduplicates, excludes embedding-only models, and respects explicit maxCount
+    const filteredLive = resolveSelectorModelsForProfile(
+      { category: "openai", apiStyle: "openai", model: "gpt-5.4" },
+      ["gpt-5.4", "text-embedding-3-small", "gpt-5.4", "o3", "o4-mini"],
+      2,
+    );
+    expect(filteredLive).toEqual(["gpt-5.4", "o3"]);
+  });
+
+  it("sorts fetched models by release timestamp descending and sanitizes addedModels", () => {
+    expect(parseModelReleaseTimestampMs(1744133301)).toBe(1744133301000);
+    expect(parseModelReleaseTimestampMs("2026-05-01T00:00:00Z")).toBe(Date.parse("2026-05-01T00:00:00Z"));
+
+    const ordered = sortModelsByReleaseRecency(
+      [
+        { id: "older-flagship", createdAtMs: Date.parse("2025-01-01T00:00:00Z") },
+        { id: "newest-1", createdAtMs: Date.parse("2026-11-01T00:00:00Z") },
+        { id: "newest-3", createdAtMs: Date.parse("2026-09-01T00:00:00Z") },
+        { id: "newest-2", createdAtMs: Date.parse("2026-10-01T00:00:00Z") },
+      ],
+      "openai",
+    );
+    expect(ordered).toEqual(["newest-1", "newest-2", "newest-3", "older-flagship"]);
+
+    expect(sanitizeAddedModels(["  gpt-4.1  ", "", "gpt-4.1", "o3-mini"])).toEqual([
+      "gpt-4.1",
+      "o3-mini",
+    ]);
+    expect(sanitizeAddedModels(["   "])).toBeUndefined();
+  });
+
+  it("matches API-accurate default context windows across DeepSeek V4/Flash, frontier families, and live API overrides", () => {
+    // DeepSeek V4 / Flash / Vlash 1M generation
+    const dsFlash = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-flash",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsFlash.contextWindow).toBe(1_000_000);
+    expect(dsFlash.supportsVision).toBe(true);
+
+    const dsVlash = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-vlash",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsVlash.contextWindow).toBe(1_000_000);
+    expect(dsVlash.supportsVision).toBe(true);
+
+    expect(
+      resolveModelCapabilities(
+        "other",
+        "openai",
+        "deepseek-v4-pro",
+        undefined,
+        "https://api.deepseek.com/v1",
+      ).contextWindow,
+    ).toBe(1_000_000);
+    expect(
+      resolveModelCapabilities(
+        "other",
+        "openai",
+        "deepseek/deepseek-v4.1-flash-1017",
+        undefined,
+        "https://openrouter.ai/api/v1",
+      ).contextWindow,
+    ).toBe(1_000_000);
+    expect(
+      resolveModelCapabilities(
+        "other",
+        "openai",
+        "deepseek-chat",
+        undefined,
+        "https://api.deepseek.com/v1",
+      ).contextWindow,
+    ).toBe(128_000);
+
+    // Other major 2026 model families & explicit suffixes
+    expect(inferModelFamilyContextWindow("anthropic/claude-sonnet-4.6")).toBe(1_000_000);
+    expect(inferModelFamilyContextWindow("qwen3.8-max")).toBe(1_000_000);
+    expect(inferModelFamilyContextWindow("qwen3-coder")).toBe(262_144);
+    expect(inferModelFamilyContextWindow("kimi-k3")).toBe(1_048_576);
+    expect(inferModelFamilyContextWindow("kimi-k2.5")).toBe(262_144);
+    expect(inferModelFamilyContextWindow("moonshot-v1-32k")).toBe(32_768);
+    expect(inferModelFamilyContextWindow("glm-5.3")).toBe(1_000_000);
+    expect(inferModelFamilyContextWindow("glm-4.7")).toBe(200_000);
+    expect(inferModelFamilyContextWindow("grok-4.20")).toBe(2_000_000);
+    expect(inferModelFamilyContextWindow("grok-4.7")).toBe(500_000);
+    expect(inferModelFamilyContextWindow("meta-llama/llama-4-scout")).toBe(10_000_000);
+    expect(inferModelFamilyContextWindow("meta-llama/llama-4-maverick")).toBe(1_000_000);
+    expect(inferModelFamilyContextWindow("custom-model-1m")).toBe(1_000_000);
+    // Does not confuse parameter counts (e.g. 135m) with context window suffixes
+    expect(inferModelFamilyContextWindow("smollm-135m")).toBe(128_000);
+
+    // Precedence: explicit user override > live API-reported contextWindow > family inference
+    const apiReported = resolveModelCapabilities(
+      "other",
+      "openai",
+      "my-custom-model",
+      undefined,
+      "https://proxy.example/v1",
+      undefined,
+      512_000,
+    );
+    expect(apiReported.contextWindow).toBe(512_000);
+
+    const userOverridden = resolveModelCapabilities(
+      "other",
+      "openai",
+      "my-custom-model",
+      undefined,
+      "https://proxy.example/v1",
+      { contextWindow: 65_536 },
+      512_000,
+    );
+    expect(userOverridden.contextWindow).toBe(65_536);
+
+    // Case-insensitive and `models/`-stripped lookup
+    const ctxMap = { "models/gemini-3.8-flash": 1_048_576, "DeepSeek-Flash": 1_000_000 };
+    expect(lookupModelContextWindow(ctxMap, "gemini-3.8-flash")).toBe(1_048_576);
+    expect(lookupModelContextWindow(ctxMap, "deepseek-flash")).toBe(1_000_000);
   });
 });

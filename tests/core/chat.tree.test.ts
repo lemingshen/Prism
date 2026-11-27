@@ -9,15 +9,21 @@ import {
   createRegenerateBranch,
   editUserMessageAsBranch,
   getActivePath,
+  getLatestPostCompactionUsageTokens,
   getNodeMarkdownText,
   getSiblingInfo,
   mergePaperChatStores,
   parsePaperChatStore,
+  reconcileStoreProposals,
+  replaceProposalInStore,
+  resolveAutoCompactContextTokens,
   sanitizeStoreForPersistence,
   shouldAutoCompactBranch,
+  sortChatSessions,
   switchBranch,
+  toggleSessionPin,
 } from "../../src/core/chat/tree";
-import type { PaperChatStore } from "../../src/core/types";
+import type { ApprovalProposal, PaperChatStore } from "../../src/core/types";
 
 describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () => {
   it("supports non-destructive user edits, assistant regenerations, and branch navigation restoring remembered descendants", () => {
@@ -364,5 +370,567 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
     expect(
       assistantParts.some((p) => p.type === "text" && p.text.includes("[Audio: Audio overview]")),
     ).toBe(true);
+  });
+
+  it("accounts for implicit paper tokens, attached context, and real post-compaction API usage when triggering auto-compact", () => {
+    let session = createEmptySession("paper", "Small Cap Repro", 7000, "sess-small-cap");
+    session = appendNode(session, { id: "u1", parentId: null, role: "user", text: "Q1", now: 7001 }).session;
+    session = appendNode(session, { id: "a1", parentId: "u1", role: "assistant", text: "A".repeat(2000), now: 7002 }).session;
+    session = appendNode(session, { id: "u2", parentId: "a1", role: "user", text: "Q2", now: 7003 }).session;
+    session = appendNode(session, { id: "a2", parentId: "u2", role: "assistant", text: "B".repeat(2000), now: 7004 }).session;
+
+    const path = getActivePath(session);
+    // Conversation text alone (~1k tokens) is below 82% of 14k,
+    // but paper PDF (~9k) + attached (~2.5k) + conversation (~1k) = ~12.5k >= 82% of 14k!
+    const totalEstimated = resolveAutoCompactContextTokens({
+      activePath: path,
+      conversationTokens: 1_000,
+      implicitPaperTokens: 9_000,
+      attachedTokens: 2_500,
+    });
+    expect(totalEstimated).toBe(12_500);
+    expect(shouldAutoCompactBranch(path, totalEstimated, 14_336)).toBe(true);
+
+    // Real provider API usage (e.g. native PDF 85k inputTokens) triggers when history >= 600 tok
+    session.nodes["a2"]!.usage = { inputTokens: 85_200, outputTokens: 800 };
+    const pathWithUsage = getActivePath(session);
+    expect(getLatestPostCompactionUsageTokens(pathWithUsage)).toBe(86_000);
+    expect(
+      resolveAutoCompactContextTokens({
+        activePath: pathWithUsage,
+        conversationTokens: 1_000,
+        implicitPaperTokens: 9_000,
+      }),
+    ).toBe(86_000);
+
+    // Tiny greeting history (< 600 tok) should not be forced to compact solely by static native PDF usage
+    expect(
+      resolveAutoCompactContextTokens({
+        activePath: pathWithUsage,
+        conversationTokens: 120,
+        implicitPaperTokens: 9_000,
+      }),
+    ).toBe(9_120);
+
+    // After compaction checkpoint, post-compaction API usage resets to 0 and auto-compact pauses
+    const compacted = appendCompactionCheckpoint(session, "a2", "Summary", {
+      tokensBefore: 1_000,
+      tokensAfter: 200,
+      now: 7005,
+    });
+    const compactedPath = getActivePath(compacted.session);
+    expect(getLatestPostCompactionUsageTokens(compactedPath)).toBe(0);
+    expect(shouldAutoCompactBranch(compactedPath, 14_000, 14_336)).toBe(false);
+
+    // Single giant exchange (2 messages) whose conversation text itself saturates >= 82% compacts immediately
+    let bigSingle = createEmptySession("paper", "Giant Paste", 8000, "sess-giant");
+    bigSingle = appendNode(bigSingle, {
+      id: "gu1",
+      parentId: null,
+      role: "user",
+      text: "X".repeat(48_000), // ~12k tokens
+      now: 8001,
+    }).session;
+    bigSingle = appendNode(bigSingle, {
+      id: "ga1",
+      parentId: "gu1",
+      role: "assistant",
+      text: "Done.",
+      now: 8002,
+    }).session;
+    expect(shouldAutoCompactBranch(getActivePath(bigSingle), 12_500, 14_336)).toBe(true);
+  });
+
+  it("supports per-paper session pinning, sorting, persistence round-trip, and deterministic cross-device pin merge", () => {
+    const sOld = createEmptySession("paper", "Older Key Notes", 1_000, "s-old");
+    const sMid = createEmptySession("paper", "Mid Discussion", 2_000, "s-mid");
+    const sNew = createEmptySession("paper", "Newest Chat", 3_000, "s-new");
+
+    let store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_PIN",
+      updatedAt: 3_000,
+      activeSessionId: "s-new",
+      sessions: {
+        "s-old": sOld,
+        "s-mid": sMid,
+        "s-new": sNew,
+      },
+    };
+
+    // Before pinning: strictly reverse chronological
+    expect(sortChatSessions(Object.values(store.sessions)).map((s) => s.id)).toEqual([
+      "s-new",
+      "s-mid",
+      "s-old",
+    ]);
+
+    // Pin older chat first, then mid chat -> pinned chats float to top ordered by pinnedAt desc
+    store = toggleSessionPin(store, "s-old", 4_000);
+    store = toggleSessionPin(store, "s-mid", 5_000);
+    expect(sortChatSessions(Object.values(store.sessions)).map((s) => s.id)).toEqual([
+      "s-mid",
+      "s-old",
+      "s-new",
+    ]);
+    // Original updatedAt of s-old is preserved so unpinning restores natural chronological order
+    expect(store.sessions["s-old"]?.updatedAt).toBe(1_000);
+
+    // Persistence round-trip preserves pinned, pinnedAt, and pinUpdatedAt
+    const sanitized = sanitizeStoreForPersistence(store);
+    const restored = parsePaperChatStore(JSON.parse(JSON.stringify(sanitized)), "PAPER_PIN")!;
+    expect(restored.sessions["s-old"]?.pinned).toBe(true);
+    expect(restored.sessions["s-old"]?.pinnedAt).toBe(4_000);
+    expect(restored.sessions["s-mid"]?.pinned).toBe(true);
+    expect(restored.sessions["s-new"]?.pinned).toBeUndefined();
+
+    // Unpinning s-old on remote device later (t=6000) wins over local pin (t=4000) during cross-device merge
+    const remoteUnpinned = toggleSessionPin(restored, "s-old", 6_000);
+    expect(remoteUnpinned.sessions["s-old"]?.pinned).toBeUndefined();
+    const merged = mergePaperChatStores(restored, remoteUnpinned);
+    expect(merged.sessions["s-old"]?.pinned).toBeUndefined();
+    expect(merged.sessions["s-mid"]?.pinned).toBe(true);
+    expect(sortChatSessions(Object.values(merged.sessions)).map((s) => s.id)).toEqual([
+      "s-mid",
+      "s-new",
+      "s-old",
+    ]);
+  });
+
+  it("never persists transient applying proposal states and reconciles finished or stale applying cards on reload", () => {
+    const baseStore = createEmptyStore("__prism_workspace__", "library", 1_000);
+    const activeId = baseStore.activeSessionId!;
+    const activeSession = baseStore.sessions[activeId]!;
+
+    const applyingProp: ApprovalProposal = {
+      id: "prop-import-1",
+      kind: "import_paper",
+      title: "Import 1 Paper to Zotero",
+      summary: "Import 3D-CAVLA into Generalizability",
+      status: "applying",
+      applyingProgress: "Downloading PDFs (0/1)…",
+      items: [],
+      createdAt: 1_000,
+      updatedAt: 2_000,
+    };
+
+    const withMsg = appendNode(activeSession, {
+      parentId: null,
+      role: "assistant",
+      text: "Ready to import.",
+      now: 1_500,
+    });
+    const nodeWithProposal = {
+      ...withMsg.node,
+      proposals: [applyingProp],
+    };
+    const storeWithApplying: PaperChatStore = {
+      ...baseStore,
+      sessions: {
+        [activeId]: {
+          ...withMsg.session,
+          nodes: {
+            ...withMsg.session.nodes,
+            [nodeWithProposal.id]: nodeWithProposal,
+          },
+        },
+      },
+    };
+
+    // 1. sanitizeStoreForPersistence must downgrade transient "applying" -> "pending" and drop applyingProgress
+    const sanitized = sanitizeStoreForPersistence(storeWithApplying);
+    const savedProp = sanitized.sessions[activeId]?.nodes[nodeWithProposal.id]?.proposals?.[0];
+    expect(savedProp?.status).toBe("pending");
+    expect(savedProp?.applyingProgress).toBeUndefined();
+
+    // 2. reconcileStoreProposals heals a stale on-disk "applying" card (e.g. from prior session/crash) back to "pending"
+    const healed = reconcileStoreProposals(
+      storeWithApplying,
+      () => ({ live: undefined, inFlight: false }),
+      5_000,
+    );
+    expect(healed.changed).toBe(true);
+    expect(healed.needsPersist).toBe(true);
+    const healedProp = healed.store.sessions[activeId]?.nodes[nodeWithProposal.id]?.proposals?.[0];
+    expect(healedProp?.status).toBe("pending");
+    expect(healedProp?.applyingProgress).toBeUndefined();
+
+    // 3. reconcileStoreProposals overlays a finished "committed" result when user switched tabs during import
+    const committedProp: ApprovalProposal = {
+      ...applyingProp,
+      status: "committed",
+      applyingProgress: undefined,
+      appliedCount: 1,
+      updatedAt: 4_000,
+    };
+    const reconciled = reconcileStoreProposals(
+      sanitized,
+      (id) => (id === committedProp.id ? { live: committedProp, inFlight: false } : { inFlight: false }),
+      5_000,
+    );
+    expect(reconciled.changed).toBe(true);
+    expect(reconciled.needsPersist).toBe(true);
+    const finalProp = reconciled.store.sessions[activeId]?.nodes[nodeWithProposal.id]?.proposals?.[0];
+    expect(finalProp?.status).toBe("committed");
+    expect(finalProp?.appliedCount).toBe(1);
+
+    // 4. replaceProposalInStore updates matching proposal cleanly
+    const undoneProp: ApprovalProposal = { ...committedProp, status: "undone", updatedAt: 6_000 };
+    const replaced = replaceProposalInStore(reconciled.store, undoneProp, 6_000);
+    expect(replaced.changed).toBe(true);
+    expect(
+      replaced.store.sessions[activeId]?.nodes[nodeWithProposal.id]?.proposals?.[0]?.status,
+    ).toBe("undone");
+  });
+
+  it("never puts raw image blocks into assistant history turns (keeps user images, summarizes assistant generated images)", () => {
+    let session = createEmptySession("paper", "Image Follow-up", 7000, "sess-img");
+    session = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Redraw this schematic" },
+        { type: "media_ref", assetId: "user-crop", mimeType: "image/png", caption: "User crop" },
+      ],
+      now: 7001,
+    }).session;
+    session = appendNode(session, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      parts: [
+        { type: "markdown", text: "Here is the blueprint." },
+        {
+          type: "media_ref",
+          assetId: "gen-blueprint",
+          mimeType: "image/png",
+          caption: "COSMO blueprint",
+          model: "gemini-nano-banana-2.1",
+          provider: "Google Gemini",
+        },
+      ],
+      now: 7002,
+    }).session;
+    session = appendNode(session, {
+      id: "u2",
+      parentId: "a1",
+      role: "user",
+      text: "Now generate a simple SVG.",
+      now: 7003,
+    }).session;
+
+    const history = buildLlmHistoryFromPath(getActivePath(session), (assetId) => ({
+      mimeType: "image/png",
+      dataBase64: assetId === "user-crop" ? "VVNFUg==" : "R0VO",
+    }));
+
+    expect(history[0]?.role).toBe("user");
+    expect(history[0]?.parts).toContainEqual({
+      type: "image",
+      mimeType: "image/png",
+      dataBase64: "VVNFUg==",
+    });
+
+    expect(history[1]?.role).toBe("assistant");
+    expect(history[1]?.parts.some((p) => p.type === "image")).toBe(false);
+    expect(history[1]?.parts).toContainEqual({
+      type: "text",
+      text: "[Generated image (Google Gemini · gemini-nano-banana-2.1): COSMO blueprint]",
+    });
+  });
+
+  it("allows editing or clearing @ mentions and / skills or MCPs on a branched user message without mutating the original branch", () => {
+    let session = createEmptySession("library", "Editable chips", 8000, "sess-chips");
+    const u1 = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      text: "Compare these papers",
+      attachedMentions: [
+        {
+          id: "item:P1",
+          kind: "item",
+          key: "P1",
+          label: "Paper One",
+          estimatedTokens: 1200,
+        },
+      ],
+      attachedCommands: [
+        {
+          id: "skill:builtin-summarize",
+          kind: "skill",
+          trigger: "/summarize",
+          label: "Summarize Paper",
+          skillId: "builtin-summarize",
+        },
+      ],
+      now: 8001,
+    });
+    session = u1.session;
+
+    // 1. Replace mention and switch from skill to an external MCP server
+    const editedSwap = editUserMessageAsBranch(session, "u1", "Check related GitHub repos", {
+      attachedMentions: [
+        {
+          id: "item:P2",
+          kind: "item",
+          key: "P2",
+          label: "Paper Two",
+          estimatedTokens: 900,
+        },
+      ],
+      attachedCommands: [
+        {
+          id: "mcp-server:srv-gh",
+          kind: "mcp",
+          trigger: "/github",
+          label: "GitHub",
+          serverId: "srv-gh",
+          serverName: "GitHub",
+        },
+      ],
+      now: 8002,
+    });
+    expect(editedSwap).not.toBeNull();
+    expect(editedSwap!.newUserNode.attachedMentions?.map((m) => m.key)).toEqual(["P2"]);
+    expect(editedSwap!.newUserNode.attachedCommands?.map((c) => c.serverId)).toEqual(["srv-gh"]);
+    // Original sibling branch remains untouched
+    expect(editedSwap!.session.nodes["u1"]?.attachedMentions?.map((m) => m.key)).toEqual(["P1"]);
+    expect(editedSwap!.session.nodes["u1"]?.attachedCommands?.map((c) => c.trigger)).toEqual([
+      "/summarize",
+    ]);
+
+    // 2. Explicitly clearing all @ mentions and / commands (empty arrays) removes them cleanly
+    const editedClear = editUserMessageAsBranch(editedSwap!.session, "u1", "Plain question", {
+      attachedMentions: [],
+      attachedCommands: [],
+      now: 8003,
+    });
+    expect(editedClear).not.toBeNull();
+    expect(editedClear!.newUserNode.attachedMentions).toBeUndefined();
+    expect(editedClear!.newUserNode.attachedCommands).toBeUndefined();
+    expect(editedClear!.session.nodes["u1"]?.attachedMentions?.map((m) => m.key)).toEqual(["P1"]);
+
+    // 3. Omitting attachedMentions/attachedCommands preserves original chips
+    const editedPreserve = editUserMessageAsBranch(editedClear!.session, "u1", "Keep original", {
+      now: 8004,
+    });
+    expect(editedPreserve!.newUserNode.attachedMentions?.map((m) => m.key)).toEqual(["P1"]);
+    expect(editedPreserve!.newUserNode.attachedCommands?.map((c) => c.trigger)).toEqual([
+      "/summarize",
+    ]);
+  });
+
+  it("preserves full multimodal history across model switches (assistant-generated images, uploaded PDFs & text files, historical quotes, clarifications, settled tool outputs, and OpenAI opaque compaction fallback)", () => {
+    let session = createEmptySession("paper", "Cross-Model Multimodal", 9000, "sess-mm");
+
+    // Turn 1: User uploads an image + external PDF + external CSV + highlighted quote + @mention
+    session = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Analyze the attached figure, PDF appendix, and CSV." },
+        { type: "media_ref", assetId: "user-img-1", mimeType: "image/png", caption: "fig1.png" },
+        {
+          type: "file_ref",
+          assetId: "ext-pdf-1",
+          name: "appendix.pdf",
+          mimeType: "application/pdf",
+          kind: "pdf",
+          byteSize: 4096,
+        },
+        {
+          type: "file_ref",
+          assetId: "ext-csv-1",
+          name: "results.csv",
+          mimeType: "text/csv",
+          kind: "text",
+          byteSize: 64,
+          textContent: "model,acc\nCosmo,94.2",
+        },
+      ],
+      attachedQuotes: [{ text: "Contrastive fusion improves accuracy by 8%.", pageNumber: 5 }],
+      attachedMentions: [
+        { id: "item:P_REF", kind: "item", key: "P_REF", label: "Cosmo (2022)", estimatedTokens: 400 },
+      ],
+      now: 9001,
+    }).session;
+
+    // Turn 1 Assistant (e.g. Gemini Image): generates a diagram + resolves clarification + commits MCP & Zotero import proposals
+    session = appendNode(session, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      parts: [
+        { type: "markdown", text: "Here is the generated architecture diagram and results." },
+        {
+          type: "media_ref",
+          assetId: "gen-img-1",
+          mimeType: "image/png",
+          caption: "Fusion pipeline diagram",
+          provider: "Google Gemini",
+          model: "gemini-2.5-flash-image",
+        },
+      ],
+      now: 9002,
+    }).session;
+    session.nodes["a1"]!.clarifications = [
+      {
+        id: "clar-1",
+        requestId: "req-1",
+        title: "Task details",
+        questions: [
+          {
+            id: "q1",
+            header: "Project",
+            question: "Which project?",
+            options: [{ id: "o1", label: "Research" }],
+            multiSelect: false,
+            allowOther: true,
+          },
+        ],
+        status: "answered",
+        answers: [{ questionId: "q1", selectedLabels: ["Research"] }],
+        createdAt: 9002,
+        updatedAt: 9002,
+      },
+    ];
+    session.nodes["a1"]!.proposals = [
+      {
+        id: "prop-mcp-1",
+        kind: "mcp_tool_call",
+        title: "Run External MCP Tool: list_projects",
+        summary: "TickTick list_projects",
+        status: "committed",
+        items: [],
+        mcpToolCall: {
+          serverId: "srv-tt",
+          serverName: "TickTick",
+          toolName: "list_projects",
+          qualifiedName: "mcp_ticktick__list_projects",
+          argumentsJson: "{}",
+          parsedArguments: {},
+          resultContent: '[{"id":"p1","name":"Research"}]',
+        },
+        createdAt: 9002,
+        updatedAt: 9002,
+      },
+      {
+        id: "prop-imp-1",
+        kind: "import_paper",
+        title: "Import 1 paper",
+        summary: "MoViD",
+        status: "committed",
+        items: [],
+        paperImports: [
+          {
+            id: "imp-1",
+            title: "MoViD",
+            authors: ["Xiaomin Ouyang"],
+            collections: [],
+            selected: true,
+            importedItemKey: "ITEM_MOVID",
+          },
+        ],
+        createdAt: 9002,
+        updatedAt: 9002,
+      },
+    ];
+
+    // OpenAI native encrypted compaction checkpoint with placeholder text only (unreadable on Claude/Gemini!)
+    const compacted = appendCompactionCheckpoint(
+      session,
+      "a1",
+      "Conversation context compacted natively via OpenAI `/v1/responses/compact` (encrypted server-side context state preserved for continuation).",
+      {
+        tokensBefore: 40_000,
+        tokensAfter: 300,
+        method: "native-openai",
+        opaqueCompactionPayload: "enc_openai_only_blob",
+        now: 9003,
+      },
+    );
+    session = compacted.session;
+
+    // Turn 2: User switches from OpenAI/Gemini to Claude and asks a follow-up inspecting the generated diagram + earlier files
+    session = appendNode(session, {
+      id: "u2",
+      parentId: compacted.checkpointNode.id,
+      role: "user",
+      text: "Check the labels on the diagram you generated and compare with results.csv.",
+      now: 9004,
+    }).session;
+
+    // Persistence round-trip preserves `file_ref` and tracks `ext-pdf-1` in referenced media IDs
+    const store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "ITEM_MM",
+      updatedAt: 9004,
+      activeSessionId: "sess-mm",
+      sessions: { "sess-mm": session },
+    };
+    const sanitized = sanitizeStoreForPersistence(store);
+    const reparsed = parsePaperChatStore(JSON.parse(JSON.stringify(sanitized)), "ITEM_MM")!;
+    expect(Array.from(collectReferencedMediaAssetIds(reparsed)).sort()).toEqual([
+      "ext-csv-1",
+      "ext-pdf-1",
+      "gen-img-1",
+      "user-img-1",
+    ]);
+
+    const resolver = (assetId: string) => {
+      if (assetId === "user-img-1") return { mimeType: "image/png", dataBase64: "VVNFUl9JTUc=" };
+      if (assetId === "gen-img-1") return { mimeType: "image/png", dataBase64: "R0VOX0lNRw==" };
+      if (assetId === "ext-pdf-1") return { mimeType: "application/pdf", dataBase64: "JVBERi0xLjQ=" };
+      return null;
+    };
+
+    // 1. Switching to a non-OpenAI model (`allowOpaqueCompaction: false`) bypasses OpenAI-only encrypted
+    //    compaction and replays full multimodal history!
+    const nonOpenAiHistory = buildLlmHistoryFromPath(
+      getActivePath(reparsed.sessions["sess-mm"]!),
+      resolver,
+      { allowOpaqueCompaction: false },
+    );
+    expect(nonOpenAiHistory).toHaveLength(3); // u1, a1, u2 (opaque checkpoint skipped!)
+
+    // Turn 1 user preserves historical quote, @mention, user image, PDF document, and CSV text content
+    const u1Parts = nonOpenAiHistory[0]!.parts;
+    expect(u1Parts).toContainEqual({ type: "image", mimeType: "image/png", dataBase64: "VVNFUl9JTUc=" });
+    expect(u1Parts).toContainEqual({
+      type: "pdf_document",
+      filename: "appendix.pdf",
+      title: "appendix.pdf",
+      dataBase64: "JVBERi0xLjQ=",
+      cacheControl: false,
+    });
+    expect(u1Parts.some((p) => p.type === "text" && p.text.includes("Cosmo,94.2"))).toBe(true);
+    expect(u1Parts.some((p) => p.type === "text" && p.text.includes("Contrastive fusion"))).toBe(true);
+    expect(u1Parts.some((p) => p.type === "text" && p.text.includes("@Cosmo (2022)"))).toBe(true);
+
+    // Turn 1 assistant keeps text caption (no raw assistant image) + clarification answers + MCP output + imported itemKey
+    const a1Parts = nonOpenAiHistory[1]!.parts;
+    expect(a1Parts.some((p) => p.type === "image")).toBe(false);
+    expect(a1Parts.some((p) => p.type === "text" && p.text.includes("Fusion pipeline diagram"))).toBe(true);
+    expect(a1Parts.some((p) => p.type === "text" && p.text.includes("Project: Research"))).toBe(true);
+    expect(a1Parts.some((p) => p.type === "text" && p.text.includes('[{"id":"p1","name":"Research"}]'))).toBe(true);
+    expect(a1Parts.some((p) => p.type === "text" && p.text.includes("ITEM_MOVID"))).toBe(true);
+
+    // Turn 2 user automatically carries over the assistant-generated diagram pixels so ANY vision model can see it!
+    const u2Parts = nonOpenAiHistory[2]!.parts;
+    expect(u2Parts).toContainEqual({ type: "image", mimeType: "image/png", dataBase64: "R0VOX0lNRw==" });
+    expect(
+      u2Parts.some((p) => p.type === "text" && p.text.includes("Visual reference — image generated")),
+    ).toBe(true);
+
+    // 2. Staying on OpenAI Responses (`allowOpaqueCompaction: true`) still uses native encrypted compaction cleanly
+    const openAiHistory = buildLlmHistoryFromPath(
+      getActivePath(reparsed.sessions["sess-mm"]!),
+      resolver,
+      { allowOpaqueCompaction: true },
+    );
+    expect(openAiHistory[0]?.parts.some((p) => p.type === "compaction")).toBe(true);
   });
 });

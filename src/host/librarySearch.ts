@@ -5,19 +5,25 @@
  */
 
 import {
+  getDescendantCollectionKeys,
+  resolveCollectionReferences,
+} from "../core/libraryMutations";
+import {
   filterAndRankStructuredItems,
   tokenizeSearchQuery,
   type StructuredItemRecord,
 } from "../core/semanticIndex";
 import type { StructuredLibraryHit, StructuredLibraryQuery } from "../core/types";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { extractPaperBundle, formatAuthorYear } from "./pdfTextIndex";
 
 function isInternalItem(item: Zotero.Item): boolean {
   try {
     return Boolean(
-      item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG),
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+        item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+        item.hasTag?.(PRISM_WORKSPACE_TAG),
     );
   } catch {
     return false;
@@ -41,7 +47,18 @@ function extractYear(item: Zotero.Item): string | undefined {
 }
 
 function extractVenue(item: Zotero.Item): string | undefined {
-  const fields = ["publicationTitle", "proceedingsTitle", "conferenceName", "bookTitle", "publisher"];
+  const fields = [
+    "publicationTitle",
+    "proceedingsTitle",
+    "conferenceName",
+    "repository",
+    "bookTitle",
+    "university",
+    "institution",
+    "websiteTitle",
+    "blogTitle",
+    "publisher",
+  ];
   for (const field of fields) {
     try {
       const val = String(item.getField?.(field) ?? "").trim();
@@ -135,10 +152,81 @@ function extractMatchingPageSnippets(
     .map(({ pageNumber, snippet }) => ({ pageNumber, snippet }));
 }
 
+async function hydrateSearchResultItems(ids: number[]): Promise<Zotero.Item[]> {
+  const unique = Array.from(
+    new Set(ids.filter((id) => typeof id === "number" && Number.isInteger(id) && id > 0)),
+  );
+  if (unique.length === 0) return [];
+  const itemsApi = Zotero.Items as unknown as {
+    getAsync?: (itemIds: number | number[]) => Promise<Zotero.Item | Zotero.Item[] | false>;
+    get?: (itemId: number) => Zotero.Item | false | undefined;
+  };
+  if (typeof itemsApi.getAsync === "function") {
+    try {
+      const loaded = await itemsApi.getAsync(unique);
+      if (Array.isArray(loaded)) {
+        return loaded.filter((it): it is Zotero.Item => Boolean(it && typeof it === "object"));
+      }
+    } catch {
+      // Fall back to synchronous lookup
+    }
+  }
+  return unique
+    .map((id) => itemsApi.get?.(id))
+    .filter((it): it is Zotero.Item => Boolean(it && typeof it === "object"));
+}
+
+function resolveSearchCollectionScope(
+  libraryID: number,
+  rawColInput?: string,
+): { resolvedKey?: string; descendantKeys?: string[] } {
+  const trimmed = rawColInput?.trim();
+  if (!trimmed) return {};
+  const rawCols = (Zotero.Collections.getByLibrary(libraryID, true) ?? [])
+    .filter((c) => Boolean(c && !c.deleted))
+    .map((c) => {
+      const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+      return {
+        id: c.id,
+        key: c.key,
+        name: c.name,
+        parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+      };
+    });
+
+  const direct = Zotero.Collections.getByLibraryAndKey(libraryID, trimmed);
+  if (direct && typeof direct === "object" && !direct.deleted) {
+    return {
+      resolvedKey: direct.key,
+      descendantKeys: getDescendantCollectionKeys(direct.key, rawCols),
+    };
+  }
+  try {
+    const { matched } = resolveCollectionReferences([trimmed], rawCols);
+    if (matched[0]?.key) {
+      return {
+        resolvedKey: matched[0].key,
+        descendantKeys: getDescendantCollectionKeys(matched[0].key, rawCols),
+      };
+    }
+  } catch {
+    // Fall back to raw input
+  }
+  return { resolvedKey: trimmed, descendantKeys: [trimmed] };
+}
+
 async function queryZoteroCandidateItems(
   query: StructuredLibraryQuery,
-): Promise<{ items: Zotero.Item[]; usedFulltextSearch: boolean }> {
-  const libraryID = Zotero.Libraries.userLibraryID;
+  libraryIDOverride?: number,
+): Promise<{
+  items: Zotero.Item[];
+  usedFulltextSearch: boolean;
+  resolvedCollectionKey?: string;
+  resolvedCollectionKeys?: string[];
+}> {
+  const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+  const { resolvedKey: resolvedCollectionKey, descendantKeys: resolvedCollectionKeys } =
+    resolveSearchCollectionScope(libraryID, query.collectionKey);
   const itemsByKey = new Map<string, Zotero.Item>();
 
   const hasNativeCondition = Boolean(
@@ -147,7 +235,7 @@ async function queryZoteroCandidateItems(
       query.venue?.trim() ||
       query.doi?.trim() ||
       query.tag?.trim() ||
-      query.collectionKey?.trim() ||
+      resolvedCollectionKey ||
       query.fulltextQuery?.trim(),
   );
 
@@ -157,8 +245,11 @@ async function queryZoteroCandidateItems(
     try {
       const search = new Zotero.Search({ libraryID });
       search.addCondition("deleted", "false");
-      if (query.collectionKey?.trim()) {
-        search.addCondition("collection", "is", query.collectionKey.trim());
+      if (resolvedCollectionKey) {
+        search.addCondition("collection", "is", resolvedCollectionKey);
+        if (resolvedCollectionKeys && resolvedCollectionKeys.length > 1) {
+          search.addCondition("recursive", "true");
+        }
       }
       if (query.tag?.trim()) {
         search.addCondition("tag", "contains", query.tag.trim().replace(/^#/, ""));
@@ -184,8 +275,9 @@ async function queryZoteroCandidateItems(
       }
 
       const ids = await search.search();
-      for (const id of ids) {
-        const regular = resolveRegularParent(Zotero.Items.get(id));
+      const hydrated = await hydrateSearchResultItems(ids);
+      for (const loadedItem of hydrated) {
+        const regular = resolveRegularParent(loadedItem);
         if (regular) {
           itemsByKey.set(regular.key, regular);
         }
@@ -198,13 +290,21 @@ async function queryZoteroCandidateItems(
   }
 
   // Fallback to library/collection scan if `Zotero.Search` threw, or for pure year/keyword queries
-  // (or if `venue` matched proceedingsTitle/conferenceName rather than publicationTitle).
+  // (or if `venue` matched proceedingsTitle/conferenceName/repository rather than publicationTitle).
   if (!usedSearch || (query.venue?.trim() && itemsByKey.size === 0)) {
     try {
       let pool: Zotero.Item[] = [];
-      if (query.collectionKey?.trim()) {
-        const rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, query.collectionKey.trim());
-        pool = rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
+      if (resolvedCollectionKey) {
+        const keysToScan =
+          resolvedCollectionKeys && resolvedCollectionKeys.length > 0
+            ? resolvedCollectionKeys
+            : [resolvedCollectionKey];
+        for (const ck of keysToScan) {
+          const rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, ck);
+          if (rawCol && typeof rawCol === "object") {
+            pool.push(...(rawCol.getChildItems?.(false) ?? []));
+          }
+        }
       } else {
         const itemsApi = Zotero.Items as unknown as {
           getAll?: (
@@ -228,7 +328,12 @@ async function queryZoteroCandidateItems(
     }
   }
 
-  return { items: Array.from(itemsByKey.values()), usedFulltextSearch };
+  return {
+    items: Array.from(itemsByKey.values()),
+    usedFulltextSearch,
+    resolvedCollectionKey,
+    resolvedCollectionKeys,
+  };
 }
 
 /**
@@ -237,13 +342,26 @@ async function queryZoteroCandidateItems(
 export async function searchStructuredLibrary(
   win: Window,
   query: StructuredLibraryQuery,
+  libraryIDOverride?: number,
 ): Promise<StructuredLibraryHit[]> {
   if (typeof Zotero === "undefined") {
     return [];
   }
 
-  const { items: candidates, usedFulltextSearch } = await queryZoteroCandidateItems(query);
-  const fulltextQuery = query.fulltextQuery?.trim() ?? "";
+  const {
+    items: candidates,
+    usedFulltextSearch,
+    resolvedCollectionKey,
+    resolvedCollectionKeys,
+  } = await queryZoteroCandidateItems(query, libraryIDOverride);
+  const effectiveQuery: StructuredLibraryQuery = resolvedCollectionKey
+    ? {
+        ...query,
+        collectionKey: resolvedCollectionKey,
+        collectionKeys: resolvedCollectionKeys,
+      }
+    : query;
+  const fulltextQuery = effectiveQuery.fulltextQuery?.trim() ?? "";
   const records: StructuredItemRecord[] = [];
 
   for (const item of candidates) {
@@ -271,7 +389,7 @@ export async function searchStructuredLibrary(
   if (fulltextQuery) {
     // First pre-filter by non-fulltext metadata constraints to avoid unnecessary disk reads
     const preFiltered = filterAndRankStructuredItems(records, {
-      ...query,
+      ...effectiveQuery,
       fulltextQuery: undefined,
       limit: usedFulltextSearch ? 60 : 24,
     });
@@ -293,8 +411,8 @@ export async function searchStructuredLibrary(
       }
     }
 
-    return filterAndRankStructuredItems(enriched, query);
+    return filterAndRankStructuredItems(enriched, effectiveQuery);
   }
 
-  return filterAndRankStructuredItems(records, query);
+  return filterAndRankStructuredItems(records, effectiveQuery);
 }

@@ -9,6 +9,12 @@
 
 import {
   WORKSPACE_STORE_KEY,
+  type ChatHistoryAttachmentFilter,
+  type ChatHistoryOverview,
+  type ChatHistoryOverviewStats,
+  type ChatHistorySessionSummary,
+  type ChatHistorySortBy,
+  type ChatHistoryStoreGroup,
   type ChatSearchHitGroup,
   type ChatSearchMatch,
   type ChatSearchScopeFilter,
@@ -29,12 +35,17 @@ export interface IndexedChatSession {
   sessionId: string;
   title: string;
   scope: "paper" | "collection" | "library";
+  pinned?: boolean;
+  pinnedAt?: number;
+  branchCount?: number;
   updatedAt: number;
   messages: IndexedChatMessage[];
 }
 
 export interface IndexedChatStore {
   storeKey: string;
+  libraryID?: number;
+  libraryName?: string;
   paperTitle: string;
   authorsYear?: string;
   updatedAt: number;
@@ -102,6 +113,15 @@ export function parseChatSearchIndex(raw: unknown): ChatSearchIndex {
             rs.scope === "paper" || rs.scope === "collection" || rs.scope === "library"
               ? rs.scope
               : "paper",
+          ...(rs.pinned === true
+            ? {
+                pinned: true,
+                ...(typeof rs.pinnedAt === "number" ? { pinnedAt: rs.pinnedAt } : {}),
+              }
+            : {}),
+          ...(typeof rs.branchCount === "number" && rs.branchCount > 0
+            ? { branchCount: Math.trunc(rs.branchCount) }
+            : {}),
           updatedAt: typeof rs.updatedAt === "number" ? rs.updatedAt : 0,
           messages,
         });
@@ -110,6 +130,10 @@ export function parseChatSearchIndex(raw: unknown): ChatSearchIndex {
     if (sessions.length > 0) {
       stores[storeKey] = {
         storeKey,
+        ...(typeof s.libraryID === "number" ? { libraryID: s.libraryID } : {}),
+        ...(typeof s.libraryName === "string" && s.libraryName.trim()
+          ? { libraryName: s.libraryName.trim() }
+          : {}),
         paperTitle:
           typeof s.paperTitle === "string" && s.paperTitle.trim()
             ? s.paperTitle
@@ -133,9 +157,16 @@ export function parseChatSearchIndex(raw: unknown): ChatSearchIndex {
  * Extracts a compact searchable representation of a `PaperChatStore`, indexing EVERY node
  * across all branches (active and historical) plus attached quotes.
  */
+export interface ChatStoreIndexMeta {
+  paperTitle?: string;
+  authorsYear?: string;
+  libraryID?: number;
+  libraryName?: string;
+}
+
 export function buildIndexedChatStore(
   store: PaperChatStore,
-  meta: { paperTitle?: string; authorsYear?: string },
+  meta: ChatStoreIndexMeta,
 ): IndexedChatStore | null {
   const sessions: IndexedChatSession[] = [];
 
@@ -147,10 +178,19 @@ export function buildIndexedChatStore(
     for (const node of sortedNodes) {
       if (node.role !== "user" && node.role !== "assistant") continue;
       const bodyText = getNodeMarkdownText(node).trim();
+      const commandTexts = (node.attachedCommands ?? [])
+        .map((c) => [c.trigger, c.label, c.serverName].filter(Boolean).join(" ").trim())
+        .filter(Boolean);
+      const mentionTexts = (node.attachedMentions ?? [])
+        .map((m) => m.label.trim())
+        .filter(Boolean);
       const quoteTexts = (node.attachedQuotes ?? [])
         .map((q) => q.text.trim())
         .filter(Boolean);
-      const combined = [bodyText, ...quoteTexts].filter(Boolean).join("\n").trim();
+      const combined = [bodyText, ...commandTexts, ...mentionTexts, ...quoteTexts]
+        .filter(Boolean)
+        .join("\n")
+        .trim();
       if (!combined) continue;
 
       messages.push({
@@ -163,10 +203,24 @@ export function buildIndexedChatStore(
     }
 
     if (messages.length > 0) {
+      let extraBranches = Math.max(0, session.rootNodeIds.length - 1);
+      for (const n of Object.values(session.nodes)) {
+        if (n.childrenIds.length > 1) {
+          extraBranches += n.childrenIds.length - 1;
+        }
+      }
+      const branchCount = extraBranches + 1;
       sessions.push({
         sessionId: session.id,
         title: session.title || "Untitled chat",
         scope: session.scope,
+        ...(session.pinned
+          ? {
+              pinned: true,
+              ...(typeof session.pinnedAt === "number" ? { pinnedAt: session.pinnedAt } : {}),
+            }
+          : {}),
+        branchCount,
         updatedAt: session.updatedAt || session.createdAt,
         messages,
       });
@@ -181,6 +235,8 @@ export function buildIndexedChatStore(
 
   return {
     storeKey: store.paperItemKey,
+    ...(typeof meta.libraryID === "number" ? { libraryID: meta.libraryID } : {}),
+    ...(meta.libraryName?.trim() ? { libraryName: meta.libraryName.trim() } : {}),
     paperTitle:
       meta.paperTitle?.trim() ||
       (store.paperItemKey === WORKSPACE_STORE_KEY ? "Research Workspace" : store.paperItemKey),
@@ -193,7 +249,7 @@ export function buildIndexedChatStore(
 export function upsertStoreInChatSearchIndex(
   index: ChatSearchIndex,
   store: PaperChatStore,
-  meta: { paperTitle?: string; authorsYear?: string },
+  meta: ChatStoreIndexMeta,
   now = Date.now(),
 ): ChatSearchIndex {
   const indexed = buildIndexedChatStore(store, meta);
@@ -327,6 +383,7 @@ export function searchChatIndex(
 
     for (const session of store.sessions) {
       if (session.messages.length === 0) continue;
+      if (scopeFilter === "pinned" && !session.pinned) continue;
 
       if (tokens.length === 0) {
         // Browse mode: show most recent message preview per session
@@ -343,8 +400,12 @@ export function searchChatIndex(
           isWorkspace,
           sessionId: session.sessionId,
           sessionTitle: session.title,
+          ...(session.pinned ? { pinned: true, pinnedAt: session.pinnedAt } : {}),
           updatedAt: session.updatedAt,
-          score: session.updatedAt,
+          score:
+            scopeFilter === "pinned"
+              ? (session.pinnedAt ?? session.updatedAt)
+              : session.updatedAt,
           matches: [
             {
               nodeId: latest.nodeId,
@@ -470,8 +531,13 @@ export function searchChatIndex(
         isWorkspace,
         sessionId: session.sessionId,
         sessionTitle: session.title,
+        ...(session.pinned ? { pinned: true, pinnedAt: session.pinnedAt } : {}),
         updatedAt: session.updatedAt,
-        score: headerScore + bestMatchScore + Math.min(10, scoredMatches.length * 1.5),
+        score:
+          headerScore +
+          bestMatchScore +
+          Math.min(10, scoredMatches.length * 1.5) +
+          (session.pinned ? 3 : 0),
         matches: topMatches.map((m) => m.match),
       });
     }
@@ -479,4 +545,288 @@ export function searchChatIndex(
 
   groups.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
   return groups.slice(0, limit);
+}
+
+/**
+ * Computes global (unfiltered) overview counts across all indexed paper and workspace stores.
+ */
+export function getChatHistoryOverviewStats(index: ChatSearchIndex): ChatHistoryOverviewStats {
+  let paperCount = 0;
+  let paperSessionCount = 0;
+  let workspaceSessionCount = 0;
+  let pinnedSessionCount = 0;
+  let totalMessages = 0;
+  let totalStores = 0;
+
+  for (const store of Object.values(index.stores)) {
+    const nonEmptySessions = store.sessions.filter((s) => s.messages.length > 0);
+    if (nonEmptySessions.length === 0) continue;
+    totalStores += 1;
+    const isWorkspace = store.storeKey === WORKSPACE_STORE_KEY;
+    if (isWorkspace) {
+      workspaceSessionCount += nonEmptySessions.length;
+    } else {
+      paperCount += 1;
+      paperSessionCount += nonEmptySessions.length;
+    }
+    for (const sess of nonEmptySessions) {
+      if (sess.pinned) {
+        pinnedSessionCount += 1;
+      }
+      totalMessages += sess.messages.length;
+    }
+  }
+
+  return {
+    totalStores,
+    paperCount,
+    totalSessions: paperSessionCount + workspaceSessionCount,
+    paperSessionCount,
+    workspaceSessionCount,
+    pinnedSessionCount,
+    totalMessages,
+    updatedAt: index.updatedAt,
+  };
+}
+
+function truncatePreview(rawText: string): string {
+  const compact = rawText.replace(/\s+/g, " ").trim();
+  if (compact.length <= MAX_SNIPPET_CHARS) {
+    return compact;
+  }
+  return `${compact.slice(0, MAX_SNIPPET_CHARS - 1).trimEnd()}…`;
+}
+
+function compareHistorySessions(
+  a: ChatHistorySessionSummary,
+  b: ChatHistorySessionSummary,
+  sortBy: ChatHistorySortBy,
+): number {
+  if (a.pinned !== b.pinned) {
+    return a.pinned ? -1 : 1;
+  }
+  if (sortBy === "messages") {
+    if (b.messageCount !== a.messageCount) {
+      return b.messageCount - a.messageCount;
+    }
+    return b.updatedAt - a.updatedAt;
+  }
+  if (sortBy === "title") {
+    const cmp = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+    if (cmp !== 0) return cmp;
+    return b.updatedAt - a.updatedAt;
+  }
+  if (a.pinned && b.pinned) {
+    const aPin = a.pinnedAt ?? a.updatedAt;
+    const bPin = b.pinnedAt ?? b.updatedAt;
+    if (bPin !== aPin) {
+      return bPin - aPin;
+    }
+  }
+  return b.updatedAt - a.updatedAt;
+}
+
+/**
+ * Builds a structured overview of all chat history grouped strictly by attachment target:
+ * - `workspace`: Research Workspace chats (`WORKSPACE_STORE_KEY`, Collection & Library scopes)
+ * - `papers`: Distinct paper groups (each paper item key with all its attached chat sessions)
+ *
+ * Supports full-text search across paper titles, session titles, and all message branches,
+ * plus attachment/pinned filtering and sorting.
+ */
+export function buildGroupedChatHistory(
+  index: ChatSearchIndex,
+  options?: {
+    query?: string;
+    filter?: ChatHistoryAttachmentFilter;
+    sortBy?: ChatHistorySortBy;
+  },
+): ChatHistoryOverview {
+  const filter: ChatHistoryAttachmentFilter = options?.filter ?? "all";
+  const sortBy: ChatHistorySortBy = options?.sortBy ?? "recent";
+  const trimmedQuery = (options?.query ?? "").trim();
+  const lowerQuery = trimmedQuery.toLowerCase();
+  const tokens = tokenizeQuery(trimmedQuery);
+  const stats = getChatHistoryOverviewStats(index);
+
+  let workspaceGroup: ChatHistoryStoreGroup | null = null;
+  const paperGroups: ChatHistoryStoreGroup[] = [];
+
+  for (const store of Object.values(index.stores)) {
+    const isWorkspace = store.storeKey === WORKSPACE_STORE_KEY;
+    if (filter === "paper" && isWorkspace) continue;
+    if (filter === "workspace" && !isWorkspace) continue;
+
+    const paperHay = `${store.paperTitle} ${store.authorsYear ?? ""} ${store.libraryName ?? ""}`.toLowerCase();
+    const matchedSessions: ChatHistorySessionSummary[] = [];
+
+    for (const session of store.sessions) {
+      if (session.messages.length === 0) continue;
+      if (filter === "pinned" && !session.pinned) continue;
+
+      const latest = session.messages[session.messages.length - 1]!;
+      let previewText = truncatePreview(latest.text);
+      let previewRole: "user" | "assistant" | undefined = latest.role;
+      let previewNodeId: string | undefined = latest.nodeId;
+      let previewTimestamp: number | undefined = latest.timestamp;
+      let matchStart = 0;
+      let matchLength = 0;
+      let matchIsOnActiveBranch: boolean | undefined = latest.isOnActiveBranch;
+
+      if (tokens.length > 0) {
+        const sessionHay = `${paperHay} ${session.title.toLowerCase()}`;
+        const headerMatchedAll = tokens.every((tok) => sessionHay.includes(tok));
+
+        let bestMsgScore = -1;
+        let bestMsg: IndexedChatMessage | null = null;
+        let bestHighlightIdx = -1;
+        let bestHighlightLen = 0;
+
+        for (const msg of session.messages) {
+          const compact = msg.text.replace(/\s+/g, " ").trim();
+          const lowerMsg = compact.toLowerCase();
+          const combinedHay = `${sessionHay} ${lowerMsg}`;
+          if (!tokens.every((tok) => combinedHay.includes(tok))) {
+            continue;
+          }
+
+          let score = 0;
+          let hIdx = -1;
+          let hLen = 0;
+          const phraseIdx = lowerMsg.indexOf(lowerQuery);
+          if (phraseIdx !== -1) {
+            score += 45;
+            hIdx = phraseIdx;
+            hLen = lowerQuery.length;
+          } else {
+            for (const tok of tokens) {
+              const pos = lowerMsg.indexOf(tok);
+              if (pos !== -1) {
+                score += 12;
+                if (hIdx === -1) {
+                  hIdx = pos;
+                  hLen = tok.length;
+                }
+              }
+            }
+          }
+          if (msg.isOnActiveBranch) {
+            score += 2;
+          }
+          if (
+            score > bestMsgScore ||
+            (score === bestMsgScore && bestMsg && msg.timestamp > bestMsg.timestamp)
+          ) {
+            bestMsgScore = score;
+            bestMsg = msg;
+            bestHighlightIdx = hIdx;
+            bestHighlightLen = hLen;
+          }
+        }
+
+        if (!bestMsg && !headerMatchedAll) {
+          continue;
+        }
+
+        if (bestMsg) {
+          const compact = bestMsg.text.replace(/\s+/g, " ").trim();
+          if (bestHighlightIdx >= 0 && bestHighlightLen > 0) {
+            const snippetInfo = buildSnippetAroundMatch(compact, bestHighlightIdx, bestHighlightLen);
+            previewText = snippetInfo.snippet;
+            matchStart = snippetInfo.matchStart;
+            matchLength = snippetInfo.matchLength;
+          } else {
+            previewText = truncatePreview(compact);
+          }
+          previewRole = bestMsg.role;
+          previewNodeId = bestMsg.nodeId;
+          previewTimestamp = bestMsg.timestamp;
+          matchIsOnActiveBranch = bestMsg.isOnActiveBranch;
+        }
+      }
+
+      matchedSessions.push({
+        storeKey: store.storeKey,
+        ...(typeof store.libraryID === "number" ? { libraryID: store.libraryID } : {}),
+        ...(store.libraryName ? { libraryName: store.libraryName } : {}),
+        isWorkspace,
+        paperTitle: store.paperTitle,
+        ...(store.authorsYear ? { authorsYear: store.authorsYear } : {}),
+        sessionId: session.sessionId,
+        title: session.title,
+        scope: session.scope,
+        pinned: Boolean(session.pinned),
+        ...(typeof session.pinnedAt === "number" ? { pinnedAt: session.pinnedAt } : {}),
+        updatedAt: session.updatedAt,
+        messageCount: session.messages.length,
+        branchCount: Math.max(1, session.branchCount ?? 1),
+        previewText,
+        previewRole,
+        previewNodeId,
+        previewTimestamp,
+        matchStart,
+        matchLength,
+        matchIsOnActiveBranch,
+      });
+    }
+
+    if (matchedSessions.length === 0) continue;
+
+    matchedSessions.sort((a, b) => compareHistorySessions(a, b, sortBy));
+
+    const totalGroupMessages = matchedSessions.reduce((acc, s) => acc + s.messageCount, 0);
+    const pinnedCount = matchedSessions.reduce((acc, s) => acc + (s.pinned ? 1 : 0), 0);
+    const latestUpdatedAt = matchedSessions.reduce(
+      (max, s) => Math.max(max, s.updatedAt),
+      store.updatedAt,
+    );
+
+    const group: ChatHistoryStoreGroup = {
+      storeKey: store.storeKey,
+      ...(typeof store.libraryID === "number" ? { libraryID: store.libraryID } : {}),
+      ...(store.libraryName ? { libraryName: store.libraryName } : {}),
+      isWorkspace,
+      paperTitle: store.paperTitle,
+      ...(store.authorsYear ? { authorsYear: store.authorsYear } : {}),
+      updatedAt: latestUpdatedAt,
+      sessionCount: matchedSessions.length,
+      messageCount: totalGroupMessages,
+      pinnedCount,
+      sessions: matchedSessions,
+    };
+
+    if (isWorkspace) {
+      workspaceGroup = group;
+    } else {
+      paperGroups.push(group);
+    }
+  }
+
+  paperGroups.sort((a, b) => {
+    if (sortBy === "title") {
+      const cmp = a.paperTitle.localeCompare(b.paperTitle, undefined, { sensitivity: "base" });
+      if (cmp !== 0) return cmp;
+      return b.updatedAt - a.updatedAt;
+    }
+    if (sortBy === "messages") {
+      if (b.messageCount !== a.messageCount) {
+        return b.messageCount - a.messageCount;
+      }
+      return b.updatedAt - a.updatedAt;
+    }
+    if (filter === "pinned") {
+      const aPin = Math.max(...a.sessions.map((s) => s.pinnedAt ?? s.updatedAt));
+      const bPin = Math.max(...b.sessions.map((s) => s.pinnedAt ?? s.updatedAt));
+      if (bPin !== aPin) {
+        return bPin - aPin;
+      }
+    }
+    return b.updatedAt - a.updatedAt;
+  });
+
+  return {
+    workspace: workspaceGroup,
+    papers: paperGroups,
+    stats,
+  };
 }

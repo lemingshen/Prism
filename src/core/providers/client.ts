@@ -1,4 +1,14 @@
+import {
+  buildCondensationPrompt,
+  buildNativeCompactionInstructions,
+  buildOptimizedCompactionSystemPrompt,
+  chunkCompactionTurns,
+  computeCompactionBudget,
+  enforceHardSummaryCap,
+  prepareCompactionTranscript,
+} from "../chat/compaction";
 import { redactSecrets } from "../redact";
+import { estimateTokens } from "../uiHelpers";
 import type {
   CompactionMethod,
   ConnectionTestResult,
@@ -13,6 +23,7 @@ import type {
   ProviderProfile,
   ProviderWebSource,
   ReasoningEffort,
+  StreamStatusPhase,
   TokenUsage,
   ToolActivityRecord,
   ToolCall,
@@ -22,12 +33,14 @@ import type {
 import {
   buildClaudeNativeCompactRequest,
   buildEmbeddingRequest,
+  buildImageGenerationRequest,
   buildListModelsRequest,
   buildOpenAiNativeCompactRequest,
   buildProviderRequest,
   parseClaudeNativeCompactResponse,
   parseEmbeddingResponse,
-  parseListModelsResponse,
+  parseImageGenerationResponse,
+  parseListModelsResponseWithMetadata,
   parseOpenAiNativeCompactPayload,
   parseProviderSseEvent,
   resolveEffectiveNativeServerTools,
@@ -37,10 +50,12 @@ import {
   clampMaxToolSteps,
   estimateUsageCostUsd,
   isLocalEndpointUrl,
+  lookupModelContextWindow,
   resolveApiStyle,
+  resolveEffectiveContextTokens,
   resolveModelCapabilities,
 } from "./catalog";
-import { parseSseStream } from "./sse";
+import { parseSseStream, SseIdleTimeoutError } from "./sse";
 
 export type { ProviderErrorAction, ProviderErrorCode };
 
@@ -63,11 +78,24 @@ export class ProviderRequestError extends Error {
   }
 }
 
+export interface StreamDiagnosticEvent {
+  kind: "headers" | "first_chunk" | "step_complete" | "retry";
+  step?: number;
+  attempt?: number;
+  elapsedMs: number;
+  payloadBytes?: number;
+  toolCount?: number;
+  toolCallsCount?: number;
+  reason?: string;
+}
+
 export interface StreamCallbacks {
   onTextDelta?: (delta: string) => void;
   onReasoningStart?: () => void;
   onReasoningEnd?: () => void;
   onReasoningDelta?: (delta: string) => void;
+  onStreamPhase?: (phase: StreamStatusPhase | null) => void;
+  onDiagnostic?: (event: StreamDiagnosticEvent) => void;
   onImageOutput?: (image: GeneratedImageOutput) => void;
   onAudioOutput?: (audio: GeneratedAudioOutput) => void;
   onServerToolActivity?: (activity: ToolActivityRecord) => void;
@@ -704,6 +732,10 @@ export async function streamChatCompletion(options: {
   promptCacheKey?: string;
   geminiCachedContent?: string;
   maxOutputTokens?: number;
+  /** Optional ceiling (ms) waiting for initial HTTP response headers before throwing a retryable timeout error. */
+  firstByteTimeoutMs?: number;
+  /** Optional ceiling (ms) with zero bytes received on the SSE stream before throwing a retryable timeout error. */
+  streamIdleTimeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
   runtime?: ProviderRuntime;
@@ -724,6 +756,8 @@ export async function streamChatCompletion(options: {
     promptCacheKey,
     geminiCachedContent,
     maxOutputTokens,
+    firstByteTimeoutMs,
+    streamIdleTimeoutMs,
     signal,
     callbacks,
     runtime,
@@ -792,6 +826,7 @@ export async function streamChatCompletion(options: {
   const webSources: ProviderWebSource[] = [];
   const completedToolCalls: ToolCall[] = [];
   const pendingToolCalls = new Map<number, { id: string; name: string; argumentsJson: string }>();
+  const toolCallRawIndexToSlot = new Map<number, number>();
   const serverToolIndices = new Set<number>();
 
   let inputTokens = 0;
@@ -802,21 +837,96 @@ export async function streamChatCompletion(options: {
   let hasUsage = false;
   let stopReason: string | undefined;
 
+  // Preserve NFR-3 invariant: never wrap `fetchImpl` in an artificial timeout AbortSignal by default
+  // (deep `max`-effort reasoning and large PDFs can legitimately run long); honor opt-in `firstByteTimeoutMs`
+  // when explicitly provided, and guard stalled open SSE streams with a generous byte-level idle timeout.
+  const effectiveFirstByteTimeoutMs =
+    typeof firstByteTimeoutMs === "number" && Number.isFinite(firstByteTimeoutMs) && firstByteTimeoutMs > 0
+      ? firstByteTimeoutMs
+      : 0;
+  const effectiveIdleTimeoutMs =
+    typeof streamIdleTimeoutMs === "number"
+      ? streamIdleTimeoutMs
+      : isLocalEndpointUrl(built.url)
+        ? 0
+        : 180_000;
+
+  const serializedBody = JSON.stringify(built.body);
+  const requestStartedAt = Date.now();
+  let sawFirstChunk = false;
+  let notifiedPreparingTools = false;
+
+  const AbortCtor =
+    runtime?.AbortController ?? (typeof AbortController === "function" ? AbortController : undefined);
+  let headerTimer: ReturnType<typeof setTimeout> | null = null;
+  let fetchAbortCtrl: AbortController | null = null;
+  let timedOutWaitingHeaders = false;
+  let onParentAbort: (() => void) | null = null;
+
   try {
     let response: Response;
+    callbacks?.onStreamPhase?.("connecting_model");
     try {
+      let fetchSignal: AbortSignal | undefined = signal;
+      if (effectiveFirstByteTimeoutMs > 0 && AbortCtor) {
+        fetchAbortCtrl = new AbortCtor();
+        fetchSignal = fetchAbortCtrl.signal;
+        if (signal) {
+          if (signal.aborted) {
+            fetchAbortCtrl.abort();
+          } else {
+            onParentAbort = () => {
+              try {
+                fetchAbortCtrl?.abort();
+              } catch {
+                // Ignore cross-compartment abort errors
+              }
+            };
+            signal.addEventListener("abort", onParentAbort, { once: true });
+          }
+        }
+        headerTimer = setTimeout(() => {
+          timedOutWaitingHeaders = true;
+          try {
+            fetchAbortCtrl?.abort();
+          } catch {
+            // Ignore abort errors
+          }
+        }, effectiveFirstByteTimeoutMs);
+      }
+
       response = await fetchImpl(built.url, {
         method: "POST",
         headers: built.headers,
-        body: JSON.stringify(built.body),
-        signal,
+        body: serializedBody,
+        signal: fetchSignal,
       });
     } catch (err) {
       if (signal?.aborted) {
         return { text, reasoning, images, toolCalls: [], aborted: true };
       }
+      if (timedOutWaitingHeaders) {
+        throw new ProviderRequestError(
+          `Request timed out waiting for a response from ${built.url} after ${Math.max(1, Math.round(effectiveFirstByteTimeoutMs / 1000))}s. Click Retry or switch models.`,
+          "network",
+          undefined,
+          "retry",
+        );
+      }
       throw classifyNetworkError(err, built.url);
+    } finally {
+      if (headerTimer !== null) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
     }
+
+    callbacks?.onDiagnostic?.({
+      kind: "headers",
+      elapsedMs: Date.now() - requestStartedAt,
+      payloadBytes: serializedBody.length,
+      toolCount: tools?.length ?? 0,
+    });
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
@@ -828,7 +938,10 @@ export async function streamChatCompletion(options: {
       throw new ProviderRequestError("Provider returned an empty response stream.", "unknown");
     }
 
-    for await (const evt of parseSseStream(response.body)) {
+    for await (const evt of parseSseStream(response.body, {
+      idleTimeoutMs: effectiveIdleTimeoutMs,
+      signal,
+    })) {
       if (signal?.aborted) {
         return {
           text,
@@ -843,6 +956,15 @@ export async function streamChatCompletion(options: {
       const chunk = parseProviderSseEvent(apiStyle, evt);
       if (!chunk) {
         continue;
+      }
+      if (!sawFirstChunk) {
+        sawFirstChunk = true;
+        callbacks?.onDiagnostic?.({
+          kind: "first_chunk",
+          elapsedMs: Date.now() - requestStartedAt,
+          payloadBytes: serializedBody.length,
+          toolCount: tools?.length ?? 0,
+        });
       }
       if (chunk.streamError) {
         throw new ProviderRequestError(chunk.streamError, "unknown");
@@ -1001,15 +1123,64 @@ export async function streamChatCompletion(options: {
           if (serverToolIndices.has(delta.index)) {
             continue;
           }
-          const existing = pendingToolCalls.get(delta.index) ?? {
-            id: delta.id ?? `tool-${delta.index}`,
-            name: "",
-            argumentsJson: "",
-          };
-          if (delta.id) existing.id = delta.id;
-          if (delta.name) existing.name += delta.name;
+          if (!notifiedPreparingTools) {
+            notifiedPreparingTools = true;
+            callbacks?.onStreamPhase?.("preparing_tools");
+          }
+          if (delta.argumentsFull !== undefined) {
+            // Authoritative finalization (e.g., OpenAI Responses `output_item.done` / `function_call_arguments.done`)
+            const existing = pendingToolCalls.get(delta.index) ?? {
+              id: delta.id ?? `tool-${delta.index}`,
+              name: "",
+              argumentsJson: "",
+            };
+            if (delta.id) existing.id = delta.id;
+            if (delta.name) existing.name = delta.name;
+            existing.argumentsJson = delta.argumentsFull;
+            pendingToolCalls.set(delta.index, existing);
+            continue;
+          }
+
+          let slotIdx = toolCallRawIndexToSlot.get(delta.index) ?? delta.index;
+          let existing = pendingToolCalls.get(slotIdx);
+          // Some OpenAI-compatible servers (Ollama/vLLM/proxies) omit `tool_calls[i].index`,
+          // causing multiple distinct parallel tool calls to arrive on index 0 with different IDs.
+          if (
+            existing &&
+            delta.id &&
+            !existing.id.startsWith("tool-") &&
+            delta.id !== existing.id
+          ) {
+            let nextSlot = 0;
+            for (const key of pendingToolCalls.keys()) {
+              if (key >= nextSlot) nextSlot = key + 1;
+            }
+            slotIdx = nextSlot;
+            toolCallRawIndexToSlot.set(delta.index, slotIdx);
+            existing = undefined;
+          }
+          if (!existing) {
+            existing = {
+              id: delta.id ?? `tool-${slotIdx}`,
+              name: "",
+              argumentsJson: "",
+            };
+          } else if (delta.id) {
+            existing.id = delta.id;
+          }
+          if (delta.name) {
+            if (!existing.name) {
+              existing.name = delta.name;
+            } else if (delta.name === existing.name) {
+              // Ignore repeated full tool names emitted on every chunk by Ollama/LiteLLM
+            } else if (delta.name.startsWith(existing.name)) {
+              existing.name = delta.name;
+            } else {
+              existing.name += delta.name;
+            }
+          }
           if (delta.argumentsDelta) existing.argumentsJson += delta.argumentsDelta;
-          pendingToolCalls.set(delta.index, existing);
+          pendingToolCalls.set(slotIdx, existing);
         }
       }
       if (chunk.stopReason) {
@@ -1060,6 +1231,7 @@ export async function streamChatCompletion(options: {
         profile.reasoningEffortsOverride,
         profile.baseUrl,
         profile.capabilitiesOverride,
+        lookupModelContextWindow(profile.modelContextWindows, profile.model),
       );
       usage = {
         inputTokens,
@@ -1126,10 +1298,50 @@ export async function streamChatCompletion(options: {
           )
         : [];
 
+    // Safety net: if an OpenAI Responses proxy buffered tool calls only in `response.completed`
+    // without streaming `output_item.added`/`output_item.done`, recover them from `rawOpenAiOutputItems`.
+    if (
+      profile.category === "openai" &&
+      assembledToolCalls.length === 0 &&
+      rawOpenAiOutputItems.length > 0
+    ) {
+      let recoveredIdx = 0;
+      for (const item of rawOpenAiOutputItems) {
+        if (item.type !== "function_call") continue;
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        if (!name) continue;
+        const callId =
+          (typeof item.call_id === "string" && item.call_id) ||
+          (typeof item.id === "string" && item.id) ||
+          `oai-call-${recoveredIdx}`;
+        const rawArgs =
+          typeof item.arguments === "string"
+            ? item.arguments
+            : item.arguments && typeof item.arguments === "object"
+              ? JSON.stringify(item.arguments)
+              : "";
+        assembledToolCalls.push({
+          id: callId,
+          name,
+          argumentsJson: rawArgs,
+          parsedArguments: safeParseToolArguments(rawArgs),
+        });
+        recoveredIdx += 1;
+      }
+    }
+
     const hasOpenAiChatReasoning =
       openAiReasoningContent !== undefined ||
       openAiReasoningFieldText !== undefined ||
       openAiReasoningDetails.length > 0;
+
+    callbacks?.onDiagnostic?.({
+      kind: "step_complete",
+      elapsedMs: Date.now() - requestStartedAt,
+      payloadBytes: serializedBody.length,
+      toolCount: tools?.length ?? 0,
+      toolCallsCount: assembledToolCalls.length,
+    });
 
     return {
       text,
@@ -1174,11 +1386,21 @@ export async function streamChatCompletion(options: {
         aborted: true,
       };
     }
+    if (err instanceof SseIdleTimeoutError) {
+      throw new ProviderRequestError(err.message, "network", undefined, "retry");
+    }
     if (err instanceof ProviderRequestError) {
       throw err;
     }
     const message = err instanceof Error ? err.message : String(err);
     throw new ProviderRequestError(message, "unknown");
+  } finally {
+    if (headerTimer !== null) {
+      clearTimeout(headerTimer);
+    }
+    if (onParentAbort && signal) {
+      signal.removeEventListener("abort", onParentAbort);
+    }
   }
 }
 
@@ -1196,6 +1418,7 @@ export async function runChatWithTools(options: {
   tools?: ToolDefinition[];
   executeTool?: ToolExecutor;
   enableNativeTools?: boolean;
+  initialDisabledNativeTools?: NativeServerToolKind[];
   enablePromptCaching?: boolean;
   promptCacheKey?: string;
   geminiCachedContent?: string;
@@ -1218,6 +1441,7 @@ export async function runChatWithTools(options: {
     tools = [],
     executeTool,
     enableNativeTools = true,
+    initialDisabledNativeTools,
     enablePromptCaching = true,
     promptCacheKey,
     geminiCachedContent,
@@ -1238,6 +1462,7 @@ export async function runChatWithTools(options: {
     profile.reasoningEffortsOverride,
     profile.baseUrl,
     profile.capabilitiesOverride,
+    lookupModelContextWindow(profile.modelContextWindows, profile.model),
   );
 
   const hasImageInputs = messages.some((m) => m.parts.some((p) => p.type === "image"));
@@ -1264,8 +1489,16 @@ export async function runChatWithTools(options: {
   let totalCacheWriteTokens = 0;
   let hasUsage = false;
   let toolsEnabled = caps.supportsTools && tools.length > 0 && Boolean(executeTool);
+  let externalMcpToolsDisabled = false;
   let nativeToolsEnabled = enableNativeTools;
-  const disabledNativeTools = new Set<NativeServerToolKind>();
+  const getActiveTools = (): ToolDefinition[] | undefined => {
+    if (!toolsEnabled) return undefined;
+    const filtered = externalMcpToolsDisabled
+      ? tools.filter((t) => !t.name.startsWith("mcp_"))
+      : tools;
+    return filtered.length > 0 ? filtered : undefined;
+  };
+  const disabledNativeTools = new Set<NativeServerToolKind>(initialDisabledNativeTools ?? []);
   let promptCachingEnabled = enablePromptCaching;
   let activePromptCacheKey = promptCacheKey;
   let activeGeminiCachedContent = enablePromptCaching ? geminiCachedContent : undefined;
@@ -1291,12 +1524,20 @@ export async function runChatWithTools(options: {
         }
       : undefined;
 
-  for (let step = 0; step < maxSteps; step += 1) {
+  let effectiveMaxSteps = maxSteps;
+  let interactiveStepCreditsUsed = 0;
+  const MAX_INTERACTIVE_STEP_CREDITS = 8;
+
+  for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let emittedSeparator = false;
     let emittedReasoningSeparator = false;
     const stepCallbacks: StreamCallbacks = {
       onReasoningStart: callbacks?.onReasoningStart,
       onReasoningEnd: callbacks?.onReasoningEnd,
+      onStreamPhase: callbacks?.onStreamPhase,
+      onDiagnostic: callbacks?.onDiagnostic
+        ? (evt) => callbacks.onDiagnostic?.({ ...evt, step })
+        : undefined,
       onReasoningDelta: (delta) => {
         if (!delta) return;
         if (
@@ -1334,7 +1575,17 @@ export async function runChatWithTools(options: {
 
     let stepResult!: StreamResult;
     let nativeFallbackRetries = 0;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const attemptStartAt = Date.now();
+      const logRetry = (reason: string) => {
+        callbacks?.onDiagnostic?.({
+          kind: "retry",
+          step,
+          attempt: attempt + 1,
+          elapsedMs: Date.now() - attemptStartAt,
+          reason,
+        });
+      };
       try {
         stepResult = await streamChatCompletion({
           profile,
@@ -1343,7 +1594,7 @@ export async function runChatWithTools(options: {
           reasoningEffort: effectiveReasoningEffort,
           includeReasoningSummary,
           includeEncryptedReasoning,
-          tools: toolsEnabled ? tools : undefined,
+          tools: getActiveTools(),
           enableNativeTools: nativeToolsEnabled,
           disabledNativeTools,
           enablePromptCaching: promptCachingEnabled,
@@ -1365,6 +1616,7 @@ export async function runChatWithTools(options: {
             err.code === "bad_request" ||
             /cached[_ ]?content|cache/i.test(err.message))
         ) {
+          logRetry("gemini_cache_invalidated");
           activeGeminiCachedContent = undefined;
           onGeminiCacheInvalidated?.();
           continue;
@@ -1378,6 +1630,7 @@ export async function runChatWithTools(options: {
           err.code === "bad_request" &&
           /cache_control|ephemeral|prompt[_ ]?cach/i.test(err.message)
         ) {
+          logRetry("claude_cache_control_rejected");
           promptCachingEnabled = false;
           continue;
         }
@@ -1390,6 +1643,7 @@ export async function runChatWithTools(options: {
           err.code === "bad_request" &&
           /prompt_cache_key/i.test(err.message)
         ) {
+          logRetry("openai_prompt_cache_key_rejected");
           activePromptCacheKey = undefined;
           continue;
         }
@@ -1404,6 +1658,7 @@ export async function runChatWithTools(options: {
           (err.code === "bad_request" || err.code === "unsupported_reasoning") &&
           /encrypted_content|include/i.test(err.message)
         ) {
+          logRetry("openai_encrypted_reasoning_rejected");
           includeEncryptedReasoning = false;
           continue;
         }
@@ -1418,6 +1673,7 @@ export async function runChatWithTools(options: {
           (err.code === "bad_request" || err.code === "unsupported_reasoning") &&
           /summary|verified/i.test(err.message)
         ) {
+          logRetry("openai_reasoning_summary_rejected");
           includeReasoningSummary = false;
           continue;
         }
@@ -1429,6 +1685,7 @@ export async function runChatWithTools(options: {
           err instanceof ProviderRequestError &&
           err.code === "unsupported_reasoning"
         ) {
+          logRetry("unsupported_reasoning_disabled");
           effectiveReasoningEffort = undefined;
           includeReasoningSummary = false;
           continue;
@@ -1455,16 +1712,20 @@ export async function runChatWithTools(options: {
           nativeFallbackRetries += 1;
           const specificallyRejected = extractRejectedNativeTools(err.message, activeNative);
           if (specificallyRejected.length > 0 && specificallyRejected.length < activeNative.length) {
+            logRetry(`native_tool_rejected:${specificallyRejected.join(",")}`);
             for (const kind of specificallyRejected) {
               disabledNativeTools.add(kind);
             }
           } else {
+            logRetry("all_native_tools_disabled");
             nativeToolsEnabled = false;
           }
           continue;
         }
 
-        // 4. Graceful fallback if a custom/local model explicitly rejects client tool schemas
+        // 4. Graceful fallback if client tool schemas are rejected:
+        //    First isolate and drop external MCP (`mcp_*`) tools so built-in Zotero tools keep working;
+        //    only disable all client tools if built-in tools themselves are rejected by a custom/local model.
         if (
           toolsEnabled &&
           step === 0 &&
@@ -1472,6 +1733,15 @@ export async function runChatWithTools(options: {
           err.code === "bad_request" &&
           /tool|function|schema/i.test(err.message)
         ) {
+          const currentTools = getActiveTools() ?? [];
+          const hasExternalMcp = currentTools.some((t) => t.name.startsWith("mcp_"));
+          const hasBuiltInTools = currentTools.some((t) => !t.name.startsWith("mcp_"));
+          if (!externalMcpToolsDisabled && hasExternalMcp && hasBuiltInTools) {
+            logRetry("external_mcp_tools_disabled");
+            externalMcpToolsDisabled = true;
+            continue;
+          }
+          logRetry("all_client_tools_disabled");
           toolsEnabled = false;
           nativeToolsEnabled = false;
           callbacks?.onToolFallback?.(err.message);
@@ -1542,7 +1812,7 @@ export async function runChatWithTools(options: {
       } else {
         conversation.push({ role: "assistant", parts: pauseParts });
       }
-      if (step < maxSteps - 1) {
+      if (step < effectiveMaxSteps - 1) {
         continue;
       }
       let synthSeparator = false;
@@ -1554,7 +1824,7 @@ export async function runChatWithTools(options: {
         reasoningEffort: effectiveReasoningEffort,
         includeReasoningSummary,
         includeEncryptedReasoning,
-        tools: toolsEnabled ? tools : undefined,
+        tools: getActiveTools(),
         enableNativeTools: nativeToolsEnabled,
         disabledNativeTools,
         disableToolCalls: true,
@@ -1761,11 +2031,19 @@ export async function runChatWithTools(options: {
       parts: toolResults.map((toolResult) => ({ type: "tool_result", toolResult })),
     });
 
+    // Human-in-the-loop checkpoints (user clarification answers or inline Approval Card grants/rejections)
+    // should not prematurely consume the autonomous `maxSteps` budget and force the user to type "continue".
+    const hadInteractiveHumanStep = toolResults.some((tr) => tr.wasInteractiveHumanStep === true);
+    if (hadInteractiveHumanStep && interactiveStepCreditsUsed < MAX_INTERACTIVE_STEP_CREDITS) {
+      interactiveStepCreditsUsed += 1;
+      effectiveMaxSteps += 1;
+    }
+
     // If this was the final allowed tool step, run one synthesis pass with tool calling disabled.
     // Cloud providers (Claude, OpenAI, Gemini, DeepSeek, OpenRouter) require `tools` to stay
     // defined when prior tool-call messages are in history (using `tool_choice: none` / `mode: NONE`),
     // while local Ollama/LM Studio endpoints expect a clean tool-less synthesis pass.
-    if (step === maxSteps - 1) {
+    if (step === effectiveMaxSteps - 1) {
       let synthSeparator = false;
       let synthReasoningSeparator = false;
       const keepToolsWithChoiceNone =
@@ -1773,57 +2051,72 @@ export async function runChatWithTools(options: {
         apiStyle === "google" ||
         profile.category === "openai" ||
         !isLocalEndpointUrl(profile.baseUrl);
-      const synthResult = await streamChatCompletion({
-        profile,
-        apiKey,
-        messages: conversation,
-        reasoningEffort: effectiveReasoningEffort,
-        includeReasoningSummary,
-        includeEncryptedReasoning,
-        tools: keepToolsWithChoiceNone && toolsEnabled ? tools : undefined,
-        enableNativeTools: keepToolsWithChoiceNone ? nativeToolsEnabled : false,
-        disabledNativeTools: keepToolsWithChoiceNone ? disabledNativeTools : undefined,
-        disableToolCalls: keepToolsWithChoiceNone,
-        enablePromptCaching: promptCachingEnabled,
-        promptCacheKey: activePromptCacheKey,
-        signal,
-        fetchImpl,
-        runtime,
-        callbacks: {
-          onReasoningStart: callbacks?.onReasoningStart,
-          onReasoningEnd: callbacks?.onReasoningEnd,
-          onReasoningDelta: (delta) => {
-            if (!delta) return;
-            if (
-              !synthReasoningSeparator &&
-              totalReasoning.length > 0 &&
-              !totalReasoning.endsWith("\n") &&
-              !delta.startsWith("\n")
-            ) {
-              callbacks?.onReasoningDelta?.("\n\n");
-            }
-            synthReasoningSeparator = true;
-            callbacks?.onReasoningDelta?.(delta);
+      const runSynthPass = (withChoiceNone: boolean) =>
+        streamChatCompletion({
+          profile,
+          apiKey,
+          messages: conversation,
+          reasoningEffort: effectiveReasoningEffort,
+          includeReasoningSummary,
+          includeEncryptedReasoning,
+          tools: withChoiceNone ? getActiveTools() : undefined,
+          enableNativeTools: withChoiceNone ? nativeToolsEnabled : false,
+          disabledNativeTools: withChoiceNone ? disabledNativeTools : undefined,
+          disableToolCalls: withChoiceNone,
+          enablePromptCaching: promptCachingEnabled,
+          promptCacheKey: activePromptCacheKey,
+          signal,
+          fetchImpl,
+          runtime,
+          callbacks: {
+            onReasoningStart: callbacks?.onReasoningStart,
+            onReasoningEnd: callbacks?.onReasoningEnd,
+            onReasoningDelta: (delta) => {
+              if (!delta) return;
+              if (
+                !synthReasoningSeparator &&
+                totalReasoning.length > 0 &&
+                !totalReasoning.endsWith("\n") &&
+                !delta.startsWith("\n")
+              ) {
+                callbacks?.onReasoningDelta?.("\n\n");
+              }
+              synthReasoningSeparator = true;
+              callbacks?.onReasoningDelta?.(delta);
+            },
+            onImageOutput: callbacks?.onImageOutput,
+            onAudioOutput: callbacks?.onAudioOutput,
+            onTextDelta: (delta) => {
+              if (!delta) return;
+              if (
+                !synthSeparator &&
+                totalText.length > 0 &&
+                !totalText.endsWith("\n") &&
+                !delta.startsWith("\n")
+              ) {
+                totalText += "\n\n";
+                callbacks?.onTextDelta?.("\n\n");
+              }
+              synthSeparator = true;
+              totalText += delta;
+              callbacks?.onTextDelta?.(delta);
+            },
           },
-          onImageOutput: callbacks?.onImageOutput,
-          onAudioOutput: callbacks?.onAudioOutput,
-          onTextDelta: (delta) => {
-            if (!delta) return;
-            if (
-              !synthSeparator &&
-              totalText.length > 0 &&
-              !totalText.endsWith("\n") &&
-              !delta.startsWith("\n")
-            ) {
-              totalText += "\n\n";
-              callbacks?.onTextDelta?.("\n\n");
-            }
-            synthSeparator = true;
-            totalText += delta;
-            callbacks?.onTextDelta?.(delta);
-          },
-        },
-      });
+        });
+      let synthResult: StreamResult;
+      try {
+        synthResult = await runSynthPass(keepToolsWithChoiceNone);
+      } catch (err) {
+        if (
+          keepToolsWithChoiceNone &&
+          err instanceof ProviderRequestError &&
+          err.code === "bad_request"
+        ) {
+          synthResult = await runSynthPass(false);
+        } else {
+          throw err;
+        }
+      }
       if (synthResult.reasoning) {
         totalReasoning +=
           totalReasoning && !totalReasoning.endsWith("\n") && !synthResult.reasoning.startsWith("\n")
@@ -1932,6 +2225,7 @@ export async function testProviderConnection(options: {
       profile.reasoningEffortsOverride,
       profile.baseUrl,
       profile.capabilitiesOverride,
+      lookupModelContextWindow(profile.modelContextWindows, profile.model),
     );
 
     // Test embedding profiles directly against the embedding endpoint (FR-1.3 & FR-1.4)
@@ -2048,11 +2342,16 @@ export async function fetchProviderModels(options: {
       };
     }
     const json = (await response.json()) as unknown;
-    const models = parseListModelsResponse(apiStyle, json, profile.category);
+    const { models, modelContextWindows } = parseListModelsResponseWithMetadata(
+      apiStyle,
+      json,
+      profile.category,
+    );
     return {
       profileId: profile.id,
       ok: true,
       models,
+      ...(Object.keys(modelContextWindows).length > 0 ? { modelContextWindows } : {}),
     };
   } catch (err) {
     return {
@@ -2067,6 +2366,8 @@ export async function fetchProviderModels(options: {
 export interface CompactionResult {
   summary: string;
   opaqueCompactionPayload?: string;
+  /** Provider-reported compacted token count when available (e.g. OpenAI /responses/compact) */
+  reportedTokensAfter?: number;
   model: string;
   method: CompactionMethod;
   aborted: boolean;
@@ -2074,24 +2375,70 @@ export interface CompactionResult {
 
 /**
  * Compacts a long conversation prioritizing the provider's inherent native compaction API:
- * 1. OpenAI Responses API `POST /v1/responses/compact`
- * 2. Anthropic Messages API `compact-2026-01-12` Context Management
- * 3. Graceful structured-prompt summarization fallback for unsupported models/endpoints.
+ * 1. OpenAI Responses API `POST /v1/responses/compact` (any history length)
+ * 2. Anthropic Messages API `compact-2026-01-12` Context Management (when history >= 45k tokens,
+ *    respecting Anthropic's 50,000-token API floor, with tight academic compaction `instructions`)
+ * 3. High-compression optimized academic compaction engine (pre-cleaned transcript, adaptive
+ *    target budget, chunked map-reduce for oversized histories, and automatic condensation pass)
+ *    for unsupported providers/endpoints (DeepSeek, Gemini, Ollama, OpenRouter) and short Claude threads.
  */
 export async function compactConversationWithProvider(options: {
   profile: ProviderProfile;
   apiKey: string;
   messages: LlmChatMessage[];
+  maxContextTokens?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
   runtime?: ProviderRuntime;
 }): Promise<CompactionResult> {
-  const { profile, apiKey, messages, signal, runtime, fetchImpl = runtime?.fetch ?? fetch } = options;
+  const {
+    profile,
+    apiKey,
+    messages,
+    maxContextTokens,
+    signal,
+    runtime,
+    fetchImpl = runtime?.fetch ?? fetch,
+  } = options;
+
+  const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
+  const caps = resolveModelCapabilities(
+    profile.category,
+    apiStyle,
+    profile.model,
+    profile.reasoningEffortsOverride,
+    profile.baseUrl,
+    profile.capabilitiesOverride,
+    lookupModelContextWindow(profile.modelContextWindows, profile.model),
+  );
+  const effectiveCap = resolveEffectiveContextTokens(
+    maxContextTokens ?? profile.maxContextTokens,
+    caps.contextWindow,
+  );
+
+  const estimatedHistoryChars = messages.reduce(
+    (sum, m) =>
+      sum +
+      m.parts.reduce((ps, p) => ps + (p.type === "text" ? p.text.length : 0), 0),
+    0,
+  );
+  const approxInputTokens = Math.max(1, Math.ceil(estimatedHistoryChars / 4));
+  const prepared = prepareCompactionTranscript(messages);
+  const budget = computeCompactionBudget(
+    Math.max(approxInputTokens, prepared.estimatedInputTokens),
+    effectiveCap,
+  );
+  const nativeInstructions = buildNativeCompactionInstructions(budget.targetWords);
 
   // 1. Prioritize OpenAI's inherent `/responses/compact` API when using official OpenAI series
   if (profile.category === "openai") {
     try {
-      const built = buildOpenAiNativeCompactRequest({ profile, apiKey, messages });
+      const built = buildOpenAiNativeCompactRequest({
+        profile,
+        apiKey,
+        messages,
+        instructions: nativeInstructions,
+      });
       const resp = await fetchImpl(built.url, {
         method: "POST",
         headers: built.headers,
@@ -2105,6 +2452,7 @@ export async function compactConversationWithProvider(options: {
           return {
             summary: parsed.summary,
             opaqueCompactionPayload: parsed.encryptedContent,
+            reportedTokensAfter: parsed.reportedOutputTokens,
             model: profile.model,
             method: "native-openai",
             aborted: false,
@@ -2115,23 +2463,22 @@ export async function compactConversationWithProvider(options: {
       if (signal?.aborted) {
         return { summary: "", model: profile.model, method: "native-openai", aborted: true };
       }
-      // Fall through cleanly to prompt fallback when `/responses/compact` is unavailable
+      // Fall through cleanly to optimized compaction when `/responses/compact` is unavailable
     }
   }
 
-  // 2. Prioritize Anthropic's inherent Context Management Compaction (`compact-2026-01-12`) for Claude series
+  // 2. Prioritize Anthropic's inherent Context Management Compaction (`compact-2026-01-12`) for Claude series.
   //    Anthropic enforces a 50,000-token minimum trigger; skip calling it on short histories to avoid
-  //    paying for a no-op request before falling back to structured summarization.
-  const estimatedHistoryChars = messages.reduce(
-    (sum, m) =>
-      sum +
-      m.parts.reduce((ps, p) => ps + (p.type === "text" ? p.text.length : 0), 0),
-    0,
-  );
-  const approxInputTokens = Math.ceil(estimatedHistoryChars / 4);
+  //    paying for a no-op request before running the optimized client-side compactor.
   if (profile.category === "claude" && approxInputTokens >= 45_000) {
     try {
-      const built = buildClaudeNativeCompactRequest({ profile, apiKey, messages });
+      const built = buildClaudeNativeCompactRequest({
+        profile,
+        apiKey,
+        messages,
+        instructions: nativeInstructions,
+        maxOutputTokens: Math.max(512, budget.maxOutputTokens),
+      });
       const resp = await fetchImpl(built.url, {
         method: "POST",
         headers: built.headers,
@@ -2154,88 +2501,172 @@ export async function compactConversationWithProvider(options: {
       if (signal?.aborted) {
         return { summary: "", model: profile.model, method: "native-claude", aborted: true };
       }
-      // Fall through cleanly to prompt fallback when native beta compaction is unavailable
+      // Fall through cleanly to optimized compaction when native beta compaction is unavailable
     }
   }
 
-  // 3. Fallback: structured academic summarization prompt
-  const compactPrompt: LlmChatMessage = {
-    role: "system",
-    parts: [
-      {
-        type: "text",
-        text: [
-          "You are compacting an ongoing academic paper Q&A conversation to save context window tokens.",
-          "Produce a concise, structured Markdown summary preserving:",
-          "1. Paper concepts, equations, terminology, and findings already discussed.",
-          "2. Key answers, conclusions, and any page numbers or citations referenced.",
-          "3. Open questions or active lines of inquiry.",
-          "Be dense and accurate—omit pleasantries and repetition.",
-        ].join("\n"),
-      },
-    ],
-  };
-
-  const transcriptText = messages
-    .map((m) => {
-      const body = m.parts
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-        .trim();
-      return body ? `**${m.role.toUpperCase()}:** ${body}` : "";
-    })
-    .filter(Boolean)
-    .join("\n\n");
-
-  const userPrompt: LlmChatMessage = {
-    role: "user",
-    parts: [
-      {
-        type: "text",
-        text: `Compact the following conversation into a concise continuation summary:\n\n${transcriptText}`,
-      },
-    ],
-  };
-
-  const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
-  const caps = resolveModelCapabilities(
-    profile.category,
-    apiStyle,
-    profile.model,
-    profile.reasoningEffortsOverride,
-    profile.baseUrl,
-    profile.capabilitiesOverride,
-  );
+  // 3. Optimized multi-stage academic compaction engine (telegraphic format, adaptive token budget,
+  //    hierarchical chunked map-reduce for oversized histories, and automatic condensation pass).
   const compactEffort = caps.reasoningEfforts.includes("off")
     ? "off"
     : caps.reasoningEfforts.includes("low")
       ? "low"
       : undefined;
 
-  const result = await streamChatCompletion({
-    profile,
-    apiKey,
-    messages: [compactPrompt, userPrompt],
-    reasoningEffort: compactEffort,
-    maxOutputTokens: 2048,
-    signal,
-    fetchImpl,
-    runtime,
-  });
+  const lowerModel = profile.model.toLowerCase();
+  const lowerUrl = (profile.baseUrl ?? "").toLowerCase();
+  // Models that emit implicit `reasoning_content` (e.g. DeepSeek Flash / Reasoner, R1, QwQ)
+  // count thinking + answer tokens together under `max_tokens`, so keep headroom to avoid empty outputs.
+  const mayEmitImplicitReasoning =
+    compactEffort !== "off" &&
+    (caps.thinkingStrategy === "deepseek-reasoner" ||
+      lowerModel.startsWith("deepseek") ||
+      lowerUrl.includes("deepseek") ||
+      /(?:reasoner|r1|qwq|thinking)/i.test(lowerModel));
 
-  if (result.aborted) {
-    return {
-      summary: "",
-      model: profile.model,
-      method: "prompt-fallback",
-      aborted: true,
-    };
+  const runCompactPass = async (
+    systemText: string,
+    userText: string,
+    maxOutTokens: number,
+  ): Promise<{ text: string; aborted: boolean }> => {
+    const safeMaxOut = mayEmitImplicitReasoning ? Math.max(2048, maxOutTokens) : maxOutTokens;
+    const passMessages: LlmChatMessage[] = [
+      { role: "system", parts: [{ type: "text", text: systemText }] },
+      { role: "user", parts: [{ type: "text", text: userText }] },
+    ];
+    let res = await streamChatCompletion({
+      profile,
+      apiKey,
+      messages: passMessages,
+      reasoningEffort: compactEffort,
+      maxOutputTokens: safeMaxOut,
+      signal,
+      fetchImpl,
+      runtime,
+    });
+    if (res.aborted) {
+      return { text: "", aborted: true };
+    }
+    // Safety retry if an unrecognized thinking model consumed the entire tight cap on hidden reasoning
+    if (!res.text.trim() && safeMaxOut < 2048) {
+      res = await streamChatCompletion({
+        profile,
+        apiKey,
+        messages: passMessages,
+        reasoningEffort: compactEffort,
+        maxOutputTokens: 2048,
+        signal,
+        fetchImpl,
+        runtime,
+      });
+      if (res.aborted) {
+        return { text: "", aborted: true };
+      }
+    }
+    return { text: res.text.trim(), aborted: false };
+  };
+
+  let summary = "";
+  const needsChunkedMapReduce =
+    prepared.fullText.length > budget.singleShotInputCharBudget && prepared.turns.length > 1;
+
+  if (needsChunkedMapReduce) {
+    const chunks = chunkCompactionTurns(prepared.turns, budget.singleShotInputCharBudget);
+    const perChunkWords = Math.max(85, Math.round(budget.targetWords / Math.min(chunks.length, 3)));
+    const perChunkMaxOut = Math.max(200, Math.round(perChunkWords * 1.6));
+    const partialSummaries: string[] = [];
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunkSys = buildOptimizedCompactionSystemPrompt({
+        targetWords: perChunkWords,
+        hasPriorCheckpoint: i === 0 && prepared.hasPriorCheckpoint,
+        isChunkStep: true,
+      });
+      const chunkRes = await runCompactPass(
+        chunkSys,
+        `Compact segment ${i + 1}/${chunks.length} of this research conversation:\n\n${chunks[i]!}`,
+        perChunkMaxOut,
+      );
+      if (chunkRes.aborted) {
+        return { summary: "", model: profile.model, method: "prompt-fallback", aborted: true };
+      }
+      if (chunkRes.text) {
+        partialSummaries.push(`### Segment ${i + 1}\n${chunkRes.text}`);
+      }
+    }
+
+    if (partialSummaries.length === 1) {
+      summary = partialSummaries[0]!.replace(/^### Segment 1\n/, "").trim();
+    } else if (partialSummaries.length > 1) {
+      const mergeSys = buildOptimizedCompactionSystemPrompt({
+        targetWords: budget.targetWords,
+        hasPriorCheckpoint: true,
+      });
+      const mergedRes = await runCompactPass(
+        mergeSys,
+        `Merge these segment checkpoints into ONE unified, deduplicated working-memory state block:\n\n${partialSummaries.join("\n\n")}`,
+        budget.maxOutputTokens,
+      );
+      if (mergedRes.aborted) {
+        return { summary: "", model: profile.model, method: "prompt-fallback", aborted: true };
+      }
+      summary = mergedRes.text;
+    }
+  } else {
+    const systemPrompt = buildOptimizedCompactionSystemPrompt({
+      targetWords: budget.targetWords,
+      hasPriorCheckpoint: prepared.hasPriorCheckpoint,
+    });
+    const pass1 = await runCompactPass(
+      systemPrompt,
+      `Compact this conversation into the telegraphic working-memory checkpoint:\n\n${prepared.fullText}`,
+      budget.maxOutputTokens,
+    );
+    if (pass1.aborted) {
+      return { summary: "", model: profile.model, method: "prompt-fallback", aborted: true };
+    }
+    summary = pass1.text;
   }
 
-  const summary = result.text.trim();
   if (!summary) {
     throw new ProviderRequestError("Model returned an empty compaction summary.", "unknown");
+  }
+
+  // Compression verification: if a verbose model ignored the target word ceiling on a substantial
+  // conversation (>= 500 tokens), run one fast condensation pass to guarantee strong token savings.
+  const pass1Tokens = estimateTokens(summary);
+  if (budget.inputTokens >= 500 && pass1Tokens > budget.acceptableCeilingTokens) {
+    try {
+      const tightenSys = buildOptimizedCompactionSystemPrompt({
+        targetWords: budget.targetWords,
+        hasPriorCheckpoint: true,
+      });
+      const pass2 = await runCompactPass(
+        tightenSys,
+        buildCondensationPrompt(summary, budget.targetWords),
+        Math.max(180, Math.round(budget.targetTokens * 1.15)),
+      );
+      if (pass2.aborted) {
+        return { summary: "", model: profile.model, method: "prompt-fallback", aborted: true };
+      }
+      if (pass2.text && estimateTokens(pass2.text) < pass1Tokens) {
+        summary = pass2.text;
+      }
+    } catch {
+      if (signal?.aborted) {
+        return { summary: "", model: profile.model, method: "prompt-fallback", aborted: true };
+      }
+      // Keep pass-1 summary if optional tightening fails
+    }
+
+    // Last-resort deterministic line-safe cap so compaction always delivers real context savings
+    const hardCapTokens = Math.max(
+      budget.targetTokens + 120,
+      Math.round(budget.inputTokens * 0.48),
+    );
+    if (estimateTokens(summary) > hardCapTokens) {
+      summary = enforceHardSummaryCap(summary, hardCapTokens);
+    }
   }
 
   return {
@@ -2243,5 +2674,148 @@ export async function compactConversationWithProvider(options: {
     model: profile.model,
     method: "prompt-fallback",
     aborted: false,
+  };
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export interface ImageGenerationResult {
+  images: GeneratedImageOutput[];
+  text?: string;
+  revisedPrompt?: string;
+  model: string;
+}
+
+/**
+ * Generates one or more images using the user's routed Image Generation provider & model
+ * across Google Imagen, Google Gemini native image output, OpenAI Responses / Images API,
+ * OpenRouter image modalities, and OpenAI-compatible image servers.
+ */
+export async function generateImageWithProvider(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  prompt: string;
+  aspectRatio?: string;
+  caption?: string;
+  signal?: AbortSignal;
+  fetchImpl?: FetchLike;
+  runtime?: ProviderRuntime;
+}): Promise<ImageGenerationResult> {
+  const {
+    profile,
+    apiKey,
+    prompt,
+    aspectRatio,
+    caption,
+    signal,
+    runtime,
+    fetchImpl = runtime?.fetch ?? fetch,
+  } = options;
+
+  const cleanPrompt = prompt.trim();
+  if (!cleanPrompt) {
+    throw new ProviderRequestError("Image generation prompt cannot be empty.", "bad_request");
+  }
+  if (profile.apiKeyRequired !== false && !apiKey.trim()) {
+    throw new ProviderRequestError(
+      `No API key saved for image generation provider "${profile.name}".`,
+      "auth",
+      401,
+      "settings",
+    );
+  }
+
+  const built = buildImageGenerationRequest({
+    profile,
+    apiKey,
+    prompt: cleanPrompt,
+    aspectRatio,
+  });
+
+  let response: Response;
+  try {
+    response = await fetchImpl(built.url, {
+      method: "POST",
+      headers: built.headers,
+      body: JSON.stringify(built.body),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    throw new ProviderRequestError(
+      `Image generation network error (${profile.name}): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      "network",
+      undefined,
+      "retry",
+    );
+  }
+
+  if (!response.ok) {
+    const rawErr = await response.text().catch(() => "");
+    throw classifyHttpError(response.status, rawErr, response.headers.get("retry-after"));
+  }
+
+  const json = (await response.json()) as unknown;
+  const parsed = parseImageGenerationResponse(built.protocol, json);
+  const images: GeneratedImageOutput[] = parsed.images.map((img) => ({
+    mimeType: img.mimeType,
+    dataBase64: img.dataBase64,
+    ...(img.caption ? { caption: img.caption } : {}),
+    provider: profile.name,
+    model: profile.model,
+  }));
+
+  // Download URL-based image results (e.g. OpenAI-compatible servers that ignore b64_json)
+  if (images.length === 0 && parsed.imageUrls.length > 0) {
+    for (const url of parsed.imageUrls.slice(0, 2)) {
+      try {
+        const imgResp = await fetchImpl(url, { method: "GET", signal });
+        if (!imgResp.ok) continue;
+        const mimeType =
+          imgResp.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
+        const buf = await imgResp.arrayBuffer();
+        const dataBase64 = uint8ArrayToBase64(new Uint8Array(buf));
+        if (dataBase64) {
+          images.push({
+            mimeType,
+            dataBase64,
+            provider: profile.name,
+            model: profile.model,
+          });
+        }
+      } catch {
+        // Skip failed URL download
+      }
+    }
+  }
+
+  const effectiveRevisedPrompt = caption?.trim() || parsed.revisedPrompt;
+
+  if (images.length === 0) {
+    throw new ProviderRequestError(
+      `Model "${profile.model}" returned no image data. Assign an image-generation model in Settings → Model Routing.`,
+      "unknown",
+      undefined,
+      "settings",
+    );
+  }
+
+  return {
+    images,
+    text: parsed.text,
+    revisedPrompt: effectiveRevisedPrompt,
+    model: profile.model,
   };
 }

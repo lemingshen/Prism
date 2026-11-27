@@ -400,6 +400,34 @@ export function ChevronRightIcon({ size = 12, class: className }: IconProps): JS
   );
 }
 
+export function ChevronUpIcon({ size = 12, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M3.5 10L8 5.5L12.5 10"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 12, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M3.5 6L8 10.5L12.5 6"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function DownloadIcon({ size = 14, class: className }: IconProps): JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
@@ -637,6 +665,104 @@ export function MoreHorizontalIcon({ size = 14, class: className }: IconProps): 
       <circle cx="3.5" cy="8" r="1.25" fill="currentColor" />
       <circle cx="8" cy="8" r="1.25" fill="currentColor" />
       <circle cx="12.5" cy="8" r="1.25" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function MessageSquareIcon({ size = 15, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M13.5 9.8a1.4 1.4 0 0 1-1.4 1.4H5.2L2.5 13.5V3.9a1.4 1.4 0 0 1 1.4-1.4h8.2a1.4 1.4 0 0 1 1.4 1.4v5.9Z"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M5.4 6.2h5.2M5.4 8.5h3.4"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}
+
+export function MailIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="2"
+        y="3.2"
+        width="12"
+        height="9.6"
+        rx="1.6"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+      <path
+        d="M2.6 4.4 8 8.6l5.4-4.2"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function PinIcon({
+  size = 13,
+  class: className,
+  filled = false,
+}: IconProps & { filled?: boolean }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M9.7 2.2 13.8 6.3 12.7 7.4 11.7 6.9 9.1 9.5 9.5 11.3 8.5 12.3 5.8 9.6 2.8 12.6 2.2 13.2 2.8 12.6 5.8 9.6 3.7 7.5 4.7 6.5 6.5 6.9 9.1 4.3 8.6 3.3 9.7 2.2Z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ExternalWindowIcon({ size = 13, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M9.2 2.6H13.4V6.8M13.2 2.8L7.4 8.6"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M7.2 3.2H4.1C3.27 3.2 2.6 3.87 2.6 4.7V11.9C2.6 12.73 3.27 13.4 4.1 13.4H11.3C12.13 13.4 12.8 12.73 12.8 11.9V8.8"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function HelpCircleIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M6.2 6.35A1.85 1.85 0 0 1 9.85 6.8c0 1.05-1.2 1.35-1.65 1.85-.16.18-.2.42-.2.75"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <circle cx="8" cy="11.65" r="0.85" fill="currentColor" />
     </svg>
   );
 }

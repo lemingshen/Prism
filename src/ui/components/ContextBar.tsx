@@ -299,14 +299,19 @@ export function ContextBudgetBar({
 
         <div class="prism-budget-right">
           {isCompacting ? (
-            <button
-              type="button"
-              class="prism-compact-btn is-cancelling"
-              title={t("scope.cancelCompactTooltip")}
-              onClick={onAbortCompact}
-            >
-              {t("scope.cancelling")}
-            </button>
+            <>
+              <span class="prism-compacting-status" role="status" aria-live="polite">
+                {t("scope.compacting")}
+              </span>
+              <button
+                type="button"
+                class="prism-compact-btn is-cancelling"
+                title={t("scope.cancelCompactTooltip")}
+                onClick={onAbortCompact}
+              >
+                {t("common.cancel")}
+              </button>
+            </>
           ) : (
             canCompact && (
               <button

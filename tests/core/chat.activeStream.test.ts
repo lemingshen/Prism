@@ -3,12 +3,20 @@ import {
   applyCompletedStreamToStore,
   applyFailedStreamToStore,
   computeActiveStreamElapsedMs,
+  materializeEphemeralMediaOnStore,
   overlayActiveStreamOnStore,
   toActiveStreamSnapshot,
   upsertToolActivity,
   type ActiveStreamState,
 } from "../../src/core/chat/activeStream";
-import { appendNode, createEmptyStore, getNodeMarkdownText } from "../../src/core/chat/tree";
+import {
+  appendNode,
+  createEmptyStore,
+  getNodeMarkdownText,
+  mergePaperChatStores,
+  preserveExistingMediaRefsInStore,
+  sanitizeStoreForPersistence,
+} from "../../src/core/chat/tree";
 
 describe("Background active stream persistence and re-attachment", () => {
   function setupStoreWithPendingTurn() {
@@ -153,5 +161,89 @@ describe("Background active stream persistence and re-attachment", () => {
     expect(node.error).toBe("Rate limit exceeded");
     expect(node.errorCode).toBe("rate_limit");
     expect(node.toolActivities?.[0]?.status).toBe("error");
+  });
+
+  it("materializes generated images with stable assetId & model attribution without race-condition loss or duplication", () => {
+    const { store, sessionId, assistantNodeId } = setupStoreWithPendingTurn();
+    const imgPayload = {
+      assetId: "img-fixed123456",
+      mimeType: "image/png",
+      dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      caption: "Pipeline Architecture",
+      provider: "OpenAI",
+      model: "gpt-image-1.5",
+    };
+
+    const activeRun: ActiveStreamState = {
+      requestId: "req-img-1",
+      storeKey: "PAPER_A",
+      sessionId,
+      assistantNodeId,
+      scope: "paper",
+      model: "claude-sonnet-5-5",
+      text: "Here is the pipeline diagram.",
+      reasoning: "",
+      isReasoningActive: false,
+      accumulatedReasoningMs: 0,
+      activeReasoningSegmentStartAt: null,
+      toolActivities: [
+        { id: "call-1", name: "generate_image", status: "done", summary: "OpenAI · gpt-image-1.5" },
+      ],
+      proposals: [],
+      ephemeralImages: [imgPayload],
+      ephemeralAudios: [],
+    };
+
+    // 1. UI completes stream and materializes ephemeral image into media_ref + pendingMedia
+    const completed = applyCompletedStreamToStore(store, activeRun, {
+      finalText: "Here is the pipeline diagram.",
+      model: "claude-sonnet-5-5",
+    })!;
+    const uiMat = materializeEphemeralMediaOnStore(completed);
+    expect(uiMat.mutated).toBe(true);
+    expect(uiMat.pendingMedia).toHaveLength(1);
+    expect(uiMat.pendingMedia[0]?.assetId).toBe("img-fixed123456");
+    expect(uiMat.pendingMedia[0]?.model).toBe("gpt-image-1.5");
+    expect(uiMat.pendingMedia[0]?.provider).toBe("OpenAI");
+
+    // 2. Host background save runs right after UI already saved (must NOT duplicate or drop media_ref)
+    const hostCompleted = applyCompletedStreamToStore(uiMat.store, activeRun, {
+      finalText: "Here is the pipeline diagram.",
+      model: "claude-sonnet-5-5",
+    })!;
+    const hostMat = materializeEphemeralMediaOnStore(hostCompleted);
+    const sanitized = sanitizeStoreForPersistence(hostMat.store, { stripMediaBinaryMeta: true });
+    const finalNode = sanitized.sessions[sessionId]!.nodes[assistantNodeId]!;
+
+    const mediaRefs = finalNode.parts.filter((p) => p.type === "media_ref");
+    expect(mediaRefs).toHaveLength(1);
+    expect(mediaRefs[0]).toMatchObject({
+      type: "media_ref",
+      assetId: "img-fixed123456",
+      mimeType: "image/png",
+      caption: "Pipeline Architecture",
+      provider: "OpenAI",
+      model: "gpt-image-1.5",
+    });
+    expect(finalNode.ephemeralImages).toBeUndefined();
+
+    // 3. Even if a stale snapshot without media_ref arrives concurrently, preserveExistingMediaRefsInStore
+    //    and mergePaperChatStores both retain the media_ref safely
+    const preserved = preserveExistingMediaRefsInStore(store, sanitized);
+    expect(
+      preserved.sessions[sessionId]!.nodes[assistantNodeId]!.parts.filter(
+        (p) => p.type === "media_ref",
+      ),
+    ).toHaveLength(1);
+
+    const merged = mergePaperChatStores(
+      { ...store, updatedAt: sanitized.updatedAt + 10 },
+      sanitized,
+    );
+    expect(
+      merged.sessions[sessionId]!.nodes[assistantNodeId]!.parts.filter(
+        (p) => p.type === "media_ref",
+      ),
+    ).toHaveLength(1);
   });
 });

@@ -9,6 +9,7 @@ import {
   parseResearchPersonaPref,
   resolveActivePersonaForContext,
   resolveTargetResponseLanguage,
+  resolveTargetTranslationLanguage,
   sanitizeResearchPersonaConfig,
   summarizeActivePersonaTooltip,
 } from "../../src/core/persona";
@@ -77,6 +78,47 @@ describe("Research Persona, Response Language & Academic Translation (Epic 11)",
     });
     expect(emptyCustom.isAuto).toBe(true);
     expect(emptyCustom.promptLanguageName).toBeNull();
+  });
+
+  it("supports an independent target translation language without changing regular chat response language", () => {
+    // Default (`translationLanguage: "auto"`) follows responseLanguage
+    const followCfg: ResearchPersonaConfig = {
+      ...DEFAULT_RESEARCH_PERSONA,
+      responseLanguage: "ja",
+      translationLanguage: "auto",
+    };
+    const followRes = resolveTargetTranslationLanguage(followCfg);
+    expect(followRes.followsResponseLanguage).toBe(true);
+    expect(followRes.promptLanguageName).toContain("Japanese");
+
+    // Dedicated translationLanguage overrides /translate while leaving normal chat response language untouched
+    const splitCfg: ResearchPersonaConfig = {
+      ...DEFAULT_RESEARCH_PERSONA,
+      responseLanguage: "auto",
+      translationLanguage: "zh-CN",
+    };
+    const splitTrans = resolveTargetTranslationLanguage(splitCfg);
+    expect(splitTrans.followsResponseLanguage).toBe(false);
+    expect(splitTrans.promptLanguageName).toContain("Simplified Chinese");
+    expect(buildTranslateSelectionPrompt(splitCfg)).toContain("Simplified Chinese");
+    expect(buildPersonaAndLanguageSystemPrompt(splitCfg, [])).not.toContain(
+      "## Preferred Response Language",
+    );
+
+    // Custom translation language works independently from custom response language
+    const customTransCfg = sanitizeResearchPersonaConfig({
+      responseLanguage: "en",
+      translationLanguage: "custom",
+      customTranslationLanguage: "  Academic Korean (한국어)  ",
+    });
+    expect(resolveTargetResponseLanguage(customTransCfg).promptLanguageName).toBe("English");
+    expect(resolveTargetTranslationLanguage(customTransCfg).promptLanguageName).toBe(
+      "Academic Korean (한국어)",
+    );
+    expect(buildTranslateSelectionPrompt(customTransCfg)).toContain("Academic Korean (한국어)");
+    expect(summarizeActivePersonaTooltip(customTransCfg, [])).toContain(
+      "Translation target: Academic Korean (한국어)",
+    );
   });
 
   it("builds deterministic, cache-friendly persona and per-collection system prompt blocks", () => {

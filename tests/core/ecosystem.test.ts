@@ -18,6 +18,7 @@ import {
   qualifyMcpToolName,
 } from "../../src/core/mcpProtocol";
 import {
+  buildMcpSlashCommandCandidates,
   BUILTIN_RESEARCH_SKILLS,
   extractExplicitSlashInvocations,
   extractSlashCommandQuery,
@@ -277,12 +278,111 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
     expect(ranked[0]!.trigger).toBe("/lit-review");
 
     const invoked = extractExplicitSlashInvocations(
-      "/lit-review compare these using /fetch_web_url",
+      "/lit-review compare these using /fetch_web_url and /github",
       BUILTIN_RESEARCH_SKILLS,
       ["fetch_web_url", "read_paper_pages"],
+      [{ serverId: "srv-gh", trigger: "/github" }],
     );
     expect(invoked.matchedSkillIds).toEqual(["builtin-lit-review"]);
     expect(invoked.matchedToolNames).toEqual(["fetch_web_url"]);
+    expect(invoked.matchedMcpServerIds).toEqual(["srv-gh"]);
+  });
+
+  it("exposes only enabled external MCP server names (not individual tools) in `/` slash commands with collision-safe triggers", () => {
+    const usedTriggers = new Set<string>(["/summarize"]);
+    const mcpCandidates = buildMcpSlashCommandCandidates(
+      [
+        {
+          id: "srv-github",
+          name: "GitHub",
+          transport: "http",
+          url: "https://mcp.github.example/mcp",
+          enabled: true,
+          safetyPolicy: "auto-read",
+          hasAuthToken: true,
+          health: "connected",
+          tools: [
+            {
+              name: "search_issues",
+              qualifiedName: "mcp_github_search_issues",
+              description: "Search GitHub issues",
+              inputSchema: { type: "object", properties: {} },
+              readOnlyHint: true,
+            },
+            {
+              name: "get_file",
+              qualifiedName: "mcp_github_get_file",
+              description: "Get file contents",
+              inputSchema: { type: "object", properties: {} },
+              readOnlyHint: true,
+            },
+          ],
+        },
+        {
+          id: "srv-notion",
+          name: "Notion",
+          transport: "http",
+          url: "https://mcp.notion.example/mcp",
+          enabled: true,
+          safetyPolicy: "ask",
+          hasAuthToken: false,
+          health: "idle",
+          tools: [],
+        },
+        {
+          id: "srv-collide",
+          name: "Summarize",
+          transport: "http",
+          url: "https://mcp.summarize.example/mcp",
+          enabled: true,
+          safetyPolicy: "ask",
+          hasAuthToken: false,
+          health: "idle",
+          tools: [],
+        },
+        {
+          id: "srv-disabled",
+          name: "Disabled MCP",
+          transport: "http",
+          url: "https://mcp.disabled.example/mcp",
+          enabled: false,
+          safetyPolicy: "ask",
+          hasAuthToken: false,
+          health: "idle",
+          tools: [],
+        },
+      ],
+      usedTriggers,
+    );
+
+    // Disabled server is skipped; only 1 server-level entry per enabled MCP server (zero tool-level entries)
+    expect(mcpCandidates).toHaveLength(3);
+    expect(mcpCandidates.every((c) => c.toolName === undefined)).toBe(true);
+    expect(mcpCandidates.some((c) => c.serverId === "srv-disabled")).toBe(false);
+
+    const ghServer = mcpCandidates.find((c) => c.id === "mcp-server:srv-github");
+    expect(ghServer).toBeDefined();
+    expect(ghServer?.trigger).toBe("/github");
+    expect(ghServer?.label).toBe("GitHub");
+    expect(ghServer?.badge).toBe("MCP");
+    expect(ghServer?.description).not.toContain("search_issues");
+    expect(ghServer?.description).toContain("2 tools");
+
+    // Enabled server with 0 cached tools still shows up for first-use auto-discovery
+    const notionServer = mcpCandidates.find((c) => c.id === "mcp-server:srv-notion");
+    expect(notionServer?.trigger).toBe("/notion");
+    expect(notionServer?.description).toContain("auto-discovers");
+
+    // Server whose slug collides with an existing skill trigger falls back to `/mcp-<slug>`
+    const collideServer = mcpCandidates.find((c) => c.id === "mcp-server:srv-collide");
+    expect(collideServer?.trigger).toBe("/mcp-summarize");
+
+    // Searching by server name or "mcp" returns only matching server entries
+    const byName = scoreAndFilterSlashCommands(mcpCandidates, "github");
+    expect(byName.map((c) => c.id)).toEqual(["mcp-server:srv-github"]);
+
+    const byMcp = scoreAndFilterSlashCommands(mcpCandidates, "mcp");
+    expect(byMcp.length).toBe(3);
   });
 
   it("detects explicit Internet/web literature search requests without overriding local library queries", () => {

@@ -349,6 +349,8 @@ export function reciprocalRankFusion(
 
 export interface SemanticSearchOptions {
   collectionKey?: string;
+  /** Optional expanded collection + descendant subcollection keys for hierarchical filtering */
+  collectionKeys?: string[];
   tag?: string;
   yearFrom?: number;
   yearTo?: number;
@@ -368,6 +370,12 @@ export function searchSemanticIndex(
 ): SemanticSearchHit[] {
   const limit = Math.min(40, Math.max(1, options?.limit ?? 10));
   const collectionFilter = options?.collectionKey?.trim() || "";
+  const collectionFilterSet =
+    options?.collectionKeys && options.collectionKeys.length > 0
+      ? new Set(options.collectionKeys.map((k) => k.trim()).filter(Boolean))
+      : collectionFilter
+        ? new Set([collectionFilter])
+        : null;
   const tagFilter = options?.tag?.trim().toLowerCase().replace(/^#/, "") || "";
   const tierFilter = options?.tier && options.tier !== "all" ? options.tier : null;
   const itemFilter = options?.itemKey?.trim() || "";
@@ -386,7 +394,9 @@ export function searchSemanticIndex(
   for (const chunk of Object.values(index.chunks)) {
     if (itemFilter && chunk.itemKey !== itemFilter) continue;
     if (tierFilter && chunk.tier !== tierFilter) continue;
-    if (collectionFilter && !chunk.collectionKeys.includes(collectionFilter)) continue;
+    if (collectionFilterSet && !chunk.collectionKeys.some((ck) => collectionFilterSet.has(ck))) {
+      continue;
+    }
     if (tagFilter && !chunk.tags.some((t) => t.toLowerCase().includes(tagFilter))) continue;
 
     if (yearFrom !== undefined || yearTo !== undefined) {
@@ -503,6 +513,12 @@ export function filterAndRankStructuredItems(
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "");
   const tagFilter = (query.tag ?? "").trim().toLowerCase().replace(/^#/, "");
   const colFilter = (query.collectionKey ?? "").trim();
+  const colFilterSet =
+    query.collectionKeys && query.collectionKeys.length > 0
+      ? new Set(query.collectionKeys.map((k) => k.trim()).filter(Boolean))
+      : colFilter
+        ? new Set([colFilter])
+        : null;
   const yearFrom = typeof query.yearFrom === "number" ? query.yearFrom : undefined;
   const yearTo = typeof query.yearTo === "number" ? query.yearTo : undefined;
   const generalTerms = tokenizeSearchQuery(query.query ?? "");
@@ -515,7 +531,7 @@ export function filterAndRankStructuredItems(
     const reasons: string[] = [];
     let score = 1;
 
-    if (colFilter && !rec.collectionKeys.includes(colFilter)) continue;
+    if (colFilterSet && !rec.collectionKeys.some((ck) => colFilterSet.has(ck))) continue;
 
     if (doiFilter) {
       const recDoi = (rec.doi ?? "").toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, "");

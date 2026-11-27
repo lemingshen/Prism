@@ -8,8 +8,10 @@ import type {
 } from "../../core/types";
 import {
   CloseIcon,
+  ExternalWindowIcon,
   FileTextIcon,
   FolderIcon,
+  PinIcon,
   RefreshIcon,
   SearchIcon,
 } from "./Icons";
@@ -25,6 +27,7 @@ interface ChatSearchDrawerProps {
   onSearch: (query: string, scopeFilter: ChatSearchScopeFilter) => void;
   onRebuildIndex: (query: string, scopeFilter: ChatSearchScopeFilter) => void;
   onSelectResult: (hit: { storeKey: string; sessionId: string; nodeId: string }) => void;
+  onOpenHistoryPage?: () => void;
   onClose: () => void;
 }
 
@@ -61,6 +64,7 @@ export function ChatSearchDrawer({
   onSearch,
   onRebuildIndex,
   onSelectResult,
+  onOpenHistoryPage,
   onClose,
 }: ChatSearchDrawerProps): JSX.Element {
   const tr = createTranslator(locale);
@@ -85,6 +89,7 @@ export function ChatSearchDrawer({
 
   const filterOptions: Array<{ value: ChatSearchScopeFilter; label: string }> = [
     { value: "all", label: tr("chatSearch.filterAll") },
+    { value: "pinned", label: tr("chatSearch.filterPinned") },
     { value: "paper", label: tr("chatSearch.filterPapers") },
     { value: "workspace", label: tr("chatSearch.filterWorkspace") },
   ];
@@ -104,6 +109,16 @@ export function ChatSearchDrawer({
           )}
         </span>
         <div class="prism-ann-head-actions">
+          {onOpenHistoryPage && (
+            <button
+              type="button"
+              class="prism-icon-btn prism-ann-close"
+              title={tr("sidebar.allHistoryTooltip")}
+              onClick={onOpenHistoryPage}
+            >
+              <ExternalWindowIcon size={12} />
+            </button>
+          )}
           <button
             type="button"
             class="prism-icon-btn prism-ann-close"
@@ -179,7 +194,9 @@ export function ChatSearchDrawer({
           <div class="prism-chat-search-empty">
             {localQuery.trim()
               ? tr("chatSearch.noMatches", { query: localQuery.trim() })
-              : tr("chatSearch.emptyQuery")}
+              : scopeFilter === "pinned"
+                ? tr("chatSearch.noPinned")
+                : tr("chatSearch.emptyQuery")}
           </div>
         ) : (
           groups.map((group) => (
@@ -193,8 +210,13 @@ export function ChatSearchDrawer({
                     {group.paperTitle}
                   </span>
                   <span class="prism-chat-search-session">
-                    {group.sessionTitle}
-                    {group.authorsYear ? ` · ${group.authorsYear}` : ""}
+                    {group.pinned && (
+                      <PinIcon size={10} filled class="prism-chat-search-pin-icon" />
+                    )}
+                    <span>
+                      {group.sessionTitle}
+                      {group.authorsYear ? ` · ${group.authorsYear}` : ""}
+                    </span>
                   </span>
                 </div>
                 <span class="prism-chat-search-time">

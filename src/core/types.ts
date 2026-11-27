@@ -30,8 +30,12 @@ export type ThinkingStrategy =
   | "deepseek-reasoner"
   | "openrouter-reasoning";
 
-export type TaskRole = "chat" | "fast" | "vision" | "embedding";
+export type TaskRole = "chat" | "fast" | "vision" | "image_generation" | "embedding";
 
+/**
+ * Maps each task role to either a legacy `"profileId"` string (using that profile's primary model)
+ * or a composite `"profileId::modelId"` string targeting any active model on that provider.
+ */
 export type TaskRoutingConfig = Partial<Record<TaskRole, string>>;
 
 /**
@@ -98,6 +102,10 @@ export interface ProviderProfile {
   reasoningEffortsOverride?: ReasoningEffort[];
   /** Optional user-editable capability overrides for custom endpoints (FR-1.1) */
   capabilitiesOverride?: ModelCapabilityOverrides;
+  /** Live API-reported context windows keyed by model ID discovered from `/models` */
+  modelContextWindows?: Record<string, number>;
+  /** Additional model IDs explicitly added by the user in Settings beyond the top 5 most recent fetched models */
+  addedModels?: string[];
 }
 
 export interface EmbeddingResult {
@@ -130,6 +138,8 @@ export interface ModelsListResult {
   profileId: string;
   ok: boolean;
   models: string[];
+  /** Live API-reported context windows keyed by model ID when supplied by `/models` */
+  modelContextWindows?: Record<string, number>;
   error?: string;
 }
 
@@ -141,6 +151,7 @@ export type ResponseLanguagePreset =
   | "zh-CN"
   | "zh-TW"
   | "ja"
+  | "ko"
   | "de"
   | "fr"
   | "es"
@@ -157,6 +168,10 @@ export interface ResearchPersonaConfig {
   responseLanguage: ResponseLanguagePreset;
   /** Free-form language string when responseLanguage === "custom" */
   customResponseLanguage?: string;
+  /** Independent target language preset for `/translate` and "Translate with Prism" (`"auto"` follows `responseLanguage`) */
+  translationLanguage?: ResponseLanguagePreset;
+  /** Free-form target language string when `translationLanguage === "custom"` */
+  customTranslationLanguage?: string;
 }
 
 export interface LibraryCollectionOption {
@@ -189,7 +204,51 @@ export type SettingsTabId =
   | "mcp"
   | "skills"
   | "usage"
-  | "general";
+  | "general"
+  | "feedback";
+
+export type FeedbackCategory = "bug" | "feature" | "ux" | "general";
+
+export interface FeedbackDiagnostics {
+  prismVersion: string;
+  zoteroVersion: string;
+  platform: string;
+  uiLocale: string;
+  zoteroLocale: string;
+  activeProviderCategory?: string;
+}
+
+export interface FeedbackEndpointConfig {
+  web3formsAccessKey?: string;
+  endpointUrl?: string;
+}
+
+export interface FeedbackSubmitInput {
+  category: FeedbackCategory;
+  subject?: string;
+  message: string;
+  replyEmail?: string;
+  rating?: number;
+  includeDiagnostics?: boolean;
+}
+
+export interface FeedbackMetaSnapshot {
+  recipientEmail: string;
+  directSendConfigured: boolean;
+  directSendProvider?: "web3forms" | "formspree" | "custom";
+  diagnostics: FeedbackDiagnostics;
+}
+
+export interface FeedbackSubmitResult {
+  ok: boolean;
+  delivery: "direct" | "mailto" | "failed";
+  recipientEmail: string;
+  mailtoUrl?: string;
+  gmailUrl?: string;
+  githubIssueUrl?: string;
+  clipboardText?: string;
+  error?: string;
+}
 
 export type UsageLedgerKind = "chat" | "compaction" | "extraction" | "embedding";
 
@@ -333,7 +392,7 @@ export type ReaderDocumentType = "pdf" | "epub" | "snapshot";
 
 export type AcademicCopyFormat = "latex" | "obsidian" | "bibtex";
 
-export type ChatSearchScopeFilter = "all" | "paper" | "workspace";
+export type ChatSearchScopeFilter = "all" | "pinned" | "paper" | "workspace";
 
 export interface ChatSearchMatch {
   nodeId: string;
@@ -352,6 +411,8 @@ export interface ChatSearchHitGroup {
   isWorkspace: boolean;
   sessionId: string;
   sessionTitle: string;
+  pinned?: boolean;
+  pinnedAt?: number;
   updatedAt: number;
   score: number;
   matches: ChatSearchMatch[];
@@ -362,6 +423,65 @@ export interface ChatSearchStats {
   sessionCount: number;
   messageCount: number;
   updatedAt: number;
+}
+
+export type ChatHistoryAttachmentFilter = "all" | "paper" | "workspace" | "pinned";
+
+export type ChatHistorySortBy = "recent" | "messages" | "title";
+
+export interface ChatHistorySessionSummary {
+  storeKey: string;
+  libraryID?: number;
+  libraryName?: string;
+  isWorkspace: boolean;
+  paperTitle: string;
+  authorsYear?: string;
+  sessionId: string;
+  title: string;
+  scope: ChatScope;
+  pinned: boolean;
+  pinnedAt?: number;
+  updatedAt: number;
+  messageCount: number;
+  branchCount: number;
+  previewText: string;
+  previewRole?: "user" | "assistant";
+  previewNodeId?: string;
+  previewTimestamp?: number;
+  matchStart: number;
+  matchLength: number;
+  matchIsOnActiveBranch?: boolean;
+}
+
+export interface ChatHistoryStoreGroup {
+  storeKey: string;
+  libraryID?: number;
+  libraryName?: string;
+  isWorkspace: boolean;
+  paperTitle: string;
+  authorsYear?: string;
+  updatedAt: number;
+  sessionCount: number;
+  messageCount: number;
+  pinnedCount: number;
+  sessions: ChatHistorySessionSummary[];
+}
+
+export interface ChatHistoryOverviewStats {
+  totalStores: number;
+  paperCount: number;
+  totalSessions: number;
+  paperSessionCount: number;
+  workspaceSessionCount: number;
+  pinnedSessionCount: number;
+  totalMessages: number;
+  updatedAt: number;
+}
+
+export interface ChatHistoryOverview {
+  workspace: ChatHistoryStoreGroup | null;
+  papers: ChatHistoryStoreGroup[];
+  stats: ChatHistoryOverviewStats;
 }
 
 export interface CitationAnchor {
@@ -375,11 +495,19 @@ export interface CitationAnchor {
   pageIndex: number;
   quoteSnippet: string;
   paperTitle?: string;
+  /** Compact author-year citation header, e.g. "Black et al. 2025" */
+  authorYear?: string;
   label?: string;
   /** Optional EPUB CFI or HTML section anchor for non-PDF Zotero readers (FR-12.3) */
   cfi?: string;
   sectionTitle?: string;
   readerType?: ReaderDocumentType;
+  /** Optional PDF user-space bounding rects `[[x1, y1, x2, y2], ...]` for exact annotation preview jump & flash */
+  rects?: Array<[number, number, number, number]>;
+  /** Optional hex highlight color (e.g. "#5fb236") when previewing a proposed PDF annotation */
+  highlightColor?: string;
+  /** Optional text-layer match confidence (0–1) for `rects` */
+  matchConfidence?: number;
 }
 
 export type MentionKind = "item" | "pdf" | "snapshot" | "note" | "collection" | "tag";
@@ -474,6 +602,12 @@ export interface ToolResult {
   /** Optional rendered images returned by multimodal tools (e.g. `view_paper_pages`) */
   images?: GeneratedImageOutput[];
   isError?: boolean;
+  /**
+   * Internal runtime flag indicating this tool paused for a human-in-the-loop decision
+   * (clarification answer or inline Approval Card grant/rejection) so the agent loop
+   * automatically continues without burning the autonomous `maxToolSteps` budget.
+   */
+  wasInteractiveHumanStep?: boolean;
 }
 
 export type AnnotationKind = "highlight" | "underline" | "image" | "note" | "ink";
@@ -509,7 +643,34 @@ export type ApprovalProposalKind =
   | "create_note"
   | "edit_note"
   | "import_paper"
+  | "read_tool_call"
   | "mcp_tool_call";
+
+export type AgentApprovalCategory = "read" | "write";
+
+export type AgentReadApprovalOperation = "read_library" | "web_lookup";
+
+export type AgentWriteApprovalOperation =
+  | "import_paper"
+  | "create_annotations"
+  | "manage_tags"
+  | "assign_collections"
+  | "update_metadata"
+  | "create_note"
+  | "edit_note";
+
+export type AgentApprovalOperation =
+  | AgentReadApprovalOperation
+  | AgentWriteApprovalOperation;
+
+export type AgentOperationExecutionMode = "ask" | "auto";
+
+export type AgentCategoryApprovalState = "ask" | "auto" | "mixed";
+
+export type AgentApprovalPolicyConfig = Record<
+  AgentApprovalOperation,
+  AgentOperationExecutionMode
+>;
 
 export interface MetadataFieldChange {
   field: string;
@@ -518,12 +679,23 @@ export interface MetadataFieldChange {
   after: string;
 }
 
+export interface SerializedCreator {
+  firstName?: string;
+  lastName?: string;
+  name?: string;
+  fieldMode?: number;
+  creatorType?: string;
+  creatorTypeID?: number;
+}
+
 export interface ProposedMetadataDiff {
   id: string;
   itemKey: string;
   paperTitle: string;
   source?: string;
   changes: MetadataFieldChange[];
+  proposedItemType?: string;
+  proposedCreators?: SerializedCreator[];
   selected?: boolean;
 }
 
@@ -541,6 +713,14 @@ export interface ProposedTagDiff {
 export interface ProposedCollectionRef {
   key: string;
   name: string;
+  /** Full hierarchical display path (e.g. "AIoT / Sensing") */
+  path?: string;
+  /** Optional parent collection key when creating a new nested subcollection */
+  parentKey?: string;
+  /** Ordered missing ancestor-to-leaf segment names to create under `parentKey` (prevents flat `"A / B"` creation) */
+  createChain?: string[];
+  /** True when this target collection does not exist yet and will be created on Approve */
+  isNew?: boolean;
 }
 
 export interface ProposedCollectionDiff {
@@ -598,6 +778,8 @@ export interface ProposedImportCollectionTarget {
   path?: string;
   /** Optional parent collection key when creating a new nested subcollection */
   parentKey?: string;
+  /** Ordered missing ancestor-to-leaf segment names to create under `parentKey` */
+  createChain?: string[];
   isNew?: boolean;
 }
 
@@ -625,6 +807,20 @@ export interface ProposedPaperImport {
   isNewCollection?: boolean;
   reason?: string;
   selected?: boolean;
+  /** Created Zotero item key once committed (enables one-click jump to the imported paper) */
+  importedItemKey?: string;
+  /** Created Zotero PDF attachment key once committed (enables direct open in Zotero Reader) */
+  importedAttachmentKey?: string;
+}
+
+export interface ProposedReadToolCall {
+  operation: AgentReadApprovalOperation;
+  toolName: string;
+  description?: string;
+  argumentsJson: string;
+  parsedArguments: Record<string, unknown>;
+  resultPreview?: string;
+  isError?: boolean;
 }
 
 export interface ProposedMcpToolCall {
@@ -633,6 +829,7 @@ export interface ProposedMcpToolCall {
   toolName: string;
   qualifiedName: string;
   description?: string;
+  readOnlyHint?: boolean;
   argumentsJson: string;
   parsedArguments: Record<string, unknown>;
   resultContent?: string;
@@ -642,7 +839,12 @@ export interface ProposedMcpToolCall {
 export type ProposalUndoSnapshot =
   | {
       kind: "update_metadata";
-      items: Array<{ itemKey: string; previousFields: Record<string, string> }>;
+      items: Array<{
+        itemKey: string;
+        previousFields: Record<string, string>;
+        previousItemType?: string;
+        previousCreators?: SerializedCreator[];
+      }>;
     }
   | {
       kind: "manage_tags";
@@ -651,6 +853,8 @@ export type ProposalUndoSnapshot =
   | {
       kind: "assign_collections";
       items: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }>;
+      createdCollectionIds?: number[];
+      createdCollectionKeys?: string[];
     }
   | {
       kind: "create_note";
@@ -677,6 +881,8 @@ export interface ApprovalProposal {
   title: string;
   summary: string;
   status: ApprovalProposalStatus;
+  /** Target Zotero library ID (My Library or Group Library) captured when the proposal was staged */
+  libraryID?: number;
   items: ProposedPdfAnnotationItem[];
   metadataDiffs?: ProposedMetadataDiff[];
   tagDiffs?: ProposedTagDiff[];
@@ -684,14 +890,52 @@ export interface ApprovalProposal {
   noteCreate?: ProposedNoteCreate;
   noteEdit?: ProposedNoteEdit;
   paperImports?: ProposedPaperImport[];
+  readToolCall?: ProposedReadToolCall;
   mcpToolCall?: ProposedMcpToolCall;
   undoSnapshot?: ProposalUndoSnapshot;
   createdAnnotationKeys?: string[];
   createdAnnotationIds?: number[];
   appliedCount?: number;
+  /** True when this proposal was auto-committed according to the user's Agent Approval settings */
+  autoApplied?: boolean;
   /** Optional live progress label while `status === "applying"` (e.g. PDF download progress) */
   applyingProgress?: string;
   error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClarificationOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  header: string;
+  question: string;
+  options: ClarificationOption[];
+  multiSelect: boolean;
+  allowOther: boolean;
+}
+
+export interface ClarificationAnswer {
+  questionId: string;
+  selectedLabels: string[];
+  otherText?: string;
+}
+
+export type ClarificationStatus = "pending" | "answered" | "skipped" | "cancelled";
+
+export interface ClarificationRequest {
+  id: string;
+  requestId: string;
+  title: string;
+  questions: ClarificationQuestion[];
+  status: ClarificationStatus;
+  answers?: ClarificationAnswer[];
   createdAt: number;
   updatedAt: number;
 }
@@ -706,7 +950,7 @@ export interface InboundMcpStatus {
 }
 
 export type McpTransportType = "http" | "stdio";
-export type McpSafetyPolicy = "ask" | "auto-read" | "trusted";
+export type McpSafetyPolicy = "ask" | "auto-read" | "auto-write" | "trusted";
 
 export interface McpDiscoveredTool {
   name: string;
@@ -812,6 +1056,19 @@ export interface SlashCommandCandidate {
   badge: string;
   skillId?: string;
   toolName?: string;
+  serverId?: string;
+  serverName?: string;
+}
+
+export interface AttachedSlashCommand {
+  id: string;
+  kind: "skill" | "tool" | "mcp";
+  trigger: string;
+  label: string;
+  badge?: string;
+  skillId?: string;
+  toolName?: string;
+  serverId?: string;
   serverName?: string;
 }
 
@@ -882,15 +1139,20 @@ export interface AnnotationSearchQuery {
   annotationType?: "all" | AnnotationKind;
   author?: string;
   collectionKey?: string;
+  /** Optional expanded collection + descendant subcollection keys for hierarchical filtering */
+  collectionKeys?: string[];
   dateFrom?: string;
   dateTo?: string;
   itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
   limit?: number;
 }
 
 export interface AnnotationSearchResult {
   annotationKey: string;
   itemKey: string;
+  libraryID?: number;
   attachmentKey: string;
   paperTitle: string;
   authorsSummary: string;
@@ -901,10 +1163,13 @@ export interface AnnotationSearchResult {
   colorName: string;
   pageNumber: number;
   pageIndex: number;
+  rects?: Array<[number, number, number, number]>;
+  sortIndex?: string;
   text: string;
   comment: string;
   tags: string[];
   dateModified: string;
+  isExternal?: boolean;
 }
 
 export type SemanticIndexTier = "tier1" | "tier2";
@@ -969,6 +1234,8 @@ export interface StructuredLibraryQuery {
   doi?: string;
   tag?: string;
   collectionKey?: string;
+  /** Optional expanded collection + descendant subcollection keys for hierarchical filtering */
+  collectionKeys?: string[];
   fulltextQuery?: string;
   limit?: number;
 }
@@ -1056,20 +1323,37 @@ export interface LlmChatMessage {
 }
 
 export interface GeneratedImageOutput {
+  /** Stable asset ID assigned by host so UI & background saves produce identical `media_ref` entries */
+  assetId?: string;
   mimeType: string;
   dataBase64: string;
+  caption?: string;
+  /** Provider profile name used to generate this image (e.g. "OpenAI", "Google") */
+  provider?: string;
+  /** Exact model ID used to generate this image (e.g. "gpt-image-1.5", "gemini-2.5-flash-image") */
+  model?: string;
 }
 
 export interface GeneratedAudioOutput {
+  assetId?: string;
   mimeType: string;
   dataBase64: string;
   transcript?: string;
 }
 
+export interface PendingMediaBlob {
+  assetId: string;
+  mimeType: string;
+  dataBase64: string;
+  caption?: string;
+  provider?: string;
+  model?: string;
+}
+
 /**
  * Multimodal content parts persisted inside ChatNode.parts (FR-2.2 & FR-2.4).
  * Raw base64 strings are NEVER stored inside persisted chat JSON — binary assets live
- * as sibling files in `storage/<CHAT_ATT_KEY>/media/<assetId>.<ext>` referenced via `media_ref`.
+ * as synced Zotero child attachments (`_ai_chat_media`) referenced via `media_ref`.
  */
 export type ContentPart =
   | { type: "markdown"; text: string }
@@ -1078,6 +1362,8 @@ export type ContentPart =
       assetId: string;
       mimeType: string;
       caption?: string;
+      provider?: string;
+      model?: string;
       width?: number;
       height?: number;
       byteSize?: number;
@@ -1088,6 +1374,16 @@ export type ContentPart =
       pageIndex: number;
       rect: [number, number, number, number];
       caption?: string;
+    }
+  | {
+      type: "file_ref";
+      assetId: string;
+      name: string;
+      mimeType: string;
+      kind: "pdf" | "text";
+      byteSize?: number;
+      /** Persisted UTF-8 text content for text/code/data attachments (capped for Zotero sync safety) */
+      textContent?: string;
     };
 
 /**
@@ -1140,12 +1436,18 @@ export interface ChatNode {
   toolActivities?: ToolActivityRecord[];
   /** Preview-first mutating tool proposals rendered inline as Approval Cards (FR-5.1 & FR-7.1) */
   proposals?: ApprovalProposal[];
+  /** Interactive agent clarification questions rendered inline mid-turn */
+  clarifications?: ClarificationRequest[];
   usage?: TokenUsage;
   error?: string;
   errorCode?: ProviderErrorCode;
   errorAction?: ProviderErrorAction;
   citations?: CitationAnchor[];
   attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+  /** Zotero @ mentions (papers, PDFs, notes, collections, tags) attached to this user turn */
+  attachedMentions?: AttachedMentionContext[];
+  /** Research skills (/skill) or external MCP tools explicitly requested by the user on this turn */
+  attachedCommands?: AttachedSlashCommand[];
   model?: string;
   createdAt: number;
   updatedAt: number;
@@ -1155,6 +1457,12 @@ export interface ChatSession {
   id: string;
   title: string;
   scope: ChatScope;
+  /** Whether the user pinned this chat session in this paper's (or workspace's) history */
+  pinned?: boolean;
+  /** Timestamp when this session was pinned (used to order multiple pinned sessions) */
+  pinnedAt?: number;
+  /** Timestamp of the most recent pin/unpin toggle (for deterministic cross-device merge) */
+  pinUpdatedAt?: number;
   createdAt: number;
   updatedAt: number;
   rootNodeIds: string[];
@@ -1232,6 +1540,13 @@ export interface ThemeSnapshot {
   vars: Record<string, string>;
 }
 
+export type StreamStatusPhase =
+  | "preparing_context"
+  | "uploading_pdf"
+  | "discovering_mcp"
+  | "connecting_model"
+  | "preparing_tools";
+
 export interface ActiveStreamSnapshot {
   requestId: string;
   storeKey: string;
@@ -1239,6 +1554,7 @@ export interface ActiveStreamSnapshot {
   assistantNodeId: string;
   model: string;
   reasoningEffort?: ReasoningEffort;
+  statusPhase?: StreamStatusPhase | null;
   isReasoningActive: boolean;
   accumulatedReasoningMs: number;
   activeReasoningSegmentStartAt: number | null;
@@ -1258,6 +1574,7 @@ export interface ChatStreamRequest {
   attachedFiles?: AttachedExternalFile[];
   activeSkillIds?: string[];
   preferredToolNames?: string[];
+  preferredMcpServerIds?: string[];
   messages: LlmChatMessage[];
 }
 
@@ -1265,6 +1582,8 @@ export interface CompactContextRequest {
   requestId: string;
   providerId: string;
   messages: LlmChatMessage[];
+  /** Effective active prompt token cap so compaction can size its summary target tightly */
+  maxContextTokens?: number;
 }
 
 export type HostToUiMessage =
@@ -1282,6 +1601,7 @@ export type HostToUiMessage =
       autoCompactEnabled?: boolean;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
+      autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
       libraryCollections?: LibraryCollectionOption[];
       uiLocale?: UiLocalePreference;
@@ -1289,8 +1609,10 @@ export type HostToUiMessage =
       starterPrompts?: StarterPromptItem[];
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
+      agentApprovalPolicy?: AgentApprovalPolicyConfig;
       spendDashboard?: SpendDashboardSnapshot;
       updateState?: UpdateCheckState;
+      feedbackMeta?: FeedbackMetaSnapshot;
       toggleShortcut?: string;
       providers: ProviderProfileSummary[];
       activeProviderId: string | null;
@@ -1316,6 +1638,7 @@ export type HostToUiMessage =
       autoCompactEnabled?: boolean;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
+      autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
       libraryCollections?: LibraryCollectionOption[];
       uiLocale?: UiLocalePreference;
@@ -1323,8 +1646,10 @@ export type HostToUiMessage =
       starterPrompts?: StarterPromptItem[];
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
+      agentApprovalPolicy?: AgentApprovalPolicyConfig;
       spendDashboard?: SpendDashboardSnapshot;
       updateState?: UpdateCheckState;
+      feedbackMeta?: FeedbackMetaSnapshot;
       toggleShortcut?: string;
     }
   | {
@@ -1339,6 +1664,11 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:feedbackResult";
+      result: FeedbackSubmitResult;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:modelsListed";
       result: ModelsListResult;
     }
@@ -1346,6 +1676,7 @@ export type HostToUiMessage =
       channel: typeof BRIDGE_CHANNEL;
       type: "host:streamDelta";
       requestId: string;
+      statusPhase?: StreamStatusPhase | null;
       textDelta?: string;
       reasoningDelta?: string;
       reasoningStarted?: boolean;
@@ -1354,6 +1685,7 @@ export type HostToUiMessage =
       audio?: GeneratedAudioOutput;
       toolActivity?: ToolActivityRecord;
       proposal?: ApprovalProposal;
+      clarification?: ClarificationRequest;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1382,6 +1714,7 @@ export type HostToUiMessage =
       ok: boolean;
       summary?: string;
       opaqueCompactionPayload?: string;
+      tokensAfter?: number;
       error?: string;
       model?: string;
       method?: CompactionMethod;
@@ -1450,8 +1783,20 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:downloadImageResult";
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:proposalUpdated";
       proposal: ApprovalProposal;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:clarificationUpdated";
+      clarification: ClarificationRequest;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1560,6 +1905,26 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:chatHistoryOverview";
+      requestId?: string;
+      query: string;
+      filter: ChatHistoryAttachmentFilter;
+      sortBy: ChatHistorySortBy;
+      overview: ChatHistoryOverview;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:historyActionResult";
+      ok: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openHistoryPreset";
+      filter?: ChatHistoryAttachmentFilter;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:settingsBackupExportResult";
       ok: boolean;
       message: string;
@@ -1601,10 +1966,29 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:visualPreviewData";
+      payload: VisualPreviewPayload;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:focusInput";
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openInChatFind";
     };
 
-export type UiSourceKind = "reader" | "library" | "settings";
+export interface VisualPreviewPayload {
+  src: string;
+  title: string;
+  rawSvg?: string;
+  kind?: "svg" | "diagram" | "image";
+  model?: string;
+  provider?: string;
+  itemKey?: string | null;
+}
+
+export type UiSourceKind = "reader" | "library" | "settings" | "history" | "preview";
 
 export interface UiBridgeEnvelope {
   channel: typeof BRIDGE_CHANNEL;
@@ -1623,6 +2007,14 @@ export type UiToHostMessage = UiBridgeEnvelope &
         initialTab?: SettingsTabId;
         newProviderCategory?: ProviderCategory;
       }
+    | {
+        type: "ui:openHistoryWindow";
+        initialFilter?: ChatHistoryAttachmentFilter;
+      }
+    | {
+        type: "ui:openVisualPreview";
+        payload: VisualPreviewPayload;
+      }
     | { type: "ui:setStorageMode"; storageMode: StorageMode }
     | { type: "ui:setFontSize"; fontSize: number }
     | { type: "ui:setUiFontSize"; uiFontSize: number }
@@ -1632,6 +2024,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
     | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
     | { type: "ui:setEnablePromptCaching"; enabled: boolean }
+    | { type: "ui:setAutoTaskRouting"; enabled: boolean }
     | { type: "ui:setResearchPersona"; persona: ResearchPersonaConfig }
     | { type: "ui:setUiLocale"; uiLocale: UiLocalePreference }
     | { type: "ui:setStarterPrompts"; starterPrompts: StarterPromptItem[] }
@@ -1639,6 +2032,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:resetUsageStats" }
     | { type: "ui:setMonthlySpendAlertUsd"; thresholdUsd: number }
     | { type: "ui:setPrivacyGuard"; privacyGuard: PrivacyGuardConfig }
+    | { type: "ui:setAgentApprovalPolicy"; policy: AgentApprovalPolicyConfig }
     | { type: "ui:checkForUpdates" }
     | { type: "ui:setAutoCheckUpdates"; enabled: boolean }
     | { type: "ui:openAddonsManager" }
@@ -1662,15 +2056,39 @@ export type UiToHostMessage = UiBridgeEnvelope &
       }
     | { type: "ui:capturePdfViewport"; prompt?: string }
     | { type: "ui:saveImageToNote"; dataUrl: string; caption?: string; itemKey?: string | null }
+    | { type: "ui:downloadImage"; src: string; filenameHint?: string }
     | {
         type: "ui:approveProposal";
         proposalId: string;
         selectedItemIds?: string[];
         selectedOccurrenceIndex?: number | "all";
         proposal?: ApprovalProposal;
+        storeKey?: string;
+        scope?: ChatScope;
+        libraryID?: number;
       }
-    | { type: "ui:rejectProposal"; proposalId: string; proposal?: ApprovalProposal }
-    | { type: "ui:undoProposal"; proposalId: string; proposal?: ApprovalProposal }
+    | {
+        type: "ui:rejectProposal";
+        proposalId: string;
+        proposal?: ApprovalProposal;
+        storeKey?: string;
+        scope?: ChatScope;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:undoProposal";
+        proposalId: string;
+        proposal?: ApprovalProposal;
+        storeKey?: string;
+        scope?: ChatScope;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:submitClarification";
+        clarificationId: string;
+        answers: ClarificationAnswer[];
+        skipped?: boolean;
+      }
     | {
         type: "ui:saveReplyAsNote";
         title: string;
@@ -1680,6 +2098,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
         citations?: CitationAnchor[];
         images?: Array<{ src: string; alt?: string }>;
         tags?: string[];
+        libraryID?: number;
       }
     | { type: "ui:searchAnnotations"; requestId: string; query: AnnotationSearchQuery }
     | { type: "ui:getSemanticIndexStatus" }
@@ -1754,8 +2173,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | {
         type: "ui:saveChatStore";
         store: PaperChatStore;
-        /** Optional newly generated/pasted binary media blobs to write to storage/<ATT_KEY>/media/ */
-        pendingMedia?: Array<{ assetId: string; mimeType: string; dataBase64: string }>;
+        /** Optional newly generated/pasted binary media blobs to persist as synced Zotero media attachments */
+        pendingMedia?: PendingMediaBlob[];
         immediate?: boolean;
       }
     | {
@@ -1789,7 +2208,65 @@ export type UiToHostMessage = UiBridgeEnvelope &
         sessionId: string;
         nodeId?: string;
       }
+    | {
+        type: "ui:getChatHistoryOverview";
+        requestId?: string;
+        query?: string;
+        filter?: ChatHistoryAttachmentFilter;
+        sortBy?: ChatHistorySortBy;
+      }
+    | {
+        type: "ui:rebuildChatHistory";
+        requestId?: string;
+        query?: string;
+        filter?: ChatHistoryAttachmentFilter;
+        sortBy?: ChatHistorySortBy;
+      }
+    | {
+        type: "ui:openHistorySession";
+        storeKey: string;
+        libraryID?: number;
+        sessionId: string;
+        nodeId?: string;
+      }
+    | {
+        type: "ui:toggleHistorySessionPin";
+        storeKey: string;
+        libraryID?: number;
+        sessionId: string;
+        query?: string;
+        filter?: ChatHistoryAttachmentFilter;
+        sortBy?: ChatHistorySortBy;
+      }
+    | {
+        type: "ui:renameHistorySession";
+        storeKey: string;
+        libraryID?: number;
+        sessionId: string;
+        title: string;
+        query?: string;
+        filter?: ChatHistoryAttachmentFilter;
+        sortBy?: ChatHistorySortBy;
+      }
+    | {
+        type: "ui:deleteHistorySession";
+        storeKey: string;
+        libraryID?: number;
+        sessionId: string;
+        deleteAllInStore?: boolean;
+        query?: string;
+        filter?: ChatHistoryAttachmentFilter;
+        sortBy?: ChatHistorySortBy;
+      }
     | { type: "ui:jumpToCitation"; citation: CitationAnchor }
+    | {
+        type: "ui:openZoteroPaper";
+        itemKey: string;
+        attachmentKey?: string;
+        libraryID?: number;
+      }
     | { type: "ui:openUrl"; url: string }
+    | { type: "ui:openMailto"; url: string }
+    | { type: "ui:submitFeedback"; input: FeedbackSubmitInput }
     | { type: "ui:copyText"; text: string }
   );

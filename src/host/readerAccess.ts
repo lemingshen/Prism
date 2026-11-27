@@ -60,6 +60,7 @@ export interface PdfViewerApplicationLike {
   pdfViewer?: {
     pdfDocument?: PdfJsDocumentProxyLike;
     _pages?: PdfJsPageViewLike[];
+    scrollPageIntoView?: (params: { pageNumber: number }) => void;
   };
 }
 
@@ -244,6 +245,8 @@ export interface ZoteroReaderCompat {
   itemID?: number;
   tabID?: string;
   type?: string;
+  _isTabClosed?: boolean;
+  _window?: Window;
   _initPromise?: Promise<unknown>;
   _iframeWindow?: ReaderWindowWithPdfJs;
   _primaryViewState?: ReaderViewStateLike;

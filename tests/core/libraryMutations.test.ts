@@ -4,6 +4,7 @@ import {
   buildCollectionPaths,
   buildSafePdfBaseName,
   buildZoteroCitationUrl,
+  coerceMetadataFieldValue,
   computeEffectiveTagChanges,
   computeLineDiff,
   deriveCandidatePdfUrls,
@@ -12,15 +13,23 @@ import {
   extractBytesFromHttpResponse,
   extractPdfUrlsFromHtml,
   findNotePatchOccurrences,
+  formatCollectionHierarchyTree,
+  formatCreatorsDisplay,
+  getDescendantCollectionKeys,
+  getVenueFieldForItemType,
   htmlToReadableNoteText,
   inspectDownloadedPdfIsPaper,
   isLikelyNonPaperPdfUrl,
   isValidPdfBuffer,
   normalizeDoi,
+  normalizeMetadataFieldKey,
   normalizeVenueName,
+  parseCreatorName,
+  parseEditNoteOccurrenceIndex,
   parseEuropePmcPdfUrls,
   parseSemanticScholarPdfUrls,
   renderMarkdownToZoteroNoteHtml,
+  resolveCollectionReferences,
   resolvePaperImportCollections,
 } from "../../src/core/libraryMutations";
 
@@ -479,5 +488,227 @@ describe("Paper import content-based collection routing & PDF resolution (FR-8.1
         "2 0 obj << /Type /Page /MediaBox [0 0 2384 3370] >> endobj",
     );
     expect(inspectDownloadedPdfIsPaper(posterPdf).isPaper).toBe(false);
+  });
+});
+
+describe("Paper-tool field normalization, creator parsing, collection routing, and occurrence parsing", () => {
+  it("resolves type-specific venue fields and normalizes common LLM metadata aliases & numeric values", () => {
+    expect(getVenueFieldForItemType("conferencePaper")).toBe("proceedingsTitle");
+    expect(getVenueFieldForItemType("preprint")).toBe("repository");
+    expect(getVenueFieldForItemType("bookSection")).toBe("bookTitle");
+    expect(getVenueFieldForItemType("thesis")).toBe("university");
+    expect(getVenueFieldForItemType("report")).toBe("institution");
+    expect(getVenueFieldForItemType("webpage")).toBe("websiteTitle");
+    expect(getVenueFieldForItemType("blogPost")).toBe("blogTitle");
+    expect(getVenueFieldForItemType("journalArticle")).toBe("publicationTitle");
+
+    expect(normalizeMetadataFieldKey("doi", "journalArticle")).toBe("DOI");
+    expect(normalizeMetadataFieldKey("abstract", "journalArticle")).toBe("abstractNote");
+    expect(normalizeMetadataFieldKey("year", "journalArticle")).toBe("date");
+    expect(normalizeMetadataFieldKey("URL", "preprint")).toBe("url");
+    expect(normalizeMetadataFieldKey("page", "conferencePaper")).toBe("pages");
+    expect(normalizeMetadataFieldKey("venue", "preprint")).toBe("repository");
+    expect(normalizeMetadataFieldKey("journal", "conferencePaper")).toBe("proceedingsTitle");
+    expect(normalizeMetadataFieldKey("conference", "conferencePaper")).toBe("conferenceName");
+    expect(normalizeMetadataFieldKey("arxivId", "preprint")).toBe("archiveID");
+    expect(normalizeMetadataFieldKey("authors", "journalArticle")).toBe("creators");
+    expect(normalizeMetadataFieldKey("item_type", "preprint")).toBe("itemType");
+
+    expect(coerceMetadataFieldValue(2025)).toBe("2025");
+    expect(coerceMetadataFieldValue("  12  ")).toBe("12");
+    expect(coerceMetadataFieldValue("")).toBeNull();
+    expect(coerceMetadataFieldValue(Number.NaN)).toBeNull();
+    expect(coerceMetadataFieldValue({ nested: true })).toBeNull();
+  });
+
+  it("parses First Last, Last Comma First, and single-name organization creators cleanly", () => {
+    const c1 = parseCreatorName("Jane Q. Smith");
+    const c2 = parseCreatorName("Doe, Alice");
+    const c3 = parseCreatorName("OpenAI");
+    expect(c1).toEqual({
+      creatorType: "author",
+      firstName: "Jane Q.",
+      lastName: "Smith",
+      fieldMode: 0,
+    });
+    expect(c2).toEqual({
+      creatorType: "author",
+      firstName: "Alice",
+      lastName: "Doe",
+      fieldMode: 0,
+    });
+    expect(c3).toEqual({
+      creatorType: "author",
+      lastName: "OpenAI",
+      fieldMode: 1,
+    });
+    expect(formatCreatorsDisplay([c1!, c2!, c3!])).toBe("Jane Q. Smith, Alice Doe, OpenAI");
+  });
+
+  it("parses edit_note occurrenceIndex from numbers, numeric strings, and 'all'", () => {
+    expect(parseEditNoteOccurrenceIndex("0")).toBe(0);
+    expect(parseEditNoteOccurrenceIndex("2")).toBe(2);
+    expect(parseEditNoteOccurrenceIndex(1)).toBe(1);
+    expect(parseEditNoteOccurrenceIndex("all")).toBe("all");
+    expect(parseEditNoteOccurrenceIndex("ALL")).toBe("all");
+    expect(parseEditNoteOccurrenceIndex("-1")).toBeUndefined();
+    expect(parseEditNoteOccurrenceIndex("abc")).toBeUndefined();
+    expect(parseEditNoteOccurrenceIndex(undefined)).toBeUndefined();
+  });
+
+  it("resolves collection references by key, hierarchical path, and leaf name, and supports createIfMissing", () => {
+    const cols = [
+      { id: 1, key: "COL_ROOT", name: "Embodied AI" },
+      { id: 2, key: "COL_VLA", name: "VLA", parentKey: "COL_ROOT" },
+      { id: 3, key: "COL_GEN", name: "Generalizability", parentKey: "COL_VLA" },
+      { id: 4, key: "COL_OTHER", name: "Generalizability" },
+    ];
+
+    // Hierarchical path disambiguates duplicate leaf names
+    const existingRes = resolveCollectionReferences(
+      ["Embodied AI / VLA / Generalizability", "Embodied AI > VLA", "Unknown Folder"],
+      cols,
+      { createIfMissing: false },
+    );
+    expect(existingRes.matched.map((m) => ({ key: m.key, path: m.path, isNew: m.isNew }))).toEqual([
+      { key: "COL_GEN", path: "Embodied AI / VLA / Generalizability", isNew: false },
+      { key: "COL_VLA", path: "Embodied AI / VLA", isNew: false },
+    ]);
+    expect(existingRes.unresolved).toEqual(["Unknown Folder"]);
+
+    // createIfMissing stages nested new subcollections under existing parents without turning opaque keys into folders
+    const createRes = resolveCollectionReferences(
+      ["Embodied AI / VLA / Benchmarks", "Fresh Topic", "ABCD1234"],
+      cols,
+      { createIfMissing: true },
+    );
+    expect(createRes.matched).toEqual([
+      {
+        key: "new:COL_VLA:benchmarks",
+        name: "Benchmarks",
+        path: "Embodied AI / VLA / Benchmarks",
+        parentKey: "COL_VLA",
+        isNew: true,
+      },
+      {
+        key: "new::fresh topic",
+        name: "Fresh Topic",
+        path: "Fresh Topic",
+        isNew: true,
+      },
+    ]);
+    expect(createRes.unresolved).toEqual(["ABCD1234"]);
+  });
+
+  it("preserves '/' inside collection names (e.g. 'Self/Un Supervised Learning'), walks deep hierarchies, creates multi-level nested chains without flat duplicates, and formats indented trees + descendants", () => {
+    const cols = [
+      { id: 1, key: "C_AI", name: "01 AI & ML Fundamentals", itemCount: 1 },
+      { id: 2, key: "C_LP", name: "Learning Paradigms", parentKey: "C_AI", itemCount: 0 },
+      { id: 3, key: "C_SU", name: "Self/Un Supervised Learning", parentKey: "C_LP", itemCount: 4 },
+      { id: 4, key: "C_CL", name: "Continual Learning", parentKey: "C_LP", itemCount: 2 },
+      { id: 5, key: "C_OT1", name: "Others", parentKey: "C_AI", itemCount: 3 },
+      { id: 6, key: "C_LLM", name: "02 LLMs", itemCount: 5 },
+      { id: 7, key: "C_OT2", name: "Others", parentKey: "C_LLM", itemCount: 1 },
+    ];
+
+    // 1. Exact full path with internal `/` inside leaf name resolves to EXISTING collection (NOT a new flat top-level folder!)
+    const spacedRes = resolveCollectionReferences(
+      ["01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning"],
+      cols,
+      { createIfMissing: true },
+    );
+    expect(spacedRes.matched).toEqual([
+      {
+        key: "C_SU",
+        name: "Self/Un Supervised Learning",
+        path: "01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning",
+        parentKey: "C_LP",
+        isNew: false,
+      },
+    ]);
+
+    // 2. Unspaced path separators AND angle separators also resolve cleanly to the exact subcollection
+    const unspacedRes = resolveCollectionReferences(
+      [
+        "01 AI & ML Fundamentals/Learning Paradigms/Self/Un Supervised Learning",
+        "01 AI & ML Fundamentals > Learning Paradigms > Self/Un Supervised Learning",
+        "Learning Paradigms / Self/Un Supervised Learning",
+      ],
+      cols,
+      { createIfMissing: true },
+    );
+    expect(unspacedRes.matched).toHaveLength(1);
+    expect(unspacedRes.matched[0]?.key).toBe("C_SU");
+    expect(unspacedRes.matched[0]?.isNew).toBe(false);
+
+    // 3. Paper import collection resolution NEVER creates a flat top-level `"01 AI & ML Fundamentals / ... / Self/Un Supervised Learning"`
+    const importTargets = resolvePaperImportCollections(
+      {
+        collections: ["01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning"],
+        title: "Contrastive Fusion Learning",
+      },
+      cols,
+    );
+    expect(importTargets).toEqual([
+      {
+        key: "C_SU",
+        name: "Self/Un Supervised Learning",
+        path: "01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning",
+        parentKey: "C_LP",
+        isNew: false,
+      },
+    ]);
+
+    // 4. Creating a new child under a parent whose own name contains `/`, AND multi-level missing chains
+    const nestedNew = resolveCollectionReferences(
+      [
+        "01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning / Contrastive",
+        "01 AI & ML Fundamentals / New Group / Vision/Language",
+        "03 Robotics / Manipulation",
+      ],
+      cols,
+      { createIfMissing: true },
+    );
+    expect(nestedNew.matched).toEqual([
+      {
+        key: "new:C_SU:contrastive",
+        name: "Contrastive",
+        path: "01 AI & ML Fundamentals / Learning Paradigms / Self/Un Supervised Learning / Contrastive",
+        parentKey: "C_SU",
+        isNew: true,
+      },
+      {
+        key: "new:C_AI:new group / vision/language",
+        name: "Vision/Language",
+        path: "01 AI & ML Fundamentals / New Group / Vision/Language",
+        parentKey: "C_AI",
+        createChain: ["New Group", "Vision/Language"],
+        isNew: true,
+      },
+      {
+        key: "new::03 robotics / manipulation",
+        name: "Manipulation",
+        path: "03 Robotics / Manipulation",
+        createChain: ["03 Robotics", "Manipulation"],
+        isNew: true,
+      },
+    ]);
+
+    // 5. Descendant key expansion covers all nested children & grandchildren
+    expect(getDescendantCollectionKeys("C_AI", cols).sort()).toEqual([
+      "C_AI",
+      "C_CL",
+      "C_LP",
+      "C_OT1",
+      "C_SU",
+    ]);
+
+    // 6. Indented hierarchy tree renders parent-before-child with direct + recursive totals
+    const tree = formatCollectionHierarchyTree(buildCollectionPaths(cols), 50);
+    expect(tree.omittedCount).toBe(0);
+    expect(tree.lines[0]).toBe("- 01 AI & ML Fundamentals [collectionKey: C_AI, 1 direct / 10 total]");
+    expect(tree.lines[1]).toBe("  - Learning Paradigms [collectionKey: C_LP, 0 direct / 6 total]");
+    expect(tree.lines[2]).toBe("    - Continual Learning [collectionKey: C_CL, 2 papers]");
+    expect(tree.lines[3]).toBe("    - Self/Un Supervised Learning [collectionKey: C_SU, 4 papers]");
   });
 });

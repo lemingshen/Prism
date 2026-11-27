@@ -5,7 +5,12 @@
  */
 
 import { fuzzyScore } from "./mentions";
-import type { PrismSkill, SkillCategory, SlashCommandCandidate } from "./types";
+import type {
+  ExternalMcpServerSummary,
+  PrismSkill,
+  SkillCategory,
+  SlashCommandCandidate,
+} from "./types";
 
 export const SKILL_CATEGORY_LABELS: Record<SkillCategory, string> = {
   reading: "Reading",
@@ -221,7 +226,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Translate selected passages, abstracts, or full sections into your target language while preserving LaTeX math, symbols, citations, and terminology.",
     instructions: [
       "Produce an accurate, scholarly translation of the attached selection, pasted passage, or referenced paper section (use `get_active_paper_metadata` / `read_paper_pages` if the user asks to translate an abstract or specific section of the active paper):",
-      "1. **Target Language:** Honor the target language specified by the user or configured in Preferred Response Language (if unspecified and Auto is set, translate English passages into Simplified Chinese and non-English passages into English).",
+      "1. **Target Language:** Honor the target language explicitly specified by the user in this turn, otherwise use the configured Target Translation Language (or Preferred Response Language if following default; if Auto is set, translate English passages into Simplified Chinese and non-English passages into English).",
       "2. **Exact Preservation:** Keep all LaTeX equations (`$...$` / `$$...$$`), mathematical variables, Greek letters, units, code/model names, citations, and table structures verbatim and intact.",
       "3. **Scholarly Fidelity:** Prioritize precise academic meaning and natural scholarly phrasing in the target language over stiff word-for-word translation; preserve the author's exact hedging and claim strength.",
       "4. **Terminology & Optional Side-by-Side:** Append a compact **Key Terms** glossary (`Original → Translation`) for specialized domain terms when helpful. If the user asks for `side-by-side` or `bilingual`, align source and translated paragraphs in a two-column Markdown table or alternating blocks.",
@@ -824,14 +829,85 @@ export function extractSlashCommandQuery(textBeforeCaret: string): SlashCommandM
   };
 }
 
-const SLASH_KIND_PRIORITY: Record<SlashCommandCandidate["kind"], number> = {
-  skill: 5,
-  mcp: 4,
-  tool: 3,
-};
+function slugifyMcpServerName(rawName: string, fallbackId: string): string {
+  const clean = (raw: string) =>
+    raw
+      .trim()
+      .toLowerCase()
+      .replace(/^\/+/, "")
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 36);
+  return clean(rawName) || clean(fallbackId) || "mcp-server";
+}
 
 /**
- * Ranks `/` slash command candidates (Skills, External MCP tools, Built-in Zotero tools).
+ * Generates a collision-free `/<server>` slash trigger for an External MCP server.
+ * Falls back to `/mcp-<slug>` when a skill already uses `/<slug>`.
+ */
+export function buildMcpServerSlashTrigger(
+  server: Pick<ExternalMcpServerSummary, "id" | "name">,
+  usedTriggers: Set<string>,
+): string {
+  const baseSlug = slugifyMcpServerName(server.name, server.id);
+  let candidate = `/${baseSlug}`;
+  if (usedTriggers.has(candidate.toLowerCase())) {
+    const prefixed =
+      baseSlug.startsWith("mcp-") || baseSlug.startsWith("mcp_") ? baseSlug : `mcp-${baseSlug}`;
+    candidate = `/${prefixed}`;
+  }
+  let suffix = 2;
+  const baseCandidate = candidate;
+  while (usedTriggers.has(candidate.toLowerCase())) {
+    candidate = `${baseCandidate}-${suffix}`;
+    suffix += 1;
+  }
+  usedTriggers.add(candidate.toLowerCase());
+  return candidate;
+}
+
+/**
+ * Builds `/` slash command candidates for enabled External MCP servers:
+ * One server-level `/<server>` entry per enabled server (works even before clicking Test;
+ * auto-discovers tools on send when cached tools are empty). Individual MCP tools are not
+ * listed separately so the `/` picker stays focused on server names.
+ */
+export function buildMcpSlashCommandCandidates(
+  externalMcpServers: ExternalMcpServerSummary[],
+  usedTriggers: Set<string> = new Set(),
+): SlashCommandCandidate[] {
+  const out: SlashCommandCandidate[] = [];
+  for (const server of externalMcpServers) {
+    if (!server.enabled) continue;
+    const serverTrigger = buildMcpServerSlashTrigger(server, usedTriggers);
+    const toolCount = server.tools.length;
+    const serverDesc =
+      toolCount > 0
+        ? `Use ${server.name} MCP server (${toolCount} tool${toolCount === 1 ? "" : "s"} available)`
+        : `Use ${server.name} MCP server (auto-discovers tools on send)`;
+
+    out.push({
+      id: `mcp-server:${server.id}`,
+      kind: "mcp",
+      trigger: serverTrigger,
+      label: server.name,
+      description: serverDesc,
+      badge: "MCP",
+      serverId: server.id,
+      serverName: server.name,
+    });
+  }
+  return out;
+}
+
+function slashCandidatePriority(item: SlashCommandCandidate): number {
+  if (item.kind === "skill") return 5;
+  if (item.kind === "mcp") return item.toolName ? 4 : 4.5;
+  return 3;
+}
+
+/**
+ * Ranks `/` slash command candidates (Skills, External MCP servers & tools, Built-in Zotero tools).
  */
 export function scoreAndFilterSlashCommands(
   candidates: SlashCommandCandidate[],
@@ -843,7 +919,7 @@ export function scoreAndFilterSlashCommands(
     return [...candidates]
       .sort(
         (a, b) =>
-          SLASH_KIND_PRIORITY[b.kind] - SLASH_KIND_PRIORITY[a.kind] ||
+          slashCandidatePriority(b) - slashCandidatePriority(a) ||
           a.trigger.localeCompare(b.trigger),
       )
       .slice(0, limit);
@@ -853,13 +929,14 @@ export function scoreAndFilterSlashCommands(
   for (const item of candidates) {
     const trigScore = fuzzyScore(item.trigger.replace(/^\/+/, ""), trimmed) * 1.15;
     const labelScore = fuzzyScore(item.label, trimmed);
+    const serverScore = item.serverName ? fuzzyScore(item.serverName, trimmed) * 0.95 : 0;
     const descScore = fuzzyScore(item.description, trimmed) * 0.65;
-    const badgeScore = fuzzyScore(item.badge, trimmed) * 0.55;
-    const best = Math.max(trigScore, labelScore, descScore, badgeScore);
+    const badgeScore = fuzzyScore(item.badge, trimmed) * 0.65;
+    const best = Math.max(trigScore, labelScore, serverScore, descScore, badgeScore);
     if (best > 0) {
       scored.push({
         item,
-        score: best + SLASH_KIND_PRIORITY[item.kind] * 0.4,
+        score: best + slashCandidatePriority(item) * 0.4,
       });
     }
   }
@@ -869,23 +946,32 @@ export function scoreAndFilterSlashCommands(
 }
 
 /**
- * Extracts explicitly invoked `/skill-slug` or `/tool_name` directives from a submitted user message.
+ * Extracts explicitly invoked `/skill-slug`, `/mcp-server`, or `/tool_name` directives
+ * from a submitted user message.
  */
 export function extractExplicitSlashInvocations(
   promptText: string,
   skills: PrismSkill[],
   knownToolNames: string[],
-): { matchedSkillIds: string[]; matchedToolNames: string[] } {
-  const tokens = Array.from(promptText.matchAll(/(?:^|\s)\/([a-zA-Z0-9_-]{2,64})\b/g)).map((m) =>
+  mcpServerTriggers: Array<{ serverId: string; trigger: string }> = [],
+): {
+  matchedSkillIds: string[];
+  matchedToolNames: string[];
+  matchedMcpServerIds: string[];
+} {
+  const tokens = Array.from(promptText.matchAll(/(?:^|\s)\/([a-zA-Z0-9_-]{2,80})\b/g)).map((m) =>
     m[1]!.toLowerCase(),
   );
   if (tokens.length === 0) {
-    return { matchedSkillIds: [], matchedToolNames: [] };
+    return { matchedSkillIds: [], matchedToolNames: [], matchedMcpServerIds: [] };
   }
   const tokenSet = new Set(tokens);
   const matchedSkillIds = skills
     .filter((s) => s.enabled && tokenSet.has(s.slug.toLowerCase()))
     .map((s) => s.id);
   const matchedToolNames = knownToolNames.filter((t) => tokenSet.has(t.toLowerCase()));
-  return { matchedSkillIds, matchedToolNames };
+  const matchedMcpServerIds = mcpServerTriggers
+    .filter((entry) => tokenSet.has(entry.trigger.replace(/^\/+/, "").toLowerCase()))
+    .map((entry) => entry.serverId);
+  return { matchedSkillIds, matchedToolNames, matchedMcpServerIds };
 }

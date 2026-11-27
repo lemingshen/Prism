@@ -6,7 +6,10 @@ import {
   createEmptySession,
   getActivePath,
 } from "../../src/core/chat/tree";
-import { parseListModelsResponse } from "../../src/core/providers/adapters";
+import {
+  parseListModelsResponse,
+  parseListModelsResponseWithMetadata,
+} from "../../src/core/providers/adapters";
 import {
   isLocalEndpointUrl,
   sortModelsBySotaPriority,
@@ -16,6 +19,7 @@ import {
   classifyNetworkError,
   compactConversationWithProvider,
   runChatWithTools,
+  streamChatCompletion,
   type FetchLike,
 } from "../../src/core/providers/client";
 import type { LlmChatMessage, ProviderProfile } from "../../src/core/types";
@@ -401,9 +405,95 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(sorted[0]).toBe("gpt-6.2-astra");
     expect(sorted[1]).toBe("gpt-6.2-sol");
     expect(sorted[sorted.length - 1]).toMatch(/whisper|babbage/);
+
+    // When endpoints include release timestamps (OpenAI `created` / Anthropic `created_at`),
+    // parseListModelsResponse orders most recently released models first
+    const byCreatedOpenAi = parseListModelsResponse(
+      "openai",
+      {
+        data: [
+          { id: "gpt-4o", created: 1715367049 },
+          { id: "gpt-5.2", created: 1765000000 },
+          { id: "gpt-5.4", created: 1775000000 },
+          { id: "gpt-4.1", created: 1744000000 },
+          { id: "o4-mini", created: 1745000000 },
+          { id: "gpt-5.5", created: 1785000000 },
+        ],
+      },
+      "openai",
+    );
+    expect(byCreatedOpenAi.slice(0, 5)).toEqual([
+      "gpt-5.5",
+      "gpt-5.4",
+      "gpt-5.2",
+      "o4-mini",
+      "gpt-4.1",
+    ]);
+
+    const byCreatedAnthropic = parseListModelsResponse(
+      "claude",
+      {
+        data: [
+          { id: "claude-3-5-sonnet", created_at: "2024-10-22T00:00:00Z" },
+          { id: "claude-sonnet-4-6", created_at: "2026-02-01T00:00:00Z" },
+          { id: "claude-opus-5-5", created_at: "2026-10-15T00:00:00Z" },
+          { id: "claude-sonnet-5-5", created_at: "2026-09-10T00:00:00Z" },
+        ],
+      },
+      "claude",
+    );
+    expect(byCreatedAnthropic).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-sonnet-4-6",
+      "claude-3-5-sonnet",
+    ]);
+
+    // Extracts live API-reported context windows across Google, Anthropic, OpenRouter, and vLLM schemas
+    const geminiMeta = parseListModelsResponseWithMetadata(
+      "google",
+      {
+        models: [
+          {
+            name: "models/gemini-3.8-flash",
+            inputTokenLimit: 1_048_576,
+            supportedGenerationMethods: ["generateContent"],
+          },
+          {
+            name: "models/gemma-3-27b-it",
+            inputTokenLimit: 131_072,
+            supportedGenerationMethods: ["generateContent"],
+          },
+        ],
+      },
+      "google",
+    );
+    expect(geminiMeta.modelContextWindows).toEqual({
+      "gemini-3.8-flash": 1_048_576,
+      "gemma-3-27b-it": 131_072,
+    });
+
+    const openAiCompatMeta = parseListModelsResponseWithMetadata(
+      "openai",
+      {
+        data: [
+          { id: "deepseek/deepseek-flash", context_length: 1_000_000 },
+          { id: "anthropic/claude-sonnet-5-5", max_input_tokens: 1_000_000 },
+          { id: "local/vllm-qwen", max_model_len: 262_144 },
+          { id: "gateway/nested-model", top_provider: { context_length: 500_000 } },
+        ],
+      },
+      "other",
+    );
+    expect(openAiCompatMeta.modelContextWindows).toEqual({
+      "deepseek/deepseek-flash": 1_000_000,
+      "anthropic/claude-sonnet-5-5": 1_000_000,
+      "local/vllm-qwen": 262_144,
+      "gateway/nested-model": 500_000,
+    });
   });
 
-  it("sorts all fetched models by SOTA priority across families and requires an API key when configured", async () => {
+  it("sorts fetched models by release recency across families and requires an API key when configured", async () => {
     const oaiAll = parseListModelsResponse(
       "openai",
       {
@@ -426,8 +516,8 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       "gpt-6.2-astra",
       "gpt-6.2-sol",
       "gpt-6.1-terra",
-      "gpt-5.4",
       "gpt-5.4-mini",
+      "gpt-5.4",
       "o3",
       "gpt-4.1",
       "gpt-4o",
@@ -1403,5 +1493,192 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(round).toBe(2);
     expect(result.text).toBe("There is an exact count of 2 paragraphs.");
     expect(streamedDeltas.join("")).toBe("There is an exact count of 2 paragraphs.");
+  });
+
+  it("does not starve multi-step workflows when interactive human-in-the-loop checkpoints pause and resume", async () => {
+    const profile: ProviderProfile = {
+      id: "claude-hitl-steps",
+      name: "Anthropic",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com",
+      model: "claude-sonnet-4-6",
+      apiKeyRequired: true,
+      maxContextTokens: 200000,
+    };
+
+    const executedTools: string[] = [];
+    let round = 0;
+
+    // Even with a tiny autonomous budget (`maxSteps: 2`), a 4-step workflow that includes
+    // 2 interactive human checkpoints (clarification + approval) completes all tool steps
+    // automatically without forcing the user to type "continue".
+    const result = await runChatWithTools({
+      profile,
+      apiKey: "sk-ant-test",
+      maxSteps: 2,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Find, confirm, import, and tag the paper." }] },
+      ],
+      tools: [
+        { name: "discover", description: "Discover", parameters: { type: "object", properties: {} } },
+        {
+          name: "ask_user_questions",
+          description: "Clarify",
+          parameters: { type: "object", properties: {} },
+        },
+        { name: "import_action", description: "Import", parameters: { type: "object", properties: {} } },
+        { name: "followup_action", description: "Tag", parameters: { type: "object", properties: {} } },
+      ],
+      executeTool: async (call) => {
+        executedTools.push(call.name);
+        const isInteractive = call.name === "ask_user_questions" || call.name === "import_action";
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          wasInteractiveHumanStep: isInteractive,
+          content: JSON.stringify({ ok: true, step: call.name }),
+        };
+      },
+      fetchImpl: async () => {
+        round += 1;
+        const toolByRound: Record<number, string> = {
+          1: "discover",
+          2: "ask_user_questions",
+          3: "import_action",
+          4: "followup_action",
+        };
+        const toolName = toolByRound[round];
+        if (toolName) {
+          return makeStreamResponse([
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "tool_use", id: `tu_${round}`, name: toolName, input: {} },
+            })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({
+              type: "message_delta",
+              delta: { stop_reason: "tool_use" },
+              usage: { output_tokens: 15 },
+            })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ]);
+        }
+        return makeStreamResponse([
+          `event: content_block_start\ndata: ${JSON.stringify({
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          })}\n\n`,
+          `event: content_block_delta\ndata: ${JSON.stringify({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "All four steps completed automatically." },
+          })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({
+            type: "message_delta",
+            delta: { stop_reason: "end_turn" },
+            usage: { output_tokens: 12 },
+          })}\n\n`,
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]);
+      },
+    });
+
+    expect(executedTools).toEqual([
+      "discover",
+      "ask_user_questions",
+      "import_action",
+      "followup_action",
+    ]);
+    expect(round).toBe(5);
+    expect(result.text).toBe("All four steps completed automatically.");
+  });
+
+  it("aborts stalled HTTP headers and idle SSE streams with retryable network errors while allowing keep-alive pings and emitting live phases", async () => {
+    const claudeProfile: ProviderProfile = {
+      id: "p-timeout-test",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-5-5",
+    };
+
+    // 1. Stalled HTTP headers exceed `firstByteTimeoutMs` -> retryable ProviderRequestError
+    await expect(
+      streamChatCompletion({
+        profile: claudeProfile,
+        apiKey: "sk-ant-test",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
+        firstByteTimeoutMs: 40,
+        fetchImpl: (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      }),
+    ).rejects.toMatchObject({
+      code: "network",
+      action: "retry",
+    });
+
+    // 2. Stalled SSE stream body exceeds `streamIdleTimeoutMs` -> retryable ProviderRequestError
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('event: ping\ndata: {"type":"ping"}\n\n'));
+        // Never closes or sends more bytes
+      },
+    });
+    await expect(
+      streamChatCompletion({
+        profile: claudeProfile,
+        apiKey: "sk-ant-test",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
+        streamIdleTimeoutMs: 45,
+        fetchImpl: async () => new Response(stalledStream, { status: 200 }),
+      }),
+    ).rejects.toMatchObject({
+      code: "network",
+      action: "retry",
+    });
+
+    // 3. SSE keep-alive comments reset the idle timer, and streaming tool calls emit `preparing_tools` + diagnostics
+    const phases: Array<string | null> = [];
+    const diagKinds: string[] = [];
+    const keepAliveStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder();
+        setTimeout(() => controller.enqueue(enc.encode(": keep-alive\n\n")), 25);
+        setTimeout(() => controller.enqueue(enc.encode(": keep-alive\n\n")), 50);
+        setTimeout(() => {
+          controller.enqueue(
+            enc.encode(
+              'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"list_projects","input":{}}}\n\n',
+            ),
+          );
+          controller.enqueue(
+            enc.encode('event: message_stop\ndata: {"type":"message_stop"}\n\n'),
+          );
+          controller.close();
+        }, 75);
+      },
+    });
+    const res = await streamChatCompletion({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "List projects" }] }],
+      streamIdleTimeoutMs: 60,
+      fetchImpl: async () => new Response(keepAliveStream, { status: 200 }),
+      callbacks: {
+        onStreamPhase: (phase) => phases.push(phase),
+        onDiagnostic: (evt) => diagKinds.push(evt.kind),
+      },
+    });
+    expect(res.toolCalls).toHaveLength(1);
+    expect(res.toolCalls[0]?.name).toBe("list_projects");
+    expect(phases).toEqual(["connecting_model", "preparing_tools"]);
+    expect(diagKinds).toEqual(["headers", "first_chunk", "step_complete"]);
   });
 });

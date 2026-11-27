@@ -11,7 +11,9 @@
 import { isSafeHttpUrl } from "../core/externalDiscovery";
 import {
   applyNotePatchToHtml,
+  buildCollectionPaths,
   buildSafePdfBaseName,
+  coerceMetadataFieldValue,
   computeEffectiveTagChanges,
   computeLineDiff,
   deriveCandidatePdfUrls,
@@ -20,34 +22,45 @@ import {
   extractBytesFromHttpResponse,
   extractPdfUrlsFromHtml,
   findNotePatchOccurrences,
+  formatCreatorsDisplay,
+  getDescendantCollectionKeys,
   getNonPaperUrlReason,
+  getVenueFieldForItemType,
   htmlToReadableNoteText,
   inspectDownloadedPdfIsPaper,
   isLikelyNonPaperPdfUrl,
+  METADATA_FIELD_LABELS,
   normalizeDoi,
+  normalizeMetadataFieldKey,
   normalizeVenueName,
+  parseCreatorName,
   parseEuropePmcPdfUrls,
   parseSemanticScholarPdfUrls,
   renderMarkdownToZoteroNoteHtml,
+  resolveCollectionReferences,
   resolvePaperImportCollections,
+  splitCollectionPathSegments,
 } from "../core/libraryMutations";
 import type {
   ApprovalProposal,
   CitationAnchor,
+  MetadataFieldChange,
   ProposedCollectionDiff,
-  ProposedCollectionRef,
   ProposedImportCollectionTarget,
   ProposedMcpToolCall,
   ProposedMetadataDiff,
   ProposedPaperImport,
+  ProposedReadToolCall,
   ProposedTagDiff,
+  SerializedCreator,
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import { annotationManager } from "./annotationManager";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { mcpClientManager } from "./mcpClientManager";
 import {
+  eraseZoteroItemsPermanently,
   formatZoteroError,
   isTransientSqliteError,
   runTransactionWithTagRetry,
@@ -86,6 +99,8 @@ const MAX_IMPORT_PDF_BYTES = 80 * 1024 * 1024;
 const PER_PAPER_PDF_BUDGET_MS = 20_000;
 const SINGLE_PDF_DOWNLOAD_TIMEOUT_MS = 12_000;
 const NATIVE_PDF_FINDER_TIMEOUT_MS = 10_000;
+const PDF_IMPORT_FILE_TIMEOUT_MS = 25_000;
+const PER_PAPER_ATTACH_CEILING_MS = 35_000;
 
 function extractHostnameLabel(rawUrl: string): string {
   try {
@@ -130,7 +145,9 @@ async function withTimeout<T>(
 function isInternalItem(item: Zotero.Item): boolean {
   try {
     return Boolean(
-      item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG),
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+        item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+        item.hasTag?.(PRISM_WORKSPACE_TAG),
     );
   } catch {
     return false;
@@ -534,7 +551,13 @@ async function attachDownloadedPdfToZoteroItem(
   spec: ProposedPaperImport,
   downloaded: ResolvedPdfDownload | null,
   libraryID: number,
-): Promise<{ attached: boolean; attachmentId?: number; detail: string; sourceUrl?: string }> {
+): Promise<{
+  attached: boolean;
+  attachmentId?: number;
+  attachmentKey?: string;
+  detail: string;
+  sourceUrl?: string;
+}> {
   const fileBaseName = buildSafePdfBaseName(spec.title, spec.authors[0], spec.year);
   const attachmentsApi = Zotero.Attachments as unknown as {
     importFromFile?: (opts: Record<string, unknown>) => Promise<Zotero.Item>;
@@ -572,26 +595,34 @@ async function attachDownloadedPdfToZoteroItem(
           );
           await io.write(tempPath, downloaded.bytes);
           try {
-            attachment = await attachmentsApi.importFromFile({
-              file: tempPath,
-              libraryID,
-              parentItemID: item.id,
-              title: "Full Text PDF",
-              contentType: "application/pdf",
-              fileBaseName,
-            });
+            attachment = await withTimeout(
+              attachmentsApi.importFromFile({
+                file: tempPath,
+                libraryID,
+                parentItemID: item.id,
+                title: "Full Text PDF",
+                contentType: "application/pdf",
+                fileBaseName,
+              }),
+              PDF_IMPORT_FILE_TIMEOUT_MS,
+              null,
+            );
           } finally {
             await io.remove(tempPath, { ignoreAbsent: true }).catch(() => {});
           }
         } else if (typeof attachmentsApi.importFromURL === "function") {
-          attachment = await attachmentsApi.importFromURL({
-            libraryID,
-            url: downloaded.finalUrl,
-            parentItemID: item.id,
-            title: "Full Text PDF",
-            contentType: "application/pdf",
-            fileBaseName,
-          });
+          attachment = await withTimeout(
+            attachmentsApi.importFromURL({
+              libraryID,
+              url: downloaded.finalUrl,
+              parentItemID: item.id,
+              title: "Full Text PDF",
+              contentType: "application/pdf",
+              fileBaseName,
+            }),
+            PDF_IMPORT_FILE_TIMEOUT_MS,
+            null,
+          );
         }
 
         if (attachment) {
@@ -599,6 +630,7 @@ async function attachDownloadedPdfToZoteroItem(
           return {
             attached: true,
             attachmentId: attachment.id,
+            attachmentKey: attachment.key,
             detail: `PDF attached (${host})`,
             sourceUrl: downloaded.finalUrl,
           };
@@ -677,18 +709,23 @@ async function attachDownloadedPdfToZoteroItem(
               continue;
             }
           }
-          const attachment = await attachmentsApi.importFromFile({
-            file: tempPath,
-            libraryID,
-            parentItemID: item.id,
-            title: "Full Text PDF",
-            contentType: "application/pdf",
-            fileBaseName,
-          });
+          const attachment = await withTimeout(
+            attachmentsApi.importFromFile({
+              file: tempPath,
+              libraryID,
+              parentItemID: item.id,
+              title: "Full Text PDF",
+              contentType: "application/pdf",
+              fileBaseName,
+            }),
+            PDF_IMPORT_FILE_TIMEOUT_MS,
+            null,
+          );
           if (attachment) {
             return {
               attached: true,
               attachmentId: attachment.id,
+              attachmentKey: attachment.key,
               detail: `PDF attached (${extractHostnameLabel(candidateUrl)})`,
               sourceUrl: candidateUrl,
             };
@@ -728,13 +765,7 @@ async function attachDownloadedPdfToZoteroItem(
               const verdict = inspectDownloadedPdfIsPaper(bytes, { expectedTitle: spec.title });
               if (!verdict.isPaper) {
                 logger.debug(`Removed non-paper PDF attached by Zotero Finder: ${verdict.reason}`);
-                const itemsApi = Zotero.Items as unknown as { eraseTx?: (ids: number[]) => Promise<void> };
-                if (typeof itemsApi.eraseTx === "function") {
-                  await itemsApi.eraseTx([nativeAtt.id]);
-                } else {
-                  nativeAtt.deleted = true;
-                  await nativeAtt.saveTx?.();
-                }
+                await eraseZoteroItemsPermanently([nativeAtt.id]);
                 return {
                   attached: false,
                   detail: verdict.reason || "Skipped non-paper PDF (slides/poster)",
@@ -748,6 +779,7 @@ async function attachDownloadedPdfToZoteroItem(
         return {
           attached: true,
           attachmentId: nativeAtt.id,
+          attachmentKey: nativeAtt.key,
           detail: "PDF attached via Zotero Finder",
         };
       }
@@ -866,16 +898,17 @@ export async function lookupExternalMetadataRepair(input: {
   };
 }
 
-function getAllUserCollections(): Array<{
+function getAllLibraryCollections(libraryIDOverride?: number): Array<{
   id: number;
   key: string;
   name: string;
   parentKey?: string;
 }> {
   if (typeof Zotero === "undefined") return [];
+  const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
   const out: Array<{ id: number; key: string; name: string; parentKey?: string }> = [];
   try {
-    const cols = Zotero.Collections.getByLibrary(Zotero.Libraries.userLibraryID, true) ?? [];
+    const cols = Zotero.Collections.getByLibrary(libraryID, true) ?? [];
     for (const c of cols) {
       if (c && !c.deleted) {
         const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
@@ -893,31 +926,280 @@ function getAllUserCollections(): Array<{
   return out;
 }
 
-function resolveCollectionInput(
-  rawList: string[] | undefined,
-  allCols: Array<{ id: number; key: string; name: string }>,
-): ProposedCollectionRef[] {
-  const out: ProposedCollectionRef[] = [];
-  const seen = new Set<string>();
-  for (const raw of rawList ?? []) {
-    const cleaned = String(raw ?? "").trim();
-    if (!cleaned) continue;
-    const match =
-      allCols.find((c) => c.key === cleaned) ??
-      allCols.find((c) => c.name.toLowerCase() === cleaned.toLowerCase());
-    if (match && !seen.has(match.key)) {
-      seen.add(match.key);
-      out.push({ key: match.key, name: match.name });
+function resolveCollectionActionArg(libraryID: number, collectionKey: string): number | string {
+  try {
+    const col = Zotero.Collections.getByLibraryAndKey(libraryID, collectionKey);
+    if (col && typeof col === "object" && typeof col.id === "number" && col.id > 0) {
+      return col.id;
     }
+  } catch {
+    // Fall back to string key
   }
-  return out;
+  return collectionKey;
+}
+
+/**
+ * Ensures every missing segment in a hierarchical collection target exists in Zotero with its
+ * exact `parentID` (parent → child → leaf), preventing flat `"Parent / Child"` top-level duplicates.
+ */
+async function ensureCollectionChainInsideTx(params: {
+  libraryID: number;
+  target: {
+    key?: string;
+    name: string;
+    parentKey?: string;
+    createChain?: string[];
+    isNew?: boolean;
+  };
+  existingCols: Array<{ id: number; key: string; name: string; parentKey?: string }>;
+  existingColByKey: Map<string, { id: number; key: string; name: string; parentKey?: string }>;
+  newlyCreatedByComposite: Map<string, { id: number; key: string }>;
+  createdCollectionIds: number[];
+  createdCollectionKeys: string[];
+}): Promise<string> {
+  const {
+    libraryID,
+    target,
+    existingCols,
+    existingColByKey,
+    newlyCreatedByComposite,
+    createdCollectionIds,
+    createdCollectionKeys,
+  } = params;
+
+  if (!target.isNew && target.key) {
+    return target.key;
+  }
+
+  let segments: string[] = [];
+  if (target.createChain && target.createChain.length > 0) {
+    segments = target.createChain.map((s) => s.trim()).filter(Boolean);
+  } else if (target.name.trim()) {
+    const split = splitCollectionPathSegments(target.name.trim());
+    segments = split.length > 0 ? split : [target.name.trim()];
+  }
+  if (segments.length === 0) return "";
+
+  let currentParentKey = target.parentKey?.trim() || "";
+  let resolvedLeafKey = "";
+
+  for (const rawSeg of segments) {
+    const segName = rawSeg.slice(0, 80);
+    const lower = segName.toLowerCase();
+    const composite = `${currentParentKey}::${lower}`;
+
+    const matchedExisting = existingCols.find(
+      (ec) => ec.name.toLowerCase() === lower && (ec.parentKey ?? "") === currentParentKey,
+    );
+    if (matchedExisting) {
+      resolvedLeafKey = matchedExisting.key;
+      currentParentKey = matchedExisting.key;
+      continue;
+    }
+
+    const alreadyCreated = newlyCreatedByComposite.get(composite);
+    if (alreadyCreated) {
+      resolvedLeafKey = alreadyCreated.key;
+      currentParentKey = alreadyCreated.key;
+      continue;
+    }
+
+    if (typeof Zotero.Collection !== "function") {
+      return "";
+    }
+
+    const parentColObj = currentParentKey ? existingColByKey.get(currentParentKey) : undefined;
+    const col = new Zotero.Collection({
+      libraryID,
+      name: segName,
+      ...(parentColObj ? { parentID: parentColObj.id } : {}),
+    } as never);
+    col.name = segName;
+    if (parentColObj) {
+      (col as unknown as { parentID?: number | false }).parentID = parentColObj.id;
+    }
+    await saveItemInsideTx(col as unknown as Zotero.Item);
+
+    const record = {
+      id: col.id,
+      key: col.key,
+      name: segName,
+      parentKey: currentParentKey || undefined,
+    };
+    newlyCreatedByComposite.set(composite, { id: col.id, key: col.key });
+    existingCols.push(record);
+    existingColByKey.set(col.key, record);
+    createdCollectionIds.push(col.id);
+    createdCollectionKeys.push(col.key);
+
+    resolvedLeafKey = col.key;
+    currentParentKey = col.key;
+  }
+
+  return resolvedLeafKey;
 }
 
 function getVenueFieldForItem(item: Zotero.Item): string {
-  const itemType = String(item.itemType ?? "").toLowerCase();
-  if (itemType === "conferencepaper") return "proceedingsTitle";
-  if (itemType === "booksection") return "bookTitle";
-  return "publicationTitle";
+  return getVenueFieldForItemType(item.itemType);
+}
+
+interface ZoteroItemFieldsApi {
+  getID?: (field: string | number) => number | false;
+  getName?: (fieldID: number) => string | false;
+  isValidForType?: (field: string | number, itemTypeID: number) => boolean;
+  getFieldIDFromTypeAndBase?: (itemTypeID: number, baseField: string | number) => number | false;
+  getItemTypeFields?: (itemTypeID: number) => number[];
+}
+
+interface ZoteroItemTypesApi {
+  getID?: (typeName: string) => number | false;
+  getName?: (typeID: number) => string | false;
+  getTypes?: () => Array<{ id: number; name: string }>;
+}
+
+interface ZoteroCreatorTypesApi {
+  getName?: (creatorTypeID: number) => string | false;
+}
+
+const NON_REGULAR_ITEM_TYPES = new Set(["attachment", "note", "annotation"]);
+
+function resolveValidRegularItemType(rawType: string): { id?: number; name: string } | null {
+  const trimmed = rawType.trim();
+  if (!trimmed || NON_REGULAR_ITEM_TYPES.has(trimmed.toLowerCase())) {
+    return null;
+  }
+  const typesApi = (Zotero as unknown as { ItemTypes?: ZoteroItemTypesApi }).ItemTypes;
+  if (!typesApi || typeof typesApi.getID !== "function") {
+    return { name: trimmed };
+  }
+  try {
+    const directId = typesApi.getID(trimmed);
+    if (typeof directId === "number" && directId > 0) {
+      const canonical = String(typesApi.getName?.(directId) || trimmed);
+      return NON_REGULAR_ITEM_TYPES.has(canonical.toLowerCase())
+        ? null
+        : { id: directId, name: canonical };
+    }
+    const allTypes = typesApi.getTypes?.() ?? [];
+    const matched = allTypes.find(
+      (t) =>
+        t &&
+        typeof t.name === "string" &&
+        t.name.toLowerCase() === trimmed.toLowerCase() &&
+        !NON_REGULAR_ITEM_TYPES.has(t.name.toLowerCase()),
+    );
+    if (matched) {
+      return { id: matched.id, name: matched.name };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveZoteroFieldForItemType(itemType: string | undefined, rawField: string): string | null {
+  const normalized = normalizeMetadataFieldKey(rawField, itemType);
+  if (!normalized || normalized === "creators" || normalized === "itemType") {
+    return null;
+  }
+  const fieldsApi = (Zotero as unknown as { ItemFields?: ZoteroItemFieldsApi }).ItemFields;
+  const typesApi = (Zotero as unknown as { ItemTypes?: ZoteroItemTypesApi }).ItemTypes;
+  if (
+    !itemType ||
+    !fieldsApi ||
+    !typesApi ||
+    typeof fieldsApi.getID !== "function" ||
+    typeof fieldsApi.isValidForType !== "function" ||
+    typeof typesApi.getID !== "function"
+  ) {
+    return normalized;
+  }
+  try {
+    const itemTypeID = typesApi.getID(itemType);
+    if (typeof itemTypeID !== "number" || itemTypeID <= 0) {
+      return normalized;
+    }
+    const fieldID = fieldsApi.getID(normalized);
+    if (typeof fieldID !== "number" || fieldID <= 0) {
+      return null;
+    }
+    if (fieldsApi.isValidForType(fieldID, itemTypeID)) {
+      return String(fieldsApi.getName?.(fieldID) || normalized);
+    }
+    if (typeof fieldsApi.getFieldIDFromTypeAndBase === "function") {
+      const mappedID = fieldsApi.getFieldIDFromTypeAndBase(itemTypeID, fieldID);
+      if (typeof mappedID === "number" && mappedID > 0 && fieldsApi.isValidForType(mappedID, itemTypeID)) {
+        return String(fieldsApi.getName?.(mappedID) || normalized);
+      }
+    }
+    return null;
+  } catch {
+    return normalized;
+  }
+}
+
+function serializeItemCreators(item: Zotero.Item): SerializedCreator[] {
+  try {
+    const creatorTypesApi = (Zotero as unknown as { CreatorTypes?: ZoteroCreatorTypesApi })
+      .CreatorTypes;
+    return (item.getCreators?.() ?? []).map((raw) => {
+      const c = raw as {
+        firstName?: string;
+        lastName?: string;
+        name?: string;
+        fieldMode?: number;
+        creatorType?: string;
+        creatorTypeID?: number;
+      };
+      const resolvedType =
+        (typeof c.creatorTypeID === "number" && creatorTypesApi?.getName?.(c.creatorTypeID)) ||
+        c.creatorType ||
+        "author";
+      return {
+        ...(c.firstName !== undefined ? { firstName: String(c.firstName) } : {}),
+        ...(c.lastName !== undefined ? { lastName: String(c.lastName) } : {}),
+        ...(c.name !== undefined ? { name: String(c.name) } : {}),
+        ...(typeof c.fieldMode === "number" ? { fieldMode: c.fieldMode } : {}),
+        creatorType: String(resolvedType),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function parseRequestedAuthors(raw: unknown): SerializedCreator[] | null {
+  const names: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (typeof entry === "string" && entry.trim()) {
+        names.push(entry.trim());
+      } else if (entry && typeof entry === "object") {
+        const obj = entry as { firstName?: unknown; lastName?: unknown; name?: unknown };
+        const full =
+          typeof obj.name === "string" && obj.name.trim()
+            ? obj.name.trim()
+            : [obj.firstName, obj.lastName]
+                .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+                .join(" ")
+                .trim();
+        if (full) names.push(full);
+      }
+    }
+  } else if (typeof raw === "string" && raw.trim()) {
+    const parts = raw.includes(";")
+      ? raw.split(";")
+      : raw.includes("\n")
+        ? raw.split("\n")
+        : raw.split(/\s+and\s+/i);
+    for (const part of parts) {
+      if (part.trim()) names.push(part.trim());
+    }
+  }
+  const parsed = names
+    .map((n) => parseCreatorName(n))
+    .filter((c): c is SerializedCreator => Boolean(c));
+  return parsed.length > 0 ? parsed : null;
 }
 
 function readItemEditableFields(item: Zotero.Item, fieldNames: string[]): Record<string, string> {
@@ -930,6 +1212,63 @@ function readItemEditableFields(item: Zotero.Item, fieldNames: string[]): Record
     }
   }
   return result;
+}
+
+function captureAllPopulatedItemFields(item: Zotero.Item): Record<string, string> {
+  const snapshot: Record<string, string> = {};
+  try {
+    const fieldsApi = (Zotero as unknown as { ItemFields?: ZoteroItemFieldsApi }).ItemFields;
+    const typesApi = (Zotero as unknown as { ItemTypes?: ZoteroItemTypesApi }).ItemTypes;
+    const typeId = item.itemType ? typesApi?.getID?.(item.itemType) : false;
+    const fieldIds =
+      typeof typeId === "number" && typeId > 0 ? (fieldsApi?.getItemTypeFields?.(typeId) ?? []) : [];
+    const fieldNames =
+      fieldIds.length > 0
+        ? fieldIds
+            .map((id) => fieldsApi?.getName?.(id))
+            .filter((n): n is string => typeof n === "string" && Boolean(n))
+        : Object.keys(METADATA_FIELD_LABELS).filter((k) => k !== "itemType" && k !== "creators");
+    for (const field of fieldNames) {
+      try {
+        const val = String(item.getField?.(field) ?? "");
+        if (val) snapshot[field] = val;
+      } catch {
+        // Skip unsupported field
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return snapshot;
+}
+
+function toZoteroCreatorsPayload(
+  creators: SerializedCreator[],
+): Parameters<Zotero.Item["setCreators"]>[0] {
+  return creators.map((c) => {
+    const creatorType = (c.creatorType || "author") as "author";
+    if (c.fieldMode === 1) {
+      return {
+        creatorType,
+        lastName: c.lastName ?? c.name ?? "",
+        fieldMode: 1,
+      };
+    }
+    return {
+      creatorType,
+      firstName: c.firstName ?? "",
+      lastName: c.lastName ?? c.name ?? "",
+      fieldMode: 0,
+    };
+  });
+}
+
+function isItemReadOnly(item: Zotero.Item): boolean {
+  try {
+    return typeof item.isEditable === "function" && !item.isEditable();
+  } catch {
+    return false;
+  }
 }
 
 async function runAtomicZoteroTransaction(fn: () => Promise<void>): Promise<void> {
@@ -973,24 +1312,41 @@ async function saveItemInsideTx(item: Zotero.Item): Promise<void> {
 
 class LibraryMutationManager {
   private readonly proposals = new Map<string, ApprovalProposal>();
+  private readonly inFlightProposalIds = new Set<string>();
 
   public getProposal(id: string): ApprovalProposal | undefined {
     return this.proposals.get(id);
   }
 
+  public getLatestProposal(id: string): ApprovalProposal | undefined {
+    return this.proposals.get(id) ?? annotationManager.getProposal(id);
+  }
+
+  public isProposalInFlight(id: string): boolean {
+    return this.inFlightProposalIds.has(id);
+  }
+
   /**
-   * Lists existing library tags & collections so the agent can auto-tag papers using the user's
-   * taxonomy and assign existing collections accurately (`FR-7.2`).
+   * Lists existing library tags & collections (with full hierarchical paths) so the agent can
+   * auto-tag papers using the user's taxonomy and assign existing collections accurately (`FR-7.2`).
    */
-  public async getLibraryTaxonomy(): Promise<{
-    collections: Array<{ key: string; name: string; parentKey?: string; itemCount: number }>;
+  public async getLibraryTaxonomy(libraryIDOverride?: number): Promise<{
+    collections: Array<{
+      key: string;
+      name: string;
+      path: string;
+      parentKey?: string;
+      itemCount: number;
+      totalItemCount?: number;
+    }>;
     tags: Array<{ name: string; count: number }>;
   }> {
     if (typeof Zotero === "undefined") {
       return { collections: [], tags: [] };
     }
-    const libraryID = Zotero.Libraries.userLibraryID;
-    const collections: Array<{ key: string; name: string; parentKey?: string; itemCount: number }> = [];
+    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+    const rawCollections: Array<{ key: string; name: string; parentKey?: string; itemCount: number }> = [];
+    const itemIdsByColKey = new Map<string, number[]>();
     try {
       const cols = Zotero.Collections.getByLibrary(libraryID, true) ?? [];
       for (const col of cols) {
@@ -999,7 +1355,11 @@ class LibraryMutationManager {
         const children = (col.getChildItems?.(false) ?? []).filter(
           (it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it),
         );
-        collections.push({
+        itemIdsByColKey.set(
+          col.key,
+          children.map((it) => it.id),
+        );
+        rawCollections.push({
           key: col.key,
           name: col.name,
           parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
@@ -1009,6 +1369,28 @@ class LibraryMutationManager {
     } catch {
       // Non-fatal
     }
+    const built = buildCollectionPaths(rawCollections);
+    const collections = built.map((c) => {
+      const descendants = getDescendantCollectionKeys(c.key, built);
+      let totalItemCount: number | undefined;
+      if (descendants.length > 1) {
+        const seenIds = new Set<number>();
+        for (const k of descendants) {
+          for (const id of itemIdsByColKey.get(k) ?? []) {
+            seenIds.add(id);
+          }
+        }
+        totalItemCount = seenIds.size;
+      }
+      return {
+        key: c.key,
+        name: c.name,
+        path: c.path,
+        ...(c.parentKey ? { parentKey: c.parentKey } : {}),
+        itemCount: c.itemCount ?? 0,
+        ...(totalItemCount !== undefined ? { totalItemCount } : {}),
+      };
+    });
 
     const tagCounts = new Map<string, number>();
     try {
@@ -1052,9 +1434,12 @@ class LibraryMutationManager {
     collectionKey?: string;
     lookupExternal?: boolean;
     limit?: number;
+    libraryID?: number;
+    excludeItemPredicate?: (item: Zotero.Item) => boolean;
   }): Promise<
     Array<{
       itemKey: string;
+      itemType: string;
       title: string;
       issues: string[];
       current: Record<string, string>;
@@ -1062,24 +1447,55 @@ class LibraryMutationManager {
     }>
   > {
     if (typeof Zotero === "undefined") return [];
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
     const limit = Math.min(20, Math.max(1, input.limit ?? 10));
     const items: Zotero.Item[] = [];
 
     if (input.itemKeys && input.itemKeys.length > 0) {
       for (const key of input.itemKeys.slice(0, limit)) {
         const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
-        if (it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it)) {
+        if (
+          it &&
+          !it.deleted &&
+          it.isRegularItem?.() &&
+          !isInternalItem(it) &&
+          !input.excludeItemPredicate?.(it)
+        ) {
           items.push(it);
         }
       }
     } else if (input.collectionKey) {
-      const col = Zotero.Collections.getByLibraryAndKey(libraryID, input.collectionKey);
+      const allCols = getAllLibraryCollections(libraryID);
+      let resolvedColKey = input.collectionKey.trim();
+      let col = Zotero.Collections.getByLibraryAndKey(libraryID, resolvedColKey);
+      if (!col || typeof col !== "object") {
+        const { matched } = resolveCollectionReferences([resolvedColKey], allCols);
+        if (matched[0]?.key) {
+          resolvedColKey = matched[0].key;
+          col = Zotero.Collections.getByLibraryAndKey(libraryID, resolvedColKey);
+        }
+      }
       if (col && typeof col === "object") {
-        for (const it of (col.getChildItems?.(false) ?? []).slice(0, limit * 2)) {
-          if (it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it)) {
-            items.push(it);
+        const descendantKeys = getDescendantCollectionKeys(col.key, allCols);
+        const seenItemKeys = new Set<string>();
+        for (const ck of descendantKeys) {
+          const targetCol = Zotero.Collections.getByLibraryAndKey(libraryID, ck);
+          if (!targetCol || typeof targetCol !== "object") continue;
+          for (const it of targetCol.getChildItems?.(false) ?? []) {
+            if (
+              it &&
+              !it.deleted &&
+              it.isRegularItem?.() &&
+              !isInternalItem(it) &&
+              !seenItemKeys.has(it.key) &&
+              !input.excludeItemPredicate?.(it)
+            ) {
+              seenItemKeys.add(it.key);
+              items.push(it);
+              if (items.length >= limit * 2) break;
+            }
           }
+          if (items.length >= limit * 2) break;
         }
       }
     }
@@ -1088,10 +1504,22 @@ class LibraryMutationManager {
 
     for (const item of items.slice(0, limit)) {
       const venueField = getVenueFieldForItem(item);
-      const fieldsToAudit = ["title", "date", venueField, "DOI", "abstractNote", "volume", "issue", "pages"];
+      const supportsDoi = resolveZoteroFieldForItemType(item.itemType, "DOI") !== null;
+      const fieldsToAudit = Array.from(
+        new Set([
+          "title",
+          "date",
+          venueField,
+          ...(supportsDoi ? ["DOI"] : []),
+          "abstractNote",
+          "volume",
+          "issue",
+          "pages",
+        ].filter((f) => resolveZoteroFieldForItemType(item.itemType, f) !== null)),
+      );
       const current = readItemEditableFields(item, fieldsToAudit);
       const issues: string[] = [];
-      if (!current.DOI) issues.push("Missing DOI");
+      if (supportsDoi && !current.DOI) issues.push("Missing DOI");
       if (!current.abstractNote) issues.push("Missing abstract");
       if (!current.date) issues.push("Missing publication date");
       const currentVenue = current[venueField] ?? "";
@@ -1113,17 +1541,22 @@ class LibraryMutationManager {
           firstAuthorLastName: creators[0]?.lastName || undefined,
         });
         if (ext) {
-          const mappedFields = { ...ext.fields };
-          if (mappedFields.publicationTitle && venueField !== "publicationTitle") {
-            mappedFields[venueField] = mappedFields.publicationTitle;
-            delete mappedFields.publicationTitle;
+          const mappedFields: Record<string, string> = {};
+          for (const [k, v] of Object.entries(ext.fields)) {
+            const targetKey = resolveZoteroFieldForItemType(item.itemType, k);
+            if (targetKey && v) {
+              mappedFields[targetKey] = v;
+            }
           }
-          suggested = { source: ext.source, fields: mappedFields };
+          if (Object.keys(mappedFields).length > 0) {
+            suggested = { source: ext.source, fields: mappedFields };
+          }
         }
       }
 
       report.push({
         itemKey: item.key,
+        itemType: String(item.itemType ?? "journalArticle"),
         title: current.title || "Untitled",
         issues,
         current,
@@ -1139,38 +1572,78 @@ class LibraryMutationManager {
    */
   public async proposeUpdateMetadata(input: {
     summary?: string;
+    libraryID?: number;
     updates: Array<{
       itemKey: string;
-      fields?: Record<string, string>;
+      fields?: Record<string, unknown>;
+      authors?: string[];
+      itemType?: string;
       autoLookupExternal?: boolean;
       overwriteExisting?: boolean;
     }>;
-  }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
+  }): Promise<{ proposal?: ApprovalProposal; skippedUnsupportedFields?: string[]; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
     const diffs: ProposedMetadataDiff[] = [];
+    const skippedUnsupported: string[] = [];
+    let readOnlyCount = 0;
+    let missingCount = 0;
 
     for (const spec of input.updates.slice(0, 25)) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.itemKey);
-      if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) continue;
+      if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) {
+        missingCount += 1;
+        continue;
+      }
+      if (isItemReadOnly(item)) {
+        readOnlyCount += 1;
+        continue;
+      }
 
       const paperTitle = String(item.getField?.("title") ?? "Untitled").trim();
-      const venueField = getVenueFieldForItem(item);
-      const mergedProposed: Record<string, string> = {};
+      const currentItemType = String(item.itemType ?? "journalArticle");
+      const rawRequestedType =
+        (typeof spec.itemType === "string" && spec.itemType.trim()) ||
+        (spec.fields && typeof spec.fields.itemType === "string" && spec.fields.itemType.trim()) ||
+        (spec.fields && typeof spec.fields.item_type === "string" && spec.fields.item_type.trim()) ||
+        "";
+
+      let proposedItemType: string | undefined;
+      if (rawRequestedType) {
+        const resolvedType = resolveValidRegularItemType(rawRequestedType);
+        if (!resolvedType) {
+          skippedUnsupported.push(`itemType="${rawRequestedType}"`);
+        } else if (resolvedType.name.toLowerCase() !== currentItemType.toLowerCase()) {
+          proposedItemType = resolvedType.name;
+        }
+      }
+
+      const effectiveItemType = proposedItemType ?? currentItemType;
+      const venueField = getVenueFieldForItemType(effectiveItemType);
+      const externalProposed: Record<string, string> = {};
+      const explicitProposed: Record<string, string> = {};
       const sources: string[] = [];
 
       if (spec.autoLookupExternal) {
         const creators = item.getCreators?.() ?? [];
+        const existingDoi = (() => {
+          try {
+            return String(item.getField?.("DOI") ?? "").trim();
+          } catch {
+            return "";
+          }
+        })();
         const ext = await lookupExternalMetadataRepair({
-          doi: String(item.getField?.("DOI") ?? "").trim() || undefined,
+          doi: existingDoi || undefined,
           title: paperTitle,
           firstAuthorLastName: creators[0]?.lastName || undefined,
         });
         if (ext) {
-          Object.assign(mergedProposed, ext.fields);
-          if (mergedProposed.publicationTitle && venueField !== "publicationTitle") {
-            mergedProposed[venueField] = mergedProposed.publicationTitle;
-            delete mergedProposed.publicationTitle;
+          for (const [k, v] of Object.entries(ext.fields)) {
+            const targetKey = resolveZoteroFieldForItemType(effectiveItemType, k);
+            if (targetKey && v) {
+              externalProposed[targetKey] = v;
+            }
           }
           sources.push(ext.source);
         }
@@ -1181,32 +1654,93 @@ class LibraryMutationManager {
         } catch {
           // Non-fatal: venueField may not apply to this itemType
         }
-        if (existingVenue && !mergedProposed[venueField]) {
+        if (existingVenue && !externalProposed[venueField]) {
           const norm = normalizeVenueName(existingVenue);
           if (norm !== existingVenue) {
-            mergedProposed[venueField] = norm;
+            externalProposed[venueField] = norm;
             sources.push("Normalized");
           }
         }
       }
 
+      let rawAuthorsInput: unknown = spec.authors;
       if (spec.fields && typeof spec.fields === "object") {
-        for (const [k, v] of Object.entries(spec.fields)) {
-          if (typeof v === "string" && v.trim()) {
-            const targetKey = k === "publicationTitle" ? venueField : k;
-            mergedProposed[targetKey] = v.trim();
+        for (const [rawKey, rawVal] of Object.entries(spec.fields)) {
+          const canonicalAlias = normalizeMetadataFieldKey(rawKey, effectiveItemType);
+          if (canonicalAlias === "itemType") continue;
+          if (canonicalAlias === "creators") {
+            if (rawAuthorsInput === undefined) {
+              rawAuthorsInput = rawVal;
+            }
+            continue;
           }
+          const coerced = coerceMetadataFieldValue(rawVal);
+          if (coerced === null) continue;
+          const targetKey = resolveZoteroFieldForItemType(effectiveItemType, rawKey);
+          if (!targetKey) {
+            skippedUnsupported.push(`${rawKey} (${effectiveItemType})`);
+            continue;
+          }
+          explicitProposed[targetKey] = coerced;
         }
         if (sources.length === 0) sources.push("Proposed");
       }
 
-      const candidateKeys = Object.keys(mergedProposed);
-      if (candidateKeys.length === 0) continue;
+      const changesByField = new Map<string, MetadataFieldChange>();
 
-      const currentFields = readItemEditableFields(item, candidateKeys);
-      const changes = diffMetadataFields(currentFields, mergedProposed, {
-        overwriteExisting: spec.overwriteExisting ?? Boolean(spec.fields),
-      });
+      if (proposedItemType) {
+        changesByField.set("itemType", {
+          field: "itemType",
+          label: METADATA_FIELD_LABELS.itemType ?? "Item Type",
+          before: currentItemType,
+          after: proposedItemType,
+        });
+      }
+
+      const extKeys = Object.keys(externalProposed);
+      if (extKeys.length > 0) {
+        const currentExtFields = readItemEditableFields(item, extKeys);
+        const extChanges = diffMetadataFields(currentExtFields, externalProposed, {
+          overwriteExisting: Boolean(spec.overwriteExisting),
+        });
+        for (const ch of extChanges) {
+          changesByField.set(ch.field, ch);
+        }
+      }
+
+      const explicitKeys = Object.keys(explicitProposed);
+      if (explicitKeys.length > 0) {
+        const currentExplicitFields = readItemEditableFields(item, explicitKeys);
+        const explicitChanges = diffMetadataFields(currentExplicitFields, explicitProposed, {
+          overwriteExisting: spec.overwriteExisting ?? true,
+        });
+        for (const ch of explicitChanges) {
+          changesByField.set(ch.field, ch);
+        }
+      }
+
+      let proposedCreators: SerializedCreator[] | undefined;
+      if (rawAuthorsInput !== undefined) {
+        const parsedCreators = parseRequestedAuthors(rawAuthorsInput);
+        if (parsedCreators && parsedCreators.length > 0) {
+          const currentCreators = serializeItemCreators(item);
+          const beforeDisplay = formatCreatorsDisplay(currentCreators);
+          const afterDisplay = formatCreatorsDisplay(parsedCreators);
+          const allowOverwriteAuthors = spec.overwriteExisting ?? true;
+          if (afterDisplay && beforeDisplay !== afterDisplay && (!beforeDisplay || allowOverwriteAuthors)) {
+            proposedCreators = parsedCreators;
+            changesByField.set("creators", {
+              field: "creators",
+              label: METADATA_FIELD_LABELS.creators ?? "Authors",
+              before: beforeDisplay,
+              after: afterDisplay,
+            });
+            if (sources.length === 0) sources.push("Proposed");
+          }
+        }
+      }
+
+      const changes = Array.from(changesByField.values());
       if (changes.length === 0) continue;
 
       diffs.push({
@@ -1215,11 +1749,24 @@ class LibraryMutationManager {
         paperTitle,
         source: sources.join(" · ") || undefined,
         changes,
+        ...(proposedItemType ? { proposedItemType } : {}),
+        ...(proposedCreators ? { proposedCreators } : {}),
         selected: true,
       });
     }
 
     if (diffs.length === 0) {
+      if (readOnlyCount > 0) {
+        return { error: "This Zotero library or item is read-only and cannot be modified." };
+      }
+      if (skippedUnsupported.length > 0) {
+        return {
+          error: `Requested metadata field(s) are not valid for the target Zotero item type: ${Array.from(new Set(skippedUnsupported)).join(", ")}.`,
+        };
+      }
+      if (missingCount > 0 && missingCount === input.updates.slice(0, 25).length) {
+        return { error: "Target Zotero item(s) could not be found in the active library." };
+      }
       return { error: "No metadata differences were found to apply." };
     }
 
@@ -1233,13 +1780,19 @@ class LibraryMutationManager {
         input.summary?.trim() ||
         `Review and apply ${totalFields} metadata update${totalFields === 1 ? "" : "s"} across ${diffs.length} paper${diffs.length === 1 ? "" : "s"}.`,
       status: "pending",
+      libraryID,
       items: [],
       metadataDiffs: diffs,
       createdAt: now,
       updatedAt: now,
     };
     this.proposals.set(proposal.id, proposal);
-    return { proposal };
+    return {
+      proposal,
+      ...(skippedUnsupported.length > 0
+        ? { skippedUnsupportedFields: Array.from(new Set(skippedUnsupported)) }
+        : {}),
+    };
   }
 
   /**
@@ -1247,6 +1800,7 @@ class LibraryMutationManager {
    */
   public async proposeManageTags(input: {
     summary?: string;
+    libraryID?: number;
     changes: Array<{
       itemKey: string;
       addTags?: string[];
@@ -1255,12 +1809,21 @@ class LibraryMutationManager {
     }>;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
     const diffs: ProposedTagDiff[] = [];
+    let readOnlyCount = 0;
+    let missingCount = 0;
 
     for (const spec of input.changes.slice(0, 30)) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.itemKey);
-      if (!item || item.deleted || isInternalItem(item)) continue;
+      if (!item || item.deleted || isInternalItem(item)) {
+        missingCount += 1;
+        continue;
+      }
+      if (isItemReadOnly(item)) {
+        readOnlyCount += 1;
+        continue;
+      }
       const existingTags = (item.getTags?.() ?? [])
         .map((t) => t.tag)
         .filter((t) => Boolean(t) && !t.startsWith("_ai_"));
@@ -1280,6 +1843,12 @@ class LibraryMutationManager {
     }
 
     if (diffs.length === 0) {
+      if (readOnlyCount > 0) {
+        return { error: "This Zotero library or item is read-only and cannot be modified." };
+      }
+      if (missingCount > 0 && missingCount === input.changes.slice(0, 30).length) {
+        return { error: "Target Zotero item(s) could not be found in the active library." };
+      }
       return { error: "All requested tags are already in the desired state." };
     }
 
@@ -1292,6 +1861,7 @@ class LibraryMutationManager {
         input.summary?.trim() ||
         `Apply tag additions/removals across ${diffs.length} Zotero item${diffs.length === 1 ? "" : "s"}.`,
       status: "pending",
+      libraryID,
       items: [],
       tagDiffs: diffs,
       createdAt: now,
@@ -1306,21 +1876,34 @@ class LibraryMutationManager {
    */
   public async proposeAssignCollections(input: {
     summary?: string;
+    libraryID?: number;
+    createIfMissing?: boolean;
     assignments: Array<{
       itemKey: string;
       addCollections?: string[];
       removeCollections?: string[];
+      createIfMissing?: boolean;
       reason?: string;
     }>;
-  }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
+  }): Promise<{ proposal?: ApprovalProposal; unresolvedCollections?: string[]; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
-    const libraryID = Zotero.Libraries.userLibraryID;
-    const allCols = getAllUserCollections();
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
+    const allCols = getAllLibraryCollections(libraryID);
     const diffs: ProposedCollectionDiff[] = [];
+    const unresolvedAll = new Set<string>();
+    let readOnlyCount = 0;
+    let missingCount = 0;
 
     for (const spec of input.assignments.slice(0, 30)) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.itemKey);
-      if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) continue;
+      if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) {
+        missingCount += 1;
+        continue;
+      }
+      if (isItemReadOnly(item)) {
+        readOnlyCount += 1;
+        continue;
+      }
 
       const existingColKeys = new Set<string>();
       for (const cid of item.getCollections?.() ?? []) {
@@ -1328,12 +1911,18 @@ class LibraryMutationManager {
         if (col && !col.deleted) existingColKeys.add(col.key);
       }
 
-      const addRefs = resolveCollectionInput(spec.addCollections, allCols).filter(
-        (c) => !existingColKeys.has(c.key),
-      );
-      const removeRefs = resolveCollectionInput(spec.removeCollections, allCols).filter((c) =>
-        existingColKeys.has(c.key),
-      );
+      const allowCreate = Boolean(spec.createIfMissing ?? input.createIfMissing);
+      const addRes = resolveCollectionReferences(spec.addCollections, allCols, {
+        createIfMissing: allowCreate,
+      });
+      const remRes = resolveCollectionReferences(spec.removeCollections, allCols, {
+        createIfMissing: false,
+      });
+      for (const u of addRes.unresolved) unresolvedAll.add(u);
+      for (const u of remRes.unresolved) unresolvedAll.add(u);
+
+      const addRefs = addRes.matched.filter((c) => c.isNew || !existingColKeys.has(c.key));
+      const removeRefs = remRes.matched.filter((c) => !c.isNew && existingColKeys.has(c.key));
       if (addRefs.length === 0 && removeRefs.length === 0) continue;
 
       diffs.push({
@@ -1347,10 +1936,22 @@ class LibraryMutationManager {
       });
     }
 
+    const unresolvedList = Array.from(unresolvedAll);
     if (diffs.length === 0) {
+      if (readOnlyCount > 0) {
+        return { error: "This Zotero library or item is read-only and cannot be modified." };
+      }
+      if (missingCount > 0 && missingCount === input.assignments.slice(0, 30).length) {
+        return { error: "Target Zotero item(s) could not be found in the active library." };
+      }
+      if (unresolvedList.length > 0) {
+        return {
+          unresolvedCollections: unresolvedList,
+          error: `Could not find Zotero collection(s): ${unresolvedList.map((u) => `"${u}"`).join(", ")}. Verify exact keys or hierarchical paths via \`list_library_taxonomy\`, or set \`createIfMissing: true\` if you want to create new collection(s).`,
+        };
+      }
       return {
-        error:
-          "No effective collection changes found (verify collection keys/names with `list_library_taxonomy`).",
+        error: "All specified paper(s) are already in the requested collection state.",
       };
     }
 
@@ -1363,13 +1964,17 @@ class LibraryMutationManager {
         input.summary?.trim() ||
         `Update collection membership for ${diffs.length} Zotero paper${diffs.length === 1 ? "" : "s"}.`,
       status: "pending",
+      libraryID,
       items: [],
       collectionDiffs: diffs,
       createdAt: now,
       updatedAt: now,
     };
     this.proposals.set(proposal.id, proposal);
-    return { proposal };
+    return {
+      proposal,
+      ...(unresolvedList.length > 0 ? { unresolvedCollections: unresolvedList } : {}),
+    };
   }
 
   /**
@@ -1384,21 +1989,28 @@ class LibraryMutationManager {
     citations?: CitationAnchor[];
     images?: Array<{ src: string; alt?: string }>;
     summary?: string;
+    libraryID?: number;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
     const markdown = input.markdown.trim();
     if (!markdown) return { error: "Note Markdown content cannot be empty." };
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
     let parentKey: string | undefined;
     let parentTitle: string | undefined;
     if (!input.standalone && input.parentItemKey) {
       const parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, input.parentItemKey);
-      if (parent && !parent.deleted && !isInternalItem(parent)) {
-        const regular = parent.isAttachment?.() && parent.parentItem ? parent.parentItem : parent;
-        parentKey = regular.key;
-        parentTitle = String(regular.getField?.("title") ?? "Untitled paper").trim();
+      if (!parent || parent.deleted || isInternalItem(parent)) {
+        return {
+          error: `Parent paper "${input.parentItemKey}" was not found in this Zotero library.`,
+        };
       }
+      const regular = parent.isAttachment?.() && parent.parentItem ? parent.parentItem : parent;
+      if (isItemReadOnly(regular)) {
+        return { error: "This Zotero library or item is read-only and cannot be modified." };
+      }
+      parentKey = regular.key;
+      parentTitle = String(regular.getField?.("title") ?? "Untitled paper").trim();
     }
 
     const standalone = Boolean(input.standalone || !parentKey);
@@ -1423,6 +2035,7 @@ class LibraryMutationManager {
           ? `Create standalone Zotero note "${title}".`
           : `Attach child note "${title}" under "${parentTitle}".`),
       status: "pending",
+      libraryID,
       items: [],
       noteCreate: {
         title,
@@ -1455,6 +2068,7 @@ class LibraryMutationManager {
     citations?: CitationAnchor[];
     images?: Array<{ src: string; alt?: string }>;
     tags?: string[];
+    libraryID?: number;
   }): Promise<{ ok: boolean; message: string; noteKey?: string }> {
     const images = input.images;
     let markdown = input.markdown;
@@ -1468,6 +2082,7 @@ class LibraryMutationManager {
       citations: input.citations,
       images,
       tags: input.tags ?? ["Prism Note"],
+      libraryID: input.libraryID,
     });
     if (
       proposed.proposal?.noteCreate &&
@@ -1483,6 +2098,7 @@ class LibraryMutationManager {
           standalone: input.standalone,
           citations: input.citations,
           tags: input.tags ?? ["Prism Note"],
+          libraryID: input.libraryID,
         });
       }
       if (
@@ -1499,7 +2115,9 @@ class LibraryMutationManager {
     if (proposed.error || !proposed.proposal) {
       return { ok: false, message: proposed.error ?? "Could not prepare Zotero note." };
     }
-    const committed = await this.commitProposal(proposed.proposal.id, {});
+    const committed = await this.commitProposal(proposed.proposal.id, {
+      libraryID: input.libraryID,
+    });
     if (!committed || committed.status !== "committed") {
       return { ok: false, message: committed?.error ?? "Failed saving Zotero note." };
     }
@@ -1520,8 +2138,12 @@ class LibraryMutationManager {
   /**
    * Reads a Zotero note cleanly so the agent can inspect its exact text before calling `edit_note` (`FR-7.3`).
    */
-  public async readNoteByKey(noteKey: string): Promise<{
+  public async readNoteByKey(
+    noteKey: string,
+    libraryIDOverride?: number,
+  ): Promise<{
     noteKey: string;
+    libraryID: number;
     title: string;
     parentItemKey?: string;
     parentPaperTitle?: string;
@@ -1530,11 +2152,15 @@ class LibraryMutationManager {
     tags: string[];
   } | null> {
     if (typeof Zotero === "undefined") return null;
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, noteKey);
+    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, noteKey);
     if (!item || item.deleted || !item.isNote?.() || isInternalItem(item)) {
       return null;
     }
     const html = String(item.getNote?.() ?? "");
+    if (html.includes('data-prism-chat-store="1"')) {
+      return null;
+    }
     const text = htmlToReadableNoteText(html);
     const title =
       String((item as unknown as { getNoteTitle?: () => string }).getNoteTitle?.() ?? "").trim() ||
@@ -1543,6 +2169,7 @@ class LibraryMutationManager {
     const parent = item.parentItem && !item.parentItem.deleted ? item.parentItem : null;
     return {
       noteKey: item.key,
+      libraryID: item.libraryID || libraryID,
       title,
       parentItemKey: parent?.key,
       parentPaperTitle: parent ? String(parent.getField?.("title") ?? "").trim() : undefined,
@@ -1564,10 +2191,16 @@ class LibraryMutationManager {
     replaceText: string;
     occurrenceIndex?: number | "all";
     summary?: string;
+    libraryID?: number;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
-    const noteInfo = await this.readNoteByKey(input.noteKey);
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
+    const noteInfo = await this.readNoteByKey(input.noteKey, libraryID);
     if (!noteInfo) {
       return { error: `Zotero note "${input.noteKey}" was not found or is not editable.` };
+    }
+    const rawNoteItem = await Zotero.Items.getByLibraryAndKeyAsync(noteInfo.libraryID, noteInfo.noteKey);
+    if (rawNoteItem && isItemReadOnly(rawNoteItem)) {
+      return { error: "This Zotero library or note is read-only and cannot be modified." };
     }
     const findText = input.findText;
     if (!findText.trim()) {
@@ -1610,6 +2243,7 @@ class LibraryMutationManager {
           ? `Found ${occurrences.length} matching occurrences in "${noteInfo.title}" — select which match to patch before approving.`
           : `Apply surgical edit to note "${noteInfo.title}".`),
       status: "pending",
+      libraryID: noteInfo.libraryID,
       items: [],
       noteEdit: {
         noteKey: noteInfo.noteKey,
@@ -1639,11 +2273,12 @@ class LibraryMutationManager {
    */
   public async proposeImportPapers(input: {
     summary?: string;
+    libraryID?: number;
     papers: Array<{
       doi?: string;
       title?: string;
       authors?: string[];
-      year?: number;
+      year?: number | string;
       venue?: string;
       abstractText?: string;
       url?: string;
@@ -1656,8 +2291,8 @@ class LibraryMutationManager {
     }>;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
     if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
-    const libraryID = Zotero.Libraries.userLibraryID;
-    const allCols = getAllUserCollections();
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
+    const allCols = getAllLibraryCollections(libraryID);
     const imports: ProposedPaperImport[] = [];
     const seenNormalizedTitles = new Set<string>();
     let skippedDuplicateCount = 0;
@@ -1671,7 +2306,15 @@ class LibraryMutationManager {
     for (const spec of input.papers.slice(0, 10)) {
       const title = spec.title?.trim() ?? "";
       const authors = Array.isArray(spec.authors) ? spec.authors.map(String).filter(Boolean) : [];
-      let year = spec.year;
+      let year: number | undefined =
+        typeof spec.year === "number" && Number.isFinite(spec.year)
+          ? Math.floor(spec.year)
+          : typeof spec.year === "string"
+            ? (() => {
+                const m = spec.year.match(/\b(19|20)\d{2}\b/);
+                return m ? Number(m[0]) : undefined;
+              })()
+            : undefined;
       let venue = spec.venue?.trim();
       let abstractText = spec.abstractText?.trim();
       const url = spec.url?.trim();
@@ -1843,6 +2486,7 @@ class LibraryMutationManager {
         input.summary?.trim() ||
         `Import ${imports.length} paper${imports.length === 1 ? "" : "s"} with PDFs and collection assignments into Zotero.`,
       status: "pending",
+      libraryID,
       items: [],
       paperImports: imports,
       createdAt: now,
@@ -1850,6 +2494,50 @@ class LibraryMutationManager {
     };
     this.proposals.set(proposal.id, proposal);
     return { proposal };
+  }
+
+  /**
+   * Phase 1 (`propose()`): `read_tool_call` — gates built-in read/lookup tools through Prism's
+   * inline Approval Card whenever the user requires approval for Read operations.
+   */
+  public proposeReadToolCall(spec: ProposedReadToolCall): ApprovalProposal {
+    const now = Date.now();
+    const scopeLabel =
+      spec.operation === "web_lookup" ? "Web / Academic Lookup" : "Zotero Library Read";
+    const proposal: ApprovalProposal = {
+      id: `prop-${createUuid().slice(0, 12)}`,
+      kind: "read_tool_call",
+      title: `Read Action: ${spec.toolName}`,
+      summary: `${scopeLabel} requested permission to run \`${spec.toolName}\`.`,
+      status: "pending",
+      items: [],
+      readToolCall: spec,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.proposals.set(proposal.id, proposal);
+    return proposal;
+  }
+
+  public recordReadToolResult(
+    proposalId: string,
+    resultPreview: string,
+    isError?: boolean,
+  ): ApprovalProposal | null {
+    const existing = this.proposals.get(proposalId);
+    if (!existing || existing.kind !== "read_tool_call" || !existing.readToolCall) {
+      return existing ?? null;
+    }
+    return this.storeUpdated({
+      ...existing,
+      readToolCall: {
+        ...existing.readToolCall,
+        resultPreview,
+        isError: Boolean(isError),
+      },
+      error: isError ? resultPreview : existing.error,
+      updatedAt: Date.now(),
+    });
   }
 
   /**
@@ -1883,6 +2571,25 @@ class LibraryMutationManager {
       selectedItemIds?: string[];
       selectedOccurrenceIndex?: number | "all";
       fallbackProposal?: ApprovalProposal;
+      libraryID?: number;
+      onProgress?: (proposal: ApprovalProposal) => void;
+    },
+  ): Promise<ApprovalProposal | null> {
+    this.inFlightProposalIds.add(proposalId);
+    try {
+      return await this.commitProposalInternal(proposalId, options);
+    } finally {
+      this.inFlightProposalIds.delete(proposalId);
+    }
+  }
+
+  private async commitProposalInternal(
+    proposalId: string,
+    options: {
+      selectedItemIds?: string[];
+      selectedOccurrenceIndex?: number | "all";
+      fallbackProposal?: ApprovalProposal;
+      libraryID?: number;
       onProgress?: (proposal: ApprovalProposal) => void;
     },
   ): Promise<ApprovalProposal | null> {
@@ -1904,7 +2611,7 @@ class LibraryMutationManager {
       );
     }
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = existing.libraryID ?? options.libraryID ?? Zotero.Libraries.userLibraryID;
     const selectedSet = options.selectedItemIds ? new Set(options.selectedItemIds) : null;
 
     try {
@@ -1916,32 +2623,96 @@ class LibraryMutationManager {
           return this.failPending(existing, "Select at least one metadata update before approving.");
         }
 
-        const previousItems: Array<{ itemKey: string; previousFields: Record<string, string> }> = [];
+        const previousItems: Array<{
+          itemKey: string;
+          previousFields: Record<string, string>;
+          previousItemType?: string;
+          previousCreators?: SerializedCreator[];
+        }> = [];
         let changedFieldCount = 0;
+        let readOnlyHit = false;
 
         await runAtomicZoteroTransaction(async () => {
           previousItems.length = 0;
           changedFieldCount = 0;
+          readOnlyHit = false;
           for (const diff of targets) {
             const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
             if (!item || item.deleted) continue;
+            if (isItemReadOnly(item)) {
+              readOnlyHit = true;
+              continue;
+            }
             const prevFields: Record<string, string> = {};
+            let previousItemType: string | undefined;
+            let previousCreators: SerializedCreator[] | undefined;
+            let itemChangedCount = 0;
+
+            if (diff.proposedItemType) {
+              const resolvedType = resolveValidRegularItemType(diff.proposedItemType);
+              const setTypeFn = (item as Zotero.Item & { setType?: (typeID: number) => void })
+                .setType;
+              if (
+                resolvedType &&
+                typeof resolvedType.id === "number" &&
+                typeof setTypeFn === "function" &&
+                String(item.itemType ?? "").toLowerCase() !== resolvedType.name.toLowerCase()
+              ) {
+                previousItemType = String(item.itemType ?? "");
+                Object.assign(prevFields, captureAllPopulatedItemFields(item));
+                setTypeFn.call(item, resolvedType.id);
+                itemChangedCount += 1;
+              }
+            }
+
             for (const ch of diff.changes) {
+              if (ch.field === "itemType" || ch.field === "creators") continue;
               try {
-                prevFields[ch.field] = String(item.getField?.(ch.field) ?? "");
+                if (!(ch.field in prevFields)) {
+                  prevFields[ch.field] = String(item.getField?.(ch.field) ?? "");
+                }
                 item.setField(ch.field, ch.after);
-                changedFieldCount += 1;
+                itemChangedCount += 1;
               } catch (err) {
                 logger.debug(`Skipped unsupported Zotero field "${ch.field}": ${String(err)}`);
               }
             }
-            previousItems.push({ itemKey: item.key, previousFields: prevFields });
-            await saveItemInsideTx(item);
+
+            if (
+              diff.proposedCreators &&
+              diff.proposedCreators.length > 0 &&
+              typeof item.setCreators === "function"
+            ) {
+              previousCreators = serializeItemCreators(item);
+              item.setCreators(toZoteroCreatorsPayload(diff.proposedCreators));
+              itemChangedCount += 1;
+            }
+
+            if (itemChangedCount > 0) {
+              changedFieldCount += itemChangedCount;
+              previousItems.push({
+                itemKey: item.key,
+                previousFields: prevFields,
+                ...(previousItemType ? { previousItemType } : {}),
+                ...(previousCreators ? { previousCreators } : {}),
+              });
+              await saveItemInsideTx(item);
+            }
           }
         });
 
+        if (changedFieldCount === 0) {
+          return this.failPending(
+            existing,
+            readOnlyHit
+              ? "Cannot update metadata because this Zotero library or item is read-only."
+              : "No metadata fields could be saved (the target item may have been deleted or the fields are unsupported for its item type).",
+          );
+        }
+
         return this.storeUpdated({
           ...existing,
+          libraryID,
           status: "committed",
           metadataDiffs: (existing.metadataDiffs ?? []).map((d) => ({
             ...d,
@@ -1964,34 +2735,59 @@ class LibraryMutationManager {
 
         const undoItems: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }> = [];
         const allAddedTags = targets.flatMap((diff) => diff.addTags);
+        let readOnlyHit = false;
 
         await runTransactionWithTagRetry(allAddedTags, async () => {
           undoItems.length = 0;
+          readOnlyHit = false;
           for (const diff of targets) {
             // Re-fetch fresh Zotero.Item inside retry closure so rolled-back mutations never linger
             const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
             if (!item || item.deleted) continue;
+            if (isItemReadOnly(item)) {
+              readOnlyHit = true;
+              continue;
+            }
+            const existingTagMap = new Map<string, string>();
+            for (const entry of item.getTags?.() ?? []) {
+              if (entry?.tag) existingTagMap.set(entry.tag.toLowerCase(), entry.tag);
+            }
             const added: string[] = [];
             const removed: string[] = [];
             for (const t of diff.addTags) {
-              if (!item.hasTag?.(t)) {
+              if (!item.hasTag?.(t) && !existingTagMap.has(t.toLowerCase())) {
                 item.addTag(t);
                 added.push(t);
               }
             }
             for (const t of diff.removeTags) {
-              if (item.hasTag?.(t)) {
-                item.removeTag(t);
-                removed.push(t);
+              const exactToRemove = item.hasTag?.(t)
+                ? t
+                : existingTagMap.get(t.toLowerCase());
+              if (exactToRemove) {
+                item.removeTag(exactToRemove);
+                removed.push(exactToRemove);
               }
             }
-            undoItems.push({ itemKey: item.key, addedTags: added, removedTags: removed });
-            await saveItemInsideTx(item);
+            if (added.length > 0 || removed.length > 0) {
+              undoItems.push({ itemKey: item.key, addedTags: added, removedTags: removed });
+              await saveItemInsideTx(item);
+            }
           }
         });
 
+        if (undoItems.length === 0) {
+          return this.failPending(
+            existing,
+            readOnlyHit
+              ? "Cannot update tags because this Zotero library or item is read-only."
+              : "No tag changes could be applied (the target item may have been deleted or already has those tags).",
+          );
+        }
+
         return this.storeUpdated({
           ...existing,
+          libraryID,
           status: "committed",
           tagDiffs: (existing.tagDiffs ?? []).map((d) => ({
             ...d,
@@ -2013,35 +2809,82 @@ class LibraryMutationManager {
         }
 
         const undoItems: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }> = [];
+        const createdCollectionIds: number[] = [];
+        const createdCollectionKeys: string[] = [];
+        let readOnlyHit = false;
 
         await runAtomicZoteroTransaction(async () => {
           undoItems.length = 0;
+          createdCollectionIds.length = 0;
+          createdCollectionKeys.length = 0;
+          readOnlyHit = false;
+          const existingCols = getAllLibraryCollections(libraryID);
+          const existingColByKey = new Map(existingCols.map((c) => [c.key, c]));
+          const newlyCreatedByComposite = new Map<string, { id: number; key: string }>();
+
           for (const diff of targets) {
             const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
             if (!item || item.deleted) continue;
+            if (isItemReadOnly(item)) {
+              readOnlyHit = true;
+              continue;
+            }
             const addedKeys: string[] = [];
             const removedKeys: string[] = [];
+
             for (const c of diff.addCollections) {
-              item.addToCollection(c.key);
-              addedKeys.push(c.key);
+              const targetKey = await ensureCollectionChainInsideTx({
+                libraryID,
+                target: c,
+                existingCols,
+                existingColByKey,
+                newlyCreatedByComposite,
+                createdCollectionIds,
+                createdCollectionKeys,
+              });
+              if (targetKey) {
+                item.addToCollection(resolveCollectionActionArg(libraryID, targetKey));
+                addedKeys.push(targetKey);
+              }
             }
+
             for (const c of diff.removeCollections) {
-              item.removeFromCollection(c.key);
-              removedKeys.push(c.key);
+              if (!c.isNew && c.key) {
+                item.removeFromCollection(resolveCollectionActionArg(libraryID, c.key));
+                removedKeys.push(c.key);
+              }
             }
-            undoItems.push({ itemKey: item.key, addedKeys, removedKeys });
-            await saveItemInsideTx(item);
+
+            if (addedKeys.length > 0 || removedKeys.length > 0) {
+              undoItems.push({ itemKey: item.key, addedKeys, removedKeys });
+              await saveItemInsideTx(item);
+            }
           }
         });
 
+        if (undoItems.length === 0) {
+          return this.failPending(
+            existing,
+            readOnlyHit
+              ? "Cannot assign collections because this Zotero library or item is read-only."
+              : "No collection changes could be saved (the target item or collections may no longer exist).",
+          );
+        }
+
         return this.storeUpdated({
           ...existing,
+          libraryID,
           status: "committed",
           collectionDiffs: (existing.collectionDiffs ?? []).map((d) => ({
             ...d,
             selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
           })),
-          undoSnapshot: { kind: "assign_collections", items: undoItems },
+          undoSnapshot: {
+            kind: "assign_collections",
+            items: undoItems,
+            ...(createdCollectionIds.length > 0 ? { createdCollectionIds } : {}),
+            ...(createdCollectionKeys.length > 0 ? { createdCollectionKeys } : {}),
+          },
           appliedCount: undoItems.length,
           error: undefined,
           updatedAt: Date.now(),
@@ -2050,6 +2893,26 @@ class LibraryMutationManager {
 
       if (existing.kind === "create_note" && existing.noteCreate) {
         const spec = existing.noteCreate;
+        let resolvedParentId: number | undefined;
+        if (!spec.standalone && spec.parentItemKey) {
+          const parentItem = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.parentItemKey);
+          if (!parentItem || parentItem.deleted) {
+            return this.failPending(
+              existing,
+              `Parent paper "${spec.parentItemKey}" could not be found in this Zotero library.`,
+            );
+          }
+          if (isItemReadOnly(parentItem)) {
+            return this.failPending(
+              existing,
+              "Cannot create child note because this Zotero library is read-only.",
+            );
+          }
+          if (typeof parentItem.id === "number" && parentItem.id > 0) {
+            resolvedParentId = parentItem.id;
+          }
+        }
+
         let createdNoteId: number | undefined;
         let createdNoteKey: string | undefined;
 
@@ -2057,7 +2920,11 @@ class LibraryMutationManager {
           const note = new Zotero.Item("note");
           note.libraryID = libraryID;
           if (!spec.standalone && spec.parentItemKey) {
-            note.parentKey = spec.parentItemKey;
+            if (resolvedParentId) {
+              (note as Zotero.Item & { parentID?: number }).parentID = resolvedParentId;
+            } else {
+              note.parentKey = spec.parentItemKey;
+            }
           }
           note.setNote(spec.htmlPreview);
           for (const tag of spec.tags ?? []) {
@@ -2070,6 +2937,7 @@ class LibraryMutationManager {
 
         return this.storeUpdated({
           ...existing,
+          libraryID,
           status: "committed",
           undoSnapshot: { kind: "create_note", createdNoteId, createdNoteKey },
           appliedCount: 1,
@@ -2083,6 +2951,12 @@ class LibraryMutationManager {
         const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, edit.noteKey);
         if (!note || note.deleted || !note.isNote?.()) {
           return this.failPending(existing, `Note "${edit.noteKey}" could not be found.`);
+        }
+        if (isItemReadOnly(note)) {
+          return this.failPending(
+            existing,
+            "Cannot edit note because this Zotero library or note is read-only.",
+          );
         }
 
         const currentHtml = String(note.getNote?.() ?? "");
@@ -2108,6 +2982,7 @@ class LibraryMutationManager {
 
         return this.storeUpdated({
           ...existing,
+          libraryID,
           status: "committed",
           noteEdit: {
             ...edit,
@@ -2150,7 +3025,7 @@ class LibraryMutationManager {
           createdCollectionIds.length = 0;
           createdCollectionKeys.length = 0;
           createdItemRecords.length = 0;
-          const existingCols = getAllUserCollections();
+          const existingCols = getAllLibraryCollections(libraryID);
           const existingColByKey = new Map(existingCols.map((c) => [c.key, c]));
           const newlyCreatedColByComposite = new Map<string, { id: number; key: string }>();
 
@@ -2170,46 +3045,15 @@ class LibraryMutationManager {
 
             const targetCollectionKeys: string[] = [];
             for (const colTarget of requestedTargets) {
-              let resolvedKey = colTarget.key;
-              if (!resolvedKey && colTarget.name.trim()) {
-                const cleanName = colTarget.name.trim();
-                const lower = cleanName.toLowerCase();
-                const parentKey = colTarget.parentKey?.trim() || "";
-                const composite = `${parentKey}::${lower}`;
-
-                const matchedExisting = existingCols.find(
-                  (c) =>
-                    c.name.toLowerCase() === lower &&
-                    (!parentKey || c.parentKey === parentKey),
-                );
-                if (matchedExisting) {
-                  resolvedKey = matchedExisting.key;
-                } else if (newlyCreatedColByComposite.has(composite)) {
-                  resolvedKey = newlyCreatedColByComposite.get(composite)!.key;
-                } else if (typeof Zotero.Collection === "function") {
-                  const parentColObj = parentKey ? existingColByKey.get(parentKey) : undefined;
-                  const col = new Zotero.Collection({
-                    libraryID,
-                    name: cleanName,
-                    ...(parentColObj ? { parentID: parentColObj.id } : {}),
-                  } as never);
-                  col.name = cleanName;
-                  if (parentColObj) {
-                    (col as unknown as { parentID?: number | false }).parentID = parentColObj.id;
-                  }
-                  await saveItemInsideTx(col as unknown as Zotero.Item);
-                  resolvedKey = col.key;
-                  newlyCreatedColByComposite.set(composite, { id: col.id, key: col.key });
-                  existingColByKey.set(col.key, {
-                    id: col.id,
-                    key: col.key,
-                    name: cleanName,
-                    parentKey: parentKey || undefined,
-                  });
-                  createdCollectionIds.push(col.id);
-                  createdCollectionKeys.push(col.key);
-                }
-              }
+              const resolvedKey = await ensureCollectionChainInsideTx({
+                libraryID,
+                target: colTarget,
+                existingCols,
+                existingColByKey,
+                newlyCreatedByComposite: newlyCreatedColByComposite,
+                createdCollectionIds,
+                createdCollectionKeys,
+              });
               if (resolvedKey && !targetCollectionKeys.includes(resolvedKey)) {
                 targetCollectionKeys.push(resolvedKey);
               }
@@ -2266,17 +3110,15 @@ class LibraryMutationManager {
               item.setField("url", spec.url || spec.openAccessPdfUrl || "");
             }
             if (spec.authors.length > 0 && typeof item.setCreators === "function") {
-              item.setCreators(
-                spec.authors.map((full) => {
-                  const parts = full.trim().split(/\s+/);
-                  const lastName = parts.pop() || full;
-                  const firstName = parts.join(" ");
-                  return { creatorType: "author", firstName, lastName };
-                }),
-              );
+              const parsedCreators = spec.authors
+                .map((full) => parseCreatorName(full))
+                .filter((c): c is SerializedCreator => Boolean(c));
+              if (parsedCreators.length > 0) {
+                item.setCreators(toZoteroCreatorsPayload(parsedCreators));
+              }
             }
             for (const colKey of targetCollectionKeys) {
-              item.addToCollection(colKey);
+              item.addToCollection(resolveCollectionActionArg(libraryID, colKey));
             }
             await saveItemInsideTx(item);
             createdIds.push(item.id);
@@ -2285,32 +3127,47 @@ class LibraryMutationManager {
           }
         });
 
+        const createdItemKeyBySpecId = new Map<string, string>(
+          createdItemRecords.map(({ spec, item }) => [spec.id, item.key]),
+        );
         const pdfOutcomeBySpecId = new Map<
           string,
-          { status: "attached" | "unavailable"; detail: string; resolvedUrl?: string }
+          {
+            status: "attached" | "unavailable";
+            detail: string;
+            resolvedUrl?: string;
+            attachmentKey?: string;
+          }
         >();
         const emitImportProgress = (label: string) => {
-          options.onProgress?.({
+          const progressProposal: ApprovalProposal = {
             ...existing,
             status: "applying",
             applyingProgress: label,
             paperImports: (existing.paperImports ?? []).map((p) => {
               const isSelected = selectedSet ? selectedSet.has(p.id) : p.selected !== false;
               const pdfOutcome = pdfOutcomeBySpecId.get(p.id);
+              const createdItemKey = createdItemKeyBySpecId.get(p.id);
               return {
                 ...p,
                 selected: isSelected,
+                ...(createdItemKey ? { importedItemKey: createdItemKey } : {}),
                 ...(pdfOutcome
                   ? {
                       pdfImportStatus: pdfOutcome.status,
                       pdfImportDetail: pdfOutcome.detail,
                       ...(pdfOutcome.resolvedUrl ? { resolvedPdfUrl: pdfOutcome.resolvedUrl } : {}),
+                      ...(pdfOutcome.attachmentKey
+                        ? { importedAttachmentKey: pdfOutcome.attachmentKey }
+                        : {}),
                     }
                   : {}),
               };
             }),
             updatedAt: Date.now(),
-          });
+          };
+          this.proposals.set(existing.id, progressProposal);
+          options.onProgress?.(progressProposal);
         };
 
         const totalCreated = createdItemRecords.length;
@@ -2318,7 +3175,7 @@ class LibraryMutationManager {
           `Saved ${totalCreated} ${totalCreated === 1 ? "item" : "items"} — downloading PDFs (0/${totalCreated})…`,
         );
 
-        // Step 2A: Parallel network-only PDF fetching (bounded concurrency of 3, strict 16s cap per paper)
+        // Step 2A: Parallel network-only PDF fetching (bounded concurrency of 3, strict 20s cap per paper)
         const downloadedBySpecId = new Map<string, ResolvedPdfDownload | null>();
         const batchSize = 3;
         let fetchedCount = 0;
@@ -2326,7 +3183,7 @@ class LibraryMutationManager {
           const chunk = createdItemRecords.slice(i, i + batchSize);
           await Promise.all(
             chunk.map(async ({ spec }) => {
-              const dl = await resolveAndDownloadPdfBytes(spec);
+              const dl = await resolveAndDownloadPdfBytes(spec).catch(() => null);
               downloadedBySpecId.set(spec.id, dl);
               fetchedCount += 1;
               emitImportProgress(`Downloading PDFs (${fetchedCount}/${totalCreated})…`);
@@ -2334,17 +3191,33 @@ class LibraryMutationManager {
           );
         }
 
-        // Step 2B: Strictly serialized Zotero PDF attachment writes (one item at a time so
-        // concurrent importFromFile / SQLite writes never collide or trigger disk I/O errors,
-        // and each paper is isolated in its own try/catch with live progress updates).
+        // Step 2B: Strictly serialized Zotero PDF attachment writes (one item at a time with a hard
+        // per-paper timeout ceiling so a stalled Zotero attachment call can never wedge an import).
         let processedCount = 0;
         for (const { spec, item } of createdItemRecords) {
           emitImportProgress(`Attaching PDF (${processedCount + 1}/${totalCreated})…`);
-          const outcome = await attachDownloadedPdfToZoteroItem(
-            item,
-            spec,
-            downloadedBySpecId.get(spec.id) ?? null,
-            libraryID,
+          const outcome = await withTimeout<{
+            attached: boolean;
+            attachmentId?: number;
+            attachmentKey?: string;
+            detail: string;
+            sourceUrl?: string;
+          }>(
+            attachDownloadedPdfToZoteroItem(
+              item,
+              spec,
+              downloadedBySpecId.get(spec.id) ?? null,
+              libraryID,
+            ).catch((attachErr) => ({
+              attached: false,
+              detail: `Metadata saved, but PDF attach failed: ${formatZoteroError(attachErr)}`,
+            })),
+            PER_PAPER_ATTACH_CEILING_MS,
+            {
+              attached: false,
+              detail:
+                "Metadata saved (PDF attachment timed out; right-click → Find Available PDF in Zotero)",
+            },
           );
           if (outcome.attachmentId) {
             createdAttachmentIds.push(outcome.attachmentId);
@@ -2353,6 +3226,7 @@ class LibraryMutationManager {
             status: outcome.attached ? "attached" : "unavailable",
             detail: outcome.detail,
             resolvedUrl: outcome.sourceUrl,
+            attachmentKey: outcome.attachmentKey,
           });
           processedCount += 1;
           emitImportProgress(`Attached PDFs (${processedCount}/${totalCreated})…`);
@@ -2365,14 +3239,19 @@ class LibraryMutationManager {
           paperImports: (existing.paperImports ?? []).map((p) => {
             const isSelected = selectedSet ? selectedSet.has(p.id) : p.selected !== false;
             const pdfOutcome = pdfOutcomeBySpecId.get(p.id);
+            const createdItemKey = createdItemKeyBySpecId.get(p.id);
             return {
               ...p,
               selected: isSelected,
+              ...(createdItemKey ? { importedItemKey: createdItemKey } : {}),
               ...(pdfOutcome
                 ? {
                     pdfImportStatus: pdfOutcome.status,
                     pdfImportDetail: pdfOutcome.detail,
                     ...(pdfOutcome.resolvedUrl ? { resolvedPdfUrl: pdfOutcome.resolvedUrl } : {}),
+                    ...(pdfOutcome.attachmentKey
+                      ? { importedAttachmentKey: pdfOutcome.attachmentKey }
+                      : {}),
                   }
                 : {}),
             };
@@ -2389,6 +3268,16 @@ class LibraryMutationManager {
               createdCollectionKeys.length > 0 ? createdCollectionKeys : undefined,
           },
           appliedCount: createdIds.length,
+          error: undefined,
+          updatedAt: Date.now(),
+        });
+      }
+
+      if (existing.kind === "read_tool_call" && existing.readToolCall) {
+        return this.storeUpdated({
+          ...existing,
+          status: "committed",
+          appliedCount: 1,
           error: undefined,
           updatedAt: Date.now(),
         });
@@ -2447,6 +3336,20 @@ class LibraryMutationManager {
   public async undoProposal(
     proposalId: string,
     fallbackProposal?: ApprovalProposal,
+    libraryIDOverride?: number,
+  ): Promise<ApprovalProposal | null> {
+    this.inFlightProposalIds.add(proposalId);
+    try {
+      return await this.undoProposalInternal(proposalId, fallbackProposal, libraryIDOverride);
+    } finally {
+      this.inFlightProposalIds.delete(proposalId);
+    }
+  }
+
+  private async undoProposalInternal(
+    proposalId: string,
+    fallbackProposal?: ApprovalProposal,
+    libraryIDOverride?: number,
   ): Promise<ApprovalProposal | null> {
     const existing = this.proposals.get(proposalId) ?? fallbackProposal;
     if (!existing) {
@@ -2465,22 +3368,57 @@ class LibraryMutationManager {
       });
     }
 
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const libraryID = existing.libraryID ?? libraryIDOverride ?? Zotero.Libraries.userLibraryID;
 
     try {
       if (snap.kind === "update_metadata") {
-        const resolved: Array<{ item: Zotero.Item; previousFields: Record<string, string> }> = [];
+        const resolved: Array<{
+          item: Zotero.Item;
+          previousFields: Record<string, string>;
+          previousItemType?: string;
+          previousCreators?: SerializedCreator[];
+        }> = [];
         for (const entry of snap.items) {
           const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, entry.itemKey);
-          if (item && !item.deleted) resolved.push({ item, previousFields: entry.previousFields });
+          if (item && !item.deleted) {
+            resolved.push({
+              item,
+              previousFields: entry.previousFields,
+              previousItemType: entry.previousItemType,
+              previousCreators: entry.previousCreators,
+            });
+          }
         }
         await runAtomicZoteroTransaction(async () => {
-          for (const { item, previousFields } of resolved) {
+          for (const { item, previousFields, previousItemType, previousCreators } of resolved) {
+            if (previousItemType) {
+              const resolvedType = resolveValidRegularItemType(previousItemType);
+              const setTypeFn = (item as Zotero.Item & { setType?: (typeID: number) => void })
+                .setType;
+              if (
+                resolvedType &&
+                typeof resolvedType.id === "number" &&
+                typeof setTypeFn === "function"
+              ) {
+                try {
+                  setTypeFn.call(item, resolvedType.id);
+                } catch {
+                  // Non-fatal
+                }
+              }
+            }
             for (const [field, val] of Object.entries(previousFields)) {
               try {
                 item.setField(field, val);
               } catch {
                 // Skip non-applicable field
+              }
+            }
+            if (previousCreators && typeof item.setCreators === "function") {
+              try {
+                item.setCreators(toZoteroCreatorsPayload(previousCreators));
+              } catch {
+                // Non-fatal
               }
             }
             await saveItemInsideTx(item);
@@ -2505,30 +3443,52 @@ class LibraryMutationManager {
         }
         await runAtomicZoteroTransaction(async () => {
           for (const { item, addedKeys, removedKeys } of resolved) {
-            for (const k of addedKeys) item.removeFromCollection(k);
-            for (const k of removedKeys) item.addToCollection(k);
+            for (const k of addedKeys) {
+              item.removeFromCollection(resolveCollectionActionArg(libraryID, k));
+            }
+            for (const k of removedKeys) {
+              item.addToCollection(resolveCollectionActionArg(libraryID, k));
+            }
             await saveItemInsideTx(item);
           }
         });
-      } else if (snap.kind === "create_note") {
-        let targetId = snap.createdNoteId;
-        if (!targetId && snap.createdNoteKey) {
-          const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, snap.createdNoteKey);
-          if (note && !note.deleted) targetId = note.id;
-        }
-        if (targetId) {
-          const itemsApi = Zotero.Items as unknown as {
-            eraseTx?: (ids: number[]) => Promise<void>;
-          };
-          if (typeof itemsApi.eraseTx === "function") {
-            await itemsApi.eraseTx([targetId]);
-          } else {
-            const note = Zotero.Items.get(targetId);
-            if (note && !note.deleted) {
-              note.deleted = true;
-              await note.saveTx();
+        // Also remove any brand-new collections created solely by this assignment (children before parents)
+        const colIds = new Set<number>([...(snap.createdCollectionIds ?? [])].reverse());
+        if (colIds.size === 0) {
+          for (const k of [...(snap.createdCollectionKeys ?? [])].reverse()) {
+            const col = Zotero.Collections.getByLibraryAndKey(libraryID, k);
+            if (col && typeof col === "object" && !col.deleted) {
+              colIds.add(col.id);
             }
           }
+        }
+        for (const cid of colIds) {
+          try {
+            const col = Zotero.Collections.get(cid);
+            if (col && typeof col === "object" && !col.deleted) {
+              await col.eraseTx?.();
+            }
+          } catch {
+            // Non-fatal collection cleanup error
+          }
+        }
+      } else if (snap.kind === "create_note") {
+        let targetId: number | undefined;
+        if (snap.createdNoteKey) {
+          const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, snap.createdNoteKey);
+          if (note && (!note.isNote || note.isNote())) targetId = note.id;
+        }
+        if (!targetId && snap.createdNoteId) {
+          const raw = await (
+            (Zotero.Items as unknown as { getAsync?: (id: number) => Promise<Zotero.Item | false | undefined> })
+              .getAsync?.(snap.createdNoteId) ?? Promise.resolve(Zotero.Items.get(snap.createdNoteId))
+          );
+          if (raw && typeof raw === "object" && (!raw.isNote || raw.isNote())) {
+            targetId = raw.id;
+          }
+        }
+        if (targetId) {
+          await eraseZoteroItemsPermanently([targetId]);
         }
       } else if (snap.kind === "edit_note") {
         const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, snap.noteKey);
@@ -2546,23 +3506,12 @@ class LibraryMutationManager {
         if ((snap.createdItemIds ?? []).length === 0) {
           for (const k of snap.createdItemKeys ?? []) {
             const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, k);
-            if (it && !it.deleted) idsToErase.add(it.id);
+            if (it) idsToErase.add(it.id);
           }
         }
         const eraseList = Array.from(idsToErase);
         if (eraseList.length > 0) {
-          const itemsApi = Zotero.Items as unknown as { eraseTx?: (ids: number[]) => Promise<void> };
-          if (typeof itemsApi.eraseTx === "function") {
-            await itemsApi.eraseTx(eraseList);
-          } else {
-            for (const id of eraseList) {
-              const it = Zotero.Items.get(id);
-              if (it && !it.deleted) {
-                it.deleted = true;
-                await it.saveTx();
-              }
-            }
-          }
+          await eraseZoteroItemsPermanently(eraseList);
         }
         // Also remove any brand-new collections created solely by this import batch (children before parents)
         const colIds = new Set<number>([...(snap.createdCollectionIds ?? [])].reverse());
@@ -2589,6 +3538,15 @@ class LibraryMutationManager {
       return this.storeUpdated({
         ...existing,
         status: "undone",
+        ...(existing.kind === "import_paper" && existing.paperImports
+          ? {
+              paperImports: existing.paperImports.map((p) => ({
+                ...p,
+                importedItemKey: undefined,
+                importedAttachmentKey: undefined,
+              })),
+            }
+          : {}),
         undoSnapshot: undefined,
         error: undefined,
         updatedAt: Date.now(),

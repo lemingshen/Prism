@@ -9,6 +9,7 @@
  */
 
 import {
+  lookupModelContextWindow,
   resolveApiStyle,
   resolveModelCapabilities,
 } from "../core/providers/catalog";
@@ -195,6 +196,7 @@ class UsageLedgerManager {
       params.profile.reasoningEffortsOverride,
       params.profile.baseUrl,
       params.profile.capabilitiesOverride,
+      lookupModelContextWindow(params.profile.modelContextWindows, params.profile.model),
     );
 
     const entry = buildUsageLedgerEntry({

@@ -30,6 +30,7 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
           baseUrl: "https://api.anthropic.com",
           model: "claude-sonnet-5-5",
           apiKeyRequired: true,
+          addedModels: ["claude-haiku-4-5", "claude-opus-4-6"],
           customHeaders: {
             Authorization: "Bearer sk-ant-super-secret-1234567890",
             "x-api-key": "sk-ant-another-secret-9999999",
@@ -61,6 +62,17 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
       starterPrompts: [
         { id: "s1", title: "Prove lemma", prompt: "Verify the proof of Lemma 1." },
       ],
+      agentApprovalPolicy: {
+        read_library: "ask",
+        web_lookup: "auto",
+        import_paper: "ask",
+        create_annotations: "auto",
+        manage_tags: "auto",
+        assign_collections: "auto",
+        update_metadata: "ask",
+        create_note: "auto",
+        edit_note: "ask",
+      },
       inboundMcpMode: "read-only",
       externalMcpServers: [
         {
@@ -80,6 +92,14 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
             AUTH_TOKEN: "ghp_secret1234567890",
             ARXIV_CACHE_DIR: "/tmp/arxiv",
           },
+        },
+        {
+          id: "mcp-2",
+          name: "Auto Write Helper",
+          transport: "http",
+          enabled: true,
+          safetyPolicy: "auto-write",
+          url: "https://mcp.example.org/rpc",
         },
       ],
       allSkills: [],
@@ -106,7 +126,23 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
     expect(reparsed.ok).toBe(true);
     if (reparsed.ok) {
       expect(reparsed.backup.providers[0]!.model).toBe("claude-sonnet-5-5");
+      expect(reparsed.backup.providers[0]!.addedModels).toEqual([
+        "claude-haiku-4-5",
+        "claude-opus-4-6",
+      ]);
       expect(reparsed.backup.researchPersona.globalInstructions).toBe("Focus on theoretical proofs.");
+      expect(reparsed.backup.agentApprovalPolicy).toEqual({
+        read_library: "ask",
+        web_lookup: "auto",
+        import_paper: "ask",
+        create_annotations: "auto",
+        manage_tags: "auto",
+        assign_collections: "auto",
+        update_metadata: "ask",
+        create_note: "auto",
+        edit_note: "ask",
+      });
+      expect(reparsed.backup.ecosystem.externalMcpServers[1]!.safetyPolicy).toBe("auto-write");
     }
   });
 

@@ -315,6 +315,77 @@ export async function runTransactionWithTagRetry(
 }
 
 /**
+ * Permanently erases Zotero items (annotations, notes, attachments, regular items) inside
+ * an atomic database transaction so Zotero emits the `'delete'` Notifier event (required
+ * for open PDF Readers to remove deleted annotations immediately) instead of merely moving
+ * items to Trash (`item.deleted = true`).
+ *
+ * Note: In Zotero 7–10, `Zotero.Items` (`Zotero.DataObjects.prototype`) exposes
+ * `erase(ids, options)` (NOT `eraseTx`), whereas individual `Zotero.Item` instances expose
+ * `item.eraseTx(options)` / `item.erase(options)`.
+ */
+export async function eraseZoteroItemsPermanently(ids: number[]): Promise<number[]> {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id) => typeof id === "number" && Number.isInteger(id) && id > 0)),
+  );
+  if (uniqueIds.length === 0 || typeof Zotero === "undefined") {
+    return [];
+  }
+
+  const itemsApi = Zotero.Items as unknown as {
+    erase?: (itemIds: number | number[], options?: Record<string, unknown>) => Promise<void>;
+    eraseTx?: (itemIds: number | number[], options?: Record<string, unknown>) => Promise<void>;
+    getAsync?: (itemId: number) => Promise<Zotero.Item | false | undefined>;
+    get?: (itemId: number) => Zotero.Item | false | undefined;
+  };
+
+  // Primary path: native Zotero 7–10 batch erase (`Zotero.DataObjects.prototype.erase`),
+  // which wraps `Zotero.DB.executeTransaction`, loads each item via `getAsync`, calls
+  // `obj.erase()`, queues `Zotero.Notifier` `'delete'` with `extraData[id].key`, and unloads cache.
+  if (typeof itemsApi.erase === "function") {
+    await itemsApi.erase(uniqueIds);
+    return uniqueIds;
+  }
+
+  // Fallback 1: Legacy/mocked batch `eraseTx`
+  if (typeof itemsApi.eraseTx === "function") {
+    await itemsApi.eraseTx(uniqueIds);
+    return uniqueIds;
+  }
+
+  // Fallback 2: Per-item `item.eraseTx()` / `item.erase({ tx: true })`
+  const erased: number[] = [];
+  for (const id of uniqueIds) {
+    const raw =
+      typeof itemsApi.getAsync === "function"
+        ? await itemsApi.getAsync(id)
+        : itemsApi.get?.(id);
+    const it =
+      raw && typeof raw === "object"
+        ? (raw as Zotero.Item & {
+            eraseTx?: (opts?: Record<string, unknown>) => Promise<boolean>;
+            erase?: (opts?: Record<string, unknown>) => Promise<boolean>;
+          })
+        : null;
+    if (!it) continue;
+
+    if (typeof it.eraseTx === "function") {
+      await it.eraseTx();
+      erased.push(id);
+    } else if (typeof it.erase === "function") {
+      await it.erase({ tx: true });
+      erased.push(id);
+    } else if (!it.deleted) {
+      // Absolute last resort in minimal non-Zotero shims
+      it.deleted = true;
+      await it.saveTx();
+      erased.push(id);
+    }
+  }
+  return erased;
+}
+
+/**
  * Cross-version Zotero 7–10 Save File Picker + write helper.
  * Uses Zotero's official `filePicker.mjs` first, falling back to `nsIFilePicker`
  * supporting both Gecko 128+ (`win.browsingContext`, Zotero 8–10) and Gecko 115 (`win`, Zotero 7).
@@ -329,7 +400,7 @@ export async function promptSaveFileCrossVersion(
     filterPattern: string;
     data: string | Uint8Array;
   },
-): Promise<{ ok: boolean; message: string; filePath?: string }> {
+): Promise<{ ok: boolean; cancelled?: boolean; message: string; filePath?: string }> {
   const io = getIoUtils();
   if (!io) {
     return { ok: false, message: "Filesystem API unavailable in this environment." };
@@ -370,7 +441,7 @@ export async function promptSaveFileCrossVersion(
       fp.defaultString = options.defaultFileName;
       const rv = await fp.show();
       if (rv !== fp.returnOK && rv !== fp.returnReplace) {
-        return { ok: false, message: "Export cancelled." };
+        return { ok: false, cancelled: true, message: "Export cancelled." };
       }
       selectedPath = typeof fp.file === "string" && fp.file ? fp.file : null;
     }
@@ -425,7 +496,7 @@ export async function promptSaveFileCrossVersion(
       });
 
       if (rv !== nsIFilePicker.returnOK && rv !== nsIFilePicker.returnReplace) {
-        return { ok: false, message: "Export cancelled." };
+        return { ok: false, cancelled: true, message: "Export cancelled." };
       }
       selectedPath = fp.file?.path ?? null;
     } catch (err) {
@@ -435,14 +506,15 @@ export async function promptSaveFileCrossVersion(
   }
 
   if (!selectedPath) {
-    return { ok: false, message: "Export cancelled." };
+    return { ok: false, cancelled: true, message: "Export cancelled." };
   }
 
   try {
     if (typeof options.data === "string") {
       await io.writeUTF8(selectedPath, options.data);
     } else {
-      await io.write(selectedPath, options.data);
+      const localBytes = new Uint8Array(options.data);
+      await io.write(selectedPath, localBytes);
     }
     const baseName = selectedPath.split(/[\\/]/).pop() ?? options.defaultFileName;
     return { ok: true, message: `Exported successfully to ${baseName}.`, filePath: selectedPath };

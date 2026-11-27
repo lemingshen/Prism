@@ -1,9 +1,12 @@
 import { defineConfig } from "zotero-plugin-scaffold";
 import pkg from "./package.json";
 
-const nodeEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-  ?.env?.NODE_ENV;
+const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+  ?.env;
+const nodeEnv = env?.NODE_ENV;
 const isProd = nodeEnv === "production";
+const feedbackWeb3FormsKey = (env?.PRISM_WEB3FORMS_KEY ?? "").trim();
+const feedbackEndpointUrl = (env?.PRISM_FEEDBACK_ENDPOINT ?? "").trim();
 
 export default defineConfig({
   source: ["src", "addon"],
@@ -50,6 +53,8 @@ export default defineConfig({
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
+          __feedbackWeb3FormsKey__: JSON.stringify(feedbackWeb3FormsKey),
+          __feedbackEndpointUrl__: JSON.stringify(feedbackEndpointUrl),
         },
       },
       {
@@ -71,6 +76,8 @@ export default defineConfig({
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-sidebar.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
+          __feedbackWeb3FormsKey__: JSON.stringify(feedbackWeb3FormsKey),
+          __feedbackEndpointUrl__: JSON.stringify(feedbackEndpointUrl),
         },
       },
       {
@@ -92,6 +99,31 @@ export default defineConfig({
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-settings.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
+          __feedbackWeb3FormsKey__: JSON.stringify(feedbackWeb3FormsKey),
+          __feedbackEndpointUrl__: JSON.stringify(feedbackEndpointUrl),
+        },
+      },
+      {
+        entryPoints: ["src/ui/history.tsx"],
+        bundle: true,
+        format: "iife",
+        platform: "browser",
+        target: "firefox115",
+        jsx: "automatic",
+        jsxImportSource: "preact",
+        sourcemap: !isProd,
+        minify: isProd,
+        loader: {
+          ".woff2": "file",
+          ".woff": "file",
+          ".ttf": "file",
+        },
+        assetNames: "assets/[name]",
+        outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-history.js`,
+        define: {
+          __env__: JSON.stringify(isProd ? "production" : "development"),
+          __feedbackWeb3FormsKey__: JSON.stringify(feedbackWeb3FormsKey),
+          __feedbackEndpointUrl__: JSON.stringify(feedbackEndpointUrl),
         },
       },
       {
@@ -105,6 +137,8 @@ export default defineConfig({
         outfile: `.scaffold/build/addon/content/scripts/${pkg.config.addonRef}-worker.js`,
         define: {
           __env__: JSON.stringify(isProd ? "production" : "development"),
+          __feedbackWeb3FormsKey__: JSON.stringify(feedbackWeb3FormsKey),
+          __feedbackEndpointUrl__: JSON.stringify(feedbackEndpointUrl),
         },
       },
     ],

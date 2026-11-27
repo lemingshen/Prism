@@ -2,6 +2,10 @@ import { Editor } from "@tiptap/core";
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  applyComposerCaretNavigation,
+  isComposerNavigationKey,
+} from "../../core/composerNavigation";
+import {
   classifyDropSnapshot,
   classifyExternalFile,
   combineAnnotationTextAndComment,
@@ -12,6 +16,7 @@ import {
 } from "../../core/dropParser";
 import {
   createPrismTipTapExtensions,
+  normalizeComposerMarkdown,
   performMarkdownNewline,
   preprocessMarkdownForTipTap,
   shouldParseClipboardAsMarkdown,
@@ -482,6 +487,8 @@ export interface MarkdownComposerProps {
   maxHeightPx?: number;
   resizable?: boolean;
   resizeDirection?: "top" | "bottom";
+  /** Where the `@` / `/` popover opens relative to the composer (default `"top"`; `"auto"` flips below when near the top of the viewport). */
+  pickerPlacement?: "top" | "bottom" | "auto";
   persistHeightKey?: string;
   autoFocus?: boolean;
   focusHandleRef?: { current: ComposerFocusHandle | null };
@@ -550,9 +557,7 @@ function writePersistedHeight(key: string | undefined, heightPx: number | null):
 }
 
 function normalizeEditorMarkdown(raw: string): string {
-  // TipTap's Markdown serializer may emit `&nbsp;` or `\u00A0` for empty paragraphs; strip cleanly
-  const cleaned = raw.replace(/\r\n/g, "\n").replace(/^(&nbsp;|\u00A0)$/gm, "");
-  return cleaned.trim() === "" ? "" : cleaned.replace(/\n{3,}/g, "\n\n");
+  return normalizeComposerMarkdown(raw);
 }
 
 /**
@@ -568,6 +573,7 @@ export function MarkdownComposer({
   maxHeightPx = 180,
   resizable = false,
   resizeDirection = "top",
+  pickerPlacement = "top",
   persistHeightKey,
   autoFocus = false,
   focusHandleRef,
@@ -609,10 +615,29 @@ export function MarkdownComposer({
   const [mentionIndex, setMentionIndex] = useState<number>(0);
   const [slashState, setSlashState] = useState<TriggerPopupState | null>(null);
   const [slashIndex, setSlashIndex] = useState<number>(0);
+  const [resolvedPickerPlacement, setResolvedPickerPlacement] = useState<"top" | "bottom">(
+    pickerPlacement === "bottom" ? "bottom" : "top",
+  );
   const [customHeightPx, setCustomHeightPx] = useState<number | null>(() =>
     readPersistedHeight(persistHeightKey),
   );
   const [isResizing, setIsResizing] = useState(false);
+
+  useEffect(() => {
+    if (!mentionState && !slashState) return;
+    if (pickerPlacement === "top" || pickerPlacement === "bottom") {
+      setResolvedPickerPlacement(pickerPlacement);
+      return;
+    }
+    const rect = composerRootRef.current?.getBoundingClientRect();
+    if (!rect) {
+      setResolvedPickerPlacement("bottom");
+      return;
+    }
+    const spaceAbove = rect.top;
+    const spaceBelow = Math.max(0, window.innerHeight - rect.bottom);
+    setResolvedPickerPlacement(spaceAbove < 280 && spaceBelow >= spaceAbove ? "bottom" : "top");
+  }, [mentionState, slashState, pickerPlacement]);
 
   const visibleMentionCandidates = useMemo(
     () => filterMentionCandidatesByTab(mentionCandidates, mentionFilter),
@@ -620,8 +645,10 @@ export function MarkdownComposer({
   );
 
   const visibleSlashCandidates = useMemo(() => {
-    const skillOnly = slashCommands.filter((c) => c.kind === "skill");
-    return scoreAndFilterSlashCommands(skillOnly, slashState?.query ?? "", 32);
+    const eligible = slashCommands.filter(
+      (c) => c.kind === "skill" || (c.kind === "mcp" && !c.toolName),
+    );
+    return scoreAndFilterSlashCommands(eligible, slashState?.query ?? "", 64);
   }, [slashCommands, slashState?.query]);
 
   // Keep latest callbacks/state accessible inside stable ProseMirror and native DOM event handlers
@@ -1219,11 +1246,13 @@ export function MarkdownComposer({
             if (event.key === "ArrowUp" && (!plainText || atStart)) {
               if (cur.onRecallPrompt("prev")) {
                 event.preventDefault();
+                event.stopPropagation();
                 return true;
               }
             } else if (event.key === "ArrowDown" && atEnd) {
               if (cur.onRecallPrompt("next")) {
                 event.preventDefault();
+                event.stopPropagation();
                 return true;
               }
             }
@@ -1412,7 +1441,39 @@ export function MarkdownComposer({
     editorRef.current = editor;
     lastSyncedMdRef.current = latestRef.current.value || "";
 
+    // Gecko / Zotero chrome:// caret navigation guard:
+    // Runs in bubble phase on `hostEl` AFTER ProseMirror's own `handlers.keydown` (which handles
+    // `@` mentions, `/` slash commands, prompt recall, tables, code blocks, gapcursor, and
+    // atomic NodeSelections). Whenever ProseMirror leaves an arrow / Home / End / PageUp / PageDown
+    // event unprevented for native text cursor motion, move the DOM selection programmatically,
+    // clamp it strictly inside `editor.view.dom`, keep focus locked, and call `preventDefault()`
+    // so Zotero's chrome/XUL system-group default handler never steals focus.
+    const onHostBubbleKeyDown = (event: KeyboardEvent) => {
+      if (!isComposerNavigationKey(event.key)) {
+        return;
+      }
+      if (event.defaultPrevented) {
+        event.stopPropagation();
+        return;
+      }
+      applyComposerCaretNavigation({
+        editorRoot: editor.view.dom,
+        scrollContainer: hostEl,
+        event,
+      });
+    };
+    const onHostBubbleKeyPress = (event: KeyboardEvent) => {
+      if (isComposerNavigationKey(event.key)) {
+        event.preventDefault();
+      }
+      event.stopPropagation();
+    };
+    hostEl.addEventListener("keydown", onHostBubbleKeyDown, false);
+    hostEl.addEventListener("keypress", onHostBubbleKeyPress, false);
+
     return () => {
+      hostEl.removeEventListener("keydown", onHostBubbleKeyDown, false);
+      hostEl.removeEventListener("keypress", onHostBubbleKeyPress, false);
       editor.destroy();
       if (editorRef.current === editor) {
         editorRef.current = null;
@@ -1443,14 +1504,23 @@ export function MarkdownComposer({
     if (!editor) return;
     if (value !== lastSyncedMdRef.current) {
       lastSyncedMdRef.current = value;
+      const wasFocused = editor.isFocused;
       editor.commands.setContent(preprocessMarkdownForTipTap(value || ""), {
         contentType: "markdown",
         emitUpdate: false,
       });
+      if (wasFocused) {
+        editor.commands.focus("end");
+      }
     }
   }, [value]);
 
   const focusEditor = useCallback(() => {
+    try {
+      window.focus();
+    } catch {
+      // Ignore window focus restrictions
+    }
     editorRef.current?.commands.focus("end");
   }, []);
 
@@ -1671,7 +1741,7 @@ export function MarkdownComposer({
       ref={composerRootRef}
       class={`prism-live-composer ${isDragOver ? "is-drag-over" : ""} ${
         isResizing ? "is-resizing" : ""
-      }`}
+      } ${resolvedPickerPlacement === "bottom" ? "picker-below" : ""}`}
     >
       {resizeDirection === "top" && resizeHandleEl}
 
@@ -1786,6 +1856,10 @@ export function MarkdownComposer({
         onClick={(e) => {
           const target = e.target as HTMLElement | null;
           if (!target) return;
+          if (target === editorHostRef.current) {
+            editorRef.current?.commands.focus("end");
+            return;
+          }
           const linkedImgAnchor = target.closest<HTMLAnchorElement>("a.prism-linked-image-anchor");
           if (linkedImgAnchor) {
             e.preventDefault();

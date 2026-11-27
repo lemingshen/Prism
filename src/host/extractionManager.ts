@@ -13,9 +13,21 @@ import {
   exportLiteratureReviewToDocx,
   parseExtractionModelResponse,
 } from "../core/extraction";
-import { resolveApiStyle, resolveModelCapabilities } from "../core/providers/catalog";
+import {
+  buildCollectionPaths,
+  getDescendantCollectionKeys,
+  resolveCollectionReferences,
+} from "../core/libraryMutations";
+import {
+  lookupModelContextWindow,
+  resolveApiStyle,
+  resolveModelCapabilities,
+} from "../core/providers/catalog";
 import { streamChatCompletion, type ProviderRuntime } from "../core/providers/client";
-import { resolveProviderForTask } from "../core/providers/routing";
+import {
+  materializeProfileWithModel,
+  resolveProviderForTask,
+} from "../core/providers/routing";
 import { redactSecrets } from "../core/redact";
 import type {
   CitationAnchor,
@@ -27,7 +39,7 @@ import type {
   PrivacyBlockedEvent,
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import { extractPaperBundle, selectRelevantPagesFromBundle } from "./pdfTextIndex";
 import { evaluatePrivacyForZoteroTargets } from "./privacyGuardHost";
@@ -38,7 +50,9 @@ import { promptSaveFileCrossVersion } from "./zoteroDbHelpers";
 function isInternalItem(item: Zotero.Item): boolean {
   try {
     return Boolean(
-      item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG),
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+        item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+        item.hasTag?.(PRISM_WORKSPACE_TAG),
     );
   } catch {
     return false;
@@ -135,19 +149,41 @@ class ExtractionManager {
     }
 
     try {
-      const cols = Zotero.Collections.getByLibrary(Zotero.Libraries.userLibraryID, true) ?? [];
-      for (const col of cols) {
-        if (!col || col.deleted) continue;
-        const papers = (col.getChildItems?.(false) ?? []).filter(
-          (it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it),
-        );
-        if (papers.length > 0) {
+      const libraryID = ctx.libraryID ?? Zotero.Libraries.userLibraryID;
+      const cols = (Zotero.Collections.getByLibrary(libraryID, true) ?? []).filter(
+        (col) => Boolean(col && !col.deleted),
+      );
+      const colByKey = new Map(cols.map((col) => [col.key, col]));
+      const rawCols = cols.map((col) => {
+        const parentCol = col.parentID ? Zotero.Collections.get(col.parentID) : false;
+        return {
+          key: col.key,
+          name: col.name,
+          parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+        };
+      });
+      const resolvedPaths = buildCollectionPaths(rawCols).sort((a, b) =>
+        a.path.localeCompare(b.path),
+      );
+      for (const colMeta of resolvedPaths) {
+        const descendantKeys = getDescendantCollectionKeys(colMeta.key, rawCols);
+        const seenIds = new Set<number>();
+        for (const ck of descendantKeys) {
+          const targetCol = colByKey.get(ck);
+          if (!targetCol) continue;
+          for (const it of targetCol.getChildItems?.(false) ?? []) {
+            if (it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it)) {
+              seenIds.add(it.id);
+            }
+          }
+        }
+        if (seenIds.size > 0) {
           out.push({
-            id: `col:${col.key}`,
+            id: `col:${colMeta.key}`,
             kind: "collection",
-            key: col.key,
-            label: `${col.name} (${papers.length})`,
-            paperCount: papers.length,
+            key: colMeta.key,
+            label: `${colMeta.path} (${seenIds.size})`,
+            paperCount: seenIds.size,
           });
         }
       }
@@ -163,16 +199,46 @@ class ExtractionManager {
     sourceKind: "collection" | "selected" | "active",
     sourceKey?: string,
   ): Promise<{ papers: Zotero.Item[]; label: string }> {
-    const libraryID = Zotero.Libraries.userLibraryID;
+    const ctx = detectReadingContext(win);
+    const libraryID = ctx.libraryID ?? Zotero.Libraries.userLibraryID;
     const papers: Zotero.Item[] = [];
     let label = "Selected Papers";
 
     if (sourceKind === "collection" && sourceKey) {
-      const col = Zotero.Collections.getByLibraryAndKey(libraryID, sourceKey);
+      const allCols = (Zotero.Collections.getByLibrary(libraryID, true) ?? []).filter(
+        (c) => Boolean(c && !c.deleted),
+      );
+      const colByKey = new Map(allCols.map((c) => [c.key, c]));
+      const rawCols = allCols.map((c) => {
+        const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+        return {
+          key: c.key,
+          name: c.name,
+          parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+        };
+      });
+      let col = Zotero.Collections.getByLibraryAndKey(libraryID, sourceKey);
+      if (!col || typeof col !== "object") {
+        const resolved = resolveCollectionReferences([sourceKey.trim()], rawCols, {
+          createIfMissing: false,
+        });
+        const matchedKey = resolved.matched[0]?.key;
+        if (matchedKey) {
+          col = colByKey.get(matchedKey) ?? Zotero.Collections.getByLibraryAndKey(libraryID, matchedKey);
+        }
+      }
       if (col && typeof col === "object") {
-        label = `Collection: ${col.name}`;
-        for (const it of col.getChildItems?.(false) ?? []) {
-          if (it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it)) {
+        const pathByKey = new Map(buildCollectionPaths(rawCols).map((c) => [c.key, c.path]));
+        label = `Collection: ${pathByKey.get(col.key) ?? col.name}`;
+        const descendantKeys = getDescendantCollectionKeys(col.key, rawCols);
+        const seenIds = new Set<number>();
+        for (const ck of descendantKeys) {
+          const targetCol = colByKey.get(ck) ?? Zotero.Collections.getByLibraryAndKey(libraryID, ck);
+          if (!targetCol || typeof targetCol !== "object") continue;
+          for (const it of targetCol.getChildItems?.(false) ?? []) {
+            if (!it || it.deleted || !it.isRegularItem?.() || isInternalItem(it)) continue;
+            if (seenIds.has(it.id)) continue;
+            seenIds.add(it.id);
             papers.push(it);
           }
         }
@@ -188,7 +254,6 @@ class ExtractionManager {
       }
       label = `Selected Papers (${papers.length})`;
     } else if (sourceKind === "active") {
-      const ctx = detectReadingContext(win);
       const targetKey = sourceKey || ctx.itemKey;
       if (targetKey) {
         const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, targetKey);
@@ -238,13 +303,44 @@ class ExtractionManager {
     );
 
     const now = Date.now();
+    // Batch-hydrate all candidate child attachments so unloaded items resolve their PDF attachmentKey reliably
+    const allAttachmentIds = Array.from(
+      new Set(
+        papers.flatMap((paper) =>
+          (paper.getAttachments?.() ?? []).filter(
+            (id): id is number => typeof id === "number" && Number.isInteger(id) && id > 0,
+          ),
+        ),
+      ),
+    );
+    const hydratedAttachments = new Map<number, Zotero.Item>();
+    if (allAttachmentIds.length > 0) {
+      const itemsApi = Zotero.Items as unknown as {
+        getAsync?: (ids: number[]) => Promise<Zotero.Item[]>;
+      };
+      if (typeof itemsApi.getAsync === "function") {
+        try {
+          const loaded = await itemsApi.getAsync(allAttachmentIds);
+          if (Array.isArray(loaded)) {
+            for (const att of loaded) {
+              if (att && typeof att === "object" && typeof att.id === "number") {
+                hydratedAttachments.set(att.id, att);
+              }
+            }
+          }
+        } catch {
+          // Fall back to synchronous lookup below
+        }
+      }
+    }
+
     const rows: ExtractionRow[] = papers.map((paper) => {
       const rawDate = String(paper.getField?.("date") ?? "");
       const year = rawDate.match(/\b(19|20)\d{2}\b/)?.[0];
       const attIds = paper.getAttachments?.() ?? [];
       let attachmentKey: string | undefined;
       for (const id of attIds) {
-        const att = Zotero.Items.get(id);
+        const att = hydratedAttachments.get(id) ?? Zotero.Items.get(id);
         if (att && !att.deleted && (att.isPDFAttachment?.() || att.attachmentContentType === "application/pdf")) {
           attachmentKey = att.key;
           break;
@@ -294,14 +390,25 @@ class ExtractionManager {
       onUpdate(this.latestTable);
     };
 
-    // Resolve Fast or Active Chat provider profile
+    // Resolve Fast or Active Chat provider profile (applying any concrete routed model override)
     const summaries = providerStore.listSummaries();
     const routing = providerStore.getTaskRouting();
+    const cachedModels = providerStore.getCachedModelsByProvider();
     const preferredId = request.providerId ?? providerStore.getActiveProviderId();
-    const resolvedTask = resolveProviderForTask("fast", summaries, preferredId, routing);
+    const resolvedTask = resolveProviderForTask(
+      "fast",
+      summaries,
+      preferredId,
+      routing,
+      cachedModels,
+    );
+    const resolvedBase = resolvedTask.profile
+      ? providerStore.getProfile(resolvedTask.profile.id)
+      : null;
     const profile =
-      (resolvedTask.profile ? providerStore.getProfile(resolvedTask.profile.id) : null) ??
-      (preferredId ? providerStore.getProfile(preferredId) : null);
+      (resolvedBase && resolvedTask.profile
+        ? materializeProfileWithModel(resolvedBase, resolvedTask.profile.model)
+        : null) ?? (preferredId ? providerStore.getProfile(preferredId) : null);
 
     if (!profile || cleanCols.length === 0 || rows.length === 0) {
       table.running = false;
@@ -365,6 +472,7 @@ class ExtractionManager {
       profile.reasoningEffortsOverride,
       profile.baseUrl,
       profile.capabilitiesOverride,
+      lookupModelContextWindow(profile.modelContextWindows, profile.model),
     );
     const effort = caps.reasoningEfforts.includes("off")
       ? "off"

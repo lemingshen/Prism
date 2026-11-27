@@ -12,8 +12,10 @@ import type {
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import {
+  BookIcon,
   CheckIcon,
   EditIcon,
+  ExternalWindowIcon,
   EyeIcon,
   FileTextIcon,
   FolderIcon,
@@ -38,6 +40,11 @@ interface ApprovalCardProps {
   onReject: (proposalId: string, proposal: ApprovalProposal) => void;
   onUndo: (proposalId: string, proposal: ApprovalProposal) => void;
   onPreviewAnnotation: (item: ProposedPdfAnnotationItem) => void;
+  onOpenImportedPaper?: (target: {
+    itemKey: string;
+    attachmentKey?: string;
+    libraryID?: number;
+  }) => void;
 }
 
 function getSelectableIds(proposal: ApprovalProposal): { allIds: string[]; initialSelected: string[] } {
@@ -87,6 +94,7 @@ export function ApprovalCard({
   onReject,
   onUndo,
   onPreviewAnnotation,
+  onOpenImportedPaper,
 }: ApprovalCardProps): JSX.Element {
   const { t } = useI18n();
   const { allIds, initialSelected } = useMemo(() => getSelectableIds(proposal), [proposal]);
@@ -111,6 +119,36 @@ export function ApprovalCard({
   const isCommitted = proposal.status === "committed";
   const isRejected = proposal.status === "rejected";
   const isUndone = proposal.status === "undone";
+
+  const importedPaperTargets = useMemo(() => {
+    const map = new Map<
+      string,
+      { itemKey: string; attachmentKey?: string; libraryID?: number; hasPdf: boolean }
+    >();
+    if (!isCommitted || proposal.kind !== "import_paper") return map;
+    const papers = proposal.paperImports ?? [];
+    const fallbackKeys =
+      proposal.undoSnapshot?.kind === "import_paper"
+        ? proposal.undoSnapshot.createdItemKeys
+        : [];
+    let fallbackIdx = 0;
+    for (const paper of papers) {
+      const wasImported = paper.selected !== false;
+      if (!wasImported) continue;
+      const itemKey = paper.importedItemKey || fallbackKeys[fallbackIdx] || "";
+      fallbackIdx += 1;
+      if (!itemKey) continue;
+      map.set(paper.id, {
+        itemKey,
+        attachmentKey: paper.importedAttachmentKey,
+        libraryID: proposal.libraryID,
+        hasPdf: Boolean(paper.importedAttachmentKey || paper.pdfImportStatus === "attached"),
+      });
+    }
+    return map;
+  }, [isCommitted, proposal]);
+  const singleImportedTarget =
+    importedPaperTargets.size === 1 ? Array.from(importedPaperTargets.values())[0] : undefined;
 
   const hasChecklist = allIds.length > 0;
   const selectedCount = useMemo(
@@ -163,7 +201,9 @@ export function ApprovalCard({
   const statusLabel = isApplying
     ? t("approval.applying")
     : isCommitted
-      ? t("approval.committed", { count: appliedDisplayCount })
+      ? proposal.autoApplied
+        ? t("approval.autoApplied", { count: appliedDisplayCount })
+        : t("approval.committed", { count: appliedDisplayCount })
       : isRejected
         ? t("approval.rejected")
         : isUndone
@@ -187,10 +227,22 @@ export function ApprovalCard({
         return <EditIcon size={13} />;
       case "import_paper":
         return <GlobeIcon size={13} />;
+      case "read_tool_call":
+        return proposal.readToolCall?.operation === "web_lookup" ? (
+          <GlobeIcon size={13} />
+        ) : (
+          <BookIcon size={13} />
+        );
       case "mcp_tool_call":
         return <ZapIcon size={13} />;
     }
   };
+
+  const isReadAction =
+    proposal.kind === "read_tool_call" ||
+    (proposal.kind === "mcp_tool_call" && Boolean(proposal.mcpToolCall?.readOnlyHint));
+  const isNonZoteroWrite =
+    proposal.kind === "mcp_tool_call" || proposal.kind === "read_tool_call";
 
   const approveDisabled = disabled || (hasChecklist && selectedCount === 0);
 
@@ -218,12 +270,20 @@ export function ApprovalCard({
         ) : (
           <span class="prism-approval-count">
             {isCommitted
-              ? t("approval.savedAtomically")
+              ? proposal.kind === "mcp_tool_call"
+                ? t("approval.executedMcp")
+                : proposal.kind === "read_tool_call"
+                  ? t("approval.executedRead")
+                  : t("approval.savedAtomically")
               : proposal.kind === "edit_note" && (proposal.noteEdit?.occurrences.length ?? 0) > 1
                 ? t("approval.multipleMatchesToolbar", {
                     count: proposal.noteEdit!.occurrences.length,
                   })
-                : t("approval.previewBeforeWrite")}
+                : proposal.kind === "mcp_tool_call"
+                  ? t("approval.previewMcp")
+                  : proposal.kind === "read_tool_call"
+                    ? t("approval.previewRead")
+                    : t("approval.previewBeforeWrite")}
           </span>
         )}
         <button type="button" class="prism-link-btn" onClick={() => setExpanded((v) => !v)}>
@@ -425,16 +485,31 @@ export function ApprovalCard({
                     </span>
                   </div>
                   <div class="prism-approval-tags">
-                    {diff.addCollections.map((c) => (
-                      <span key={`add-${c.key}`} class="prism-diff-pill is-add">
-                        <FolderIcon size={10} />+ {c.name}
-                      </span>
-                    ))}
-                    {diff.removeCollections.map((c) => (
-                      <span key={`rem-${c.key}`} class="prism-diff-pill is-del">
-                        <FolderIcon size={10} />− {c.name}
-                      </span>
-                    ))}
+                    {diff.addCollections.map((c) => {
+                      const label = c.path || c.name;
+                      return (
+                        <span
+                          key={`add-${c.key}`}
+                          class={`prism-diff-pill is-add ${c.isNew ? "is-new-col" : ""}`}
+                          title={
+                            c.isNew
+                              ? t("approval.newCollectionTooltip", { name: label })
+                              : t("approval.existingCollectionTooltip", { name: label })
+                          }
+                        >
+                          <FolderIcon size={10} />
+                          {c.isNew ? t("approval.newCollectionPrefix", { name: label }) : `+ ${label}`}
+                        </span>
+                      );
+                    })}
+                    {diff.removeCollections.map((c) => {
+                      const label = c.path || c.name;
+                      return (
+                        <span key={`rem-${c.key}`} class="prism-diff-pill is-del">
+                          <FolderIcon size={10} />− {label}
+                        </span>
+                      );
+                    })}
                   </div>
                   {diff.reason && <div class="prism-diff-reason">{diff.reason}</div>}
                 </div>
@@ -541,6 +616,7 @@ export function ApprovalCard({
           {proposal.kind === "import_paper" &&
             (proposal.paperImports ?? []).map((paper) => {
               const isChecked = selectedIds.has(paper.id);
+              const openTarget = importedPaperTargets.get(paper.id);
               return (
                 <div
                   key={paper.id}
@@ -561,6 +637,27 @@ export function ApprovalCard({
                       {paper.title}
                     </span>
                     {paper.year && <span class="prism-approval-type-pill">{paper.year}</span>}
+                    {openTarget && onOpenImportedPaper && (
+                      <button
+                        type="button"
+                        class="prism-approval-preview-btn prism-approval-open-btn"
+                        title={t("approval.openPaperTooltip")}
+                        onClick={() =>
+                          onOpenImportedPaper({
+                            itemKey: openTarget.itemKey,
+                            attachmentKey: openTarget.attachmentKey,
+                            libraryID: openTarget.libraryID,
+                          })
+                        }
+                      >
+                        <ExternalWindowIcon size={11} />
+                        <span>
+                          {openTarget.hasPdf
+                            ? t("approval.openPaperPdf")
+                            : t("approval.openPaper")}
+                        </span>
+                      </button>
+                    )}
                   </div>
                   <div class="prism-diff-reason">
                     {[
@@ -657,6 +754,17 @@ export function ApprovalCard({
           {proposal.kind === "mcp_tool_call" && proposal.mcpToolCall && (
             <div class="prism-approval-item prism-diff-card">
               <div class="prism-approval-item-top">
+                {typeof proposal.mcpToolCall.readOnlyHint === "boolean" && (
+                  <span
+                    class={`prism-perm-badge ${
+                      proposal.mcpToolCall.readOnlyHint ? "is-read" : "is-write"
+                    }`}
+                  >
+                    {proposal.mcpToolCall.readOnlyHint
+                      ? t("approval.categoryRead")
+                      : t("approval.categoryWrite")}
+                  </span>
+                )}
                 <span class="prism-approval-type-pill">
                   MCP · {proposal.mcpToolCall.serverName}
                 </span>
@@ -675,6 +783,36 @@ export function ApprovalCard({
                   <span class="prism-approval-comment-label">{t("approval.outputLabel")}</span>{" "}
                   {proposal.mcpToolCall.resultContent.slice(0, 500)}
                   {proposal.mcpToolCall.resultContent.length > 500 ? "…" : ""}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 9. Built-in Read Tool Call Approval Gate */}
+          {proposal.kind === "read_tool_call" && proposal.readToolCall && (
+            <div class="prism-approval-item prism-diff-card">
+              <div class="prism-approval-item-top">
+                <span class="prism-perm-badge is-read">{t("approval.categoryRead")}</span>
+                <span class="prism-approval-type-pill">
+                  {proposal.readToolCall.operation === "web_lookup"
+                    ? t("settings.agentOp.web_lookup")
+                    : t("settings.agentOp.read_library")}
+                </span>
+                <span class="prism-diff-paper-title">
+                  <code>{proposal.readToolCall.toolName}</code>
+                </span>
+              </div>
+              {proposal.readToolCall.description && (
+                <div class="prism-diff-reason">{proposal.readToolCall.description}</div>
+              )}
+              <pre class="prism-note-preview-md">
+                {JSON.stringify(proposal.readToolCall.parsedArguments, null, 2)}
+              </pre>
+              {proposal.readToolCall.resultPreview && (
+                <div class="prism-approval-comment">
+                  <span class="prism-approval-comment-label">{t("approval.outputLabel")}</span>{" "}
+                  {proposal.readToolCall.resultPreview.slice(0, 500)}
+                  {proposal.readToolCall.resultPreview.length > 500 ? "…" : ""}
                 </div>
               )}
             </div>
@@ -712,7 +850,9 @@ export function ApprovalCard({
                     : t("approval.reapply")
                   : hasChecklist
                     ? t("approval.approveCount", { count: selectedCount })
-                    : t("approval.approve")}
+                    : isReadAction
+                      ? t("approval.approveRun")
+                      : t("approval.approve")}
               </span>
             </button>
             {proposal.status === "pending" && (
@@ -744,10 +884,35 @@ export function ApprovalCard({
               <span>
                 {proposal.kind === "mcp_tool_call"
                   ? t("approval.executedMcp")
-                  : t("approval.committedZotero")}
+                  : proposal.kind === "read_tool_call"
+                    ? t("approval.executedRead")
+                    : proposal.autoApplied
+                      ? t("approval.autoAppliedZotero")
+                      : t("approval.committedZotero")}
               </span>
             </span>
-            {proposal.kind !== "mcp_tool_call" && (
+            {singleImportedTarget && !expanded && onOpenImportedPaper && (
+              <button
+                type="button"
+                class="prism-btn-mini prism-btn-inline-icon prism-approval-open-btn"
+                title={t("approval.openPaperTooltip")}
+                onClick={() =>
+                  onOpenImportedPaper({
+                    itemKey: singleImportedTarget.itemKey,
+                    attachmentKey: singleImportedTarget.attachmentKey,
+                    libraryID: singleImportedTarget.libraryID,
+                  })
+                }
+              >
+                <ExternalWindowIcon size={11} />
+                <span>
+                  {singleImportedTarget.hasPdf
+                    ? t("approval.openPaperPdf")
+                    : t("approval.openPaper")}
+                </span>
+              </button>
+            )}
+            {!isNonZoteroWrite && (
               <button
                 type="button"
                 class="prism-btn-mini prism-btn-inline-icon"
@@ -763,7 +928,9 @@ export function ApprovalCard({
         )}
 
         {isRejected && (
-          <span class="prism-approval-status-note">{t("approval.rejectedNote")}</span>
+          <span class="prism-approval-status-note">
+            {isNonZoteroWrite ? t("approval.rejectedReadNote") : t("approval.rejectedNote")}
+          </span>
         )}
       </div>
     </section>

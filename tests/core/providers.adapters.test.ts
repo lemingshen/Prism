@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildEmbeddingRequest,
   buildProviderRequest,
+  normalizeToolParametersSchema,
   parseEmbeddingResponse,
   parseProviderSseEvent,
+  safeParseToolArguments,
 } from "../../src/core/providers/adapters";
 import {
   classifyHttpError,
@@ -14,6 +16,7 @@ import {
   testProviderConnection,
 } from "../../src/core/providers/client";
 import type { ProviderProfile, ToolDefinition } from "../../src/core/types";
+import { BUILTIN_ZOTERO_TOOLS, GENERATE_IMAGE_TOOL } from "../../src/host/builtinTools";
 
 function sseResponse(frames: string[], status = 200): Response {
   const encoder = new TextEncoder();
@@ -1301,5 +1304,517 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
     });
     expect(parsedOllama.vectors).toEqual([[0.1, 0.2, 0.3]]);
     expect(parsedOllama.dimensions).toBe(3);
+  });
+
+  it("never emits raw image blocks inside assistant turns for Claude, OpenAI, or Gemini follow-up requests", () => {
+    const messages = [
+      {
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: "Draw a blueprint" },
+          { type: "image" as const, mimeType: "image/png", dataBase64: "VVNFUg==" },
+        ],
+      },
+      {
+        role: "assistant" as const,
+        parts: [
+          { type: "text" as const, text: "Figure 6." },
+          { type: "image" as const, mimeType: "image/png", dataBase64: "R0VO" },
+        ],
+      },
+      {
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: "Now generate a simple SVG." }],
+      },
+    ];
+
+    const claudeReq = buildProviderRequest({
+      profile: {
+        id: "p-claude",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      apiKey: "sk-ant-test",
+      messages,
+      stream: true,
+    });
+    const claudeMsgs = claudeReq.body.messages as Array<{
+      role: string;
+      content: Array<{ type: string; text?: string }>;
+    }>;
+    expect(claudeMsgs[0]?.content.some((b) => b.type === "image")).toBe(true);
+    expect(claudeMsgs[1]?.role).toBe("assistant");
+    expect(claudeMsgs[1]?.content.some((b) => b.type === "image")).toBe(false);
+    expect(claudeMsgs[1]?.content.some((b) => b.type === "text" && b.text === "[Generated image]")).toBe(true);
+
+    const openAiChatReq = buildProviderRequest({
+      profile: {
+        id: "p-oai-chat",
+        name: "DeepSeek",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+      },
+      apiKey: "sk-ds-test",
+      messages,
+      stream: true,
+    });
+    const openAiChatMsgs = openAiChatReq.body.messages as Array<{ role: string; content: unknown }>;
+    expect(Array.isArray(openAiChatMsgs[0]?.content)).toBe(true);
+    expect(openAiChatMsgs[1]?.role).toBe("assistant");
+    expect(typeof openAiChatMsgs[1]?.content).toBe("string");
+    expect(String(openAiChatMsgs[1]?.content)).toContain("[Generated image]");
+
+    const geminiReq = buildProviderRequest({
+      profile: {
+        id: "p-gem",
+        name: "Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.6-flash",
+      },
+      apiKey: "AIzaTest",
+      messages,
+      stream: true,
+    });
+    const geminiContents = geminiReq.body.contents as Array<{
+      role: string;
+      parts: Array<Record<string, unknown>>;
+    }>;
+    expect(geminiContents[0]?.parts.some((p) => "inlineData" in p)).toBe(true);
+    expect(geminiContents[1]?.role).toBe("model");
+    expect(geminiContents[1]?.parts.some((p) => "inlineData" in p)).toBe(false);
+  });
+
+  it("serializes every built-in Zotero tool cleanly across all 4 providers, normalizes malformed MCP schemas, and isolates rejected MCP tools without disabling Zotero tools", async () => {
+    const allZoteroTools: ToolDefinition[] = [...BUILTIN_ZOTERO_TOOLS, GENERATE_IMAGE_TOOL];
+    const malformedMcpTool: ToolDefinition = {
+      name: "mcp_broken_tool",
+      description: "",
+      parameters: {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        $id: "urn:broken",
+        required: [],
+      },
+    };
+    const duplicateZoteroTool: ToolDefinition = {
+      name: "assign_collections",
+      description: "Duplicate should be deduplicated",
+      parameters: { type: "object", properties: {} },
+    };
+    const combined = [...allZoteroTools, malformedMcpTool, duplicateZoteroTool];
+    const expectedCount = allZoteroTools.length + 1;
+
+    const assertValidSchema = (schema: Record<string, unknown>) => {
+      expect(schema.type).toBe("object");
+      expect(schema.properties && typeof schema.properties === "object").toBe(true);
+      expect("$schema" in schema).toBe(false);
+      expect("$id" in schema).toBe(false);
+      if ("required" in schema) {
+        expect(Array.isArray(schema.required) && schema.required.length > 0).toBe(true);
+      }
+    };
+
+    const profiles: ProviderProfile[] = [
+      {
+        id: "p-cl",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-5-5",
+      },
+      {
+        id: "p-oai",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-5.4",
+      },
+      {
+        id: "p-compat",
+        name: "DeepSeek",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+      },
+      {
+        id: "p-gem",
+        name: "Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.6-flash",
+      },
+    ];
+
+    for (const profile of profiles) {
+      const req = buildProviderRequest({
+        profile,
+        apiKey: "test-key",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Organize this paper" }] }],
+        tools: combined,
+        enableNativeTools: false,
+        stream: true,
+      });
+
+      if (profile.category === "claude") {
+        const list = req.body.tools as Array<{ name: string; description: string; input_schema: Record<string, unknown> }>;
+        expect(list).toHaveLength(expectedCount);
+        for (const t of list) {
+          expect(t.description.length).toBeGreaterThan(0);
+          assertValidSchema(t.input_schema);
+        }
+      } else if (profile.category === "openai") {
+        const list = req.body.tools as Array<{ name: string; parameters: Record<string, unknown> }>;
+        expect(list).toHaveLength(expectedCount);
+        for (const t of list) assertValidSchema(t.parameters);
+      } else if (profile.category === "google") {
+        const decls = (
+          (req.body.tools as Array<{ functionDeclarations: Array<{ name: string; parametersJsonSchema: Record<string, unknown> }> }>)[0]
+            ?.functionDeclarations ?? []
+        );
+        expect(decls).toHaveLength(expectedCount);
+        for (const t of decls) assertValidSchema(t.parametersJsonSchema);
+      } else {
+        const list = req.body.tools as Array<{ function: { name: string; parameters: Record<string, unknown> } }>;
+        expect(list).toHaveLength(expectedCount);
+        for (const t of list) assertValidSchema(t.function.parameters);
+      }
+    }
+
+    // Normalization preserves valid schemas and strips unsupported keywords/empty required
+    expect(
+      normalizeToolParametersSchema({
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: { nested: { type: "object" } },
+        required: [],
+      }),
+    ).toEqual({
+      type: "object",
+      properties: { nested: { type: "object", properties: {} } },
+    });
+
+    // External MCP tool schema rejection isolates ONLY `mcp_*` tools and keeps Zotero tools active!
+    const seenToolNamesPerAttempt: string[][] = [];
+    const executedTools: string[] = [];
+    let toolFallbackCalled = false;
+    const isolatedRes = await runChatWithTools({
+      profile: profiles[2]!,
+      apiKey: "sk-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Tag this paper" }] }],
+      tools: [SAMPLE_TOOL, malformedMcpTool],
+      executeTool: async (c) => {
+        executedTools.push(c.name);
+        return { toolCallId: c.id, name: c.name, content: '{"ok":true}' };
+      },
+      callbacks: {
+        onToolFallback: () => {
+          toolFallbackCalled = true;
+        },
+      },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          tools?: Array<{ function: { name: string } }>;
+        };
+        const names = (body.tools ?? []).map((t) => t.function.name);
+        seenToolNamesPerAttempt.push(names);
+        if (seenToolNamesPerAttempt.length === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "Invalid schema for tool mcp_broken_tool" } }),
+            { status: 400 },
+          );
+        }
+        if (seenToolNamesPerAttempt.length === 2) {
+          return sseResponse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_zot_1",
+                        function: { name: "get_active_paper_metadata", arguments: "{}" },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ]);
+        }
+        return sseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Zotero tool succeeded!" } }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ]);
+      },
+    });
+
+    expect(toolFallbackCalled).toBe(false);
+    expect(seenToolNamesPerAttempt[0]).toEqual(["get_active_paper_metadata", "mcp_broken_tool"]);
+    expect(seenToolNamesPerAttempt[1]).toEqual(["get_active_paper_metadata"]);
+    expect(executedTools).toEqual(["get_active_paper_metadata"]);
+    expect(isolatedRes.text).toBe("Zotero tool succeeded!");
+  });
+
+  it("handles double-encoded/fenced tool JSON, OpenAI Responses output_item.done finalization, Ollama parallel/repeated tool chunks, Gemini monotonic IDs, and synthesis fallback", async () => {
+    // 1. safeParseToolArguments recovers double-encoded JSON, markdown code fences, and surrounding text
+    expect(safeParseToolArguments(JSON.stringify('{"itemKey":"ABC123","addTags":["ML"]}'))).toEqual({
+      itemKey: "ABC123",
+      addTags: ["ML"],
+    });
+    expect(safeParseToolArguments("```json\n{\"itemKey\":\"XYZ\"}\n```")).toEqual({ itemKey: "XYZ" });
+    expect(safeParseToolArguments('Here are the args: {"noteKey":"N1","findText":"old"} done.')).toEqual({
+      noteKey: "N1",
+      findText: "old",
+    });
+
+    // 2. Gemini synthetic call IDs never collide across separate SSE chunks
+    const gemA = parseProviderSseEvent("google", {
+      event: "message",
+      data: JSON.stringify({
+        candidates: [{ content: { parts: [{ functionCall: { name: "list_library_taxonomy", args: {} } }] } }],
+      }),
+    });
+    const gemB = parseProviderSseEvent("google", {
+      event: "message",
+      data: JSON.stringify({
+        candidates: [{ content: { parts: [{ functionCall: { name: "get_active_paper_metadata", args: {} } }] } }],
+      }),
+    });
+    expect(gemA?.completedToolCalls?.[0]?.id).toBeTruthy();
+    expect(gemB?.completedToolCalls?.[0]?.id).toBeTruthy();
+    expect(gemA?.completedToolCalls?.[0]?.id).not.toBe(gemB?.completedToolCalls?.[0]?.id);
+
+    // 3. OpenAI Responses API finalizes `call_id` and `arguments` from `output_item.done` even without argument deltas
+    const oaiResponsesCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+    const seenOaiBodies: Array<Record<string, unknown>> = [];
+    const oaiResponsesResult = await runChatWithTools({
+      profile: {
+        id: "p-oai-resp",
+        name: "OpenAI",
+        category: "openai",
+        apiStyle: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-5.4",
+      },
+      apiKey: "sk-oai",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Assign collection" }] }],
+      tools: [SAMPLE_TOOL],
+      enableNativeTools: false,
+      executeTool: async (c) => {
+        oaiResponsesCalls.push({ id: c.id, name: c.name, args: c.parsedArguments });
+        return { toolCallId: c.id, name: c.name, content: '{"ok":true}' };
+      },
+      fetchImpl: async (_url, init) => {
+        seenOaiBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (seenOaiBodies.length === 1) {
+          return sseResponse([
+            `event: response.output_item.added\ndata: ${JSON.stringify({
+              type: "response.output_item.added",
+              output_index: 0,
+              item: { type: "function_call", id: "fc_temp", name: "get_active_paper_metadata" },
+            })}\n\n`,
+            `event: response.output_item.done\ndata: ${JSON.stringify({
+              type: "response.output_item.done",
+              output_index: 0,
+              item: {
+                type: "function_call",
+                id: "fc_temp",
+                call_id: "call_final_99",
+                name: "get_active_paper_metadata",
+                arguments: '{"itemKey":"PAPER99"}',
+              },
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed" })}\n\n`,
+          ]);
+        }
+        return sseResponse([
+          `event: response.output_text.delta\ndata: ${JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "Synced call_id cleanly.",
+          })}\n\n`,
+          `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed" })}\n\n`,
+        ]);
+      },
+    });
+    expect(oaiResponsesCalls).toEqual([
+      { id: "call_final_99", name: "get_active_paper_metadata", args: { itemKey: "PAPER99" } },
+    ]);
+    const secondInput = (seenOaiBodies[1]?.input ?? []) as Array<{ type?: string; call_id?: string }>;
+    expect(secondInput.some((it) => it.type === "function_call_output" && it.call_id === "call_final_99")).toBe(
+      true,
+    );
+    expect(oaiResponsesResult.text).toBe("Synced call_id cleanly.");
+
+    // 4. Ollama / OpenAI-compatible repeated tool name + colliding `index: 0` parallel tool calls + `maxSteps` synthesis fallback
+    const executedCompatCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+    let compatReqCount = 0;
+    const compatRes = await runChatWithTools({
+      profile: {
+        id: "p-compat-proxy",
+        name: "Custom Proxy",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://proxy.example.com/v1",
+        model: "qwen-2.5-72b",
+      },
+      apiKey: "sk-proxy",
+      maxSteps: 1,
+      messages: [{ role: "user", parts: [{ type: "text", text: "Tag and file paper" }] }],
+      tools: [
+        SAMPLE_TOOL,
+        {
+          name: "manage_tags",
+          description: "Manage tags",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
+      executeTool: async (c) => {
+        executedCompatCalls.push({ id: c.id, name: c.name, args: c.parsedArguments });
+        return { toolCallId: c.id, name: c.name, content: '{"ok":true}' };
+      },
+      fetchImpl: async (_url, init) => {
+        compatReqCount += 1;
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        if (compatReqCount === 1) {
+          // Two parallel calls that BOTH omit `index` (defaulting to 0) AND repeat the full tool name across chunks
+          return sseResponse([
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [{ id: "tc_1", function: { name: "manage_tags", arguments: '{"a":' } }],
+                  },
+                },
+              ],
+            })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [{ id: "tc_1", function: { name: "manage_tags", arguments: "1}" } }],
+                  },
+                },
+              ],
+            })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        id: "tc_2",
+                        function: { name: "get_active_paper_metadata", arguments: '{"itemKey":"P2"}' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ]);
+        }
+        // Synthesis pass #1 rejects `tool_choice: "none"` -> client retries cleanly without `tools`
+        if (body.tool_choice === "none") {
+          return new Response(
+            JSON.stringify({ error: { message: "Unsupported tool_choice: none" } }),
+            { status: 400 },
+          );
+        }
+        expect(body.tools).toBeUndefined();
+        return sseResponse([
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "All Zotero actions finished." } }] })}\n\n`,
+          "data: [DONE]\n\n",
+        ]);
+      },
+    });
+    expect(executedCompatCalls).toEqual([
+      { id: "tc_1", name: "manage_tags", args: { a: 1 } },
+      { id: "tc_2", name: "get_active_paper_metadata", args: { itemKey: "P2" } },
+    ]);
+    expect(compatRes.text).toBe("All Zotero actions finished.");
+  });
+
+  it("adapts multimodal history safely across vision, text-only, SVG, and consecutive-turn Gemini switches", async () => {
+    const { adaptMessagesForModelCapabilities } = await import("../../src/core/providers/adapters");
+    const svgB64 = btoa('<svg><rect width="10" height="10"/></svg>');
+    const rawHistory = [
+      {
+        role: "assistant" as const,
+        parts: [{ type: "compaction" as const, encryptedContent: "enc_123" }],
+      },
+      {
+        role: "user" as const,
+        parts: [
+          { type: "text" as const, text: "Inspect these two visuals" },
+          { type: "image" as const, mimeType: "image/jpg", dataBase64: "SlBHRw==" },
+          { type: "image" as const, mimeType: "image/svg+xml", dataBase64: svgB64 },
+        ],
+      },
+      {
+        role: "user" as const,
+        parts: [{ type: "text" as const, text: "Follow-up user message" }],
+      },
+    ];
+
+    // 1. Vision model on Claude/Gemini: strips foreign OpenAI compaction, normalizes image/jpg -> image/jpeg, converts SVG to readable markup
+    const visionAdapted = adaptMessagesForModelCapabilities(rawHistory, {
+      supportsVision: true,
+      allowOpaqueCompaction: false,
+      modelName: "gemini-3.8-flash",
+    });
+    expect(visionAdapted.some((m) => m.parts.some((p) => p.type === "compaction"))).toBe(false);
+    expect(visionAdapted[0]?.parts).toContainEqual({
+      type: "image",
+      mimeType: "image/jpeg",
+      dataBase64: "SlBHRw==",
+    });
+    expect(
+      visionAdapted[0]?.parts.some(
+        (p) => p.type === "text" && p.text.includes('<svg><rect width="10" height="10"/></svg>'),
+      ),
+    ).toBe(true);
+
+    // Gemini merges consecutive user turns cleanly
+    const gemReq = buildProviderRequest({
+      profile: {
+        id: "p-gem-merge",
+        name: "Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3.8-flash",
+      },
+      apiKey: "AIzaTest",
+      messages: visionAdapted,
+      stream: true,
+    });
+    const gemContents = gemReq.body.contents as Array<{ role: string; parts: unknown[] }>;
+    expect(gemContents).toHaveLength(1);
+    expect(gemContents[0]?.role).toBe("user");
+
+    // 2. Switching to a text-only model replaces raster images with descriptive text (zero raw image blocks!)
+    const textOnlyAdapted = adaptMessagesForModelCapabilities(rawHistory, {
+      supportsVision: false,
+      allowOpaqueCompaction: false,
+      modelName: "deepseek-reasoner",
+    });
+    expect(textOnlyAdapted.some((m) => m.parts.some((p) => p.type === "image"))).toBe(false);
+    expect(
+      textOnlyAdapted[0]?.parts.some(
+        (p) => p.type === "text" && p.text.includes("deepseek-reasoner"),
+      ),
+    ).toBe(true);
   });
 });

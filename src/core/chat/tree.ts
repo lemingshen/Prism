@@ -1,10 +1,15 @@
 import type {
+  ApprovalProposal,
+  AttachedMentionContext,
+  AttachedSlashCommand,
   ChatNode,
   ChatScope,
   ChatSession,
   CitationAnchor,
+  ClarificationRequest,
   ContentPart,
   LlmChatMessage,
+  MentionKind,
   PaperChatStore,
   ReasoningEffort,
   TokenUsage,
@@ -233,6 +238,8 @@ export interface AppendNodeInput {
   usage?: TokenUsage;
   citations?: CitationAnchor[];
   attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+  attachedMentions?: AttachedMentionContext[];
+  attachedCommands?: AttachedSlashCommand[];
   toolActivities?: ToolActivityRecord[];
   error?: string;
   now?: number;
@@ -269,6 +276,8 @@ export function appendNode(
     usage: input.usage,
     citations: input.citations,
     attachedQuotes: input.attachedQuotes,
+    attachedMentions: input.attachedMentions,
+    attachedCommands: input.attachedCommands,
     toolActivities: input.toolActivities,
     error: input.error,
     createdAt: now,
@@ -361,6 +370,8 @@ export function editUserMessageAsBranch(
   newText: string,
   options?: {
     attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+    attachedMentions?: AttachedMentionContext[];
+    attachedCommands?: AttachedSlashCommand[];
     extraMediaRefs?: ContentPart[];
     now?: number;
   },
@@ -378,11 +389,25 @@ export function editUserMessageAsBranch(
   if (nextParts.length === 0) {
     nextParts.push({ type: "markdown", text: "" });
   }
+  const nextMentions =
+    options && "attachedMentions" in options
+      ? options.attachedMentions && options.attachedMentions.length > 0
+        ? options.attachedMentions
+        : undefined
+      : target.attachedMentions;
+  const nextCommands =
+    options && "attachedCommands" in options
+      ? options.attachedCommands && options.attachedCommands.length > 0
+        ? options.attachedCommands
+        : undefined
+      : target.attachedCommands;
   const { session: nextSession, node } = appendNode(session, {
     parentId: target.parentId,
     role: "user",
     parts: nextParts,
     attachedQuotes: options?.attachedQuotes ?? target.attachedQuotes,
+    attachedMentions: nextMentions,
+    attachedCommands: nextCommands,
     now: options?.now,
   });
   return { session: nextSession, newUserNode: node };
@@ -507,16 +532,77 @@ export function appendCompactionCheckpoint(
 }
 
 /**
+ * Minimum conversation-history token count before real API prompt usage (which may be
+ * dominated by a static native PDF upload) can trigger auto-compaction ahead of the
+ * local text estimate. Prevents compacting tiny two-line greetings.
+ */
+const MIN_CONVERSATION_TOKENS_FOR_API_USAGE_COMPACT = 600;
+
+/**
+ * Returns the latest non-error assistant turn's total prompt footprint
+ * (`inputTokens + outputTokens`) recorded *after* the most recent compaction checkpoint
+ * on `activePath`, or `0` if no post-compaction turn has API usage yet.
+ */
+export function getLatestPostCompactionUsageTokens(activePath: ChatNode[]): number {
+  let lastCompactionIdx = -1;
+  for (let i = activePath.length - 1; i >= 0; i -= 1) {
+    if (activePath[i]?.kind === "compaction") {
+      lastCompactionIdx = i;
+      break;
+    }
+  }
+  for (let i = activePath.length - 1; i > lastCompactionIdx; i -= 1) {
+    const node = activePath[i];
+    if (!node || node.kind === "compaction" || node.role !== "assistant" || node.error) {
+      continue;
+    }
+    if (node.usage && node.usage.inputTokens > 0) {
+      return node.usage.inputTokens + Math.max(0, node.usage.outputTokens ?? 0);
+    }
+  }
+  return 0;
+}
+
+/**
+ * Resolves the effective active context token count used to decide auto-compaction:
+ * - Always accounts for the same total budget shown in `ContextBudgetBar`
+ *   (`implicitPaperTokens + attachedTokens + conversationTokens`).
+ * - Also incorporates actual post-compaction API token usage (`inputTokens + outputTokens`)
+ *   when real conversation history is substantial (`>= 600` tokens), so native PDFs,
+ *   images, and tool outputs trigger compaction before hitting provider limits.
+ */
+export function resolveAutoCompactContextTokens(params: {
+  activePath: ChatNode[];
+  conversationTokens: number;
+  implicitPaperTokens?: number;
+  attachedTokens?: number;
+}): number {
+  const convTokens = Math.max(0, params.conversationTokens);
+  const estimatedTotal =
+    convTokens +
+    Math.max(0, params.implicitPaperTokens ?? 0) +
+    Math.max(0, params.attachedTokens ?? 0);
+
+  if (convTokens >= MIN_CONVERSATION_TOKENS_FOR_API_USAGE_COMPACT) {
+    const latestApiTokens = getLatestPostCompactionUsageTokens(params.activePath);
+    if (latestApiTokens > estimatedTotal) {
+      return latestApiTokens;
+    }
+  }
+  return estimatedTotal;
+}
+
+/**
  * Determines whether the active conversation path has grown long enough to trigger
  * automatic non-destructive context compaction.
  */
 export function shouldAutoCompactBranch(
   activePath: ChatNode[],
-  conversationTokens: number,
+  contextTokens: number,
   maxContextTokens: number,
   thresholdRatio = 0.82,
 ): boolean {
-  if (maxContextTokens <= 0 || conversationTokens < maxContextTokens * thresholdRatio) {
+  if (maxContextTokens <= 0 || contextTokens < maxContextTokens * thresholdRatio) {
     return false;
   }
   let lastCompactionIdx = -1;
@@ -529,7 +615,15 @@ export function shouldAutoCompactBranch(
   const turnsSinceCompaction = activePath
     .slice(lastCompactionIdx + 1)
     .filter((n) => n.kind !== "compaction" && (n.role === "user" || n.role === "assistant"));
-  return turnsSinceCompaction.length >= 4;
+  if (turnsSinceCompaction.length >= 4) {
+    return true;
+  }
+  // If a single exchange (2 messages) already fills the budget with conversation text alone,
+  // allow compaction immediately without waiting for a second turn.
+  if (turnsSinceCompaction.length >= 2) {
+    return estimateActivePathTokens(activePath) >= maxContextTokens * thresholdRatio;
+  }
+  return false;
 }
 
 /**
@@ -541,7 +635,7 @@ export function collectReferencedMediaAssetIds(store: PaperChatStore): Set<strin
   for (const session of Object.values(store.sessions)) {
     for (const node of Object.values(session.nodes)) {
       for (const part of node.parts) {
-        if (part.type === "media_ref" && part.assetId) {
+        if ((part.type === "media_ref" || part.type === "file_ref") && part.assetId) {
           referenced.add(part.assetId);
         }
       }
@@ -550,27 +644,141 @@ export function collectReferencedMediaAssetIds(store: PaperChatStore): Set<strin
   return referenced;
 }
 
+const OPENAI_OPAQUE_COMPACTION_PLACEHOLDER_RE =
+  /^Conversation context compacted natively via OpenAI/i;
+
+function summarizeClarificationForContext(clar: ClarificationRequest): string | null {
+  if (clar.status === "pending" || clar.status === "cancelled") {
+    return null;
+  }
+  if (clar.status === "skipped") {
+    return `[Clarification "${clar.title}": user skipped and asked Prism to proceed with defaults]`;
+  }
+  const answers = clar.answers ?? [];
+  if (answers.length === 0) return null;
+  const qById = new Map(clar.questions.map((q) => [q.id, q]));
+  const items: string[] = [];
+  for (const ans of answers) {
+    const q = qById.get(ans.questionId);
+    const label = q?.header || q?.question || ans.questionId;
+    const chosen: string[] = [...(ans.selectedLabels ?? [])];
+    if (ans.otherText?.trim()) {
+      chosen.push(ans.otherText.trim());
+    }
+    if (chosen.length > 0) {
+      items.push(`${label}: ${chosen.join(", ")}`);
+    }
+  }
+  if (items.length === 0) return null;
+  return `[Clarification Q&A resolved with user: ${items.join("; ")}]`;
+}
+
+function summarizeSettledProposalForContext(proposal: ApprovalProposal): string | null {
+  if (
+    proposal.status !== "committed" &&
+    proposal.status !== "rejected" &&
+    proposal.status !== "undone"
+  ) {
+    return null;
+  }
+  const statusTag =
+    proposal.status === "committed"
+      ? proposal.autoApplied
+        ? "auto-applied"
+        : "approved & applied"
+      : proposal.status === "undone"
+        ? "reverted via Undo"
+        : "rejected by user";
+
+  if (proposal.kind === "mcp_tool_call" && proposal.mcpToolCall) {
+    const { serverName, toolName, resultContent, isError } = proposal.mcpToolCall;
+    const header = `[Action (${statusTag}) — External MCP ${serverName}.${toolName}${isError ? " (error)" : ""}]`;
+    if (proposal.status === "committed" && resultContent?.trim()) {
+      const clipped = resultContent.trim().slice(0, 1200);
+      return `${header}\n${clipped}${resultContent.trim().length > 1200 ? "…" : ""}`;
+    }
+    return header;
+  }
+
+  if (proposal.kind === "import_paper") {
+    if (proposal.status === "committed") {
+      const imported = (proposal.paperImports ?? [])
+        .filter((p) => p.selected !== false)
+        .map((p) =>
+          p.importedItemKey ? `"${p.title}" (itemKey: ${p.importedItemKey})` : `"${p.title}"`,
+        );
+      if (imported.length > 0) {
+        return `[Action (${statusTag}) — Imported papers into Zotero: ${imported.join(", ")}]`;
+      }
+    }
+    return `[Action (${statusTag}) — ${proposal.title}]`;
+  }
+
+  if (proposal.kind === "create_note") {
+    const noteTitle = proposal.noteCreate?.title || proposal.title;
+    const noteKey =
+      proposal.status === "committed" && proposal.undoSnapshot?.kind === "create_note"
+        ? proposal.undoSnapshot.createdNoteKey
+        : undefined;
+    return `[Action (${statusTag}) — Create Zotero note "${noteTitle}"${noteKey ? ` (noteKey: ${noteKey})` : ""}]`;
+  }
+
+  const countSuffix =
+    proposal.status === "committed" && typeof proposal.appliedCount === "number"
+      ? ` (${proposal.appliedCount} applied)`
+      : "";
+  return `[Action (${statusTag}) — ${proposal.title}${countSuffix}]`;
+}
+
+export interface BuildLlmHistoryOptions {
+  /**
+   * Whether the target provider can consume OpenAI `/responses/compact` encrypted payloads.
+   * When `false` (Claude, Gemini, OpenRouter, Ollama, DeepSeek, etc.), OpenAI-only encrypted
+   * checkpoints without a real human-readable summary are transparently bypassed so prior
+   * non-destructive turns remain visible across model switches.
+   */
+  allowOpaqueCompaction?: boolean;
+  /** Maximum number of most recent assistant-generated images to re-inject as live pixels on following user turns. */
+  maxAssistantImages?: number;
+}
+
 /**
  * Derives the linear LLM prompt message list from an active branch path, respecting the
- * latest compaction checkpoint along that path (FR-2.2 & FR-2.8).
+ * latest compatible compaction checkpoint along that path and preserving ALL multimodal
+ * context (user images, assistant-generated images, uploaded PDFs & text files, audio
+ * transcripts, historical quotes/mentions, clarification Q&A, and settled tool outcomes)
+ * so switching to ANY model preserves full conversation context (FR-2.2 & FR-2.8).
  */
 export function buildLlmHistoryFromPath(
   path: ChatNode[],
   mediaResolver?: (assetId: string) => { mimeType: string; dataBase64: string } | null,
+  options?: BuildLlmHistoryOptions,
 ): LlmChatMessage[] {
+  const allowOpaqueCompaction = options?.allowOpaqueCompaction !== false;
+  const maxAssistantImages = options?.maxAssistantImages ?? 6;
+
   let lastCompactionIdx = -1;
   for (let i = path.length - 1; i >= 0; i -= 1) {
-    if (path[i]?.kind === "compaction") {
-      lastCompactionIdx = i;
-      break;
+    const candidate = path[i];
+    if (candidate?.kind !== "compaction") continue;
+    const summaryText = getNodeMarkdownText(candidate).trim();
+    const isOpaqueOnly =
+      Boolean(candidate.opaqueCompactionPayload) &&
+      (!summaryText || OPENAI_OPAQUE_COMPACTION_PLACEHOLDER_RE.test(summaryText));
+    if (!allowOpaqueCompaction && isOpaqueOnly) {
+      // Cannot decrypt OpenAI encrypted compaction on non-OpenAI providers; keep searching earlier
+      // readable checkpoints or replay full non-destructive history cleanly!
+      continue;
     }
+    lastCompactionIdx = i;
+    break;
   }
 
   const out: LlmChatMessage[] = [];
   if (lastCompactionIdx >= 0) {
     const checkpoint = path[lastCompactionIdx]!;
     const summaryText = getNodeMarkdownText(checkpoint).trim();
-    if (checkpoint.opaqueCompactionPayload) {
+    if (checkpoint.opaqueCompactionPayload && allowOpaqueCompaction) {
       out.push({
         role: "assistant",
         parts: [
@@ -596,6 +804,38 @@ export function buildLlmHistoryFromPath(
   }
 
   const sliceStart = lastCompactionIdx >= 0 ? lastCompactionIdx + 1 : 0;
+
+  // Identify the most recent assistant-generated image asset IDs eligible for live visual pixel
+  // carry-over onto subsequent user turns so vision models on ANY provider can inspect prior figures.
+  const assistantImageIdsToHydrate = new Set<string>();
+  if (maxAssistantImages > 0) {
+    for (let i = path.length - 1; i >= sliceStart && assistantImageIdsToHydrate.size < maxAssistantImages; i -= 1) {
+      const n = path[i];
+      if (!n || n.role !== "assistant" || n.kind === "compaction") continue;
+      for (let j = n.parts.length - 1; j >= 0 && assistantImageIdsToHydrate.size < maxAssistantImages; j -= 1) {
+        const part = n.parts[j];
+        if (part?.type === "media_ref" && !part.mimeType.toLowerCase().startsWith("audio/")) {
+          assistantImageIdsToHydrate.add(part.assetId);
+        }
+      }
+      for (
+        let j = (n.ephemeralImages?.length ?? 0) - 1;
+        j >= 0 && assistantImageIdsToHydrate.size < maxAssistantImages;
+        j -= 1
+      ) {
+        const eImg = n.ephemeralImages?.[j];
+        const key = eImg?.assetId || `ephem:${n.id}:${j}`;
+        assistantImageIdsToHydrate.add(key);
+      }
+    }
+  }
+
+  let pendingAssistantVisuals: Array<{
+    label: string;
+    mimeType: string;
+    dataBase64: string;
+  }> = [];
+
   for (let i = sliceStart; i < path.length; i += 1) {
     const node = path[i];
     if (!node || node.kind === "compaction") {
@@ -606,30 +846,197 @@ export function buildLlmHistoryFromPath(
     }
 
     const parts: LlmChatMessage["parts"] = [];
+
+    // Carry over assistant-generated images from the immediately preceding assistant turn(s)
+    // onto this user turn so ALL vision providers (Claude, OpenAI, Gemini, Ollama, OpenRouter)
+    // can inspect generated diagrams without violating assistant-turn image restrictions.
+    if (node.role === "user" && pendingAssistantVisuals.length > 0) {
+      for (const vis of pendingAssistantVisuals) {
+        parts.push({ type: "text", text: vis.label });
+        parts.push({
+          type: "image",
+          mimeType: vis.mimeType,
+          dataBase64: vis.dataBase64,
+        });
+      }
+      pendingAssistantVisuals = [];
+    }
+
+    const isHistoricalTurn = i < path.length - 1;
+
+    // On earlier user turns, preserve attached quotes and @mention context inline so switched
+    // models retain exact grounding for prior questions.
+    if (node.role === "user" && isHistoricalTurn) {
+      if (node.attachedQuotes && node.attachedQuotes.length > 0) {
+        for (const q of node.attachedQuotes) {
+          const qText = q.text.trim();
+          if (!qText) continue;
+          const pageSuffix = q.pageNumber ? ` (p. ${q.pageNumber})` : "";
+          parts.push({
+            type: "text",
+            text: `[Quoted excerpt${pageSuffix}]:\n> ${qText.slice(0, 2000)}`,
+          });
+        }
+      }
+      if (node.attachedMentions && node.attachedMentions.length > 0) {
+        const mentionLabels = node.attachedMentions.map((m) => `@${m.label}`).join(", ");
+        parts.push({ type: "text", text: `[Referenced context: ${mentionLabels}]` });
+      }
+    }
+
     const text = getNodeMarkdownText(node).trim();
     if (text) {
       parts.push({ type: "text", text });
     }
 
-    if (mediaResolver) {
-      for (const part of node.parts) {
-        if (part.type === "media_ref") {
-          const resolved = mediaResolver(part.assetId);
-          if (resolved) {
-            if (resolved.mimeType.toLowerCase().startsWith("audio/")) {
-              const caption = part.caption?.trim();
-              parts.push({
-                type: "text",
-                text: caption ? `[Audio: ${caption}]` : "[Audio clip attached]",
-              });
-            } else {
-              parts.push({
-                type: "image",
-                mimeType: resolved.mimeType,
-                dataBase64: resolved.dataBase64,
-              });
-            }
+    const handledAssetIds = new Set<string>();
+
+    for (const part of node.parts) {
+      if (part.type === "media_ref") {
+        handledAssetIds.add(part.assetId);
+        const resolved = mediaResolver ? mediaResolver(part.assetId) : null;
+        const mime = (resolved?.mimeType || part.mimeType || "").toLowerCase();
+        if (mime.startsWith("audio/")) {
+          if (resolved || mediaResolver) {
+            const caption = part.caption?.trim();
+            parts.push({
+              type: "text",
+              text: caption ? `[Audio: ${caption}]` : "[Audio clip attached]",
+            });
+          } else {
+            const caption = part.caption?.trim();
+            parts.push({
+              type: "text",
+              text: caption ? `[Audio: ${caption}]` : "[Audio clip attached]",
+            });
           }
+        } else if (node.role === "assistant") {
+          const caption = part.caption?.trim();
+          const modelTag = part.model
+            ? ` (${part.provider ? `${part.provider} · ` : ""}${part.model})`
+            : "";
+          parts.push({
+            type: "text",
+            text: caption
+              ? `[Generated image${modelTag}: ${caption}]`
+              : `[Generated image${modelTag}]`,
+          });
+          if (resolved && assistantImageIdsToHydrate.has(part.assetId)) {
+            pendingAssistantVisuals.push({
+              label: `[Visual reference — image generated in previous assistant turn${modelTag}${caption ? `: ${caption}` : ""}]`,
+              mimeType: resolved.mimeType,
+              dataBase64: resolved.dataBase64,
+            });
+          }
+        } else if (resolved) {
+          parts.push({
+            type: "image",
+            mimeType: resolved.mimeType,
+            dataBase64: resolved.dataBase64,
+          });
+        } else {
+          // Preserve textual awareness even when binary resolver is absent (e.g. compaction)
+          const caption = part.caption?.trim();
+          if (caption || part.mimeType) {
+            parts.push({
+              type: "text",
+              text: caption
+                ? `[Attached image: ${caption}]`
+                : `[Attached image (${part.mimeType})]`,
+            });
+          }
+        }
+      } else if (part.type === "file_ref") {
+        handledAssetIds.add(part.assetId);
+        if (part.kind === "text") {
+          const content = part.textContent?.trim();
+          if (content) {
+            parts.push({
+              type: "text",
+              text: `[Attached file: ${part.name} (${part.mimeType})]\n\`\`\`\n${content}\n\`\`\``,
+            });
+          } else {
+            parts.push({
+              type: "text",
+              text: `[Attached file: ${part.name} (${part.mimeType})]`,
+            });
+          }
+        } else if (part.kind === "pdf") {
+          const resolved = mediaResolver ? mediaResolver(part.assetId) : null;
+          if (resolved?.dataBase64) {
+            parts.push({
+              type: "pdf_document",
+              filename: part.name,
+              title: part.name,
+              dataBase64: resolved.dataBase64,
+              cacheControl: false,
+            });
+          } else {
+            parts.push({
+              type: "text",
+              text: `[Attached PDF: ${part.name}]`,
+            });
+          }
+        }
+      }
+    }
+
+    // Fallback for any in-memory unmaterialized ephemeral media on a recent node
+    if (node.ephemeralImages && node.ephemeralImages.length > 0) {
+      node.ephemeralImages.forEach((img, idx) => {
+        const assetKey = img.assetId || `ephem:${node.id}:${idx}`;
+        if (img.assetId && handledAssetIds.has(img.assetId)) return;
+        const caption = img.caption?.trim();
+        const modelTag = img.model
+          ? ` (${img.provider ? `${img.provider} · ` : ""}${img.model})`
+          : "";
+        if (node.role === "assistant") {
+          parts.push({
+            type: "text",
+            text: caption
+              ? `[Generated image${modelTag}: ${caption}]`
+              : `[Generated image${modelTag}]`,
+          });
+          if (assistantImageIdsToHydrate.has(assetKey)) {
+            pendingAssistantVisuals.push({
+              label: `[Visual reference — image generated in previous assistant turn${modelTag}${caption ? `: ${caption}` : ""}]`,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+            });
+          }
+        } else {
+          parts.push({
+            type: "image",
+            mimeType: img.mimeType,
+            dataBase64: img.dataBase64,
+          });
+        }
+      });
+    }
+
+    if (node.ephemeralAudios && node.ephemeralAudios.length > 0) {
+      for (const aud of node.ephemeralAudios) {
+        if (aud.assetId && handledAssetIds.has(aud.assetId)) continue;
+        const transcript = aud.transcript?.trim();
+        parts.push({
+          type: "text",
+          text: transcript ? `[Audio: ${transcript}]` : "[Audio clip attached]",
+        });
+      }
+    }
+
+    // Preserve settled clarification Q&A and settled tool/approval outcomes on historical assistant turns
+    if (node.role === "assistant") {
+      for (const clar of node.clarifications ?? []) {
+        const summary = summarizeClarificationForContext(clar);
+        if (summary) {
+          parts.push({ type: "text", text: summary });
+        }
+      }
+      for (const prop of node.proposals ?? []) {
+        const summary = summarizeSettledProposalForContext(prop);
+        if (summary) {
+          parts.push({ type: "text", text: summary });
         }
       }
     }
@@ -673,6 +1080,28 @@ function mergeOrderedUniqueIds(a: string[], b: string[]): string[] {
   return out;
 }
 
+function mergeNodePartsPreservingMedia(
+  primaryParts: ContentPart[],
+  secondaryParts: ContentPart[],
+): ContentPart[] {
+  const seenMediaIds = new Set<string>();
+  const out: ContentPart[] = [];
+  for (const part of primaryParts) {
+    if (part.type === "media_ref" || part.type === "file_ref") {
+      if (seenMediaIds.has(part.assetId)) continue;
+      seenMediaIds.add(part.assetId);
+    }
+    out.push(part);
+  }
+  for (const part of secondaryParts) {
+    if ((part.type === "media_ref" || part.type === "file_ref") && !seenMediaIds.has(part.assetId)) {
+      seenMediaIds.add(part.assetId);
+      out.push(part);
+    }
+  }
+  return out;
+}
+
 function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
   const primary = remoteNode.updatedAt > localNode.updatedAt ? remoteNode : localNode;
   const secondary = primary === remoteNode ? localNode : remoteNode;
@@ -687,11 +1116,51 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
   return {
     ...secondary,
     ...primary,
+    parts: mergeNodePartsPreservingMedia(primary.parts, secondary.parts),
     childrenIds: mergedChildrenIds,
     activeChildIndex: clampIndex(resolvedIndex, mergedChildrenIds.length),
     createdAt: Math.min(localNode.createdAt, remoteNode.createdAt),
     updatedAt: Math.max(localNode.updatedAt, remoteNode.updatedAt),
   };
+}
+
+/**
+ * Preserves any `media_ref` parts already present on matching nodes in `existingStore`
+ * when saving an updated snapshot of the same store (guards against concurrent UI vs host saves
+ * dropping newly generated/attached media references).
+ */
+export function preserveExistingMediaRefsInStore(
+  incomingStore: PaperChatStore,
+  existingStore: PaperChatStore,
+): PaperChatStore {
+  let mutated = false;
+  const nextSessions: Record<string, ChatSession> = {};
+  for (const [sid, session] of Object.entries(incomingStore.sessions)) {
+    const prevSession = existingStore.sessions[sid];
+    if (!prevSession) {
+      nextSessions[sid] = session;
+      continue;
+    }
+    let sessionChanged = false;
+    const nextNodes: Record<string, ChatNode> = {};
+    for (const [nid, node] of Object.entries(session.nodes)) {
+      const prevNode = prevSession.nodes[nid];
+      if (!prevNode) {
+        nextNodes[nid] = node;
+        continue;
+      }
+      const mergedParts = mergeNodePartsPreservingMedia(node.parts, prevNode.parts);
+      if (mergedParts.length !== node.parts.length) {
+        sessionChanged = true;
+        mutated = true;
+        nextNodes[nid] = { ...node, parts: mergedParts };
+      } else {
+        nextNodes[nid] = node;
+      }
+    }
+    nextSessions[sid] = sessionChanged ? { ...session, nodes: nextNodes } : session;
+  }
+  return mutated ? { ...incomingStore, sessions: nextSessions } : incomingStore;
 }
 
 /**
@@ -750,10 +1219,28 @@ export function mergeChatSessions(local: ChatSession, remote: ChatSession): Chat
   const newerSession = remote.updatedAt > local.updatedAt ? remote : local;
   const fallbackLeaf = newerSession.activeLeafId ?? local.activeLeafId ?? remote.activeLeafId;
 
+  // Resolve pin state deterministically using the latest pin/unpin toggle timestamp (falling back to session updatedAt)
+  const localPinTs = local.pinUpdatedAt ?? local.pinnedAt ?? 0;
+  const remotePinTs = remote.pinUpdatedAt ?? remote.pinnedAt ?? 0;
+  const pinSource =
+    localPinTs !== remotePinTs
+      ? remotePinTs > localPinTs
+        ? remote
+        : local
+      : newerSession;
+  const mergedPinUpdatedAt = Math.max(localPinTs, remotePinTs);
+
   const base: ChatSession = {
     id: local.id,
     title: newerSession.title || local.title || remote.title,
     scope: newerSession.scope,
+    ...(pinSource.pinned
+      ? {
+          pinned: true,
+          pinnedAt: pinSource.pinnedAt ?? pinSource.pinUpdatedAt ?? newerSession.updatedAt,
+        }
+      : {}),
+    ...(mergedPinUpdatedAt > 0 ? { pinUpdatedAt: mergedPinUpdatedAt } : {}),
     createdAt: Math.min(local.createdAt, remote.createdAt),
     updatedAt: Math.max(local.updatedAt, remote.updatedAt),
     rootNodeIds: mergedRootIds,
@@ -763,6 +1250,235 @@ export function mergeChatSessions(local: ChatSession, remote: ChatSession): Chat
   };
 
   return newestLeafId ? activateNodePath(base, newestLeafId) : base;
+}
+
+/**
+ * Sorts a paper's (or workspace's) chat sessions with pinned chats anchored first
+ * (ordered by `pinnedAt ?? updatedAt` descending), followed by unpinned chats ordered
+ * by `updatedAt` descending.
+ */
+export function sortChatSessions(sessions: readonly ChatSession[]): ChatSession[] {
+  return [...sessions].sort((a, b) => {
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+    if (aPinned && bPinned) {
+      const aPinTime = a.pinnedAt ?? a.updatedAt;
+      const bPinTime = b.pinnedAt ?? b.updatedAt;
+      if (bPinTime !== aPinTime) {
+        return bPinTime - aPinTime;
+      }
+    }
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/**
+ * Toggles the pinned state of a chat session within its `PaperChatStore` without
+ * disturbing the session's chronological `updatedAt` timestamp (so unpinning returns it
+ * to its natural recency position while `pinUpdatedAt` enables clean cross-device sync).
+ */
+export function toggleSessionPin(
+  store: PaperChatStore,
+  sessionId: string,
+  now = Date.now(),
+): PaperChatStore {
+  const target = store.sessions[sessionId];
+  if (!target) {
+    return store;
+  }
+  const nextPinned = !target.pinned;
+  const nextSession: ChatSession = {
+    ...target,
+    pinned: nextPinned ? true : undefined,
+    pinnedAt: nextPinned ? now : undefined,
+    pinUpdatedAt: now,
+  };
+  if (!nextPinned) {
+    delete nextSession.pinned;
+    delete nextSession.pinnedAt;
+  }
+  return {
+    ...store,
+    updatedAt: now,
+    sessions: {
+      ...store.sessions,
+      [sessionId]: nextSession,
+    },
+  };
+}
+
+/**
+ * Replaces a matching `ApprovalProposal` by `id` anywhere in a `PaperChatStore`.
+ */
+export function replaceProposalInStore(
+  store: PaperChatStore,
+  updatedProposal: ApprovalProposal,
+  now = Date.now(),
+): { store: PaperChatStore; changed: boolean } {
+  let changed = false;
+  const nextSessions: Record<string, ChatSession> = {};
+  for (const [sid, session] of Object.entries(store.sessions)) {
+    let sessionChanged = false;
+    const nextNodes: Record<string, ChatNode> = {};
+    for (const [nid, node] of Object.entries(session.nodes)) {
+      if (node.proposals?.some((p) => p.id === updatedProposal.id)) {
+        sessionChanged = true;
+        changed = true;
+        nextNodes[nid] = {
+          ...node,
+          proposals: node.proposals.map((p) =>
+            p.id === updatedProposal.id ? updatedProposal : p,
+          ),
+          updatedAt: now,
+        };
+      } else {
+        nextNodes[nid] = node;
+      }
+    }
+    nextSessions[sid] = sessionChanged
+      ? { ...session, nodes: nextNodes, updatedAt: now }
+      : session;
+  }
+  if (!changed) {
+    return { store, changed: false };
+  }
+  return {
+    store: { ...store, sessions: nextSessions, updatedAt: now },
+    changed: true,
+  };
+}
+
+/**
+ * Replaces a matching `ClarificationRequest` by `id` anywhere in a `PaperChatStore`.
+ */
+export function replaceClarificationInStore(
+  store: PaperChatStore,
+  updatedClarification: import("../types").ClarificationRequest,
+  now = Date.now(),
+): { store: PaperChatStore; changed: boolean } {
+  let changed = false;
+  const nextSessions: Record<string, ChatSession> = {};
+  for (const [sid, session] of Object.entries(store.sessions)) {
+    let sessionChanged = false;
+    const nextNodes: Record<string, ChatNode> = {};
+    for (const [nid, node] of Object.entries(session.nodes)) {
+      if (node.clarifications?.some((c) => c.id === updatedClarification.id)) {
+        sessionChanged = true;
+        changed = true;
+        nextNodes[nid] = {
+          ...node,
+          clarifications: node.clarifications.map((c) =>
+            c.id === updatedClarification.id ? updatedClarification : c,
+          ),
+          updatedAt: now,
+        };
+      } else {
+        nextNodes[nid] = node;
+      }
+    }
+    nextSessions[sid] = sessionChanged
+      ? { ...session, nodes: nextNodes, updatedAt: now }
+      : session;
+  }
+  if (!changed) {
+    return { store, changed: false };
+  }
+  return {
+    store: { ...store, sessions: nextSessions, updatedAt: now },
+    changed: true,
+  };
+}
+
+/**
+ * Reconciles persisted proposals on load against live host proposal state:
+ * - Overlays any active in-flight `"applying"` snapshot or newly finished `"committed"`/`"undone"`/`"rejected"` result.
+ * - Automatically heals stale persisted `"applying"` proposals that are no longer running back to `"pending"`.
+ */
+export function reconcileStoreProposals(
+  store: PaperChatStore,
+  resolveProposalState: (proposalId: string) => {
+    live?: ApprovalProposal;
+    inFlight: boolean;
+  },
+  now = Date.now(),
+): { store: PaperChatStore; changed: boolean; needsPersist: boolean } {
+  let changed = false;
+  let needsPersist = false;
+  const nextSessions: Record<string, ChatSession> = {};
+
+  for (const [sid, session] of Object.entries(store.sessions)) {
+    let sessionChanged = false;
+    const nextNodes: Record<string, ChatNode> = {};
+
+    for (const [nid, node] of Object.entries(session.nodes)) {
+      if (!node.proposals || node.proposals.length === 0) {
+        nextNodes[nid] = node;
+        continue;
+      }
+
+      let nodeChanged = false;
+      const nextProposals = node.proposals.map((p) => {
+        const { live, inFlight } = resolveProposalState(p.id);
+        if (live) {
+          const liveIsNewer = live.updatedAt >= p.updatedAt;
+          const statusDiffers = live.status !== p.status || live.applyingProgress !== p.applyingProgress;
+          if (inFlight && live.status === "applying") {
+            if (statusDiffers) {
+              nodeChanged = true;
+              return live;
+            }
+            return p;
+          }
+          if (live.status !== "applying" && (p.status === "applying" || (liveIsNewer && statusDiffers))) {
+            nodeChanged = true;
+            needsPersist = true;
+            return live;
+          }
+        }
+        // Stale `"applying"` persisted from a prior session/interrupted write with no active host task
+        if (p.status === "applying" && !inFlight) {
+          nodeChanged = true;
+          needsPersist = true;
+          const healed: ApprovalProposal = {
+            ...p,
+            status: "pending",
+            updatedAt: now,
+          };
+          delete healed.applyingProgress;
+          return healed;
+        }
+        return p;
+      });
+
+      if (nodeChanged) {
+        sessionChanged = true;
+        changed = true;
+        nextNodes[nid] = {
+          ...node,
+          proposals: nextProposals,
+          updatedAt: now,
+        };
+      } else {
+        nextNodes[nid] = node;
+      }
+    }
+
+    nextSessions[sid] = sessionChanged
+      ? { ...session, nodes: nextNodes, updatedAt: now }
+      : session;
+  }
+
+  if (!changed) {
+    return { store, changed: false, needsPersist: false };
+  }
+  return {
+    store: { ...store, sessions: nextSessions, updatedAt: now },
+    changed: true,
+    needsPersist,
+  };
 }
 
 /**
@@ -836,7 +1552,26 @@ export function sanitizeStoreForPersistence(
             type: "media_ref",
             assetId: part.assetId,
             mimeType: part.mimeType,
-            caption: part.caption ?? "Attached media (binary omitted in Note sync mode)",
+            ...(part.caption ? { caption: part.caption } : {}),
+            ...(part.provider ? { provider: part.provider } : {}),
+            ...(part.model ? { model: part.model } : {}),
+          };
+        }
+        if (part.type === "file_ref") {
+          const cleanText =
+            typeof part.textContent === "string" && part.textContent.trim()
+              ? part.textContent
+                  .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g, "[omitted-inline-image]")
+                  .slice(0, 32_000)
+              : undefined;
+          return {
+            type: "file_ref",
+            assetId: part.assetId,
+            name: part.name,
+            mimeType: part.mimeType,
+            kind: part.kind,
+            ...(typeof part.byteSize === "number" ? { byteSize: part.byteSize } : {}),
+            ...(cleanText ? { textContent: cleanText } : {}),
           };
         }
         return part;
@@ -869,11 +1604,34 @@ export function sanitizeStoreForPersistence(
         rest.reasoningDurationMs = Math.round(node.reasoningDurationMs);
       }
       if (node.toolActivities?.length) rest.toolActivities = node.toolActivities;
-      if (node.proposals?.length) rest.proposals = node.proposals;
+      if (node.proposals?.length) {
+        // Never persist transient `"applying"` states to disk (prevents stuck cards after restarts or tab switches)
+        rest.proposals = node.proposals.map((p) => {
+          if (p.status === "applying") {
+            const clean = { ...p, status: "pending" as const };
+            delete clean.applyingProgress;
+            return clean;
+          }
+          if (p.applyingProgress !== undefined) {
+            const clean = { ...p };
+            delete clean.applyingProgress;
+            return clean;
+          }
+          return p;
+        });
+      }
+      if (node.clarifications?.length) {
+        // Never persist live `"pending"` clarification prompts to disk (prevents stuck cards after restarts)
+        rest.clarifications = node.clarifications.map((c) =>
+          c.status === "pending" ? { ...c, status: "cancelled" as const } : c,
+        );
+      }
       if (node.usage) rest.usage = node.usage;
       if (node.error) rest.error = node.error;
       if (node.citations?.length) rest.citations = node.citations;
       if (node.attachedQuotes?.length) rest.attachedQuotes = node.attachedQuotes;
+      if (node.attachedMentions?.length) rest.attachedMentions = node.attachedMentions;
+      if (node.attachedCommands?.length) rest.attachedCommands = node.attachedCommands;
       if (node.model) rest.model = node.model;
 
       cleanNodes[nodeId] = rest;
@@ -883,6 +1641,13 @@ export function sanitizeStoreForPersistence(
       id: session.id,
       title: session.title,
       scope: session.scope,
+      ...(session.pinned
+        ? {
+            pinned: true,
+            ...(typeof session.pinnedAt === "number" ? { pinnedAt: session.pinnedAt } : {}),
+          }
+        : {}),
+      ...(typeof session.pinUpdatedAt === "number" ? { pinUpdatedAt: session.pinUpdatedAt } : {}),
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       rootNodeIds: [...session.rootNodeIds],
@@ -1005,11 +1770,95 @@ export function parsePaperChatStore(
         attachedQuotes: Array.isArray(nObj.attachedQuotes)
           ? (nObj.attachedQuotes as Array<{ text: string; pageNumber?: number }>)
           : undefined,
+        attachedMentions: Array.isArray(nObj.attachedMentions)
+          ? (() => {
+              const validKinds = new Set<MentionKind>([
+                "item",
+                "pdf",
+                "snapshot",
+                "note",
+                "collection",
+                "tag",
+              ]);
+              const parsed: AttachedMentionContext[] = [];
+              for (const rawM of nObj.attachedMentions as unknown[]) {
+                if (!rawM || typeof rawM !== "object") continue;
+                const m = rawM as Record<string, unknown>;
+                const kind =
+                  typeof m.kind === "string" && validKinds.has(m.kind as MentionKind)
+                    ? (m.kind as MentionKind)
+                    : null;
+                const key = typeof m.key === "string" ? m.key.trim() : "";
+                const label = typeof m.label === "string" ? m.label.trim() : "";
+                if (!kind || !key || !label) continue;
+                parsed.push({
+                  id: typeof m.id === "string" && m.id.trim() ? m.id.trim() : `${kind}:${key}`,
+                  kind,
+                  key,
+                  libraryID:
+                    typeof m.libraryID === "number" && Number.isFinite(m.libraryID)
+                      ? m.libraryID
+                      : undefined,
+                  label,
+                  subtitle:
+                    typeof m.subtitle === "string" && m.subtitle.trim()
+                      ? m.subtitle.trim()
+                      : undefined,
+                  estimatedTokens:
+                    typeof m.estimatedTokens === "number" && Number.isFinite(m.estimatedTokens)
+                      ? Math.max(0, Math.round(m.estimatedTokens))
+                      : 0,
+                });
+              }
+              return parsed.length > 0 ? parsed : undefined;
+            })()
+          : undefined,
+        attachedCommands: Array.isArray(nObj.attachedCommands)
+          ? (() => {
+              const parsed: AttachedSlashCommand[] = [];
+              for (const rawC of nObj.attachedCommands as unknown[]) {
+                if (!rawC || typeof rawC !== "object") continue;
+                const c = rawC as Record<string, unknown>;
+                const kind =
+                  c.kind === "skill" || c.kind === "mcp" || c.kind === "tool" ? c.kind : null;
+                const trigger = typeof c.trigger === "string" ? c.trigger.trim() : "";
+                const label = typeof c.label === "string" ? c.label.trim() : "";
+                if (!kind || !trigger || !label) continue;
+                parsed.push({
+                  id: typeof c.id === "string" && c.id.trim() ? c.id.trim() : `${kind}:${trigger}`,
+                  kind,
+                  trigger,
+                  label,
+                  badge: typeof c.badge === "string" && c.badge.trim() ? c.badge.trim() : undefined,
+                  skillId:
+                    typeof c.skillId === "string" && c.skillId.trim()
+                      ? c.skillId.trim()
+                      : undefined,
+                  toolName:
+                    typeof c.toolName === "string" && c.toolName.trim()
+                      ? c.toolName.trim()
+                      : undefined,
+                  serverId:
+                    typeof c.serverId === "string" && c.serverId.trim()
+                      ? c.serverId.trim()
+                      : undefined,
+                  serverName:
+                    typeof c.serverName === "string" && c.serverName.trim()
+                      ? c.serverName.trim()
+                      : undefined,
+                });
+              }
+              return parsed.length > 0 ? parsed : undefined;
+            })()
+          : undefined,
         toolActivities: Array.isArray(nObj.toolActivities)
           ? (nObj.toolActivities as ToolActivityRecord[])
           : undefined,
         proposals: Array.isArray(nObj.proposals)
           ? (nObj.proposals as ChatNode["proposals"])
+          : undefined,
+        clarifications: Array.isArray(nObj.clarifications)
+          ? (nObj.clarifications as ChatNode["clarifications"])
           : undefined,
         createdAt: typeof nObj.createdAt === "number" ? nObj.createdAt : Date.now(),
         updatedAt: typeof nObj.updatedAt === "number" ? nObj.updatedAt : Date.now(),
@@ -1028,6 +1877,17 @@ export function parsePaperChatStore(
       title: typeof sObj.title === "string" && sObj.title.trim() ? sObj.title : "New chat",
       scope:
         sObj.scope === "collection" || sObj.scope === "library" ? sObj.scope : "paper",
+      ...(sObj.pinned === true
+        ? {
+            pinned: true,
+            ...(typeof sObj.pinnedAt === "number" && Number.isFinite(sObj.pinnedAt)
+              ? { pinnedAt: sObj.pinnedAt }
+              : {}),
+          }
+        : {}),
+      ...(typeof sObj.pinUpdatedAt === "number" && Number.isFinite(sObj.pinUpdatedAt)
+        ? { pinUpdatedAt: sObj.pinUpdatedAt }
+        : {}),
       createdAt: typeof sObj.createdAt === "number" ? sObj.createdAt : Date.now(),
       updatedAt: typeof sObj.updatedAt === "number" ? sObj.updatedAt : Date.now(),
       rootNodeIds,

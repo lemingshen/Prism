@@ -3,19 +3,78 @@ export interface SseEvent {
   data: string;
 }
 
+export interface ParseSseStreamOptions {
+  /** Optional maximum idle duration (ms) with zero bytes received before aborting a stalled stream. */
+  idleTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+export class SseIdleTimeoutError extends Error {
+  public readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(
+      `Stream timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s with no data received from the provider.`,
+    );
+    this.name = "SseIdleTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
+}
+
 /**
  * Incrementally parses a Server-Sent Events (SSE) byte stream into complete events.
  * Handles CRLF/LF line endings, multi-line `data:` blocks, UTF-8 chunk boundaries,
+ * optional raw-byte idle stall protection (reset on every chunk including SSE keep-alive pings),
  * and trailing flush at EOF.
  */
 export async function* parseSseStream(
   body: ReadableStream<Uint8Array>,
+  options?: ParseSseStreamOptions,
 ): AsyncGenerator<SseEvent, void, void> {
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
+  const idleTimeoutMs =
+    typeof options?.idleTimeoutMs === "number" &&
+    Number.isFinite(options.idleTimeoutMs) &&
+    options.idleTimeoutMs > 0
+      ? options.idleTimeoutMs
+      : 0;
   let buffer = "";
   let currentEvent = "message";
   let dataLines: string[] = [];
+
+  const readChunkWithIdleTimeout = async (): Promise<{
+    value?: Uint8Array;
+    done: boolean;
+  }> => {
+    if (idleTimeoutMs <= 0) {
+      return reader.read();
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let didIdleTimeout = false;
+    try {
+      const result = await Promise.race([
+        reader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            didIdleTimeout = true;
+            reject(new SseIdleTimeoutError(idleTimeoutMs));
+            if (!options?.signal?.aborted) {
+              void reader.cancel().catch(() => {});
+            }
+          }, idleTimeoutMs);
+        }),
+      ]);
+      if (didIdleTimeout) {
+        throw new SseIdleTimeoutError(idleTimeoutMs);
+      }
+      return result;
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  };
 
   const flushEvent = (): SseEvent | null => {
     if (dataLines.length === 0) {
@@ -33,7 +92,7 @@ export async function* parseSseStream(
 
   try {
     while (true) {
-      const { value, done } = await reader.read();
+      const { value, done } = await readChunkWithIdleTimeout();
       if (done) {
         buffer += decoder.decode();
         break;
@@ -86,6 +145,10 @@ export async function* parseSseStream(
       yield finalEvent;
     }
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors after timeout cancellation
+    }
   }
 }

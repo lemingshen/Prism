@@ -3,9 +3,13 @@
  * - Manages user-added external MCP servers (Streamable HTTP / SSE + local stdio on desktop Gecko)
  * - Stores bearer/auth tokens strictly in `Services.logins` via `credentialStore("mcp")`
  * - Auto-discovers tools via `initialize` + `tools/list` and exposes them to `runChatWithTools`
- * - Enforces per-server safety policies (`ask` default | `auto-read` | `trusted`)
+ * - Enforces per-server Read & Write approval policies (`ask` default | `auto-read` | `auto-write` | `trusted`)
  */
 
+import {
+  doesMcpToolRequireApproval,
+  VALID_MCP_SAFETY_POLICIES,
+} from "../core/agentApproval";
 import {
   buildMcpJsonRpcRequest,
   extractMcpToolCallText,
@@ -28,7 +32,7 @@ import { credentialStore } from "./credentialStore";
 import { logger } from "./logger";
 import { isLocalEndpointUrl } from "./zoteroDbHelpers";
 
-const VALID_POLICIES = new Set<McpSafetyPolicy>(["ask", "auto-read", "trusted"]);
+const VALID_POLICIES = new Set<McpSafetyPolicy>(VALID_MCP_SAFETY_POLICIES);
 
 interface RuntimeServerState {
   health: "idle" | "connected" | "error";
@@ -114,18 +118,53 @@ function writeCachedToolsMap(map: Record<string, McpDiscoveredTool[]>): void {
   }
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  if (typeof AbortController !== "function" || timeoutMs <= 0) {
+    return fetch(url, init);
+  }
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      ctrl.abort();
+    } catch {
+      // Ignore abort errors
+    }
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `MCP HTTP request to ${url} timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s.`,
+        { cause: err },
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sendHttpMcpRpc(
   server: ExternalMcpServerConfig,
   authToken: string,
   payload: unknown,
   sessionId?: string,
   expectResponse = true,
+  timeoutMs = 20_000,
 ): Promise<{ json: ReturnType<typeof parseMcpHttpResponse>; sessionId?: string; status: number }> {
   const url = server.url?.trim();
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error("Invalid MCP server URL (expected http:// or https://).");
   }
 
+  const effectiveTimeoutMs = expectResponse ? timeoutMs : Math.min(timeoutMs, 5_000);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
@@ -160,11 +199,15 @@ async function sendHttpMcpRpc(
   // Prefer native fetch on localhost so local MCP servers still work when Zotero is offline
   if (isLocalEndpointUrl(url) && typeof fetch === "function") {
     try {
-      const resp = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-      });
+      const resp = await fetchWithTimeout(
+        url,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        },
+        effectiveTimeoutMs,
+      );
       const text = await resp.text();
       if (!resp.ok && expectResponse) {
         throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -187,7 +230,7 @@ async function sendHttpMcpRpc(
     const xhr = await zoteroHttp.request("POST", url, {
       headers,
       body: JSON.stringify(payload),
-      timeout: 20_000,
+      timeout: effectiveTimeoutMs,
       noCache: true,
       successCodes: false,
     });
@@ -207,11 +250,15 @@ async function sendHttpMcpRpc(
     };
   }
 
-  const resp = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-  });
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    },
+    effectiveTimeoutMs,
+  );
   const text = await resp.text();
   if (!resp.ok && expectResponse) {
     throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -564,9 +611,7 @@ class McpClientManager {
    * Checks whether an external MCP tool call must be routed through an inline Approval Card (`FR-8.4`).
    */
   public requiresUserApproval(server: ExternalMcpServerSummary, tool: McpDiscoveredTool): boolean {
-    if (server.safetyPolicy === "trusted") return false;
-    if (server.safetyPolicy === "auto-read") return !tool.readOnlyHint;
-    return true; // "ask" default
+    return doesMcpToolRequireApproval(server.safetyPolicy, tool.readOnlyHint);
   }
 
   /**

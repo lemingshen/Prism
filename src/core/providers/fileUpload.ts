@@ -33,7 +33,19 @@ interface CachedProviderFile {
   expiresAt: number;
 }
 
+interface FilesApiUnavailableEntry {
+  until: number;
+  reason: string;
+}
+
 const uploadedFileCache = new Map<string, CachedProviderFile>();
+const filesApiUnavailableCache = new Map<string, FilesApiUnavailableEntry>();
+
+/** Default per-request ceiling for Provider Files API uploads before falling back to native inline PDF. */
+export const DEFAULT_FILES_API_TIMEOUT_MS = 15_000;
+const DEFAULT_GEMINI_POLL_TIMEOUT_MS = 6_000;
+const DEFAULT_GEMINI_POLL_TOTAL_BUDGET_MS = 10_000;
+const FILES_API_NEGATIVE_CACHE_TTL_MS = 20 * 60_000;
 
 const MAX_BYTES_BY_STRATEGY: Record<Exclude<PdfUploadStrategy, "none">, number> = {
   "claude-files": 32 * 1024 * 1024, // Anthropic PDF limit: 32 MB
@@ -49,10 +61,83 @@ const MAX_INLINE_BYTES_BY_STRATEGY: Record<Exclude<PdfUploadStrategy, "none">, n
 
 export function clearUploadedFileCache(): void {
   uploadedFileCache.clear();
+  filesApiUnavailableCache.clear();
 }
 
 export function evictUploadedFileCache(cacheKey: string): void {
   uploadedFileCache.delete(cacheKey);
+}
+
+function buildFilesApiEndpointKey(
+  profileId: string,
+  baseUrl: string,
+  strategy: PdfUploadStrategy,
+): string {
+  return `${profileId}|${baseUrl}|${strategy}`;
+}
+
+function isEndpointUnavailableHttpStatus(status: number): boolean {
+  return (
+    status === 404 ||
+    status === 405 ||
+    status === 415 ||
+    status === 501 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+function createLinkedTimeout(
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+  abortCtor?: typeof AbortController,
+): {
+  signal: AbortSignal | undefined;
+  didTimeout: () => boolean;
+  cleanup: () => void;
+} {
+  const Ctor = abortCtor ?? (typeof AbortController === "function" ? AbortController : undefined);
+  if (!Ctor || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return { signal: parentSignal, didTimeout: () => false, cleanup: () => {} };
+  }
+  const ctrl = new Ctor();
+  let timedOut = false;
+  const onParentAbort = () => {
+    try {
+      ctrl.abort();
+    } catch {
+      // Ignore cross-compartment abort errors
+    }
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort();
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      ctrl.abort();
+    } catch {
+      // Ignore abort errors
+    }
+  }, timeoutMs);
+  return {
+    signal: ctrl.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onParentAbort);
+    },
+  };
+}
+
+interface FilesApiAttemptResult {
+  ref: string | null;
+  unavailableReason?: string;
 }
 
 export function buildPdfUploadCacheKey(input: {
@@ -171,7 +256,9 @@ async function uploadToAnthropicFiles(options: {
   bytes: Uint8Array;
   fetchImpl: FetchLike;
   signal?: AbortSignal;
-}): Promise<string | null> {
+  timeoutMs: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<FilesApiAttemptResult> {
   const { body, contentType } = buildMultipartFormData({
     file: {
       fieldName: "file",
@@ -188,17 +275,40 @@ async function uploadToAnthropicFiles(options: {
   if (options.apiKey.trim()) {
     baseHeaders["x-api-key"] = options.apiKey.trim();
   }
-  const res = await options.fetchImpl(`${options.baseUrl}/files`, {
-    method: "POST",
-    headers: mergeProfileHeaders(baseHeaders, options.customHeaders),
-    body: body as unknown as BodyInit,
-    signal: options.signal,
-  });
-  if (!res.ok) {
-    return null;
+  const linked = createLinkedTimeout(
+    options.timeoutMs,
+    options.signal,
+    options.abortControllerCtor,
+  );
+  try {
+    const res = await options.fetchImpl(`${options.baseUrl}/files`, {
+      method: "POST",
+      headers: mergeProfileHeaders(baseHeaders, options.customHeaders),
+      body: body as unknown as BodyInit,
+      signal: linked.signal,
+    });
+    if (!res.ok) {
+      return {
+        ref: null,
+        unavailableReason: isEndpointUnavailableHttpStatus(res.status)
+          ? `HTTP ${res.status}`
+          : undefined,
+      };
+    }
+    const parsed = (await res.json().catch(() => null)) as { id?: string } | null;
+    const id = typeof parsed?.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
+    return { ref: id };
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw err;
+    }
+    if (linked.didTimeout()) {
+      return { ref: null, unavailableReason: `timeout (${Math.round(options.timeoutMs / 1000)}s)` };
+    }
+    throw err;
+  } finally {
+    linked.cleanup();
   }
-  const parsed = (await res.json().catch(() => null)) as { id?: string } | null;
-  return typeof parsed?.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
 }
 
 async function uploadToOpenAiFiles(options: {
@@ -209,7 +319,9 @@ async function uploadToOpenAiFiles(options: {
   bytes: Uint8Array;
   fetchImpl: FetchLike;
   signal?: AbortSignal;
-}): Promise<string | null> {
+  timeoutMs: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<FilesApiAttemptResult> {
   const { body, contentType } = buildMultipartFormData({
     fields: [{ name: "purpose", value: "user_data" }],
     file: {
@@ -225,17 +337,40 @@ async function uploadToOpenAiFiles(options: {
   if (options.apiKey.trim()) {
     baseHeaders.Authorization = `Bearer ${options.apiKey.trim()}`;
   }
-  const res = await options.fetchImpl(`${options.baseUrl}/files`, {
-    method: "POST",
-    headers: mergeProfileHeaders(baseHeaders, options.customHeaders),
-    body: body as unknown as BodyInit,
-    signal: options.signal,
-  });
-  if (!res.ok) {
-    return null;
+  const linked = createLinkedTimeout(
+    options.timeoutMs,
+    options.signal,
+    options.abortControllerCtor,
+  );
+  try {
+    const res = await options.fetchImpl(`${options.baseUrl}/files`, {
+      method: "POST",
+      headers: mergeProfileHeaders(baseHeaders, options.customHeaders),
+      body: body as unknown as BodyInit,
+      signal: linked.signal,
+    });
+    if (!res.ok) {
+      return {
+        ref: null,
+        unavailableReason: isEndpointUnavailableHttpStatus(res.status)
+          ? `HTTP ${res.status}`
+          : undefined,
+      };
+    }
+    const parsed = (await res.json().catch(() => null)) as { id?: string } | null;
+    const id = typeof parsed?.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
+    return { ref: id };
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw err;
+    }
+    if (linked.didTimeout()) {
+      return { ref: null, unavailableReason: `timeout (${Math.round(options.timeoutMs / 1000)}s)` };
+    }
+    throw err;
+  } finally {
+    linked.cleanup();
   }
-  const parsed = (await res.json().catch(() => null)) as { id?: string } | null;
-  return typeof parsed?.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
 }
 
 function buildGeminiUploadStartUrl(baseUrl: string): string {
@@ -257,7 +392,9 @@ async function uploadToGeminiFiles(options: {
   bytes: Uint8Array;
   fetchImpl: FetchLike;
   signal?: AbortSignal;
-}): Promise<string | null> {
+  timeoutMs: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<FilesApiAttemptResult> {
   const startUrl = buildGeminiUploadStartUrl(options.baseUrl);
   const startHeaders = mergeProfileHeaders(
     {
@@ -271,39 +408,81 @@ async function uploadToGeminiFiles(options: {
     options.customHeaders,
   );
 
-  const startRes = await options.fetchImpl(startUrl, {
-    method: "POST",
-    headers: startHeaders,
-    body: JSON.stringify({
-      file: {
-        display_name: (options.title || options.filename).slice(0, 120),
-      },
-    }),
-    signal: options.signal,
-  });
+  const startLinked = createLinkedTimeout(
+    options.timeoutMs,
+    options.signal,
+    options.abortControllerCtor,
+  );
+  let startRes: Response;
+  try {
+    startRes = await options.fetchImpl(startUrl, {
+      method: "POST",
+      headers: startHeaders,
+      body: JSON.stringify({
+        file: {
+          display_name: (options.title || options.filename).slice(0, 120),
+        },
+      }),
+      signal: startLinked.signal,
+    });
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    if (startLinked.didTimeout()) {
+      return { ref: null, unavailableReason: `timeout (${Math.round(options.timeoutMs / 1000)}s)` };
+    }
+    throw err;
+  } finally {
+    startLinked.cleanup();
+  }
   if (!startRes.ok) {
-    return null;
+    return {
+      ref: null,
+      unavailableReason: isEndpointUnavailableHttpStatus(startRes.status)
+        ? `HTTP ${startRes.status}`
+        : undefined,
+    };
   }
 
   const uploadUrl =
     startRes.headers?.get?.("x-goog-upload-url") ??
     startRes.headers?.get?.("X-Goog-Upload-URL");
   if (!uploadUrl) {
-    return null;
+    return { ref: null };
   }
 
-  const uploadRes = await options.fetchImpl(uploadUrl, {
-    method: "POST",
-    headers: {
-      "Content-Length": String(options.bytes.byteLength),
-      "X-Goog-Upload-Offset": "0",
-      "X-Goog-Upload-Command": "upload, finalize",
-    },
-    body: options.bytes as unknown as BodyInit,
-    signal: options.signal,
-  });
+  const uploadLinked = createLinkedTimeout(
+    options.timeoutMs,
+    options.signal,
+    options.abortControllerCtor,
+  );
+  let uploadRes: Response;
+  try {
+    uploadRes = await options.fetchImpl(uploadUrl, {
+      method: "POST",
+      headers: {
+        "Content-Length": String(options.bytes.byteLength),
+        "X-Goog-Upload-Offset": "0",
+        "X-Goog-Upload-Command": "upload, finalize",
+      },
+      body: options.bytes as unknown as BodyInit,
+      signal: uploadLinked.signal,
+    });
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    if (uploadLinked.didTimeout()) {
+      return { ref: null, unavailableReason: `timeout (${Math.round(options.timeoutMs / 1000)}s)` };
+    }
+    throw err;
+  } finally {
+    uploadLinked.cleanup();
+  }
   if (!uploadRes.ok) {
-    return null;
+    return {
+      ref: null,
+      unavailableReason: isEndpointUnavailableHttpStatus(uploadRes.status)
+        ? `HTTP ${uploadRes.status}`
+        : undefined,
+    };
   }
 
   const uploaded = (await uploadRes.json().catch(() => null)) as {
@@ -316,36 +495,51 @@ async function uploadToGeminiFiles(options: {
   const fileUri = typeof fileObj?.uri === "string" ? fileObj.uri.trim() : "";
   const fileName = typeof fileObj?.name === "string" ? fileObj.name.trim() : "";
   if (!fileUri) {
-    return null;
+    return { ref: null };
   }
 
-  // Wait briefly if Gemini reports `PROCESSING` before using the file URI
+  // Wait briefly if Gemini reports `PROCESSING` before using the file URI (strictly bounded)
   if (fileObj?.state === "PROCESSING" && fileName) {
     const statusUrl = `${options.baseUrl.replace(/\/+$/, "")}/${fileName.replace(/^\/+/, "")}`;
-    for (let attempt = 0; attempt < 15; attempt += 1) {
-      if (options.signal?.aborted) return null;
+    const pollDeadline = Date.now() + DEFAULT_GEMINI_POLL_TOTAL_BUDGET_MS;
+    for (let attempt = 0; attempt < 15 && Date.now() < pollDeadline; attempt += 1) {
+      if (options.signal?.aborted) return { ref: null };
       await new Promise((resolve) => setTimeout(resolve, 600));
-      const checkRes = await options.fetchImpl(statusUrl, {
-        method: "GET",
-        headers: mergeProfileHeaders(
-          { "x-goog-api-key": options.apiKey.trim() },
-          options.customHeaders,
-        ),
-        signal: options.signal,
-      }).catch(() => null);
+      const pollLinked = createLinkedTimeout(
+        Math.min(DEFAULT_GEMINI_POLL_TIMEOUT_MS, Math.max(1_000, pollDeadline - Date.now())),
+        options.signal,
+        options.abortControllerCtor,
+      );
+      let checkRes: Response | null;
+      try {
+        checkRes = await options.fetchImpl(statusUrl, {
+          method: "GET",
+          headers: mergeProfileHeaders(
+            { "x-goog-api-key": options.apiKey.trim() },
+            options.customHeaders,
+          ),
+          signal: pollLinked.signal,
+        });
+      } catch {
+        checkRes = null;
+      } finally {
+        pollLinked.cleanup();
+      }
       if (!checkRes?.ok) break;
       const info = (await checkRes.json().catch(() => null)) as { state?: string } | null;
       if (info?.state === "ACTIVE") break;
-      if (info?.state === "FAILED") return null;
+      if (info?.state === "FAILED") return { ref: null };
     }
   }
 
-  return fileUri;
+  return { ref: fileUri };
 }
 
 /**
  * Ensures a raw PDF binary is uploaded (or prepared as inline raw PDF fallback) for the
  * target provider's native document interface, reusing cached file IDs/URIs across turns.
+ * Applies strict per-upload timeouts and negative endpoint caching so unresponsive or
+ * unsupported `/v1/files` proxies fall back immediately to native inline PDF delivery.
  * Returns `null` when the PDF exceeds provider limits or cannot be delivered natively.
  */
 export async function prepareProviderPdfDocument(options: {
@@ -361,7 +555,16 @@ export async function prepareProviderPdfDocument(options: {
   fetchImpl?: FetchLike;
   signal?: AbortSignal;
   forceReupload?: boolean;
-}): Promise<{ prepared: PreparedProviderPdf; cacheKey: string } | null> {
+  uploadTimeoutMs?: number;
+  abortControllerCtor?: typeof AbortController;
+  onFilesApiAttemptStart?: () => void;
+}): Promise<{
+  prepared: PreparedProviderPdf;
+  cacheKey: string;
+  cacheHit?: boolean;
+  uploadDurationMs?: number;
+  filesApiFallbackReason?: string;
+} | null> {
   const { strategy, bytes } = options;
   if (strategy === "none" || bytes.byteLength === 0) {
     return null;
@@ -387,84 +590,128 @@ export async function prepareProviderPdfDocument(options: {
   if (!options.forceReupload) {
     const cached = uploadedFileCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { prepared: cached.prepared, cacheKey };
+      return { prepared: cached.prepared, cacheKey, cacheHit: true, uploadDurationMs: 0 };
     }
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const safeFilename = sanitizeUploadFilename(options.filename);
+  const timeoutMs = options.uploadTimeoutMs ?? DEFAULT_FILES_API_TIMEOUT_MS;
+  const endpointKey = buildFilesApiEndpointKey(options.profile.id, baseUrl, strategy);
+  const negEntry = !options.forceReupload ? filesApiUnavailableCache.get(endpointKey) : undefined;
+  const skipFilesApi = Boolean(negEntry && negEntry.until > Date.now());
+  let fallbackReason: string | undefined = skipFilesApi
+    ? `cached unavailable (${negEntry!.reason})`
+    : undefined;
+  const uploadStartedAt = Date.now();
 
   // 1. Primary path: Provider's official Files API (upload once, reference by file_id / fileUri)
-  try {
-    if (strategy === "claude-files") {
-      const fileId = await uploadToAnthropicFiles({
-        baseUrl,
-        apiKey: options.apiKey,
-        customHeaders: options.profile.customHeaders,
-        filename: safeFilename,
-        bytes,
-        fetchImpl,
-        signal: options.signal,
-      });
-      if (fileId) {
-        const prepared: PreparedProviderPdf = {
+  if (!skipFilesApi) {
+    options.onFilesApiAttemptStart?.();
+    try {
+      let attempt: FilesApiAttemptResult = { ref: null };
+      if (strategy === "claude-files") {
+        attempt = await uploadToAnthropicFiles({
+          baseUrl,
+          apiKey: options.apiKey,
+          customHeaders: options.profile.customHeaders,
+          filename: safeFilename,
+          bytes,
+          fetchImpl,
+          signal: options.signal,
+          timeoutMs,
+          abortControllerCtor: options.abortControllerCtor,
+        });
+        if (attempt.ref) {
+          filesApiUnavailableCache.delete(endpointKey);
+          const prepared: PreparedProviderPdf = {
+            filename: safeFilename,
+            title: options.title,
+            fileId: attempt.ref,
+            method: "claude-files",
+            cacheControl: true,
+          };
+          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
+          return {
+            prepared,
+            cacheKey,
+            cacheHit: false,
+            uploadDurationMs: Date.now() - uploadStartedAt,
+          };
+        }
+      } else if (strategy === "openai-files") {
+        attempt = await uploadToOpenAiFiles({
+          baseUrl,
+          apiKey: options.apiKey,
+          customHeaders: options.profile.customHeaders,
+          filename: safeFilename,
+          bytes,
+          fetchImpl,
+          signal: options.signal,
+          timeoutMs,
+          abortControllerCtor: options.abortControllerCtor,
+        });
+        if (attempt.ref) {
+          filesApiUnavailableCache.delete(endpointKey);
+          const prepared: PreparedProviderPdf = {
+            filename: safeFilename,
+            title: options.title,
+            fileId: attempt.ref,
+            method: "openai-files",
+          };
+          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
+          return {
+            prepared,
+            cacheKey,
+            cacheHit: false,
+            uploadDurationMs: Date.now() - uploadStartedAt,
+          };
+        }
+      } else if (strategy === "gemini-files") {
+        attempt = await uploadToGeminiFiles({
+          baseUrl,
+          apiKey: options.apiKey,
+          customHeaders: options.profile.customHeaders,
           filename: safeFilename,
           title: options.title,
-          fileId,
-          method: "claude-files",
-          cacheControl: true,
-        };
-        uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
-        return { prepared, cacheKey };
+          bytes,
+          fetchImpl,
+          signal: options.signal,
+          timeoutMs,
+          abortControllerCtor: options.abortControllerCtor,
+        });
+        if (attempt.ref) {
+          filesApiUnavailableCache.delete(endpointKey);
+          const prepared: PreparedProviderPdf = {
+            filename: safeFilename,
+            title: options.title,
+            fileUri: attempt.ref,
+            method: "gemini-files",
+          };
+          // Gemini Files API retains files for 48 hours; cache for 44 hours
+          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 44 * 60 * 60_000 });
+          return {
+            prepared,
+            cacheKey,
+            cacheHit: false,
+            uploadDurationMs: Date.now() - uploadStartedAt,
+          };
+        }
       }
-    } else if (strategy === "openai-files") {
-      const fileId = await uploadToOpenAiFiles({
-        baseUrl,
-        apiKey: options.apiKey,
-        customHeaders: options.profile.customHeaders,
-        filename: safeFilename,
-        bytes,
-        fetchImpl,
-        signal: options.signal,
-      });
-      if (fileId) {
-        const prepared: PreparedProviderPdf = {
-          filename: safeFilename,
-          title: options.title,
-          fileId,
-          method: "openai-files",
-        };
-        uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
-        return { prepared, cacheKey };
+      if (attempt.unavailableReason) {
+        fallbackReason = attempt.unavailableReason;
+        filesApiUnavailableCache.set(endpointKey, {
+          until: Date.now() + FILES_API_NEGATIVE_CACHE_TTL_MS,
+          reason: attempt.unavailableReason,
+        });
       }
-    } else if (strategy === "gemini-files") {
-      const fileUri = await uploadToGeminiFiles({
-        baseUrl,
-        apiKey: options.apiKey,
-        customHeaders: options.profile.customHeaders,
-        filename: safeFilename,
-        title: options.title,
-        bytes,
-        fetchImpl,
-        signal: options.signal,
-      });
-      if (fileUri) {
-        const prepared: PreparedProviderPdf = {
-          filename: safeFilename,
-          title: options.title,
-          fileUri,
-          method: "gemini-files",
-        };
-        // Gemini Files API retains files for 48 hours; cache for 44 hours
-        uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 44 * 60 * 60_000 });
-        return { prepared, cacheKey };
+    } catch (err) {
+      if (options.signal?.aborted) {
+        return null;
       }
+      fallbackReason = err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120);
+      // Fall through to inline raw PDF document block below if supported and within size cap
     }
-  } catch {
-    if (options.signal?.aborted) {
-      return null;
-    }
-    // Fall through to inline raw PDF document block below if supported and within size cap
   }
 
   // 2. Fallback: Native raw PDF inline document (still zero text pre-processing — useful for proxies without `/v1/files`)
@@ -494,7 +741,13 @@ export async function prepareProviderPdfDocument(options: {
             };
     // Cache inline base64 briefly (30 min) so follow-up turns avoid re-reading/re-encoding the file
     uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 30 * 60_000 });
-    return { prepared, cacheKey };
+    return {
+      prepared,
+      cacheKey,
+      cacheHit: false,
+      uploadDurationMs: Date.now() - uploadStartedAt,
+      filesApiFallbackReason: fallbackReason,
+    };
   }
 
   return null;

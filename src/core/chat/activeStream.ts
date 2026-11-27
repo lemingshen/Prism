@@ -1,17 +1,23 @@
 import type {
   ActiveStreamSnapshot,
   ApprovalProposal,
+  ChatNode,
   ChatScope,
+  ChatSession,
   CitationAnchor,
+  ClarificationRequest,
   GeneratedAudioOutput,
   GeneratedImageOutput,
   PaperChatStore,
+  PendingMediaBlob,
   ProviderErrorAction,
   ProviderErrorCode,
   ReasoningEffort,
+  StreamStatusPhase,
   TokenUsage,
   ToolActivityRecord,
 } from "../types";
+import { createUuid } from "../uiHelpers";
 import { updateNode, withMarkdownText } from "./tree";
 
 export interface ActiveStreamState {
@@ -23,6 +29,7 @@ export interface ActiveStreamState {
   libraryID?: number;
   model: string;
   reasoningEffort?: ReasoningEffort;
+  statusPhase?: StreamStatusPhase | null;
   text: string;
   reasoning: string;
   isReasoningActive: boolean;
@@ -30,6 +37,7 @@ export interface ActiveStreamState {
   activeReasoningSegmentStartAt: number | null;
   toolActivities: ToolActivityRecord[];
   proposals: ApprovalProposal[];
+  clarifications?: ClarificationRequest[];
   ephemeralImages: GeneratedImageOutput[];
   ephemeralAudios: GeneratedAudioOutput[];
 }
@@ -98,6 +106,37 @@ export function mergeProposalsPreservingResolved(
   return result;
 }
 
+export function upsertClarificationList(
+  existing: ClarificationRequest[] | undefined,
+  incoming: ClarificationRequest,
+): ClarificationRequest[] {
+  const list = existing ?? [];
+  const idx = list.findIndex((item) => item.id === incoming.id);
+  if (idx === -1) {
+    return [...list, incoming];
+  }
+  return list.map((item, i) => (i === idx ? incoming : item));
+}
+
+export function mergeClarificationsPreservingResolved(
+  existing: ClarificationRequest[] | undefined,
+  incoming: ClarificationRequest[] | undefined,
+  finalizePendingAsCancelled = false,
+): ClarificationRequest[] | undefined {
+  const merged = [...(existing ?? [])];
+  for (const clar of incoming ?? []) {
+    const idx = merged.findIndex((item) => item.id === clar.id);
+    if (idx === -1) {
+      merged.push(clar);
+    } else if (merged[idx]!.status === "pending" || clar.status !== "pending") {
+      merged[idx] = clar;
+    }
+  }
+  if (merged.length === 0) return existing;
+  if (!finalizePendingAsCancelled) return merged;
+  return merged.map((c) => (c.status === "pending" ? { ...c, status: "cancelled" as const } : c));
+}
+
 export function toActiveStreamSnapshot(stream: ActiveStreamState): ActiveStreamSnapshot {
   return {
     requestId: stream.requestId,
@@ -106,6 +145,7 @@ export function toActiveStreamSnapshot(stream: ActiveStreamState): ActiveStreamS
     assistantNodeId: stream.assistantNodeId,
     model: stream.model,
     reasoningEffort: stream.reasoningEffort,
+    statusPhase: stream.statusPhase ?? null,
     isReasoningActive: stream.isReasoningActive,
     accumulatedReasoningMs: stream.accumulatedReasoningMs,
     activeReasoningSegmentStartAt: stream.activeReasoningSegmentStartAt,
@@ -152,6 +192,10 @@ export function overlayActiveStreamOnStore(
       toolActivities:
         stream.toolActivities.length > 0 ? [...stream.toolActivities] : node.toolActivities,
       proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+      clarifications: mergeClarificationsPreservingResolved(
+        node.clarifications,
+        stream.clarifications,
+      ),
       ephemeralImages:
         stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
       ephemeralAudios:
@@ -217,6 +261,11 @@ export function applyCompletedStreamToStore(
     reasoningDurationMs: completion.reasoningDurationMs ?? node.reasoningDurationMs,
     toolActivities: finalizedTools,
     proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+    clarifications: mergeClarificationsPreservingResolved(
+      node.clarifications,
+      stream.clarifications,
+      true,
+    ),
     ephemeralImages:
       stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
     ephemeralAudios:
@@ -268,6 +317,15 @@ export function applyFailedStreamToStore(
     errorAction: failure.action,
     toolActivities: finalizedTools,
     proposals: mergeProposalsPreservingResolved(node.proposals, stream.proposals),
+    clarifications: mergeClarificationsPreservingResolved(
+      node.clarifications,
+      stream.clarifications,
+      true,
+    ),
+    ephemeralImages:
+      stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
+    ephemeralAudios:
+      stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
     updatedAt: now,
   }));
 
@@ -278,5 +336,113 @@ export function applyFailedStreamToStore(
       ...store.sessions,
       [stream.sessionId]: nextSess,
     },
+  };
+}
+
+/**
+ * Converts every `ephemeralImages` and `ephemeralAudios` entry across a store into persistent
+ * `media_ref` content parts plus `PendingMediaBlob[]` ready for synced Zotero storage.
+ * Reuses deterministic `assetId`s when already assigned by the host and deduplicates against
+ * existing `media_ref` entries on each node so concurrent UI & host saves never lose or duplicate media.
+ */
+export function materializeEphemeralMediaOnStore(
+  store: PaperChatStore,
+  extraPendingMedia: PendingMediaBlob[] = [],
+): {
+  store: PaperChatStore;
+  pendingMedia: PendingMediaBlob[];
+  newDataUrls: Record<string, string>;
+  mutated: boolean;
+} {
+  const pendingMediaById = new Map<string, PendingMediaBlob>();
+  for (const blob of extraPendingMedia) {
+    pendingMediaById.set(blob.assetId, blob);
+  }
+  const newDataUrls: Record<string, string> = {};
+  let mutated = false;
+
+  const updatedSessions: Record<string, ChatSession> = {};
+  for (const [sid, session] of Object.entries(store.sessions)) {
+    let sessionChanged = false;
+    const updatedNodes: Record<string, ChatNode> = {};
+    for (const [nid, node] of Object.entries(session.nodes)) {
+      const hasImages = Boolean(node.ephemeralImages && node.ephemeralImages.length > 0);
+      const hasAudios = Boolean(node.ephemeralAudios && node.ephemeralAudios.length > 0);
+      if (hasImages || hasAudios) {
+        sessionChanged = true;
+        mutated = true;
+        const nextParts = [...node.parts];
+        const existingAssetIds = new Set(
+          nextParts
+            .filter((p): p is Extract<ChatNode["parts"][number], { type: "media_ref" }> => p.type === "media_ref")
+            .map((p) => p.assetId),
+        );
+
+        for (const img of node.ephemeralImages ?? []) {
+          const assetId = img.assetId?.trim() || `img-${createUuid().slice(0, 12)}`;
+          const caption = img.caption?.trim() || "Generated image";
+          if (!pendingMediaById.has(assetId)) {
+            pendingMediaById.set(assetId, {
+              assetId,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+              caption,
+              ...(img.provider ? { provider: img.provider } : {}),
+              ...(img.model ? { model: img.model } : {}),
+            });
+          }
+          newDataUrls[assetId] = `data:${img.mimeType};base64,${img.dataBase64}`;
+          if (!existingAssetIds.has(assetId)) {
+            existingAssetIds.add(assetId);
+            nextParts.push({
+              type: "media_ref",
+              assetId,
+              mimeType: img.mimeType,
+              caption,
+              ...(img.provider ? { provider: img.provider } : {}),
+              ...(img.model ? { model: img.model } : {}),
+            });
+          }
+        }
+
+        for (const aud of node.ephemeralAudios ?? []) {
+          const assetId = aud.assetId?.trim() || `aud-${createUuid().slice(0, 12)}`;
+          const caption = aud.transcript?.trim() || "Generated audio";
+          if (!pendingMediaById.has(assetId)) {
+            pendingMediaById.set(assetId, {
+              assetId,
+              mimeType: aud.mimeType,
+              dataBase64: aud.dataBase64,
+              caption,
+            });
+          }
+          newDataUrls[assetId] = `data:${aud.mimeType};base64,${aud.dataBase64}`;
+          if (!existingAssetIds.has(assetId)) {
+            existingAssetIds.add(assetId);
+            nextParts.push({
+              type: "media_ref",
+              assetId,
+              mimeType: aud.mimeType,
+              caption,
+            });
+          }
+        }
+
+        const copy: ChatNode = { ...node, parts: nextParts };
+        delete copy.ephemeralImages;
+        delete copy.ephemeralAudios;
+        updatedNodes[nid] = copy;
+      } else {
+        updatedNodes[nid] = node;
+      }
+    }
+    updatedSessions[sid] = sessionChanged ? { ...session, nodes: updatedNodes } : session;
+  }
+
+  return {
+    store: mutated ? { ...store, sessions: updatedSessions, updatedAt: Date.now() } : store,
+    pendingMedia: Array.from(pendingMediaById.values()),
+    newDataUrls,
+    mutated,
   };
 }

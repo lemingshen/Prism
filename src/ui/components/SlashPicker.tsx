@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { SlashCommandCandidate } from "../../core/types";
 import { useI18n } from "../i18nContext";
-import { CloseIcon, SparklesIcon } from "./Icons";
+import { CloseIcon, GlobeIcon, SparklesIcon } from "./Icons";
 
 interface SlashPickerProps {
   query: string;
@@ -78,8 +78,12 @@ export function SlashPicker({
                 onSelect(item);
               }}
             >
-              <span class="prism-mention-icon kind-slash-skill">
-                <SparklesIcon size={12} />
+              <span
+                class={`prism-mention-icon ${
+                  item.kind === "mcp" ? "kind-slash-mcp" : "kind-slash-skill"
+                }`}
+              >
+                {item.kind === "mcp" ? <GlobeIcon size={12} /> : <SparklesIcon size={12} />}
               </span>
               <span class="prism-mention-body">
                 <span class="prism-mention-label">

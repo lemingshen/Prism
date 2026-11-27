@@ -8,6 +8,7 @@
  * cannot be verified cleanly.
  */
 
+import { getDescendantCollectionKeys } from "../core/libraryMutations";
 import {
   evaluatePrivacyGuardrail,
   isLocalEndpointUrl,
@@ -269,8 +270,19 @@ export async function evaluatePrivacyForZoteroTargets(params: {
   const touchedCollectionKeys: string[] = [];
   for (const rawColKey of params.touchedCollectionKeys ?? []) {
     const ck = typeof rawColKey === "string" ? rawColKey.trim() : "";
-    if (ck && !touchedCollectionKeys.includes(ck)) {
-      touchedCollectionKeys.push(ck);
+    if (!ck) continue;
+    const expanded = getDescendantCollectionKeys(
+      ck,
+      allCollections.map((c) => ({
+        key: c.key,
+        name: c.name,
+        parentKey: c.parentKey ?? undefined,
+      })),
+    );
+    for (const descKey of expanded) {
+      if (!touchedCollectionKeys.includes(descKey)) {
+        touchedCollectionKeys.push(descKey);
+      }
     }
   }
 

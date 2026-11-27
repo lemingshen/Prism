@@ -10,6 +10,7 @@ import {
   detectCodeFenceTrigger,
   detectSetextHeadingTrigger,
   looksLikeMarkdownText,
+  normalizeComposerMarkdown,
   parsePipeTableTrigger,
   performMarkdownNewline,
   preprocessMarkdownForTipTap,
@@ -735,5 +736,51 @@ describe("Live Shift+Enter Markdown newline & block transitions", () => {
     expect(performMarkdownNewline(hrCase.editor)).toBe(true);
     expect(hrCase.getState().doc.child(0).type.name).toBe("horizontalRule");
     expect(hrCase.getState().doc.child(1).type.name).toBe("paragraph");
+  });
+
+  it("round-trips callouts, footnotes, <details>, table <br/>, and standalone <svg> cleanly through TipTap composer", () => {
+    const mgr = new MarkdownManager({
+      extensions: createPrismTipTapExtensions({ includePlaceholder: false }),
+    });
+    const input = [
+      "> [!IMPORTANT] Core Insight",
+      "> Quality-guided attention fuses modalities using $\\beta_j = (1 - \\lambda)\\beta_{\\text{Attn}}$[^1].",
+      "",
+      "> [!TIP]+ Expandable Reading Tip",
+      "> Click the **Copy table** button below.",
+      "",
+      "<details>",
+      "<summary>Show contrastive loss formula</summary>",
+      "",
+      "$$",
+      "\\mathcal{L}_{\\text{cont}} = -\\frac{1}{|P(i)|}",
+      "$$",
+      "",
+      "</details>",
+      "",
+      "| Stage | Key Operations |",
+      "| :--- | :--- |",
+      "| Stage 1 | Unlabeled pretraining<br/>Feature augmentation |",
+      "",
+      '<svg viewBox="0 0 120 40" width="120" height="40" xmlns="http://www.w3.org/2000/svg">',
+      '  <rect x="4" y="4" width="112" height="32" rx="6" fill="#2563eb" />',
+      "</svg>",
+      "",
+      "[^1]: Evaluated across depth camera, mmWave radar, and IMU benchmarks.",
+    ].join("\n");
+
+    const parsed = mgr.parse(preprocessMarkdownForTipTap(input));
+    const serialized = normalizeComposerMarkdown(mgr.serialize(parsed));
+    const rendered = renderMarkdownDocument(serialized);
+
+    expect(rendered.html).not.toContain("katex-error");
+    expect(rendered.html).toContain('class="prism-md-callout is-important"');
+    expect(rendered.html).toContain('class="prism-md-callout is-tip is-foldable"');
+    expect(rendered.html).toContain('class="prism-md-details"');
+    expect(rendered.html).toContain("Show contrastive loss formula");
+    expect(rendered.html).toMatch(/Unlabeled pretraining<br\s*\/?>\s*Feature augmentation/);
+    expect(rendered.html).toContain('class="prism-fn-ref"');
+    expect(rendered.html).toContain('class="prism-footnotes"');
+    expect(rendered.codeBlocks.some((b) => Boolean(b.sanitizedSvg))).toBe(true);
   });
 });

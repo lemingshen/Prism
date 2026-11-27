@@ -5,15 +5,17 @@
  */
 
 import { reconstructPageTextFromPdfItems } from "../core/annotations";
+import { computeSinglePaperCharBudget } from "../core/chat/compaction";
 import type { EvidenceSource } from "../core/citations";
 import { extractHtmlDocumentPages } from "../core/htmlText";
+import { buildCollectionPaths, getDescendantCollectionKeys } from "../core/libraryMutations";
 import { convertPdfBytesToMarkdownPages } from "../core/pdf2mdAdapter";
 import type {
   AttachedMentionContext,
   ChatScope,
   ReadingContextSnapshot,
 } from "../core/types";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import {
   clonePdfTextItems,
@@ -128,7 +130,11 @@ export function formatAuthorYear(item: Zotero.Item): string | undefined {
 
 function isPrismInternal(item: Zotero.Item): boolean {
   try {
-    if (item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG)) {
+    if (
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+      item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+      item.hasTag?.(PRISM_WORKSPACE_TAG)
+    ) {
       return true;
     }
     if (item.isNote?.()) {
@@ -180,6 +186,7 @@ export interface RawPdfAttachmentData {
 }
 
 const MAX_PDF2MD_BYTES = 45 * 1024 * 1024;
+const PDF2MD_CONVERSION_TIMEOUT_MS = 12_000;
 
 /**
  * Reads the raw PDF binary bytes directly from disk for a Zotero paper or attachment item.
@@ -286,11 +293,31 @@ async function readPagesWithPdf2Md(
     if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_PDF2MD_BYTES) {
       return { pages: [], totalPages: 0 };
     }
-    const result = await convertPdfBytesToMarkdownPages(rawBytes);
-    return {
-      pages: result.pages,
-      totalPages: result.totalPages,
-    };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const result = await Promise.race([
+        convertPdfBytesToMarkdownPages(rawBytes),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            logger.debug(
+              `@opendocsg/pdf2md exceeded ${PDF2MD_CONVERSION_TIMEOUT_MS}ms for "${att.attachmentFilename ?? att.key}"; falling back to fast PDF.js/fulltext reader.`,
+            );
+            resolve(null);
+          }, PDF2MD_CONVERSION_TIMEOUT_MS);
+        }),
+      ]);
+      if (!result) {
+        return { pages: [], totalPages: 0 };
+      }
+      return {
+        pages: result.pages,
+        totalPages: result.totalPages,
+      };
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
   } catch (err) {
     logger.debug(`@opendocsg/pdf2md conversion fell back to PDF.js/fulltext: ${String(err)}`);
     return { pages: [], totalPages: 0 };
@@ -731,8 +758,20 @@ export async function extractPaperBundle(
 
   // Always fall back to abstract / metadata on Page 1 if no PDF text exists yet
   if (pages.length === 0) {
-    const abs = String(paper.getField?.("abstractNote") ?? "").trim();
-    const venue = String(paper.getField?.("publicationTitle") ?? "").trim();
+    const safeField = (field: string): string => {
+      try {
+        return String(paper.getField?.(field) ?? "").trim();
+      } catch {
+        return "";
+      }
+    };
+    const abs = safeField("abstractNote");
+    const venue =
+      safeField("publicationTitle") ||
+      safeField("proceedingsTitle") ||
+      safeField("conferenceName") ||
+      safeField("repository") ||
+      safeField("bookTitle");
     const fallbackText = [
       paperTitle,
       authorYear ? `Authors/Year: ${authorYear}` : "",
@@ -927,6 +966,35 @@ export async function buildTurnEvidenceCatalog(
     }
   }
 
+  const collectSubtreeRegularItems = (
+    targetLibId: number,
+    rootCollectionKey: string,
+  ): { items: Zotero.Item[]; path?: string } => {
+    const allCols = (Zotero.Collections.getByLibrary(targetLibId, true) ?? []).filter(
+      (c) => Boolean(c && !c.deleted),
+    );
+    const rawCols = allCols.map((c) => {
+      const p = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+      return {
+        key: c.key,
+        name: c.name,
+        parentKey: p && typeof p === "object" ? p.key : undefined,
+      };
+    });
+    const path = buildCollectionPaths(rawCols).find((c) => c.key === rootCollectionKey)?.path;
+    const descendantKeys = getDescendantCollectionKeys(rootCollectionKey, rawCols);
+    const colByKey = new Map(allCols.map((c) => [c.key, c]));
+    const collected: Zotero.Item[] = [];
+    for (const ck of descendantKeys) {
+      const targetCol = colByKey.get(ck) ?? Zotero.Collections.getByLibraryAndKey(targetLibId, ck);
+      if (!targetCol || typeof targetCol !== "object") continue;
+      for (const it of targetCol.getChildItems?.(false) ?? []) {
+        if (it?.isRegularItem?.()) collected.push(it);
+      }
+    }
+    return { items: collected, path };
+  };
+
   // 2. `@Mention` papers, PDFs, collections, and tags
   let scopeLabel: string | undefined;
   for (const m of mentions) {
@@ -936,12 +1004,10 @@ export async function buildTurnEvidenceCatalog(
         const it = await Zotero.Items.getByLibraryAndKeyAsync(mentionLibId, m.key);
         addItem(it);
       } else if (m.kind === "collection") {
-        scopeLabel = scopeLabel ?? `Collection: ${m.label}`;
-        const rawCol = Zotero.Collections.getByLibraryAndKey(mentionLibId, m.key);
-        const childItems: Zotero.Item[] =
-          rawCol && typeof rawCol === "object" ? (rawCol.getChildItems?.(false) ?? []) : [];
+        const { items: childItems, path } = collectSubtreeRegularItems(mentionLibId, m.key);
+        scopeLabel = scopeLabel ?? `Collection: ${path || m.label}`;
         for (const it of childItems) {
-          if (it.isRegularItem?.()) addItem(it);
+          addItem(it);
         }
       } else if (m.kind === "tag") {
         scopeLabel = scopeLabel ?? `Tag: #${m.key}`;
@@ -971,10 +1037,11 @@ export async function buildTurnEvidenceCatalog(
         zWin.ZoteroPane?.getSelectedCollections?.()?.[0] ??
         zWin.ZoteroPane?.getSelectedCollection?.();
       if (col && typeof col === "object") {
-        scopeLabel = col.name || options.context.collectionName || "Current Collection";
-        const children = col.getChildItems?.(false) ?? [];
+        const colLibId = col.libraryID ?? libraryID;
+        const { items: children, path } = collectSubtreeRegularItems(colLibId, col.key);
+        scopeLabel = path || col.name || options.context.collectionName || "Current Collection";
         for (const it of children) {
-          if (it.isRegularItem?.()) addItem(it);
+          addItem(it);
         }
       }
     } catch (err) {
@@ -1063,10 +1130,9 @@ export async function buildTurnEvidenceCatalog(
     }
   }
 
-  // In single-paper mode, budget generously (~50% of the model's context window, up to 60 pages)
-  // so the agent sees the ENTIRE paper (every page, section, table, and appendix) by default!
-  const effectiveCtx = Math.max(8_000, options.maxContextTokens ?? 128_000);
-  const singlePaperCharBudget = Math.min(260_000, Math.max(24_000, Math.floor(effectiveCtx * 1.8)));
+  // In single-paper mode, budget ~45% of the effective context window (up to 60 pages / 260k chars)
+  // so normal models see the full paper while tight custom caps (e.g. 8k-14k) keep real chat headroom.
+  const singlePaperCharBudget = computeSinglePaperCharBudget(options.maxContextTokens);
   const pagesPerPaper = crossPaper ? (selectedPapers.length > 4 ? 1 : 2) : 60;
 
   for (const paper of selectedPapers) {

@@ -1,6 +1,16 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
+  AGENT_APPROVAL_OPERATIONS,
+  AGENT_READ_OPERATIONS,
+  AGENT_WRITE_OPERATIONS,
+  countAutoExecuteOperations,
+  createUniformAgentApprovalPolicy,
+  DEFAULT_AGENT_APPROVAL_POLICY,
+  getCategoryApprovalState,
+  setCategoryApprovalMode,
+} from "../../core/agentApproval";
+import {
   createTranslator,
   formatRelativeTime,
   getLocalizedResponseLanguageLabel,
@@ -20,6 +30,7 @@ import {
   MAX_GLOBAL_PERSONA_CHARS,
   RESPONSE_LANGUAGE_OPTIONS,
   resolveTargetResponseLanguage,
+  resolveTargetTranslationLanguage,
 } from "../../core/persona";
 import {
   MAX_STARTER_PROMPT_CHARS,
@@ -31,17 +42,32 @@ import {
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
-  getPresetModelsForProfile,
+  isFastLightweightModel,
+  isModelImageGenerationCapable,
+  lookupModelContextWindow,
+  MAX_RECENT_FETCHED_MODELS,
   OTHER_ENDPOINT_TEMPLATES,
   PROVIDER_CATEGORY_ORDER,
   PROVIDER_CATEGORY_PRESETS,
   resolveApiStyle,
   resolveModelCapabilities,
+  sanitizeAddedModels,
+  sanitizeModelContextWindows,
   type OtherEndpointTemplate,
 } from "../../core/providers/catalog";
-import { TASK_ROLE_ORDER } from "../../core/providers/routing";
+import {
+  collectActiveModelsForRouting,
+  encodeTaskRouteValue,
+  parseTaskRouteValue,
+  resolveProviderForTask,
+  TASK_ROLE_ORDER,
+} from "../../core/providers/routing";
 import { OFFICIAL_RELEASES_URL } from "../../core/updateChecker";
 import type {
+  AgentApprovalCategory,
+  AgentApprovalOperation,
+  AgentApprovalPolicyConfig,
+  AgentOperationExecutionMode,
   ApiWireStyle,
   ConnectionTestResult,
   LibraryCollectionOption,
@@ -73,12 +99,24 @@ import {
 } from "../../core/uiHelpers";
 import {
   ArrowLeftIcon,
+  BookIcon,
   CheckIcon,
+  DatabaseIcon,
+  EditIcon,
   EyeIcon,
   EyeOffIcon,
+  FileTextIcon,
+  FolderIcon,
+  GlobeIcon,
+  HighlighterIcon,
+  ImageIcon,
+  MessageSquareIcon,
+  NoteIcon,
   PlusIcon,
   PrismIcon,
   RefreshIcon,
+  SparklesIcon,
+  TagIcon,
   TrashIcon,
   ZapIcon,
 } from "./Icons";
@@ -102,6 +140,8 @@ interface ProviderSettingsProps {
   autoCompactEnabled?: boolean;
   enableProviderNativeTools?: boolean;
   enablePromptCaching?: boolean;
+  autoTaskRouting?: boolean;
+  agentApprovalPolicy?: AgentApprovalPolicyConfig;
   researchPersona?: ResearchPersonaConfig;
   libraryCollections?: LibraryCollectionOption[];
   locale?: ResolvedUiLocale;
@@ -110,6 +150,7 @@ interface ProviderSettingsProps {
   availableSkills?: PrismSkill[];
   pendingNewProviderCategory?: ProviderCategory | null;
   onClearPendingNewProviderCategory?: () => void;
+  navigationResetKey?: number;
   backupNotice?: { ok: boolean; message: string } | null;
   pendingBackupImport?: { rawJson: string; preview: SettingsBackupImportPreview } | null;
   providerError: string | null;
@@ -123,7 +164,10 @@ interface ProviderSettingsProps {
   onSelectActive: (profileId: string) => void;
   onTestProvider: (input: ProviderSaveInput) => void;
   onFetchModels: (input: ProviderSaveInput) => void;
+  onRefreshAllModels?: () => void;
+  onClearModelsResult?: (profileId: string) => void;
   onChangeTaskRouting: (routing: TaskRoutingConfig) => void;
+  onChangeAutoTaskRouting?: (enabled: boolean) => void;
   onChangeStorageMode: (mode: StorageMode) => void;
   onChangeFontSize: (fontSize: number) => void;
   onChangeUiFontSize?: (uiFontSize: number) => void;
@@ -133,6 +177,7 @@ interface ProviderSettingsProps {
   onChangeAutoCompactEnabled?: (enabled: boolean) => void;
   onChangeEnableProviderNativeTools?: (enabled: boolean) => void;
   onChangeEnablePromptCaching?: (enabled: boolean) => void;
+  onChangeAgentApprovalPolicy?: (policy: AgentApprovalPolicyConfig) => void;
   onChangeResearchPersona?: (persona: ResearchPersonaConfig) => void;
   onChangeUiLocale?: (uiLocale: UiLocalePreference) => void;
   onChangeStarterPrompts?: (starters: StarterPromptItem[]) => void;
@@ -193,6 +238,9 @@ interface EditorDraft {
   apiStyle: ApiWireStyle;
   baseUrl: string;
   model: string;
+  modelManuallyEdited: boolean;
+  addedModels: string[];
+  modelContextWindows?: Record<string, number>;
   apiKeyRequired: boolean;
   apiKeyInput: string;
   clearSavedKey: boolean;
@@ -236,7 +284,7 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
   const baseCaps = resolveModelCapabilities(
     category,
     preset.defaultApiStyle,
-    preset.defaultModel,
+    "",
     undefined,
     preset.defaultBaseUrl,
   );
@@ -247,7 +295,9 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
     category,
     apiStyle: preset.defaultApiStyle,
     baseUrl: preset.defaultBaseUrl,
-    model: preset.defaultModel,
+    model: "",
+    modelManuallyEdited: false,
+    addedModels: [],
     apiKeyRequired: preset.apiKeyRequired,
     apiKeyInput: "",
     clearSavedKey: false,
@@ -279,6 +329,11 @@ function createDraftFromProfile(profile: ProviderProfileSummary): EditorDraft {
         ? profile.baseUrl
         : PROVIDER_CATEGORY_PRESETS[profile.category].defaultBaseUrl,
     model: profile.model,
+    modelManuallyEdited: true,
+    addedModels: [...(profile.addedModels ?? [])],
+    modelContextWindows: profile.modelContextWindows
+      ? { ...profile.modelContextWindows }
+      : undefined,
     apiKeyRequired: profile.apiKeyRequired !== false,
     apiKeyInput: "",
     clearSavedKey: false,
@@ -319,7 +374,10 @@ function draftToCapabilitiesOverride(draft: EditorDraft): ModelCapabilityOverrid
   };
 }
 
-function draftToSaveInput(draft: EditorDraft): ProviderSaveInput {
+function draftToSaveInput(
+  draft: EditorDraft,
+  fetchedModelContextWindows?: Record<string, number>,
+): ProviderSaveInput {
   const apiStyle = resolveApiStyle(draft.category, draft.apiStyle);
   const preset = PROVIDER_CATEGORY_PRESETS[draft.category];
   // Official first-party categories always use their official API endpoint.
@@ -327,6 +385,10 @@ function draftToSaveInput(draft: EditorDraft): ProviderSaveInput {
     draft.category === "other"
       ? draft.baseUrl.trim() || preset.defaultBaseUrl
       : preset.defaultBaseUrl;
+  const mergedModelContextWindows = sanitizeModelContextWindows({
+    ...(draft.modelContextWindows ?? {}),
+    ...(fetchedModelContextWindows ?? {}),
+  });
 
   const profile: ProviderProfile = {
     id: draft.id,
@@ -334,7 +396,7 @@ function draftToSaveInput(draft: EditorDraft): ProviderSaveInput {
     category: draft.category,
     apiStyle,
     baseUrl: effectiveBaseUrl,
-    model: draft.model.trim() || preset.defaultModel,
+    model: draft.model.trim(),
     apiKeyRequired: draft.category === "other" ? draft.apiKeyRequired : true,
     maxContextTokens:
       draft.maxContextTokens.trim() && Number(draft.maxContextTokens) >= 2048
@@ -346,6 +408,8 @@ function draftToSaveInput(draft: EditorDraft): ProviderSaveInput {
         ? draft.reasoningEffortsOverride
         : undefined,
     capabilitiesOverride: draftToCapabilitiesOverride(draft),
+    modelContextWindows: mergedModelContextWindows,
+    addedModels: sanitizeAddedModels(draft.addedModels),
   };
 
   let apiKey: string | undefined;
@@ -380,7 +444,10 @@ export function ProviderSettings({
   onSelectActive,
   onTestProvider,
   onFetchModels,
+  onRefreshAllModels,
+  onClearModelsResult,
   onChangeTaskRouting,
+  onChangeAutoTaskRouting,
   onChangeStorageMode,
   onChangeFontSize,
   onChangeUiFontSize,
@@ -393,6 +460,9 @@ export function ProviderSettings({
   onChangeEnableProviderNativeTools,
   enablePromptCaching = true,
   onChangeEnablePromptCaching,
+  autoTaskRouting = true,
+  agentApprovalPolicy = DEFAULT_AGENT_APPROVAL_POLICY,
+  onChangeAgentApprovalPolicy,
   researchPersona = DEFAULT_RESEARCH_PERSONA,
   libraryCollections = [],
   locale = "en-US",
@@ -401,6 +471,7 @@ export function ProviderSettings({
   availableSkills = [],
   pendingNewProviderCategory = null,
   onClearPendingNewProviderCategory,
+  navigationResetKey = 0,
   backupNotice = null,
   pendingBackupImport = null,
   onChangeResearchPersona,
@@ -436,11 +507,16 @@ export function ProviderSettings({
   const [customLangDraft, setCustomLangDraft] = useState<string>(
     researchPersona.customResponseLanguage ?? "",
   );
+  const [customTransLangDraft, setCustomTransLangDraft] = useState<string>(
+    researchPersona.customTranslationLanguage ?? "",
+  );
   const [selectedPersonaCollectionKey, setSelectedPersonaCollectionKey] = useState("");
   const [collectionInstructionDraft, setCollectionInstructionDraft] = useState("");
   const [personaSavedMessage, setPersonaSavedMessage] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [showKeyText, setShowKeyText] = useState(false);
+  const [showAddModelPanel, setShowAddModelPanel] = useState(false);
+  const [addModelInput, setAddModelInput] = useState("");
   const lastAutoFetchedKeyRef = useRef<string>("");
 
   useEffect(() => {
@@ -448,8 +524,19 @@ export function ProviderSettings({
   }, [researchPersona.globalInstructions]);
 
   useEffect(() => {
+    if (navigationResetKey > 0) {
+      setDraft(null);
+      setRecordingShortcut(false);
+    }
+  }, [navigationResetKey]);
+
+  useEffect(() => {
     setCustomLangDraft(researchPersona.customResponseLanguage ?? "");
   }, [researchPersona.customResponseLanguage]);
+
+  useEffect(() => {
+    setCustomTransLangDraft(researchPersona.customTranslationLanguage ?? "");
+  }, [researchPersona.customTranslationLanguage]);
 
   useEffect(() => {
     if (!selectedPersonaCollectionKey) {
@@ -496,6 +583,7 @@ export function ProviderSettings({
       ),
   );
   const resolvedLang = resolveTargetResponseLanguage(researchPersona);
+  const resolvedTransLang = resolveTargetTranslationLanguage(researchPersona);
 
   const effectiveStarters = resolveEffectivePaperStarters(starterPrompts, locale);
 
@@ -560,16 +648,20 @@ export function ProviderSettings({
     onClearPendingNewProviderCategory?.();
   }, [pendingNewProviderCategory, onClearPendingNewProviderCategory]);
 
-  // Automatically fetch live SOTA models once the user enters an API key
+  // Automatically fetch live models once credentials (or a keyless local endpoint) are ready
   useEffect(() => {
     if (!draft) {
       lastAutoFetchedKeyRef.current = "";
       return;
     }
     const key = draft.apiKeyInput.trim();
-    const canFetch = key.length >= 12 || (draft.category === "other" && !draft.apiKeyRequired);
+    const hasSavedKey = draft.hasExistingKey && !draft.clearSavedKey;
+    const canFetch =
+      key.length >= 12 || hasSavedKey || (draft.category === "other" && !draft.apiKeyRequired);
     if (!canFetch) return;
-    const signature = `${draft.id}:${draft.category}:${draft.baseUrl}:${key}`;
+    const apiStyle = resolveApiStyle(draft.category, draft.apiStyle);
+    const credToken = key || (hasSavedKey ? "__saved__" : "__local__");
+    const signature = `${draft.id}:${draft.category}:${apiStyle}:${draft.baseUrl.trim()}:${credToken}`;
     if (signature === lastAutoFetchedKeyRef.current) return;
     const timer = setTimeout(() => {
       lastAutoFetchedKeyRef.current = signature;
@@ -578,16 +670,41 @@ export function ProviderSettings({
     return () => clearTimeout(timer);
   }, [draft, onFetchModels]);
 
+  // Once live models arrive for the active draft, select the top fetched model automatically
+  // if the user hasn't manually entered a model ID (or the model input is still empty).
+  const activeDraftId = draft?.id ?? null;
+  const activeDraftModelsResult = activeDraftId ? modelsResults[activeDraftId] : undefined;
+  useEffect(() => {
+    if (!activeDraftId || !activeDraftModelsResult?.ok || activeDraftModelsResult.models.length === 0) {
+      return;
+    }
+    const liveList = activeDraftModelsResult.models;
+    setDraft((prev) => {
+      if (!prev || prev.id !== activeDraftId) return prev;
+      const cur = prev.model.trim();
+      if (!cur || (!prev.modelManuallyEdited && !liveList.includes(cur))) {
+        return { ...prev, model: liveList[0] ?? "" };
+      }
+      return prev;
+    });
+  }, [activeDraftId, activeDraftModelsResult]);
+
   const openNewDraft = (category: ProviderCategory) => {
     setShowKeyText(false);
+    setShowAddModelPanel(false);
+    setAddModelInput("");
+    lastAutoFetchedKeyRef.current = "";
     setDraft(createDraftFromCategory(category));
   };
 
   const openEditDraft = (profile: ProviderProfileSummary) => {
     setShowKeyText(false);
+    setShowAddModelPanel(false);
+    setAddModelInput("");
+    lastAutoFetchedKeyRef.current = "";
     const nextDraft = createDraftFromProfile(profile);
     setDraft(nextDraft);
-    // Automatically fetch live SOTA models for providers that already have credentials (or keyless local servers)
+    // Automatically fetch live models for providers that already have credentials (or keyless local servers)
     if (
       (profile.hasApiKey || profile.apiKeyRequired === false) &&
       !modelsResults[profile.id] &&
@@ -601,14 +718,21 @@ export function ProviderSettings({
     if (!draft) return;
     const prevPreset = PROVIDER_CATEGORY_PRESETS[draft.category];
     const nextPreset = PROVIDER_CATEGORY_PRESETS[category];
+    const nextId = draft.isNew ? createUuid() : draft.id;
+    lastAutoFetchedKeyRef.current = "";
+    setShowAddModelPanel(false);
+    setAddModelInput("");
+    onClearModelsResult?.(draft.id);
     setDraft({
       ...draft,
-      id: draft.isNew ? createUuid() : draft.id,
+      id: nextId,
       category,
       apiStyle: nextPreset.defaultApiStyle,
       name: draft.name === prevPreset.defaultName ? nextPreset.defaultName : draft.name,
       baseUrl: nextPreset.defaultBaseUrl,
-      model: nextPreset.defaultModel,
+      model: "",
+      modelManuallyEdited: false,
+      addedModels: [],
       apiKeyInput: draft.isNew ? "" : draft.apiKeyInput,
       apiKeyRequired: nextPreset.apiKeyRequired,
     });
@@ -616,20 +740,54 @@ export function ProviderSettings({
 
   const applyOtherTemplate = (tpl: OtherEndpointTemplate) => {
     if (!draft) return;
+    lastAutoFetchedKeyRef.current = "";
+    setShowAddModelPanel(false);
+    setAddModelInput("");
+    onClearModelsResult?.(draft.id);
     setDraft({
       ...draft,
       name: tpl.label,
       apiStyle: tpl.apiStyle,
       baseUrl: tpl.baseUrl,
-      model: tpl.model,
+      model: draft.isNew ? "" : draft.model,
+      modelManuallyEdited: draft.isNew ? false : draft.modelManuallyEdited,
+      addedModels: draft.isNew ? [] : draft.addedModels,
       apiKeyRequired: tpl.apiKeyRequired,
+    });
+  };
+
+  const addExtraModelToDraft = (rawModelId: string) => {
+    const cleaned = rawModelId.trim().slice(0, 120);
+    if (!cleaned) return;
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const nextAdded = prev.addedModels.includes(cleaned)
+        ? prev.addedModels
+        : [...prev.addedModels, cleaned].slice(0, 50);
+      return {
+        ...prev,
+        model: cleaned,
+        modelManuallyEdited: true,
+        addedModels: nextAdded,
+      };
+    });
+    setAddModelInput("");
+  };
+
+  const removeAddedModelFromDraft = (modelId: string) => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        addedModels: prev.addedModels.filter((m) => m !== modelId),
+      };
     });
   };
 
   const handleSave = (event: Event) => {
     event.preventDefault();
-    if (!draft) return;
-    const payload = draftToSaveInput(draft);
+    if (!draft || !draft.model.trim()) return;
+    const payload = draftToSaveInput(draft, modelsResults[draft.id]?.modelContextWindows);
     onSaveProvider(payload, draft.isNew);
     setDraft(null);
   };
@@ -649,6 +807,14 @@ export function ProviderSettings({
     const apiStyle = resolveApiStyle(draft.category, draft.apiStyle);
     const effectiveBaseUrl =
       draft.category === "other" ? draft.baseUrl : preset.defaultBaseUrl;
+    const isTesting = Boolean(testingIds[draft.id]);
+    const testResult = testResults[draft.id];
+    const isFetchingModels = Boolean(fetchingModelsIds[draft.id]);
+    const modelsResult = modelsResults[draft.id];
+    const effectiveModelContextWindows = sanitizeModelContextWindows({
+      ...(draft.modelContextWindows ?? {}),
+      ...(modelsResult?.modelContextWindows ?? {}),
+    });
     const resolvedCaps = resolveModelCapabilities(
       draft.category,
       apiStyle,
@@ -656,14 +822,22 @@ export function ProviderSettings({
       draft.useCustomReasoning ? draft.reasoningEffortsOverride : undefined,
       effectiveBaseUrl,
       draftToCapabilitiesOverride(draft),
+      lookupModelContextWindow(effectiveModelContextWindows, draft.model),
     );
-    const isTesting = Boolean(testingIds[draft.id]);
-    const testResult = testResults[draft.id];
-    const isFetchingModels = Boolean(fetchingModelsIds[draft.id]);
-    const modelsResult = modelsResults[draft.id];
-    const presetModels = getPresetModelsForProfile(draft.category, apiStyle, draft.baseUrl);
     const liveModels = modelsResult?.ok ? modelsResult.models : [];
-    const suggestedModels = Array.from(new Set([...liveModels, ...presetModels]));
+    const recentLiveModels = liveModels.slice(0, MAX_RECENT_FETCHED_MODELS);
+    const recentLiveSet = new Set(recentLiveModels);
+    const customAddedModels = draft.addedModels.filter((m) => !recentLiveSet.has(m));
+    const visibleModels = [...recentLiveModels, ...customAddedModels];
+    const visibleSet = new Set(visibleModels);
+    const remainingFetchedModels = liveModels
+      .slice(MAX_RECENT_FETCHED_MODELS)
+      .filter((m) => !visibleSet.has(m));
+    const addQuery = addModelInput.trim().toLowerCase();
+    const filteredRemainingModels = addQuery
+      ? remainingFetchedModels.filter((m) => m.toLowerCase().includes(addQuery))
+      : remainingFetchedModels;
+    const hasModelId = draft.model.trim().length > 0;
 
     return (
       <section class="prism-editor-surface">
@@ -723,7 +897,15 @@ export function ProviderSettings({
                         key={style}
                         type="button"
                         class={`prism-style-btn ${apiStyle === style ? "is-active" : ""}`}
-                        onClick={() => setDraft({ ...draft, apiStyle: style })}
+                        onClick={() => {
+                          lastAutoFetchedKeyRef.current = "";
+                          onClearModelsResult?.(draft.id);
+                          setDraft({
+                            ...draft,
+                            apiStyle: style,
+                            model: draft.modelManuallyEdited ? draft.model : "",
+                          });
+                        }}
                       >
                         {style === "openai"
                           ? tr("providers.openaiStyle")
@@ -756,9 +938,16 @@ export function ProviderSettings({
                     class="prism-input"
                     value={draft.baseUrl}
                     placeholder="https://api.deepseek.com/v1"
-                    onInput={(e) =>
-                      setDraft({ ...draft, baseUrl: (e.currentTarget as HTMLInputElement).value })
-                    }
+                    onInput={(e) => {
+                      const nextUrl = (e.currentTarget as HTMLInputElement).value;
+                      lastAutoFetchedKeyRef.current = "";
+                      onClearModelsResult?.(draft.id);
+                      setDraft({
+                        ...draft,
+                        baseUrl: nextUrl,
+                        model: draft.modelManuallyEdited ? draft.model : "",
+                      });
+                    }}
                     required
                   />
                 </label>
@@ -804,13 +993,22 @@ export function ProviderSettings({
                         : preset.placeholderKey
                     }
                     value={draft.apiKeyInput}
-                    onInput={(e) =>
+                    onInput={(e) => {
+                      const nextKey = (e.currentTarget as HTMLInputElement).value;
+                      if (!nextKey.trim() && !(draft.hasExistingKey && !draft.clearSavedKey)) {
+                        lastAutoFetchedKeyRef.current = "";
+                        onClearModelsResult?.(draft.id);
+                      }
                       setDraft({
                         ...draft,
-                        apiKeyInput: (e.currentTarget as HTMLInputElement).value,
+                        apiKeyInput: nextKey,
                         clearSavedKey: false,
-                      })
-                    }
+                        model:
+                          !nextKey.trim() && !draft.modelManuallyEdited && draft.isNew
+                            ? ""
+                            : draft.model,
+                      });
+                    }}
                   />
                 ) : (
                   <input
@@ -824,13 +1022,22 @@ export function ProviderSettings({
                         : preset.placeholderKey
                     }
                     value={draft.apiKeyInput}
-                    onInput={(e) =>
+                    onInput={(e) => {
+                      const nextKey = (e.currentTarget as HTMLInputElement).value;
+                      if (!nextKey.trim() && !(draft.hasExistingKey && !draft.clearSavedKey)) {
+                        lastAutoFetchedKeyRef.current = "";
+                        onClearModelsResult?.(draft.id);
+                      }
                       setDraft({
                         ...draft,
-                        apiKeyInput: (e.currentTarget as HTMLInputElement).value,
+                        apiKeyInput: nextKey,
                         clearSavedKey: false,
-                      })
-                    }
+                        model:
+                          !nextKey.trim() && !draft.modelManuallyEdited && draft.isNew
+                            ? ""
+                            : draft.model,
+                      });
+                    }}
                   />
                 )}
                 <button
@@ -846,31 +1053,52 @@ export function ProviderSettings({
                 <button
                   type="button"
                   class="prism-inline-link is-danger"
-                  onClick={() => setDraft({ ...draft, clearSavedKey: true, apiKeyInput: "" })}
+                  onClick={() => {
+                    lastAutoFetchedKeyRef.current = "";
+                    onClearModelsResult?.(draft.id);
+                    setDraft({
+                      ...draft,
+                      clearSavedKey: true,
+                      apiKeyInput: "",
+                    });
+                  }}
                 >
                   {tr("providers.removeSavedKey")}
                 </button>
               )}
             </label>
 
-            <label class="prism-field">
+            <div class="prism-field">
               <span class="prism-field-label">
                 <span>{tr("providers.modelId")}</span>
-                {liveModels.length > 0 && (
+                {liveModels.length > MAX_RECENT_FETCHED_MODELS ? (
                   <span class="prism-key-pill is-saved">
-                    {tr("providers.liveCount", { count: liveModels.length })}
+                    {tr("providers.liveRecentCount", {
+                      shown: MAX_RECENT_FETCHED_MODELS,
+                      total: liveModels.length,
+                    })}
                   </span>
+                ) : (
+                  liveModels.length > 0 && (
+                    <span class="prism-key-pill is-saved">
+                      {tr("providers.liveCount", { count: liveModels.length })}
+                    </span>
+                  )
                 )}
               </span>
               <div class="prism-key-row">
                 <input
                   type="text"
                   class="prism-input prism-input-mono"
-                  list={`prism-models-${draft.category}`}
-                  placeholder={preset.defaultModel}
+                  list={visibleModels.length > 0 ? `prism-models-${draft.id}` : undefined}
+                  placeholder={tr("providers.modelIdPlaceholder")}
                   value={draft.model}
                   onInput={(e) =>
-                    setDraft({ ...draft, model: (e.currentTarget as HTMLInputElement).value })
+                    setDraft({
+                      ...draft,
+                      model: (e.currentTarget as HTMLInputElement).value,
+                      modelManuallyEdited: true,
+                    })
                   }
                   required
                 />
@@ -887,26 +1115,148 @@ export function ProviderSettings({
                   </span>
                 </button>
               </div>
-              <datalist id={`prism-models-${draft.category}`}>
-                {suggestedModels.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-              <div class="prism-model-chips">
-                {suggestedModels.slice(0, 8).map((m) => (
+              {visibleModels.length > 0 && (
+                <datalist id={`prism-models-${draft.id}`}>
+                  {visibleModels.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              )}
+              {(visibleModels.length > 0 || showAddModelPanel) && (
+                <div class="prism-model-chips is-fetched-models">
+                  {recentLiveModels.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
+                      onClick={() => setDraft({ ...draft, model: m, modelManuallyEdited: true })}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                  {customAddedModels.map((m) => (
+                    <span
+                      key={m}
+                      class={`prism-chip-added-wrap ${draft.model === m ? "is-active" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
+                        onClick={() => setDraft({ ...draft, model: m, modelManuallyEdited: true })}
+                      >
+                        {m}
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-chip-remove-btn"
+                        aria-label={tr("providers.removeAddedModel", { model: m })}
+                        title={tr("providers.removeAddedModel", { model: m })}
+                        onClick={() => removeAddedModelFromDraft(m)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
                   <button
-                    key={m}
                     type="button"
-                    class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
-                    onClick={() => setDraft({ ...draft, model: m })}
+                    class={`prism-chip-btn prism-chip-add-trigger ${showAddModelPanel ? "is-open" : ""}`}
+                    onClick={() => {
+                      setShowAddModelPanel((v) => !v);
+                      setAddModelInput("");
+                    }}
                   >
-                    {m}
+                    {showAddModelPanel ? tr("providers.addModelClose") : tr("providers.addModelBtn")}
                   </button>
-                ))}
-              </div>
+                </div>
+              )}
+              {visibleModels.length === 0 && !showAddModelPanel && (
+                <div class="prism-model-empty-row">
+                  {!isFetchingModels && !(modelsResult && !modelsResult.ok) && (
+                    <span class="prism-field-hint">
+                      {modelsResult?.ok
+                        ? tr("providers.noModelsReturned")
+                        : draft.category === "other" && !draft.apiKeyRequired
+                          ? tr("providers.fetchModelsHintLocal")
+                          : tr("providers.fetchModelsHint")}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    class="prism-inline-link"
+                    onClick={() => {
+                      setShowAddModelPanel(true);
+                      setAddModelInput("");
+                    }}
+                  >
+                    {tr("providers.addModelBtn")}
+                  </button>
+                </div>
+              )}
+              {showAddModelPanel && (
+                <div class="prism-add-model-box">
+                  <div class="prism-key-row">
+                    <input
+                      type="text"
+                      class="prism-input prism-input-mono"
+                      placeholder={
+                        remainingFetchedModels.length > 0
+                          ? tr("providers.addModelFilterPh")
+                          : tr("providers.addModelCustomPh")
+                      }
+                      value={addModelInput}
+                      onInput={(e) => setAddModelInput((e.currentTarget as HTMLInputElement).value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          addExtraModelToDraft(addModelInput);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setShowAddModelPanel(false);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      class="prism-btn-secondary prism-btn-inline-icon"
+                      disabled={!addModelInput.trim()}
+                      onClick={() => addExtraModelToDraft(addModelInput)}
+                    >
+                      <PlusIcon size={12} />
+                      <span>{tr("common.add")}</span>
+                    </button>
+                  </div>
+                  {remainingFetchedModels.length > 0 && (
+                    <div class="prism-add-model-fetched">
+                      <span class="prism-add-model-list-label">
+                        {tr("providers.addModelListLabel", {
+                          count: remainingFetchedModels.length,
+                        })}
+                      </span>
+                      {filteredRemainingModels.length > 0 ? (
+                        <div class="prism-model-chips prism-add-model-scroll">
+                          {filteredRemainingModels.slice(0, 40).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              class="prism-chip-btn"
+                              onClick={() => addExtraModelToDraft(m)}
+                            >
+                              + {m}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <span class="prism-field-hint">{tr("providers.addModelNoMatch")}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               {modelsResult && !modelsResult.ok && modelsResult.error && (
                 <span class="prism-field-hint is-danger-text">{modelsResult.error}</span>
               )}
+              {hasModelId && (
               <div class="prism-cap-pills-row">
                 {resolvedCaps.isEmbeddingModel ? (
                   <>
@@ -963,7 +1313,8 @@ export function ProviderSettings({
                   </>
                 )}
               </div>
-            </label>
+              )}
+            </div>
 
             <button
               type="button"
@@ -980,7 +1331,7 @@ export function ProviderSettings({
                   <input
                     type="number"
                     min={2048}
-                    max={2500000}
+                    max={10000000}
                     step={4096}
                     class="prism-input"
                     placeholder={tr("providers.promptTokenCapPh", {
@@ -1044,7 +1395,7 @@ export function ProviderSettings({
                       <input
                         type="number"
                         min={2048}
-                        max={2000000}
+                        max={10000000}
                         step={4096}
                         class="prism-input"
                         value={draft.capContextWindow}
@@ -1173,7 +1524,7 @@ export function ProviderSettings({
             <button
               type="button"
               class="prism-btn-secondary prism-btn-inline-icon"
-              disabled={isTesting}
+              disabled={isTesting || !hasModelId}
               onClick={() => onTestProvider(draftToSaveInput(draft))}
             >
               <ZapIcon size={13} />
@@ -1183,7 +1534,7 @@ export function ProviderSettings({
               <button type="button" class="prism-btn-secondary" onClick={() => setDraft(null)}>
                 {tr("common.cancel")}
               </button>
-              <button type="submit" class="prism-btn-primary">
+              <button type="submit" class="prism-btn-primary" disabled={!hasModelId}>
                 {tr("providers.saveProfile")}
               </button>
             </div>
@@ -1199,7 +1550,7 @@ export function ProviderSettings({
 
       {activeTab === "providers" && (
         <>
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="providers-add">
             <div class="prism-section-label">{tr("providers.addSection")}</div>
             <div class="prism-category-add-grid">
               {PROVIDER_CATEGORY_ORDER.map((category) => {
@@ -1225,7 +1576,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="providers-saved">
             <div class="prism-section-label">
               {tr("providers.configuredProfiles", { count: providers.length })}
             </div>
@@ -1249,7 +1600,11 @@ export function ProviderSettings({
                       : PROVIDER_CATEGORY_PRESETS[p.category].shortLabel;
 
                   return (
-                    <div key={p.id} class={`prism-provider-card ${isActive ? "is-active" : ""}`}>
+                    <div
+                      key={p.id}
+                      data-setting-id={`provider-${p.id}`}
+                      class={`prism-provider-card ${isActive ? "is-active" : ""}`}
+                    >
                       <div class="prism-provider-card-top">
                         <button
                           type="button"
@@ -1392,93 +1747,307 @@ export function ProviderSettings({
       )}
 
       {activeTab === "routing" && (
-        <div class="prism-settings-section">
-          <div class="prism-section-label">{tr("providers.routingSection")}</div>
+        <div class="prism-settings-section prism-routing-page" data-setting-id="routing-roles">
           {providers.length === 0 ? (
             <div class="prism-empty-card">
               <div class="prism-empty-card-title">{tr("providers.routingEmptyTitle")}</div>
               <p class="prism-empty-card-sub">{tr("providers.routingEmptyDesc")}</p>
             </div>
           ) : (
-            <div class="prism-routing-list">
-              {TASK_ROLE_ORDER.map((role) => {
-                const meta = getLocalizedTaskRoleMeta(role, locale);
-                const currentId = taskRouting[role] ?? "";
-                const candidateProviders =
-                  role === "embedding"
-                    ? providers.filter((p) => p.apiStyle !== "claude")
-                    : providers.filter((p) => !p.capabilities.isEmbeddingModel);
-                const selectedProvider = candidateProviders.find((p) => p.id === currentId);
-                const nonEmbeddingAssignedToEmbed =
-                  role === "embedding" &&
-                  selectedProvider &&
-                  !selectedProvider.capabilities.isEmbeddingModel;
+            <>
+              <div class="prism-routing-auto-card" data-setting-id="routing-auto">
+                <div class="prism-routing-auto-left">
+                  <span class="prism-routing-auto-icon" aria-hidden="true">
+                    <SparklesIcon size={15} />
+                  </span>
+                  <div class="prism-routing-auto-text">
+                    <span class="prism-routing-auto-title">{tr("providers.routingAutoTitle")}</span>
+                    <span class="prism-routing-auto-desc">{tr("providers.routingAutoDesc")}</span>
+                  </div>
+                </div>
+                <label class="prism-switch">
+                  <input
+                    type="checkbox"
+                    checked={autoTaskRouting}
+                    aria-label={tr("providers.routingAutoTitle")}
+                    onChange={(e) =>
+                      onChangeAutoTaskRouting?.((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span class="prism-switch-track" />
+                </label>
+              </div>
 
-                const selectOptions: PrismSelectOption[] = [
-                  {
-                    value: "",
-                    label:
+              <div class="prism-routing-section-head">
+                <div class="prism-section-label">{tr("providers.routingSection")}</div>
+                {onRefreshAllModels && (
+                  <button
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon"
+                    onClick={onRefreshAllModels}
+                  >
+                    <RefreshIcon size={11} />
+                    <span>{tr("providers.routingRefreshModels")}</span>
+                  </button>
+                )}
+              </div>
+
+              <div class="prism-routing-list">
+                {(() => {
+                  const liveModelsByProvider: Record<string, string[]> = {};
+                  for (const [pid, res] of Object.entries(modelsResults)) {
+                    if (res.ok && res.models.length > 0) {
+                      liveModelsByProvider[pid] = res.models;
+                    }
+                  }
+
+                  const renderRoleIcon = (role: (typeof TASK_ROLE_ORDER)[number]): JSX.Element => {
+                    switch (role) {
+                      case "chat":
+                        return <MessageSquareIcon size={14} />;
+                      case "fast":
+                        return <ZapIcon size={14} />;
+                      case "vision":
+                        return <EyeIcon size={14} />;
+                      case "image_generation":
+                        return <ImageIcon size={14} />;
+                      case "embedding":
+                        return <DatabaseIcon size={14} />;
+                    }
+                  };
+
+                  return TASK_ROLE_ORDER.map((role) => {
+                    const meta = getLocalizedTaskRoleMeta(role, locale);
+                    const rawAssigned = taskRouting[role] ?? "";
+                    const parsedAssigned = parseTaskRouteValue(rawAssigned);
+                    const activeModels = collectActiveModelsForRouting(
+                      role,
+                      providers,
+                      liveModelsByProvider,
+                      rawAssigned,
+                    );
+
+                    // Group active models cleanly by provider so consecutive items render under
+                    // clear provider headers (`OpenAI`, `Claude`, `Google`, …), ordering providers
+                    // that contain recommended models for this role first.
+                    const groupedByProvider = new Map<
+                      string,
+                      {
+                        providerName: string;
+                        hasRecommended: boolean;
+                        hasUsableKey: boolean;
+                        items: typeof activeModels;
+                      }
+                    >();
+                    for (const item of activeModels) {
+                      const existing = groupedByProvider.get(item.profileId);
+                      if (existing) {
+                        existing.items.push(item);
+                        if (item.recommendedForRole) existing.hasRecommended = true;
+                      } else {
+                        groupedByProvider.set(item.profileId, {
+                          providerName: item.providerName,
+                          hasRecommended: item.recommendedForRole,
+                          hasUsableKey: item.hasApiKey || !item.apiKeyRequired,
+                          items: [item],
+                        });
+                      }
+                    }
+                    const orderedGroupedModels = Array.from(groupedByProvider.values())
+                      .sort((a, b) => {
+                        const keyDiff = Number(b.hasUsableKey) - Number(a.hasUsableKey);
+                        if (keyDiff !== 0) return keyDiff;
+                        return Number(b.hasRecommended) - Number(a.hasRecommended);
+                      })
+                      .flatMap((g) => g.items);
+
+                    // Normalize legacy `"profileId"` values to `"profileId::primaryModel"` for exact selection
+                    let normalizedValue = "";
+                    if (parsedAssigned) {
+                      if (parsedAssigned.model) {
+                        normalizedValue = encodeTaskRouteValue(
+                          parsedAssigned.profileId,
+                          parsedAssigned.model,
+                        );
+                      } else {
+                        const base = providers.find((p) => p.id === parsedAssigned.profileId);
+                        if (base) {
+                          normalizedValue = encodeTaskRouteValue(base.id, base.model);
+                        }
+                      }
+                    }
+
+                    const selectedOption = activeModels.find((m) => m.value === normalizedValue);
+                    const resolvedPreview = resolveProviderForTask(
+                      role,
+                      providers,
+                      activeProviderId,
+                      taskRouting,
+                      liveModelsByProvider,
+                    );
+                    const isPinned = resolvedPreview.source === "routed" && Boolean(normalizedValue);
+
+                    const autoTriggerLabel =
+                      role === "embedding"
+                        ? tr("providers.routingTriggerAutoEmbed")
+                        : role === "image_generation"
+                          ? tr("providers.routingTriggerAutoImage")
+                          : tr("providers.routingTriggerAutoActive");
+
+                    const autoOptionLabel =
                       role === "embedding"
                         ? tr("providers.routingAutoEmbed")
-                        : tr("providers.routingUseActive"),
-                    description:
+                        : role === "image_generation"
+                          ? tr("providers.routingAutoImageGen")
+                          : tr("providers.routingUseActive");
+
+                    const autoOptionDesc =
                       role === "embedding"
                         ? tr("providers.routingAutoEmbedDesc")
-                        : tr("providers.routingUseActiveDesc"),
-                  },
-                  ...candidateProviders.map((p) => ({
-                    value: p.id,
-                    label: p.name,
-                    description: p.model,
-                    badge: p.capabilities.isEmbeddingModel
-                      ? tr("providers.role.embedding.label")
-                      : p.capabilities.supportsVision
-                        ? tr("providers.vision")
-                        : tr("providers.routingChatBadge"),
-                  })),
-                ];
+                        : role === "image_generation"
+                          ? tr("providers.routingAutoImageGenDesc")
+                          : tr("providers.routingUseActiveDesc");
 
-                return (
-                  <div key={role} class="prism-routing-card-wrap">
-                    <div class="prism-routing-card-item">
-                      <div class="prism-routing-meta">
-                        <span class="prism-routing-title">{meta.label}</span>
-                        <span class="prism-routing-desc">{meta.description}</span>
+                    const selectOptions: PrismSelectOption[] = [
+                      {
+                        value: "",
+                        label: autoOptionLabel,
+                        triggerLabel: autoTriggerLabel,
+                        triggerBadge: "",
+                        description: autoOptionDesc,
+                      },
+                      ...orderedGroupedModels.map((opt) => {
+                        // Show clean role-relevant badges only when meaningful (avoiding redundant noise)
+                        const badge = !opt.hasApiKey && opt.apiKeyRequired
+                          ? tr("providers.noKey")
+                          : opt.capabilities.isEmbeddingModel
+                            ? tr("providers.role.embedding.label")
+                            : role === "image_generation" &&
+                                isModelImageGenerationCapable(opt.model, opt.capabilities)
+                              ? tr("providers.imageOut")
+                              : role === "fast" && isFastLightweightModel(opt.model, opt.capabilities)
+                                ? tr("providers.routingFastBadge")
+                                : role === "vision" && opt.capabilities.supportsVision
+                                  ? tr("providers.vision")
+                                  : opt.capabilities.supportsImageOutput
+                                    ? tr("providers.imageOut")
+                                    : undefined;
+
+                        return {
+                          value: opt.value,
+                          label: opt.model,
+                          triggerLabel: opt.model,
+                          triggerBadge: opt.providerName,
+                          group: opt.providerName,
+                          badge,
+                          searchText: `${opt.providerName} ${opt.category}`,
+                        };
+                      }),
+                    ];
+
+                    const mismatchWarning =
+                      selectedOption?.mismatchReason === "non-embedding"
+                        ? tr("providers.routingNonEmbedWarn", { model: selectedOption.model })
+                        : selectedOption?.mismatchReason === "no-vision"
+                          ? tr("providers.routingNoVisionWarn", { model: selectedOption.model })
+                          : selectedOption?.mismatchReason === "no-image-gen"
+                            ? tr("providers.routingNoImageGenWarn", {
+                                model: selectedOption.model,
+                              })
+                            : null;
+
+                    return (
+                      <div
+                        key={role}
+                        class="prism-routing-card-wrap"
+                        data-setting-id={`routing-${role}`}
+                      >
+                        <div class={`prism-routing-card-item ${isPinned ? "is-pinned" : ""}`}>
+                          <div class="prism-routing-meta">
+                            <div class="prism-routing-title-row">
+                              <span
+                                class={`prism-routing-role-icon role-${role}`}
+                                aria-hidden="true"
+                              >
+                                {renderRoleIcon(role)}
+                              </span>
+                              <span class="prism-routing-title">{meta.label}</span>
+                              <span
+                                class={`prism-routing-status-pill ${isPinned ? "is-pinned" : "is-auto"}`}
+                              >
+                                {isPinned
+                                  ? tr("providers.routingStatusPinned")
+                                  : tr("providers.routingStatusAuto")}
+                              </span>
+                            </div>
+                            <span class="prism-routing-desc">{meta.description}</span>
+                            <div class="prism-routing-effective-row">
+                              {resolvedPreview.profile ? (
+                                <span class="prism-routing-resolved-chip">
+                                  <span
+                                    class={`prism-routing-source-dot ${
+                                      isPinned ? "is-routed" : "is-auto"
+                                    }`}
+                                  />
+                                  <span class="prism-routing-resolved-provider">
+                                    {resolvedPreview.profile.name}
+                                  </span>
+                                  <span class="prism-routing-resolved-sep" aria-hidden="true">
+                                    /
+                                  </span>
+                                  <span
+                                    class="prism-routing-resolved-model"
+                                    title={resolvedPreview.profile.model}
+                                  >
+                                    {resolvedPreview.profile.model}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span class="prism-routing-effective-empty">
+                                  {tr("providers.routingNonePreview")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div class="prism-routing-select-wrap">
+                            <PrismSelect
+                              class="prism-routing-select"
+                              value={normalizedValue}
+                              options={selectOptions}
+                              ariaLabel={meta.label}
+                              searchable={orderedGroupedModels.length >= 6}
+                              searchPlaceholder={tr("providers.routingFilterPlaceholder")}
+                              minMenuWidth={316}
+                              onChange={(val) => {
+                                const next: TaskRoutingConfig = { ...taskRouting };
+                                if (val) {
+                                  next[role] = val;
+                                } else {
+                                  delete next[role];
+                                }
+                                onChangeTaskRouting(next);
+                              }}
+                            />
+                          </div>
+                        </div>
+                        {mismatchWarning && (
+                          <div class="prism-callout is-warn prism-routing-hint">
+                            <span>{mismatchWarning}</span>
+                          </div>
+                        )}
                       </div>
-                      <PrismSelect
-                        class="prism-routing-select"
-                        value={currentId}
-                        options={selectOptions}
-                        ariaLabel={meta.label}
-                        onChange={(val) => {
-                          const next: TaskRoutingConfig = { ...taskRouting };
-                          if (val) {
-                            next[role] = val;
-                          } else {
-                            delete next[role];
-                          }
-                          onChangeTaskRouting(next);
-                        }}
-                      />
-                    </div>
-                    {nonEmbeddingAssignedToEmbed && (
-                      <div class="prism-callout is-warn prism-routing-hint">
-                        <span>
-                          {tr("providers.routingNonEmbedWarn", { model: selectedProvider.model })}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                    );
+                  });
+                })()}
+              </div>
+            </>
           )}
         </div>
       )}
 
       {activeTab === "index" && (
         <>
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="index-overview">
             <div class="prism-section-label">{tr("index.overviewSection")}</div>
             <div class="prism-appearance-card">
               <div class="prism-index-status-head">
@@ -1613,7 +2182,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="index-tier1">
             <div class="prism-section-label">{tr("index.tier1Section")}</div>
             <div class="prism-appearance-card">
               <span class="prism-field-hint">{tr("index.tier1Hint")}</span>
@@ -1644,7 +2213,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="index-tier2">
             <div class="prism-section-label">{tr("index.tier2Section")}</div>
             <div class="prism-appearance-card">
               <span class="prism-field-hint">{tr("index.tier2Hint")}</span>
@@ -1723,7 +2292,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="index-maintenance">
             <div class="prism-section-label">{tr("index.maintenanceSection")}</div>
             <div class="prism-appearance-card">
               <div class="prism-index-action-row">
@@ -1746,7 +2315,7 @@ export function ProviderSettings({
 
       {activeTab === "general" && (
         <>
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-ui-lang">
             <div class="prism-section-label">{tr("settings.uiLangSection")}</div>
             <div class="prism-appearance-card">
               <div class="prism-appearance-row">
@@ -1780,8 +2349,9 @@ export function ProviderSettings({
           <div class="prism-settings-section">
             <div class="prism-section-label">{tr("settings.personaSection")}</div>
             <div class="prism-appearance-card prism-persona-card">
-              <div class="prism-appearance-row">
-                <span class="prism-appearance-label">{tr("persona.preferredLang")}</span>
+              <div class="prism-setting-subblock" data-setting-id="general-response-lang">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">{tr("persona.preferredLang")}</span>
                 <span class="prism-font-value-group">
                   {personaSavedMessage && (
                     <span class="prism-persona-saved">{personaSavedMessage}</span>
@@ -1851,10 +2421,90 @@ export function ProviderSettings({
                 </div>
               )}
               <span class="prism-field-hint">{tr("persona.langHint")}</span>
+              </div>
 
               <div class="prism-typography-divider" />
 
-              <label class="prism-switch-row">
+              <div class="prism-setting-subblock" data-setting-id="general-translation-lang">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">{tr("persona.translationLang")}</span>
+                <span
+                  class={`prism-key-pill ${resolvedTransLang.followsResponseLanguage ? "" : "is-saved"}`}
+                >
+                  {resolvedTransLang.followsResponseLanguage
+                    ? tr("persona.translationLangFollowShort")
+                    : resolvedTransLang.shortBadge}
+                </span>
+              </div>
+              <PrismSelect
+                value={researchPersona.translationLanguage ?? "auto"}
+                ariaLabel={tr("persona.translationLangAria")}
+                options={RESPONSE_LANGUAGE_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label:
+                    opt.value === "auto"
+                      ? tr("persona.translationLangFollow")
+                      : getLocalizedResponseLanguageLabel(opt.value, opt.label, locale),
+                }))}
+                onChange={(val) =>
+                  commitPersonaPatch(
+                    { translationLanguage: val as ResponseLanguagePreset },
+                    tr("persona.translationLangUpdated"),
+                  )
+                }
+              />
+              {researchPersona.translationLanguage === "custom" && (
+                <div class="prism-persona-inline-row">
+                  <input
+                    type="text"
+                    class="prism-input"
+                    maxLength={MAX_CUSTOM_LANGUAGE_CHARS}
+                    value={customTransLangDraft}
+                    placeholder={tr("persona.customLangPh")}
+                    aria-label={tr("persona.customTranslationLangAria")}
+                    onInput={(e) =>
+                      setCustomTransLangDraft((e.currentTarget as HTMLInputElement).value)
+                    }
+                    onBlur={() => {
+                      const trimmed = customTransLangDraft.trim();
+                      if (trimmed !== (researchPersona.customTranslationLanguage ?? "")) {
+                        commitPersonaPatch(
+                          { customTranslationLanguage: trimmed },
+                          tr("persona.customLangSaved"),
+                        );
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitPersonaPatch(
+                          { customTranslationLanguage: customTransLangDraft.trim() },
+                          tr("persona.customLangSaved"),
+                        );
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="prism-btn-secondary"
+                    onClick={() =>
+                      commitPersonaPatch(
+                        { customTranslationLanguage: customTransLangDraft.trim() },
+                        tr("persona.customLangSaved"),
+                      )
+                    }
+                  >
+                    {tr("common.save")}
+                  </button>
+                </div>
+              )}
+              <span class="prism-field-hint">{tr("persona.translationLangHint")}</span>
+              </div>
+
+              <div class="prism-typography-divider" />
+
+              <div class="prism-setting-subblock" data-setting-id="general-persona-global">
+                <label class="prism-switch-row">
                 <span class="prism-switch-copy">
                   <span class="prism-switch-title">{tr("persona.enableTitle")}</span>
                   <span class="prism-switch-desc">{tr("persona.enableDesc")}</span>
@@ -1926,11 +2576,13 @@ export function ProviderSettings({
                   </button>
                 )}
               </div>
+              </div>
 
               <div class="prism-typography-divider" />
 
-              <div class="prism-persona-field-head">
-                <span class="prism-appearance-label">{tr("persona.perColLabel")}</span>
+              <div class="prism-setting-subblock" data-setting-id="general-persona-collections">
+                <div class="prism-persona-field-head">
+                  <span class="prism-appearance-label">{tr("persona.perColLabel")}</span>
                 {configuredCollectionRules.length > 0 && (
                   <span class="prism-persona-counter">
                     {tr("persona.configuredCount", { count: configuredCollectionRules.length })}
@@ -2068,10 +2720,11 @@ export function ProviderSettings({
                   ))}
                 </div>
               )}
+              </div>
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-starters">
             <div class="prism-section-label">{tr("settings.startersSection")}</div>
             <div class="prism-appearance-card prism-starters-card">
               <div class="prism-appearance-row">
@@ -2212,7 +2865,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-backup">
             <div class="prism-section-label">{tr("settings.backupSection")}</div>
             <div class="prism-appearance-card prism-backup-card">
               <span class="prism-field-hint">{tr("settings.backupDesc")}</span>
@@ -2302,8 +2955,9 @@ export function ProviderSettings({
           <div class="prism-settings-section">
             <div class="prism-section-label">{tr("settings.typographySection")}</div>
             <div class="prism-appearance-card">
-              <div class="prism-appearance-row">
-                <span class="prism-appearance-label">{tr("settings.chatFontSize")}</span>
+              <div class="prism-setting-subblock" data-setting-id="general-chat-font">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">{tr("settings.chatFontSize")}</span>
                 <span class="prism-font-value-group">
                   {fontSize !== 13 && (
                     <button
@@ -2358,11 +3012,13 @@ export function ProviderSettings({
                   <div class="prism-preview-assistant">{tr("settings.previewAssistantMsg")}</div>
                 </div>
               </div>
+              </div>
 
               <div class="prism-typography-divider" />
 
-              <div class="prism-appearance-row">
-                <span class="prism-appearance-label">{tr("settings.uiFontSize")}</span>
+              <div class="prism-setting-subblock" data-setting-id="general-ui-font">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">{tr("settings.uiFontSize")}</span>
                 <span class="prism-font-value-group">
                   {uiFontSize !== 13 && onChangeUiFontSize && (
                     <button
@@ -2419,10 +3075,11 @@ export function ProviderSettings({
                   {getReasoningEffortLabel("medium", locale)} ▾
                 </span>
               </div>
+              </div>
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-shortcut">
             <div class="prism-section-label">{tr("settings.shortcutSection")}</div>
             <div class="prism-appearance-card">
               <div class="prism-appearance-row">
@@ -2483,30 +3140,32 @@ export function ProviderSettings({
           <div class="prism-settings-section">
             <div class="prism-section-label">{tr("settings.guardrailsSection")}</div>
             <div class="prism-appearance-card">
-              <div class="prism-appearance-row">
-                <span class="prism-appearance-label">{tr("settings.maxToolSteps")}</span>
-                <span class="prism-font-value">
-                  {tr("settings.stepsCount", { count: maxToolSteps })}
-                </span>
-              </div>
-              <div class="prism-font-controls">
-                <input
-                  type="range"
-                  class="prism-range"
-                  min={1}
-                  max={15}
-                  step={1}
-                  value={maxToolSteps}
-                  aria-label={tr("settings.maxToolSteps")}
-                  onInput={(e) =>
-                    onChangeMaxToolSteps(
-                      clampMaxToolSteps(Number((e.currentTarget as HTMLInputElement).value)),
-                    )
-                  }
-                />
+              <div class="prism-setting-subblock" data-setting-id="general-tool-steps">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">{tr("settings.maxToolSteps")}</span>
+                  <span class="prism-font-value">
+                    {tr("settings.stepsCount", { count: maxToolSteps })}
+                  </span>
+                </div>
+                <div class="prism-font-controls">
+                  <input
+                    type="range"
+                    class="prism-range"
+                    min={1}
+                    max={15}
+                    step={1}
+                    value={maxToolSteps}
+                    aria-label={tr("settings.maxToolSteps")}
+                    onInput={(e) =>
+                      onChangeMaxToolSteps(
+                        clampMaxToolSteps(Number((e.currentTarget as HTMLInputElement).value)),
+                      )
+                    }
+                  />
+                </div>
               </div>
               <div class="prism-switch-group">
-                <label class="prism-switch-row">
+                <label class="prism-switch-row" data-setting-id="general-cost-toggle">
                   <span class="prism-switch-copy">
                     <span class="prism-switch-title">{tr("settings.showCostTitle")}</span>
                     <span class="prism-switch-desc">{tr("settings.showCostDesc")}</span>
@@ -2523,7 +3182,7 @@ export function ProviderSettings({
                   </span>
                 </label>
 
-                <label class="prism-switch-row">
+                <label class="prism-switch-row" data-setting-id="general-auto-compact">
                   <span class="prism-switch-copy">
                     <span class="prism-switch-title">{tr("settings.autoCompactTitle")}</span>
                     <span class="prism-switch-desc">{tr("settings.autoCompactDesc")}</span>
@@ -2540,7 +3199,7 @@ export function ProviderSettings({
                   </span>
                 </label>
 
-                <label class="prism-switch-row">
+                <label class="prism-switch-row" data-setting-id="general-native-tools">
                   <span class="prism-switch-copy">
                     <span class="prism-switch-title">{tr("settings.nativeToolsTitle")}</span>
                     <span class="prism-switch-desc">{tr("settings.nativeToolsDesc")}</span>
@@ -2559,7 +3218,7 @@ export function ProviderSettings({
                   </span>
                 </label>
 
-                <label class="prism-switch-row">
+                <label class="prism-switch-row" data-setting-id="general-prompt-caching">
                   <span class="prism-switch-copy">
                     <span class="prism-switch-title">{tr("settings.promptCachingTitle")}</span>
                     <span class="prism-switch-desc">{tr("settings.promptCachingDesc")}</span>
@@ -2579,7 +3238,288 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-agent-approval">
+            <div class="prism-section-label">{tr("settings.agentApprovalSection")}</div>
+            <div class="prism-appearance-card prism-agent-approval-card">
+              {(() => {
+                const autoCount = countAutoExecuteOperations(agentApprovalPolicy);
+                const allAuto = autoCount === AGENT_APPROVAL_OPERATIONS.length;
+                const allAsk = autoCount === 0;
+                const readState = getCategoryApprovalState(agentApprovalPolicy, "read");
+                const writeState = getCategoryApprovalState(agentApprovalPolicy, "write");
+                const formatStateLabel = (state: "ask" | "auto" | "mixed") =>
+                  state === "auto"
+                    ? tr("settings.agentApprovalModeAuto")
+                    : state === "ask"
+                      ? tr("settings.agentApprovalModeAsk")
+                      : tr("settings.agentApprovalStateCustom");
+                const setOpMode = (
+                  op: AgentApprovalOperation,
+                  mode: AgentOperationExecutionMode,
+                ) => {
+                  onChangeAgentApprovalPolicy?.({
+                    ...agentApprovalPolicy,
+                    [op]: mode,
+                  });
+                };
+                const setCategoryMode = (
+                  category: AgentApprovalCategory,
+                  mode: AgentOperationExecutionMode,
+                ) => {
+                  onChangeAgentApprovalPolicy?.(
+                    setCategoryApprovalMode(agentApprovalPolicy, category, mode),
+                  );
+                };
+                const renderOpIcon = (op: AgentApprovalOperation) => {
+                  switch (op) {
+                    case "read_library":
+                      return <BookIcon size={13} />;
+                    case "web_lookup":
+                      return <GlobeIcon size={13} />;
+                    case "import_paper":
+                      return <GlobeIcon size={13} />;
+                    case "create_annotations":
+                      return <HighlighterIcon size={13} />;
+                    case "manage_tags":
+                      return <TagIcon size={13} />;
+                    case "assign_collections":
+                      return <FolderIcon size={13} />;
+                    case "update_metadata":
+                      return <FileTextIcon size={13} />;
+                    case "create_note":
+                      return <NoteIcon size={13} />;
+                    case "edit_note":
+                      return <EditIcon size={13} />;
+                  }
+                };
+                const opTextKeys: Record<
+                  AgentApprovalOperation,
+                  { title: I18nKey; desc: I18nKey }
+                > = {
+                  read_library: {
+                    title: "settings.agentOp.read_library",
+                    desc: "settings.agentOp.read_libraryDesc",
+                  },
+                  web_lookup: {
+                    title: "settings.agentOp.web_lookup",
+                    desc: "settings.agentOp.web_lookupDesc",
+                  },
+                  import_paper: {
+                    title: "settings.agentOp.import_paper",
+                    desc: "settings.agentOp.import_paperDesc",
+                  },
+                  create_annotations: {
+                    title: "settings.agentOp.create_annotations",
+                    desc: "settings.agentOp.create_annotationsDesc",
+                  },
+                  manage_tags: {
+                    title: "settings.agentOp.manage_tags",
+                    desc: "settings.agentOp.manage_tagsDesc",
+                  },
+                  assign_collections: {
+                    title: "settings.agentOp.assign_collections",
+                    desc: "settings.agentOp.assign_collectionsDesc",
+                  },
+                  update_metadata: {
+                    title: "settings.agentOp.update_metadata",
+                    desc: "settings.agentOp.update_metadataDesc",
+                  },
+                  create_note: {
+                    title: "settings.agentOp.create_note",
+                    desc: "settings.agentOp.create_noteDesc",
+                  },
+                  edit_note: {
+                    title: "settings.agentOp.edit_note",
+                    desc: "settings.agentOp.edit_noteDesc",
+                  },
+                };
+                const categoryGroups: Array<{
+                  category: AgentApprovalCategory;
+                  badgeKey: I18nKey;
+                  titleKey: I18nKey;
+                  descKey: I18nKey;
+                  state: "ask" | "auto" | "mixed";
+                  ops: readonly AgentApprovalOperation[];
+                }> = [
+                  {
+                    category: "read",
+                    badgeKey: "settings.agentApprovalBadgeRead",
+                    titleKey: "settings.agentApprovalCategoryRead",
+                    descKey: "settings.agentApprovalCategoryReadDesc",
+                    state: readState,
+                    ops: AGENT_READ_OPERATIONS,
+                  },
+                  {
+                    category: "write",
+                    badgeKey: "settings.agentApprovalBadgeWrite",
+                    titleKey: "settings.agentApprovalCategoryWrite",
+                    descKey: "settings.agentApprovalCategoryWriteDesc",
+                    state: writeState,
+                    ops: AGENT_WRITE_OPERATIONS,
+                  },
+                ];
+                return (
+                  <>
+                    <div class="prism-agent-approval-head">
+                      <div class="prism-agent-approval-summary-pills">
+                        <span class={`prism-key-pill ${readState === "auto" ? "is-saved" : ""}`}>
+                          {tr("settings.agentApprovalSummaryPill", {
+                            category: tr("settings.agentApprovalBadgeRead"),
+                            mode: formatStateLabel(readState),
+                          })}
+                        </span>
+                        <span class={`prism-key-pill ${writeState === "auto" ? "is-saved" : ""}`}>
+                          {tr("settings.agentApprovalSummaryPill", {
+                            category: tr("settings.agentApprovalBadgeWrite"),
+                            mode: formatStateLabel(writeState),
+                          })}
+                        </span>
+                      </div>
+                      <div class="prism-agent-approval-bulk">
+                        <button
+                          type="button"
+                          class={`prism-btn-secondary prism-btn-compact ${allAsk ? "is-active" : ""}`}
+                          disabled={allAsk}
+                          onClick={() =>
+                            onChangeAgentApprovalPolicy?.(createUniformAgentApprovalPolicy("ask"))
+                          }
+                        >
+                          {tr("settings.agentApprovalAskAll")}
+                        </button>
+                        <button
+                          type="button"
+                          class={`prism-btn-secondary prism-btn-compact ${allAuto ? "is-active" : ""}`}
+                          disabled={allAuto}
+                          onClick={() =>
+                            onChangeAgentApprovalPolicy?.(createUniformAgentApprovalPolicy("auto"))
+                          }
+                        >
+                          {tr("settings.agentApprovalAutoAll")}
+                        </button>
+                      </div>
+                    </div>
+                    <p class="prism-field-hint prism-agent-approval-desc">
+                      {tr("settings.agentApprovalDesc")}
+                    </p>
+                    {categoryGroups.map((group) => {
+                      const groupTitle = tr(group.titleKey);
+                      return (
+                        <div key={group.category} class="prism-agent-approval-group">
+                          <div class="prism-agent-approval-group-head">
+                            <div class="prism-agent-approval-group-meta">
+                              <div class="prism-agent-approval-group-title-row">
+                                <span
+                                  class={`prism-perm-badge ${
+                                    group.category === "read" ? "is-read" : "is-write"
+                                  }`}
+                                >
+                                  {tr(group.badgeKey)}
+                                </span>
+                                <span class="prism-agent-approval-group-title">{groupTitle}</span>
+                                {group.state === "mixed" && (
+                                  <span class="prism-perm-badge is-custom">
+                                    {tr("settings.agentApprovalStateCustom")}
+                                  </span>
+                                )}
+                              </div>
+                              <span class="prism-agent-approval-sub">{tr(group.descKey)}</span>
+                            </div>
+                            <div
+                              class="prism-approval-mode-seg"
+                              role="radiogroup"
+                              aria-label={groupTitle}
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={group.state === "ask"}
+                                class={`prism-approval-mode-btn ${
+                                  group.state === "ask" ? "is-active is-ask" : ""
+                                }`}
+                                onClick={() => setCategoryMode(group.category, "ask")}
+                              >
+                                {tr("settings.agentApprovalModeAsk")}
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={group.state === "auto"}
+                                class={`prism-approval-mode-btn ${
+                                  group.state === "auto" ? "is-active is-auto" : ""
+                                }`}
+                                onClick={() => setCategoryMode(group.category, "auto")}
+                              >
+                                {tr("settings.agentApprovalModeAuto")}
+                              </button>
+                            </div>
+                          </div>
+                          <div class="prism-agent-approval-list">
+                            {group.ops.map((op) => {
+                              const mode =
+                                agentApprovalPolicy[op] ?? DEFAULT_AGENT_APPROVAL_POLICY[op];
+                              const keys = opTextKeys[op];
+                              const titleText = tr(keys.title);
+                              return (
+                                <div
+                                  key={op}
+                                  class={`prism-agent-approval-row ${
+                                    mode === "auto" ? "is-auto" : "is-ask"
+                                  }`}
+                                >
+                                  <div class="prism-agent-approval-left">
+                                    <span class="prism-agent-approval-icon" aria-hidden="true">
+                                      {renderOpIcon(op)}
+                                    </span>
+                                    <div class="prism-agent-approval-copy">
+                                      <span class="prism-agent-approval-title">{titleText}</span>
+                                      <span class="prism-agent-approval-sub">{tr(keys.desc)}</span>
+                                    </div>
+                                  </div>
+                                  <div
+                                    class="prism-approval-mode-seg"
+                                    role="radiogroup"
+                                    aria-label={titleText}
+                                  >
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={mode === "ask"}
+                                      class={`prism-approval-mode-btn ${
+                                        mode === "ask" ? "is-active is-ask" : ""
+                                      }`}
+                                      onClick={() => setOpMode(op, "ask")}
+                                    >
+                                      {tr("settings.agentApprovalModeAsk")}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={mode === "auto"}
+                                      class={`prism-approval-mode-btn ${
+                                        mode === "auto" ? "is-active is-auto" : ""
+                                      }`}
+                                      onClick={() => setOpMode(op, "auto")}
+                                    >
+                                      {tr("settings.agentApprovalModeAuto")}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <p class="prism-field-hint prism-agent-approval-foot">
+                      {tr("settings.agentApprovalMcpHint")}
+                    </p>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+
+          <div class="prism-settings-section" data-setting-id="general-sync">
             <div class="prism-section-label">{tr("settings.syncSection")}</div>
             <div class="prism-sync-options">
               <button
@@ -2606,7 +3546,7 @@ export function ProviderSettings({
             </div>
           </div>
 
-          <div class="prism-settings-section">
+          <div class="prism-settings-section" data-setting-id="general-updates">
             <div class="prism-section-label">{tr("updates.sectionTitle")}</div>
             <div class="prism-appearance-card prism-updates-card">
               <div class="prism-appearance-row">

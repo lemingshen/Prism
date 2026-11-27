@@ -203,6 +203,10 @@ function createReaderPopupButton(
   label: string,
   primary: boolean,
   onClick: () => void,
+  dragOptions?: {
+    tooltip?: string;
+    onDragStart?: (e: DragEvent) => void;
+  },
 ): HTMLButtonElement {
   const btn = doc.createElement("button");
   btn.type = "button";
@@ -215,31 +219,19 @@ function createReaderPopupButton(
     : "padding:4px 8px;border-radius:6px;" +
       "border:1px solid var(--color-border, rgba(128,128,128,0.28));" +
       "background:transparent;color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;";
+  if (dragOptions?.tooltip) {
+    btn.title = dragOptions.tooltip;
+  }
+  if (dragOptions?.onDragStart) {
+    btn.draggable = true;
+    // Prevent Zotero's popup dismissal handler from cancelling HTML5 drag while keeping normal click intact
+    btn.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+    });
+    btn.addEventListener("dragstart", dragOptions.onDragStart);
+  }
   btn.addEventListener("click", onClick);
   return btn;
-}
-
-function createReaderDragChip(
-  doc: Document,
-  label: string,
-  tooltip: string,
-  onDragStart: (e: DragEvent) => void,
-): HTMLSpanElement {
-  const chip = doc.createElement("span");
-  chip.textContent = label;
-  chip.draggable = true;
-  chip.title = tooltip;
-  chip.style.cssText =
-    "display:inline-flex;align-items:center;padding:4px 8px;border-radius:6px;" +
-    "border:1px dashed var(--accent-blue30, rgba(64,114,229,0.45));" +
-    "background:var(--fill-quinary, rgba(128,128,128,0.08));" +
-    "color:inherit;font-size:11.5px;font-weight:500;cursor:grab;user-select:none;";
-  // Prevent Zotero's popup dismissal handler from swallowing mousedown while preserving native HTML5 dragstart
-  chip.addEventListener("mousedown", (e) => {
-    e.stopPropagation();
-  });
-  chip.addEventListener("dragstart", onDragStart);
-  return chip;
 }
 
 async function onStartup(info: BootstrapInfo): Promise<void> {
@@ -467,8 +459,56 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         void captureAnnotationCropImage(event.reader, annotation).then((crop) => {
           cachedCrop = crop;
         });
+        const onAreaDragStart = (dragEvent: DragEvent) => {
+          const dt = dragEvent.dataTransfer;
+          if (!dt) return;
+          dt.effectAllowed = "copyMove";
+          const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+          const attachment = rawAttachment || null;
+          const payload = cachedCrop
+            ? {
+                kind: "image_crop",
+                mimeType: cachedCrop.mimeType,
+                dataBase64: cachedCrop.dataBase64,
+                name: cachedCrop.caption || cachedCrop.name,
+                caption: cachedCrop.caption,
+                pdfCropRef: cachedCrop.pdfCropRef,
+                attachmentKey: attachment?.key ?? null,
+              }
+            : {
+                kind: "image_crop",
+                annotationKey:
+                  (annotation as { key?: string; id?: string }).key ??
+                  (annotation as { id?: string }).id,
+                attachmentKey: attachment?.key ?? null,
+                pageIndex: annotation.position?.pageIndex,
+                rects: annotation.position?.rects,
+              };
+          dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+          dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
+        };
+
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), true, () => {
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerAskPrism"),
+            true,
+            () => {
+              void (async () => {
+                const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+                if (crop) {
+                  getActiveSidebarHost()?.attachMediaAndOpen(crop);
+                }
+              })();
+            },
+            {
+              tooltip: t(locale, "host.readerDragTooltip"),
+              onDragStart: onAreaDragStart,
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -480,49 +520,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               }
             })();
           }),
-        );
-        row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
-            void (async () => {
-              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
-              if (crop) {
-                getActiveSidebarHost()?.attachMediaAndOpen(crop);
-              }
-            })();
-          }),
-        );
-        row.appendChild(
-          createReaderDragChip(
-            event.doc,
-            t(locale, "host.readerDragToChat"),
-            t(locale, "host.readerDragTooltip"),
-            (dragEvent) => {
-              const dt = dragEvent.dataTransfer;
-              if (!dt) return;
-              dt.effectAllowed = "copyMove";
-              const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
-              const attachment = rawAttachment || null;
-              const payload = cachedCrop
-                ? {
-                    kind: "image_crop",
-                    mimeType: cachedCrop.mimeType,
-                    dataBase64: cachedCrop.dataBase64,
-                    name: cachedCrop.caption || cachedCrop.name,
-                    caption: cachedCrop.caption,
-                    pdfCropRef: cachedCrop.pdfCropRef,
-                    attachmentKey: attachment?.key ?? null,
-                  }
-                : {
-                    kind: "image_crop",
-                    annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
-                    attachmentKey: attachment?.key ?? null,
-                    pageIndex: annotation.position?.pageIndex,
-                    rects: annotation.position?.rects,
-                  };
-              dt.setData("application/x-prism-annotation", JSON.stringify(payload));
-              dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
-            },
-          ),
         );
       } else if (selectedText) {
         const makePayload = (autoPrompt?: string) => {
@@ -544,9 +541,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         };
 
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerAskPrism"), true, () => {
-            getActiveSidebarHost()?.attachSelectionAndOpen(makePayload());
-          }),
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerAskPrism"),
+            true,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...makePayload(),
+                focusInput: true,
+              });
+            },
+            {
+              tooltip: t(locale, "host.readerDragTooltip"),
+              onDragStart: (dragEvent) => {
+                const dt = dragEvent.dataTransfer;
+                if (!dt) return;
+                dt.effectAllowed = "copyMove";
+                const info = makePayload();
+                dt.setData(
+                  "application/x-prism-annotation",
+                  JSON.stringify({
+                    kind: "text",
+                    text: info.text,
+                    pageNumber: info.pageNumber ?? undefined,
+                    paperTitle: info.paperTitle,
+                    itemKey: info.itemKey ?? undefined,
+                  }),
+                );
+                dt.setData("text/plain", info.text);
+              },
+            },
+          ),
         );
         row.appendChild(
           createReaderPopupButton(
@@ -558,38 +583,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                 ...makePayload(getTranslateSelectionPrompt()),
                 sendImmediately: true,
               });
-            },
-          ),
-        );
-        row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
-            getActiveSidebarHost()?.attachSelectionAndOpen({
-              ...makePayload(),
-              focusInput: false,
-            });
-          }),
-        );
-        row.appendChild(
-          createReaderDragChip(
-            event.doc,
-            t(locale, "host.readerDragToChat"),
-            t(locale, "host.readerDragTooltip"),
-            (dragEvent) => {
-              const dt = dragEvent.dataTransfer;
-              if (!dt) return;
-              dt.effectAllowed = "copyMove";
-              const info = makePayload();
-              dt.setData(
-                "application/x-prism-annotation",
-                JSON.stringify({
-                  kind: "text",
-                  text: info.text,
-                  pageNumber: info.pageNumber ?? undefined,
-                  paperTitle: info.paperTitle,
-                  itemKey: info.itemKey ?? undefined,
-                }),
-              );
-              dt.setData("text/plain", info.text);
             },
           ),
         );
@@ -624,8 +617,56 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         void captureAnnotationCropImage(event.reader, annotation).then((crop) => {
           cachedCrop = crop;
         });
+        const onAreaDragStart = (dragEvent: DragEvent) => {
+          const dt = dragEvent.dataTransfer;
+          if (!dt) return;
+          dt.effectAllowed = "copyMove";
+          const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+          const attachment = rawAttachment || null;
+          const payload = cachedCrop
+            ? {
+                kind: "image_crop",
+                mimeType: cachedCrop.mimeType,
+                dataBase64: cachedCrop.dataBase64,
+                name: cachedCrop.caption || cachedCrop.name,
+                caption: cachedCrop.caption,
+                pdfCropRef: cachedCrop.pdfCropRef,
+                attachmentKey: attachment?.key ?? null,
+              }
+            : {
+                kind: "image_crop",
+                annotationKey:
+                  (annotation as { key?: string; id?: string }).key ??
+                  (annotation as { id?: string }).id,
+                attachmentKey: attachment?.key ?? null,
+                pageIndex: annotation.position?.pageIndex,
+                rects: annotation.position?.rects,
+              };
+          dt.setData("application/x-prism-annotation", JSON.stringify(payload));
+          dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
+        };
+
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), true, () => {
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerAskPrism"),
+            true,
+            () => {
+              void (async () => {
+                const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+                if (crop) {
+                  getActiveSidebarHost()?.attachMediaAndOpen(crop);
+                }
+              })();
+            },
+            {
+              tooltip: t(locale, "host.readerDragTooltip"),
+              onDragStart: onAreaDragStart,
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
@@ -637,49 +678,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               }
             })();
           }),
-        );
-        row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerAddToChat"), false, () => {
-            void (async () => {
-              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
-              if (crop) {
-                getActiveSidebarHost()?.attachMediaAndOpen(crop);
-              }
-            })();
-          }),
-        );
-        row.appendChild(
-          createReaderDragChip(
-            event.doc,
-            t(locale, "host.readerDragToChat"),
-            t(locale, "host.readerDragTooltip"),
-            (dragEvent) => {
-              const dt = dragEvent.dataTransfer;
-              if (!dt) return;
-              dt.effectAllowed = "copyMove";
-              const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
-              const attachment = rawAttachment || null;
-              const payload = cachedCrop
-                ? {
-                    kind: "image_crop",
-                    mimeType: cachedCrop.mimeType,
-                    dataBase64: cachedCrop.dataBase64,
-                    name: cachedCrop.caption || cachedCrop.name,
-                    caption: cachedCrop.caption,
-                    pdfCropRef: cachedCrop.pdfCropRef,
-                    attachmentKey: attachment?.key ?? null,
-                  }
-                : {
-                    kind: "image_crop",
-                    annotationKey: (annotation as { key?: string; id?: string }).key ?? (annotation as { id?: string }).id,
-                    attachmentKey: attachment?.key ?? null,
-                    pageIndex: annotation.position?.pageIndex,
-                    rects: annotation.position?.rects,
-                  };
-              dt.setData("application/x-prism-annotation", JSON.stringify(payload));
-              dt.setData("text/plain", cachedCrop?.name ?? "Framed PDF figure");
-            },
-          ),
         );
       } else {
         const buildQuoteMeta = () => {
@@ -699,9 +697,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           };
         };
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerAskPrism"), true, () => {
-            getActiveSidebarHost()?.attachSelectionAndOpen(buildQuoteMeta());
-          }),
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerAskPrism"),
+            true,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...buildQuoteMeta(),
+                focusInput: true,
+              });
+            },
+            {
+              tooltip: t(locale, "host.readerDragTooltip"),
+              onDragStart: (dragEvent) => {
+                const dt = dragEvent.dataTransfer;
+                if (!dt) return;
+                dt.effectAllowed = "copyMove";
+                const info = buildQuoteMeta();
+                dt.setData(
+                  "application/x-prism-annotation",
+                  JSON.stringify({
+                    kind: "text",
+                    text: info.text,
+                    pageNumber: info.pageNumber ?? undefined,
+                    paperTitle: info.paperTitle,
+                    itemKey: info.itemKey ?? undefined,
+                  }),
+                );
+                dt.setData("text/plain", info.text);
+              },
+            },
+          ),
         );
         row.appendChild(
           createReaderPopupButton(
@@ -714,30 +740,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                 autoPrompt: getTranslateSelectionPrompt(),
                 sendImmediately: true,
               });
-            },
-          ),
-        );
-        row.appendChild(
-          createReaderDragChip(
-            event.doc,
-            t(locale, "host.readerDragToChat"),
-            t(locale, "host.readerDragTooltip"),
-            (dragEvent) => {
-              const dt = dragEvent.dataTransfer;
-              if (!dt) return;
-              dt.effectAllowed = "copyMove";
-              const info = buildQuoteMeta();
-              dt.setData(
-                "application/x-prism-annotation",
-                JSON.stringify({
-                  kind: "text",
-                  text: info.text,
-                  pageNumber: info.pageNumber ?? undefined,
-                  paperTitle: info.paperTitle,
-                  itemKey: info.itemKey ?? undefined,
-                }),
-              );
-              dt.setData("text/plain", info.text);
             },
           ),
         );

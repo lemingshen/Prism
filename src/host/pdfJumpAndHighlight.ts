@@ -1,24 +1,28 @@
 /**
  * Click-to-Jump & Sentence-Level Flash Highlight controller for Zotero PDF/EPUB Reader (FR-4.3).
- * Opens or focuses the cited paper at the exact page, maps `quoteSnippet` against live PDF.js
- * `.textLayer` spans, scrolls smoothly to the supporting sentence, and flashes an animated
- * temporary highlight overlay directly over the matched bounding-box rectangles.
+ * Opens or focuses the cited paper at the exact page/position, maps `rects` or `quoteSnippet`
+ * against live PDF.js viewports & `.textLayer` spans, scrolls smoothly to the supporting sentence,
+ * and flashes an animated temporary highlight overlay directly over the matched bounding boxes.
  */
 
 import {
+  matchQuoteToTextSpans,
   mergeLineRects,
   type RectBox,
   type TextLayerSpan,
 } from "../core/pdfHighlightMatch";
 import type { CitationAnchor } from "../core/types";
-import { computeWorkerClient } from "./computeWorkerClient";
 import { logger } from "./logger";
 import {
+  cloneIntoWindow,
   findAndFlashDomQuoteInReader,
+  findReaderForAttachment,
   getReaderContentWindows,
   getReaderDocumentType,
   getReaderPdfViewerApp,
   getReaderPdfViewerWindow,
+  readPdfPageDimensions,
+  type PdfJsPageViewLike,
   type ZoteroReaderCompat,
 } from "./readerAccess";
 
@@ -29,6 +33,18 @@ function sleep(win: Window, ms: number): Promise<void> {
   return new Promise((resolve) => {
     win.setTimeout(resolve, ms);
   });
+}
+
+function parseHexToRgb(hex: string | undefined): [number, number, number] | null {
+  if (!hex) return null;
+  const m = hex.trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const raw = m[1]!;
+  return [
+    Number.parseInt(raw.slice(0, 2), 16),
+    Number.parseInt(raw.slice(2, 4), 16),
+    Number.parseInt(raw.slice(4, 6), 16),
+  ];
 }
 
 function ensureFlashHighlightStyles(doc: Document): void {
@@ -46,9 +62,17 @@ function ensureFlashHighlightStyles(doc: Document): void {
     .prism-citation-flash-rect {
       position: absolute;
       border-radius: 3px;
-      background: rgba(250, 185, 25, 0.38);
-      box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.85), 0 0 12px rgba(250, 185, 25, 0.45);
-      animation: prism-cite-flash 3.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      background: rgba(250, 185, 25, 0.42);
+      box-shadow: 0 0 0 1.5px rgba(245, 158, 11, 0.92), 0 0 14px rgba(250, 185, 25, 0.52);
+      animation: prism-cite-flash 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .prism-citation-page-flash-frame {
+      position: absolute;
+      inset: 3px;
+      border-radius: 4px;
+      border: 2.5px solid rgba(245, 158, 11, 0.85);
+      box-shadow: inset 0 0 22px rgba(250, 185, 25, 0.24);
+      animation: prism-cite-flash 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }
     .prism-citation-page-toast {
       position: absolute;
@@ -62,67 +86,207 @@ function ensureFlashHighlightStyles(doc: Document): void {
       font-size: 11px;
       font-weight: 600;
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-      animation: prism-cite-flash 3.2s ease forwards;
+      animation: prism-cite-toast-fade 3.2s ease forwards;
     }
     @keyframes prism-cite-flash {
-      0% { opacity: 0; transform: scale(1.015); }
+      0% { opacity: 0; transform: scale(1.02); }
       10% { opacity: 1; transform: scale(1); }
-      35% { opacity: 0.92; }
-      70% { opacity: 0.82; }
+      20% { opacity: 0.35; }
+      32% { opacity: 1; transform: scale(1.01); }
+      44% { opacity: 0.88; transform: scale(1); }
+      74% { opacity: 0.78; }
+      100% { opacity: 0; }
+    }
+    @keyframes prism-cite-toast-fade {
+      0% { opacity: 0; transform: translateY(-4px); }
+      10% { opacity: 1; transform: translateY(0); }
+      76% { opacity: 0.92; }
       100% { opacity: 0; }
     }
   `;
   (doc.head ?? doc.documentElement).appendChild(style);
 }
 
-function findReaderByAttachmentId(attachmentId: number): ZoteroReaderCompat | null {
+function findLiveReaderByAttachmentId(win: Window, attachmentId: number): ZoteroReaderCompat | null {
   try {
     const readerApi = Zotero.Reader as unknown as {
       _readers?: ZoteroReaderCompat[];
     };
-    for (const r of readerApi?._readers ?? []) {
-      if (r?.itemID === attachmentId) {
+    const readers = readerApi?._readers ?? [];
+    for (const r of readers) {
+      if (r?.itemID === attachmentId && !r._isTabClosed) {
         return r;
       }
     }
   } catch {
     // Non-fatal
   }
-  return null;
+  const fallback = findReaderForAttachment(win, attachmentId);
+  return fallback && !fallback._isTabClosed ? fallback : fallback;
+}
+
+function pickAttachmentFromItem(item: Zotero.Item): Zotero.Item | null {
+  if (!item || item.deleted) return null;
+  if (item.isAttachment?.()) {
+    return item;
+  }
+  const attachmentIds = item.getAttachments?.() ?? [];
+  let fallbackEpub: Zotero.Item | null = null;
+  for (const id of attachmentIds) {
+    const att = Zotero.Items.get(id);
+    if (!att || att.deleted) continue;
+    const mime = String(att.attachmentContentType ?? "").toLowerCase();
+    if (att.isPDFAttachment?.() || mime === "application/pdf") {
+      return att;
+    }
+    if (!fallbackEpub && (mime.includes("epub") || mime.includes("html"))) {
+      fallbackEpub = att;
+    }
+  }
+  return fallbackEpub;
 }
 
 async function resolveAttachmentForCitation(citation: CitationAnchor): Promise<Zotero.Item | null> {
-  const libraryId = citation.libraryID ?? Zotero.Libraries.userLibraryID;
   const candidateKeys = [citation.attachmentKey, citation.itemKey].filter(
     (k): k is string => Boolean(k && k.trim()),
   );
+  if (candidateKeys.length === 0) return null;
 
-  for (const key of candidateKeys) {
-    try {
-      const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, key);
-      if (!item || item.deleted) continue;
-      if (item.isAttachment?.()) {
-        return item;
+  // Build ordered candidate libraries: explicit libraryID -> user library -> all other Zotero libraries (Group Libraries)
+  const libraryIds: number[] = [];
+  const pushLib = (id: unknown) => {
+    if (typeof id === "number" && Number.isInteger(id) && id > 0 && !libraryIds.includes(id)) {
+      libraryIds.push(id);
+    }
+  };
+  pushLib(citation.libraryID);
+  try {
+    pushLib(Zotero.Libraries.userLibraryID);
+  } catch {
+    // Non-fatal
+  }
+  try {
+    const libsApi = Zotero.Libraries as unknown as {
+      getAll?: () => Array<{ libraryID?: number; id?: number }>;
+    };
+    for (const lib of libsApi?.getAll?.() ?? []) {
+      pushLib(lib?.libraryID ?? lib?.id);
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  for (const libraryId of libraryIds) {
+    for (const key of candidateKeys) {
+      try {
+        const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, key);
+        const resolved = item ? pickAttachmentFromItem(item) : null;
+        if (resolved) return resolved;
+      } catch {
+        // Try next key/library
       }
-      const attachmentIds = item.getAttachments?.() ?? [];
-      let fallbackEpub: Zotero.Item | null = null;
-      for (const id of attachmentIds) {
-        const att = Zotero.Items.get(id);
-        if (!att || att.deleted) continue;
-        const mime = String(att.attachmentContentType ?? "").toLowerCase();
-        if (att.isPDFAttachment?.() || mime === "application/pdf") {
-          return att;
-        }
-        if (!fallbackEpub && (mime.includes("epub") || mime.includes("html"))) {
-          fallbackEpub = att;
-        }
-      }
-      if (fallbackEpub) return fallbackEpub;
-    } catch {
-      // Try next key
     }
   }
+
+  // Last resort: check currently open Zotero Reader tabs directly by key (covers unloaded/group libraries)
+  try {
+    const readerApi = Zotero.Reader as unknown as { _readers?: ZoteroReaderCompat[] };
+    for (const r of readerApi?._readers ?? []) {
+      if (!r || r._isTabClosed || typeof r.itemID !== "number") continue;
+      const att = Zotero.Items.get(r.itemID);
+      if (!att || att.deleted) continue;
+      if (
+        (citation.attachmentKey && att.key === citation.attachmentKey) ||
+        (citation.itemKey && (att.key === citation.itemKey || att.parentKey === citation.itemKey))
+      ) {
+        return att;
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
   return null;
+}
+
+/**
+ * Projects PDF user-space rects (`[[x1, y1, x2, y2], ...]`, origin bottom-left) into
+ * CSS pixel boxes relative to `pageEl`'s top-left corner for direct flash-highlight rendering.
+ */
+export function projectPdfRectsToViewportBoxes(
+  pdfRects: ReadonlyArray<readonly [number, number, number, number]>,
+  pageRect: { width: number; height: number },
+  viewBox: readonly [number, number, number, number],
+  viewport?: PdfJsPageViewLike["viewport"] | null,
+  viewerWin?: Window | null,
+): RectBox[] {
+  if (pdfRects.length === 0 || pageRect.width < 10 || pageRect.height < 10) {
+    return [];
+  }
+  const [vx0, vy0, vx1, vy1] = viewBox;
+  const pageW = vx1 - vx0;
+  const pageH = vy1 - vy0;
+  const hasViewportConvert = Boolean(
+    viewport && typeof viewport.convertToViewportRectangle === "function",
+  );
+  const rawBoxes: RectBox[] = [];
+
+  for (const rect of pdfRects) {
+    const x1 = Number(rect[0]);
+    const y1 = Number(rect[1]);
+    const x2 = Number(rect[2]);
+    const y2 = Number(rect[3]);
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      continue;
+    }
+
+    let box: RectBox | null = null;
+    if (hasViewportConvert && viewport?.convertToViewportRectangle) {
+      try {
+        const vr = viewport.convertToViewportRectangle(cloneIntoWindow([x1, y1, x2, y2], viewerWin));
+        if (vr && vr.length >= 4) {
+          const rx1 = Number(vr[0]);
+          const ry1 = Number(vr[1]);
+          const rx2 = Number(vr[2]);
+          const ry2 = Number(vr[3]);
+          if (
+            Number.isFinite(rx1) &&
+            Number.isFinite(ry1) &&
+            Number.isFinite(rx2) &&
+            Number.isFinite(ry2)
+          ) {
+            const left = Math.min(rx1, rx2);
+            const top = Math.min(ry1, ry2);
+            const width = Math.abs(rx2 - rx1);
+            const height = Math.abs(ry2 - ry1);
+            if (width > 0.5 && height > 0.5) {
+              box = { left, top, width, height };
+            }
+          }
+        }
+      } catch {
+        // Fall through to linear viewBox projection
+      }
+    }
+
+    if (!box && pageW > 10 && pageH > 10) {
+      const left = ((Math.min(x1, x2) - vx0) / pageW) * pageRect.width;
+      const right = ((Math.max(x1, x2) - vx0) / pageW) * pageRect.width;
+      const top = ((vy1 - Math.max(y1, y2)) / pageH) * pageRect.height;
+      const bottom = ((vy1 - Math.min(y1, y2)) / pageH) * pageRect.height;
+      const width = right - left;
+      const height = bottom - top;
+      if (width > 0.5 && height > 0.5) {
+        box = { left, top, width, height };
+      }
+    }
+
+    if (box) {
+      rawBoxes.push(box);
+    }
+  }
+
+  return mergeLineRects(rawBoxes);
 }
 
 function collectLeafTextSpans(textLayer: HTMLElement): {
@@ -144,12 +308,63 @@ function collectLeafTextSpans(textLayer: HTMLElement): {
   return { elements, spans };
 }
 
+function scrollPageTargetIntoCenter(
+  doc: Document,
+  pageEl: HTMLElement,
+  targetEl: HTMLElement | null,
+  targetTopInPage?: number,
+): void {
+  if (targetEl) {
+    try {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    } catch {
+      try {
+        targetEl.scrollIntoView(true);
+        return;
+      } catch {
+        // Fall through to #viewerContainer scroll
+      }
+    }
+  }
+
+  const container = doc.getElementById("viewerContainer");
+  if (container) {
+    try {
+      const containerRect = container.getBoundingClientRect();
+      const pageRect = pageEl.getBoundingClientRect();
+      const offsetInPage = typeof targetTopInPage === "number" ? targetTopInPage : 0;
+      const desiredTop =
+        container.scrollTop +
+        (pageRect.top - containerRect.top) +
+        offsetInPage -
+        container.clientHeight * 0.4;
+      container.scrollTop = Math.max(0, desiredTop);
+      return;
+    } catch {
+      // Fall through to pageEl.scrollIntoView
+    }
+  }
+
+  try {
+    pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch {
+    try {
+      pageEl.scrollIntoView(true);
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
 function flashHighlightOverlayOnPage(
+  hostWin: Window,
   iframeWin: Window,
   pageEl: HTMLElement,
   rects: RectBox[],
   toastLabel?: string,
-): void {
+  highlightColor?: string,
+): HTMLElement | null {
   const doc = pageEl.ownerDocument;
   ensureFlashHighlightStyles(doc);
 
@@ -158,15 +373,32 @@ function flashHighlightOverlayOnPage(
 
   const layer = doc.createElement("div");
   layer.className = FLASH_LAYER_CLASS;
+  const rgb = parseHexToRgb(highlightColor);
 
-  for (const r of rects) {
-    const box = doc.createElement("div");
-    box.className = "prism-citation-flash-rect";
-    box.style.left = `${Math.max(0, r.left - 2)}px`;
-    box.style.top = `${Math.max(0, r.top - 1)}px`;
-    box.style.width = `${r.width + 4}px`;
-    box.style.height = `${r.height + 2}px`;
-    layer.appendChild(box);
+  let firstBoxEl: HTMLElement | null = null;
+  if (rects.length === 0) {
+    const frame = doc.createElement("div");
+    frame.className = "prism-citation-page-flash-frame";
+    if (rgb) {
+      frame.style.borderColor = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.9)`;
+      frame.style.boxShadow = `inset 0 0 22px rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.24)`;
+    }
+    layer.appendChild(frame);
+  } else {
+    for (const r of rects) {
+      const box = doc.createElement("div");
+      box.className = "prism-citation-flash-rect";
+      box.style.left = `${Math.max(0, r.left - 2)}px`;
+      box.style.top = `${Math.max(0, r.top - 1)}px`;
+      box.style.width = `${r.width + 4}px`;
+      box.style.height = `${r.height + 2}px`;
+      if (rgb) {
+        box.style.background = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.42)`;
+        box.style.boxShadow = `0 0 0 1.5px rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.95), 0 0 14px rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.52)`;
+      }
+      if (!firstBoxEl) firstBoxEl = box;
+      layer.appendChild(box);
+    }
   }
 
   if (toastLabel) {
@@ -176,21 +408,34 @@ function flashHighlightOverlayOnPage(
     layer.appendChild(toast);
   }
 
-  const computedPos = iframeWin.getComputedStyle(pageEl)?.position ?? "static";
-  if (computedPos === "static") {
-    pageEl.style.position = "relative";
+  try {
+    const computedPos = iframeWin.getComputedStyle(pageEl)?.position ?? "static";
+    if (computedPos === "static") {
+      pageEl.style.position = "relative";
+    }
+  } catch {
+    if (!pageEl.style.position) {
+      pageEl.style.position = "relative";
+    }
   }
   pageEl.appendChild(layer);
 
-  iframeWin.setTimeout(() => {
-    layer.remove();
+  // Schedule cleanup on the Chrome host window (avoid passing System Principal closures into iframeWin.setTimeout)
+  hostWin.setTimeout(() => {
+    try {
+      layer.remove();
+    } catch {
+      // Layer may already be detached if tab closed
+    }
   }, 3800);
+
+  return firstBoxEl;
 }
 
 /**
- * Opens or focuses the cited paper's PDF/EPUB in Zotero Reader, jumps to `pageIndex`,
- * scrolls to the exact cited sentence in the PDF.js text layer, and flashes a temporary
- * bounding-box highlight over the supporting spans (`FR-4.3`).
+ * Opens or focuses the cited paper's PDF/EPUB in Zotero Reader, jumps to `pageIndex` (or exact
+ * PDF `rects` when previewing a proposed annotation), scrolls to the exact passage, and flashes
+ * a temporary bounding-box highlight over the supporting spans (`FR-4.3` & `FR-5.1`).
  */
 export async function jumpToCitationAndHighlight(
   win: Window,
@@ -199,11 +444,19 @@ export async function jumpToCitationAndHighlight(
   try {
     const attachment = await resolveAttachmentForCitation(citation);
     if (!attachment) {
+      logger.debug(
+        `Could not resolve attachment for citation jump (itemKey=${citation.itemKey}, attachmentKey=${citation.attachmentKey ?? ""}, libraryID=${citation.libraryID ?? "default"})`,
+      );
       return false;
     }
 
-    const safePageIndex = Math.max(0, Number.isFinite(citation.pageIndex) ? citation.pageIndex : 0);
-    const pageNumber = Math.max(1, citation.pageNumber || safePageIndex + 1);
+    const safePageIndex = Math.max(
+      0,
+      Number.isFinite(citation.pageIndex)
+        ? Math.floor(citation.pageIndex)
+        : Math.max(0, Math.floor((citation.pageNumber || 1) - 1)),
+    );
+    const pageNumber = Math.max(1, Math.floor(citation.pageNumber || safePageIndex + 1));
     const mime = String(attachment.attachmentContentType ?? "").toLowerCase();
     const isNonPdfAttachment =
       citation.readerType === "epub" ||
@@ -212,21 +465,36 @@ export async function jumpToCitationAndHighlight(
       mime.includes("html") ||
       mime.includes("xhtml");
 
+    const hasExactPdfRects =
+      !isNonPdfAttachment &&
+      Array.isArray(citation.rects) &&
+      citation.rects.length > 0 &&
+      (citation.matchConfidence === undefined || citation.matchConfidence >= 0.5);
+
     const openParams: Record<string, unknown> = citation.cfi
       ? { cfi: citation.cfi }
-      : { pageIndex: safePageIndex };
+      : hasExactPdfRects
+        ? { position: { pageIndex: safePageIndex, rects: citation.rects } }
+        : { pageIndex: safePageIndex };
+
+    const existingReaderBeforeOpen = findLiveReaderByAttachmentId(win, attachment.id);
     await Zotero.Reader.open(attachment.id, openParams as never);
 
     if (isNonPdfAttachment) {
       let reader: ZoteroReaderCompat | null = null;
       for (let attempt = 0; attempt < 25; attempt += 1) {
-        reader = findReaderByAttachmentId(attachment.id);
+        reader = findLiveReaderByAttachmentId(win, attachment.id);
         if (reader && getReaderContentWindows(reader).length > 0) {
           break;
         }
         await sleep(win, 120);
       }
       if (reader) {
+        try {
+          reader._window?.focus?.();
+        } catch {
+          // Non-fatal
+        }
         if (citation.cfi) {
           const navFn =
             reader.navigate ?? reader._internalReader?.navigate ?? reader._primaryView?.navigate;
@@ -254,25 +522,53 @@ export async function jumpToCitationAndHighlight(
       return true;
     }
 
-    // Poll briefly (non-blocking) until the reader viewer iframe & target page textLayer finish rendering
+    // If the PDF was already open (e.g. in a standalone ReaderWindow or existing tab), ensure
+    // its window is focused and `reader.navigate(openParams)` is explicitly awaited.
+    if (existingReaderBeforeOpen) {
+      try {
+        existingReaderBeforeOpen._window?.focus?.();
+      } catch {
+        // Non-fatal
+      }
+      if (typeof existingReaderBeforeOpen.navigate === "function") {
+        try {
+          await existingReaderBeforeOpen.navigate(openParams);
+        } catch {
+          // Fall through to PDFViewerApplication scroll fallback below
+        }
+      }
+    }
+
+    // Poll briefly (non-blocking) until the reader viewer iframe & target page finish rendering
     let reader: ZoteroReaderCompat | null = null;
     let viewerWin: Window | null = null;
     let pageEl: HTMLElement | null = null;
     let textLayer: HTMLElement | null = null;
 
+    let jumpedPage = false;
+
     for (let attempt = 0; attempt < 25; attempt += 1) {
-      reader = findReaderByAttachmentId(attachment.id);
+      reader = findLiveReaderByAttachmentId(win, attachment.id);
+      if (reader?._initPromise && attempt === 0) {
+        await Promise.race([reader._initPromise.catch(() => {}), sleep(win, 250)]);
+      }
       viewerWin = getReaderPdfViewerWindow(reader);
       const pdfApp = getReaderPdfViewerApp(reader);
       const doc = viewerWin?.document;
       if (viewerWin && doc) {
-        if (
-          pdfApp &&
-          typeof pdfApp.page === "number" &&
-          pdfApp.page !== pageNumber &&
-          attempt === 0
-        ) {
-          pdfApp.page = pageNumber;
+        if (!jumpedPage && pdfApp) {
+          try {
+            if (typeof pdfApp.page === "number" && pdfApp.page !== pageNumber) {
+              if (typeof pdfApp.pdfViewer?.scrollPageIntoView === "function") {
+                pdfApp.pdfViewer.scrollPageIntoView(cloneIntoWindow({ pageNumber }, viewerWin));
+              } else {
+                pdfApp.page = pageNumber;
+              }
+              jumpedPage = true;
+            }
+          } catch {
+            // Non-fatal cross-compartment fallback
+          }
         }
 
         pageEl =
@@ -280,8 +576,14 @@ export async function jumpToCitationAndHighlight(
           doc.querySelector<HTMLElement>(`[data-page-number="${pageNumber}"]`);
         textLayer = pageEl?.querySelector<HTMLElement>(".textLayer") ?? null;
 
-        if (pageEl && textLayer && textLayer.querySelectorAll("span").length > 0) {
-          break;
+        if (pageEl) {
+          const rect = pageEl.getBoundingClientRect();
+          const hasPageLayout = rect.width > 20 && rect.height > 20;
+          const hasCanvas = Boolean(pageEl.querySelector("canvas"));
+          const hasTextSpans = Boolean(textLayer && textLayer.querySelectorAll("span").length > 0);
+          if (hasPageLayout && (hasTextSpans || (hasExactPdfRects && (hasCanvas || attempt >= 8)))) {
+            break;
+          }
         }
       }
       await sleep(win, 120);
@@ -289,7 +591,45 @@ export async function jumpToCitationAndHighlight(
 
     const iframeWin = viewerWin;
     if (!iframeWin || !pageEl) {
-      return true; // Page open succeeded even if viewer is non-PDF (e.g. EPUB)
+      return true; // Page open succeeded even if viewer DOM wasn't accessible
+    }
+
+    const toastPrefix = citation.highlightColor ? "Preview" : "Cited";
+    const resolvedToastLabel = citation.label
+      ? `${toastPrefix} · ${citation.label}`
+      : `${toastPrefix} · p. ${pageNumber}`;
+
+    // Fast exact path: when exact PDF user-space rects were already resolved (e.g., ProposedPdfAnnotationItem),
+    // project them straight onto the live PDF.js page viewport for instant, exact colored preview highlight!
+    if (hasExactPdfRects && citation.rects) {
+      const pdfApp = getReaderPdfViewerApp(reader);
+      const pageView = pdfApp?.pdfViewer?._pages?.[safePageIndex] ?? null;
+      const dims = readPdfPageDimensions(pageView?.pdfPage, iframeWin, pageView);
+      const pageRect = pageEl.getBoundingClientRect();
+      const projectedBoxes = projectPdfRectsToViewportBoxes(
+        citation.rects,
+        pageRect,
+        dims.viewBox,
+        pageView?.viewport,
+        iframeWin,
+      );
+      if (projectedBoxes.length > 0) {
+        const firstBox = flashHighlightOverlayOnPage(
+          win,
+          iframeWin,
+          pageEl,
+          projectedBoxes,
+          resolvedToastLabel,
+          citation.highlightColor,
+        );
+        scrollPageTargetIntoCenter(
+          iframeWin.document,
+          pageEl,
+          firstBox,
+          projectedBoxes[0]?.top,
+        );
+        return true;
+      }
     }
 
     if (citation.quoteSnippet?.trim()) {
@@ -310,7 +650,8 @@ export async function jumpToCitationAndHighlight(
         const { elements, spans } = collectLeafTextSpans(candTextLayer);
         if (spans.length === 0) continue;
 
-        const match = await computeWorkerClient.matchQuoteSpans(citation.quoteSnippet, spans);
+        // Direct pure-JS matching (< 1 ms per page), avoiding any ChromeWorker initialization/timeout stalls
+        const match = matchQuoteToTextSpans(citation.quoteSnippet, spans);
         if (match && match.matchedSpanIndices.length > 0) {
           const pageRect = candPageEl.getBoundingClientRect();
           const rawRects: RectBox[] = [];
@@ -331,16 +672,23 @@ export async function jumpToCitationAndHighlight(
             }
           }
 
-          if (firstSpanEl) {
-            firstSpanEl.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
           const mergedRects = mergeLineRects(rawRects);
           if (mergedRects.length > 0) {
-            flashHighlightOverlayOnPage(
+            const firstBox = flashHighlightOverlayOnPage(
+              win,
               iframeWin,
               candPageEl,
               mergedRects,
-              citation.label ? `Cited · ${citation.label}` : `Cited · p. ${candidatePageNum}`,
+              citation.label
+                ? `${toastPrefix} · ${citation.label}`
+                : `${toastPrefix} · p. ${candidatePageNum}`,
+              citation.highlightColor,
+            );
+            scrollPageTargetIntoCenter(
+              doc,
+              candPageEl,
+              firstSpanEl ?? firstBox,
+              mergedRects[0]?.top,
             );
             return true;
           }
@@ -349,8 +697,15 @@ export async function jumpToCitationAndHighlight(
     }
 
     // Passage-level fallback: scroll smoothly to the target page with a brief indicator badge
-    pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
-    flashHighlightOverlayOnPage(iframeWin, pageEl, [], `Jumped to p. ${pageNumber}`);
+    scrollPageTargetIntoCenter(iframeWin.document, pageEl, null, 0);
+    flashHighlightOverlayOnPage(
+      win,
+      iframeWin,
+      pageEl,
+      [],
+      `Jumped to p. ${pageNumber}`,
+      citation.highlightColor,
+    );
     return true;
   } catch (err) {
     logger.error(err, "Failed to jump and highlight cited passage");

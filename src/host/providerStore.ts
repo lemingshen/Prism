@@ -1,9 +1,14 @@
 import {
+  isDedicatedImageGenerationModel,
+  lookupModelContextWindow,
   normalizeBaseUrl,
   PROVIDER_CATEGORY_PRESETS,
   resolveApiStyle,
   resolveModelCapabilities,
+  sanitizeAddedModels,
+  sanitizeModelContextWindows,
 } from "../core/providers/catalog";
+import { encodeTaskRouteValue, parseTaskRouteValue } from "../core/providers/routing";
 import type {
   ApiWireStyle,
   ModelCapabilityOverrides,
@@ -21,7 +26,7 @@ import { credentialStore } from "./credentialStore";
 import { logger } from "./logger";
 
 const VALID_CATEGORIES = new Set<ProviderCategory>(["openai", "claude", "google", "other"]);
-const VALID_ROLES: TaskRole[] = ["chat", "fast", "vision", "embedding"];
+const VALID_ROLES: TaskRole[] = ["chat", "fast", "vision", "image_generation", "embedding"];
 const VALID_EFFORTS = new Set<ReasoningEffort>([
   "off",
   "minimal",
@@ -134,6 +139,8 @@ function sanitizeProfile(raw: LegacyRawProfile): ProviderProfile | null {
         ? raw.reasoningEffortsOverride
         : undefined,
     capabilitiesOverride: sanitizeCapabilityOverrides(raw.capabilitiesOverride),
+    modelContextWindows: sanitizeModelContextWindows(raw.modelContextWindows),
+    addedModels: sanitizeAddedModels(raw.addedModels),
   };
 }
 
@@ -185,6 +192,8 @@ function writeRawProfiles(profiles: ProviderProfile[]): void {
     customHeaders: p.customHeaders,
     reasoningEffortsOverride: p.reasoningEffortsOverride,
     capabilitiesOverride: p.capabilitiesOverride,
+    modelContextWindows: sanitizeModelContextWindows(p.modelContextWindows),
+    addedModels: sanitizeAddedModels(p.addedModels),
   }));
   setPref("providers", JSON.stringify(clean));
 }
@@ -205,6 +214,7 @@ export const providerStore = {
         profile.reasoningEffortsOverride,
         profile.baseUrl,
         profile.capabilitiesOverride,
+        lookupModelContextWindow(profile.modelContextWindows, profile.model),
       ),
     }));
   },
@@ -230,6 +240,7 @@ export const providerStore = {
         p.reasoningEffortsOverride,
         p.baseUrl,
         p.capabilitiesOverride,
+        lookupModelContextWindow(p.modelContextWindows, p.model),
       );
       return !caps.isEmbeddingModel;
     });
@@ -257,8 +268,10 @@ export const providerStore = {
       if (parsed && typeof parsed === "object") {
         for (const role of VALID_ROLES) {
           const val = parsed[role];
-          if (typeof val === "string" && validIds.has(val)) {
-            routing[role] = val;
+          if (typeof val !== "string") continue;
+          const target = parseTaskRouteValue(val);
+          if (target && validIds.has(target.profileId)) {
+            routing[role] = encodeTaskRouteValue(target.profileId, target.model);
           }
         }
       }
@@ -274,15 +287,45 @@ export const providerStore = {
     const clean: TaskRoutingConfig = {};
     for (const role of VALID_ROLES) {
       const val = next[role];
-      if (typeof val === "string" && validIds.has(val)) {
-        clean[role] = val;
+      if (typeof val !== "string") continue;
+      const target = parseTaskRouteValue(val);
+      if (target && validIds.has(target.profileId)) {
+        clean[role] = encodeTaskRouteValue(target.profileId, target.model);
       }
     }
     setPref("taskRouting", JSON.stringify(clean));
     if (clean.chat) {
-      setPref("activeProviderId", clean.chat);
+      const chatTarget = parseTaskRouteValue(clean.chat);
+      if (chatTarget) {
+        setPref("activeProviderId", chatTarget.profileId);
+        if (chatTarget.model) {
+          this.setModelForProvider(chatTarget.profileId, chatTarget.model);
+        }
+      }
     }
     return clean;
+  },
+
+  getCachedModelsByProvider(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    try {
+      const raw = getPref<string>("cachedModelsByProvider", "{}");
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== "object") return out;
+      const validIds = new Set(readRawProfiles().map((p) => p.id));
+      for (const [id, list] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!validIds.has(id) || !Array.isArray(list)) continue;
+        const cleaned = list
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          .slice(0, 100);
+        if (cleaned.length > 0) {
+          out[id] = cleaned;
+        }
+      }
+    } catch {
+      // Ignore malformed cache pref
+    }
+    return out;
   },
 
   getEffortByProvider(): Record<string, ReasoningEffort> {
@@ -324,6 +367,33 @@ export const providerStore = {
     writeRawProfiles(profiles);
   },
 
+  mergeModelContextWindows(
+    profileId: string,
+    incoming: Record<string, number> | undefined,
+  ): boolean {
+    const cleaned = sanitizeModelContextWindows(incoming);
+    if (!cleaned) return false;
+    const profiles = readRawProfiles();
+    const idx = profiles.findIndex((p) => p.id === profileId);
+    if (idx === -1) return false;
+    const current = profiles[idx]!.modelContextWindows ?? {};
+    let changed = false;
+    const merged: Record<string, number> = { ...current };
+    for (const [modelId, tokens] of Object.entries(cleaned)) {
+      if (merged[modelId] !== tokens) {
+        merged[modelId] = tokens;
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    profiles[idx] = {
+      ...profiles[idx]!,
+      modelContextWindows: sanitizeModelContextWindows(merged),
+    };
+    writeRawProfiles(profiles);
+    return true;
+  },
+
   async saveProfile(input: ProviderSaveInput, setActive = false): Promise<ProviderProfile> {
     const sanitized = sanitizeProfile(input.profile);
     if (!sanitized) {
@@ -333,6 +403,12 @@ export const providerStore = {
     const profiles = readRawProfiles();
     const existingIdx = profiles.findIndex((p) => p.id === sanitized.id);
     if (existingIdx >= 0) {
+      const existing = profiles[existingIdx]!;
+      const mergedModelContextWindows = sanitizeModelContextWindows({
+        ...(existing.modelContextWindows ?? {}),
+        ...(sanitized.modelContextWindows ?? {}),
+      });
+      sanitized.modelContextWindows = mergedModelContextWindows;
       profiles[existingIdx] = sanitized;
     } else {
       profiles.push(sanitized);
@@ -350,12 +426,24 @@ export const providerStore = {
       sanitized.reasoningEffortsOverride,
       sanitized.baseUrl,
       sanitized.capabilitiesOverride,
+      lookupModelContextWindow(sanitized.modelContextWindows, sanitized.model),
     );
 
     if (caps.isEmbeddingModel) {
       const routing = this.getTaskRouting();
       if (!routing.embedding) {
-        this.setTaskRouting({ ...routing, embedding: sanitized.id });
+        this.setTaskRouting({
+          ...routing,
+          embedding: encodeTaskRouteValue(sanitized.id, sanitized.model),
+        });
+      }
+    } else if (isDedicatedImageGenerationModel(sanitized.model)) {
+      const routing = this.getTaskRouting();
+      if (!routing.image_generation) {
+        this.setTaskRouting({
+          ...routing,
+          image_generation: encodeTaskRouteValue(sanitized.id, sanitized.model),
+        });
       }
     } else if (setActive || profiles.length === 1) {
       setPref("activeProviderId", sanitized.id);
@@ -377,7 +465,8 @@ export const providerStore = {
     const routing = this.getTaskRouting();
     let routingChanged = false;
     for (const role of VALID_ROLES) {
-      if (routing[role] === profileId) {
+      const parsed = parseTaskRouteValue(routing[role]);
+      if (parsed?.profileId === profileId) {
         delete routing[role];
         routingChanged = true;
       }

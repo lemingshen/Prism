@@ -8,6 +8,7 @@
 
 import { decodeStoreFromNoteHtmlParts } from "../core/chat/serialization";
 import {
+  buildGroupedChatHistory,
   createEmptyChatSearchIndex,
   getChatSearchStats,
   parseChatSearchIndex,
@@ -15,10 +16,14 @@ import {
   searchChatIndex,
   upsertStoreInChatSearchIndex,
   type ChatSearchIndex,
+  type ChatStoreIndexMeta,
 } from "../core/chat/searchIndex";
 import { parsePaperChatStore } from "../core/chat/tree";
 import {
   WORKSPACE_STORE_KEY,
+  type ChatHistoryAttachmentFilter,
+  type ChatHistoryOverview,
+  type ChatHistorySortBy,
   type ChatSearchHitGroup,
   type ChatSearchScopeFilter,
   type ChatSearchStats,
@@ -54,10 +59,44 @@ function getPathUtils(): GlobalPathUtils | null {
   return (globalThis as unknown as { PathUtils?: GlobalPathUtils }).PathUtils ?? null;
 }
 
-function summarizeItemMeta(item: Zotero.Item | null | undefined, storeKey: string): {
-  paperTitle: string;
-  authorsYear?: string;
-} {
+interface ZoteroLibraryLike {
+  libraryID: number;
+  name?: string;
+}
+
+function getAllZoteroLibraries(): ZoteroLibraryLike[] {
+  if (typeof Zotero === "undefined") return [];
+  try {
+    const libs = (
+      Zotero.Libraries as unknown as { getAll?: () => ZoteroLibraryLike[] }
+    ).getAll?.();
+    if (Array.isArray(libs) && libs.length > 0) {
+      return libs;
+    }
+  } catch {
+    // Fallback to user library only
+  }
+  return [{ libraryID: Zotero.Libraries.userLibraryID }];
+}
+
+function getGroupLibraryName(libraryID: number | undefined): string | undefined {
+  if (typeof Zotero === "undefined" || typeof libraryID !== "number") return undefined;
+  if (libraryID === Zotero.Libraries.userLibraryID) return undefined;
+  try {
+    const lib = (
+      Zotero.Libraries as unknown as { get?: (id: number) => ZoteroLibraryLike | null }
+    ).get?.(libraryID);
+    const name = typeof lib?.name === "string" ? lib.name.trim() : "";
+    return name || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function summarizeItemMeta(
+  item: Zotero.Item | null | undefined,
+  storeKey: string,
+): ChatStoreIndexMeta {
   if (storeKey === WORKSPACE_STORE_KEY) {
     return { paperTitle: "Research Workspace" };
   }
@@ -81,13 +120,20 @@ function summarizeItemMeta(item: Zotero.Item | null | undefined, storeKey: strin
   } catch {
     authorsYear = undefined;
   }
-  return { paperTitle: title, authorsYear };
+  const libraryID = typeof item.libraryID === "number" ? item.libraryID : undefined;
+  const libraryName = getGroupLibraryName(libraryID);
+  return {
+    paperTitle: title,
+    authorsYear,
+    libraryID,
+    libraryName,
+  };
 }
 
 async function resolveMetaForStoreKey(
   storeKey: string,
   libraryID?: number,
-): Promise<{ paperTitle: string; authorsYear?: string }> {
+): Promise<ChatStoreIndexMeta> {
   if (storeKey === WORKSPACE_STORE_KEY) {
     return { paperTitle: "Research Workspace" };
   }
@@ -95,11 +141,25 @@ async function resolveMetaForStoreKey(
     return { paperTitle: storeKey };
   }
   try {
-    const targetLib = libraryID ?? Zotero.Libraries.userLibraryID;
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(targetLib, storeKey);
-    if (item && !item.deleted) {
-      const regular = item.isAttachment?.() && item.parentItem ? item.parentItem : item;
-      return summarizeItemMeta(regular, storeKey);
+    const candidateLibIds: number[] = [];
+    if (typeof libraryID === "number") {
+      candidateLibIds.push(libraryID);
+    }
+    const userLibId = Zotero.Libraries.userLibraryID;
+    if (!candidateLibIds.includes(userLibId)) {
+      candidateLibIds.push(userLibId);
+    }
+    for (const lib of getAllZoteroLibraries()) {
+      if (!candidateLibIds.includes(lib.libraryID)) {
+        candidateLibIds.push(lib.libraryID);
+      }
+    }
+    for (const targetLib of candidateLibIds) {
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(targetLib, storeKey);
+      if (item && !item.deleted) {
+        const regular = item.isAttachment?.() && item.parentItem ? item.parentItem : item;
+        return summarizeItemMeta(regular, storeKey);
+      }
     }
   } catch {
     // Fallback below
@@ -247,57 +307,69 @@ class ChatSearchIndexManager {
       }
     }
 
-    // 2. Scan synced Zotero items tagged `_ai_chat_store` (attachments & notes) so chats synced
-    // from other devices via WebDAV / Zotero Sync are immediately discoverable too!
+    // 2. Scan synced Zotero items tagged `_ai_chat_store` (attachments & notes) across all
+    // user & group libraries so chats synced from other devices via WebDAV / Zotero Sync are
+    // immediately discoverable too!
     if (typeof Zotero !== "undefined") {
       try {
-        const search = new Zotero.Search({ libraryID: Zotero.Libraries.userLibraryID });
-        search.addCondition("tag", "is", PRISM_CHAT_STORE_TAG);
-        search.addCondition("deleted", "false");
-        const ids = await search.search();
+        const libraries = getAllZoteroLibraries();
+        const notesByParent = new Map<
+          string,
+          { parent: Zotero.Item | null; storeKey: string; htmls: string[] }
+        >();
 
-        const notesByParent = new Map<string, { parent: Zotero.Item | null; storeKey: string; htmls: string[] }>();
+        for (const lib of libraries) {
+          const search = new Zotero.Search({ libraryID: lib.libraryID });
+          search.addCondition("tag", "is", PRISM_CHAT_STORE_TAG);
+          search.addCondition("deleted", "false");
+          const ids = await search.search();
 
-        for (const id of ids) {
-          const item = Zotero.Items.get(id);
-          if (!item || item.deleted) continue;
-          const parent = item.parentItem ?? null;
-          const isWorkspace = Boolean(parent?.hasTag?.(PRISM_WORKSPACE_TAG));
-          const storeKey = isWorkspace ? WORKSPACE_STORE_KEY : (parent?.key ?? item.key);
+          for (const id of ids) {
+            const item = Zotero.Items.get(id);
+            if (!item || item.deleted) continue;
+            const parent = item.parentItem ?? null;
+            const isWorkspace = Boolean(parent?.hasTag?.(PRISM_WORKSPACE_TAG));
+            const storeKey = isWorkspace ? WORKSPACE_STORE_KEY : (parent?.key ?? item.key);
 
-          if (item.isAttachment?.() && io && pathUtils) {
-            try {
-              const storageDir = Zotero.Attachments.getStorageDirectory(item);
-              const jsonPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
-              const targetPath = (await io.exists(jsonPath))
-                ? jsonPath
-                : await item.getFilePathAsync?.();
-              if (!targetPath || !(await io.exists(targetPath))) continue;
-              const raw = await io.readUTF8(targetPath);
-              const store = parsePaperChatStore(JSON.parse(raw), storeKey);
-              if (store) {
-                const meta = summarizeItemMeta(parent, storeKey);
-                nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
+            if (item.isAttachment?.() && io && pathUtils) {
+              try {
+                const storageDir = Zotero.Attachments.getStorageDirectory(item);
+                const jsonPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
+                const targetPath = (await io.exists(jsonPath))
+                  ? jsonPath
+                  : await item.getFilePathAsync?.();
+                if (!targetPath || !(await io.exists(targetPath))) continue;
+                const raw = await io.readUTF8(targetPath);
+                const store = parsePaperChatStore(JSON.parse(raw), storeKey);
+                if (store) {
+                  const existing = nextIndex.stores[storeKey];
+                  if (!existing || store.updatedAt >= existing.updatedAt) {
+                    const meta = summarizeItemMeta(parent, storeKey);
+                    nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
+                  }
+                }
+              } catch {
+                // Skip unreadable attachment
               }
-            } catch {
-              // Skip unreadable attachment
-            }
-          } else if (item.isNote?.()) {
-            const html = String(item.getNote?.() ?? "");
-            if (html.includes("data-prism-payload")) {
-              const bucket = notesByParent.get(storeKey) ?? { parent, storeKey, htmls: [] };
-              bucket.htmls.push(html);
-              notesByParent.set(storeKey, bucket);
+            } else if (item.isNote?.()) {
+              const html = String(item.getNote?.() ?? "");
+              if (html.includes("data-prism-payload")) {
+                const bucket = notesByParent.get(storeKey) ?? { parent, storeKey, htmls: [] };
+                bucket.htmls.push(html);
+                notesByParent.set(storeKey, bucket);
+              }
             }
           }
         }
 
         for (const bucket of notesByParent.values()) {
-          if (nextIndex.stores[bucket.storeKey]) continue;
           const store = decodeStoreFromNoteHtmlParts(bucket.htmls, bucket.storeKey);
           if (store) {
-            const meta = summarizeItemMeta(bucket.parent, bucket.storeKey);
-            nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
+            const existing = nextIndex.stores[bucket.storeKey];
+            if (!existing || store.updatedAt > existing.updatedAt) {
+              const meta = summarizeItemMeta(bucket.parent, bucket.storeKey);
+              nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
+            }
           }
         }
       } catch (err) {
@@ -324,6 +396,24 @@ class ChatSearchIndexManager {
       groups: searchChatIndex(idx, query, { limit: 35, maxMatchesPerSession: 3, scopeFilter }),
       stats: getChatSearchStats(idx),
     };
+  }
+
+  public async getGroupedOverview(options?: {
+    query?: string;
+    filter?: ChatHistoryAttachmentFilter;
+    sortBy?: ChatHistorySortBy;
+  }): Promise<ChatHistoryOverview> {
+    const idx = await this.ensureLoaded();
+    return buildGroupedChatHistory(idx, options);
+  }
+
+  public async rebuildAndGetOverview(options?: {
+    query?: string;
+    filter?: ChatHistoryAttachmentFilter;
+    sortBy?: ChatHistorySortBy;
+  }): Promise<ChatHistoryOverview> {
+    const rebuilt = await this.rebuildIndexInternal();
+    return buildGroupedChatHistory(rebuilt, options);
   }
 
   public destroy(): void {

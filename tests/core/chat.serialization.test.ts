@@ -84,6 +84,35 @@ describe("Epic 2 Note chunking (<180K chars) & Markdown/Note export (FR-2.1, FR-
       role: "user",
       text: "Summarize the ablation study.",
       attachedQuotes: [{ text: "Removing positional encodings drops BLEU by 1.2.", pageNumber: 6 }],
+      attachedMentions: [
+        {
+          id: "item:PAPER_A",
+          kind: "item",
+          key: "PAPER_A",
+          label: "Attention Is All You Need",
+          subtitle: "Vaswani et al. (2017)",
+          estimatedTokens: 3200,
+        },
+      ],
+      attachedCommands: [
+        {
+          id: "skill:critique",
+          kind: "skill",
+          trigger: "/critique",
+          label: "Critique Methodology",
+          badge: "Reading",
+          skillId: "critique",
+        },
+        {
+          id: "mcp:mcp__semantic_scholar__search",
+          kind: "mcp",
+          trigger: "/mcp__semantic_scholar__search",
+          label: "search",
+          badge: "MCP · Semantic Scholar",
+          toolName: "mcp__semantic_scholar__search",
+          serverName: "Semantic Scholar",
+        },
+      ],
       now: 1001,
     }).session;
     session = appendNode(session, {
@@ -112,8 +141,53 @@ describe("Epic 2 Note chunking (<180K chars) & Markdown/Note export (FR-2.1, FR-
     });
     expect(activeMd).toContain("# Methodology Review");
     expect(activeMd).toContain("Transformer Paper");
+    expect(activeMd).toContain("@Attention Is All You Need");
+    expect(activeMd).toContain("/critique");
+    expect(activeMd).toContain("/mcp__semantic_scholar__search (Semantic Scholar)");
     expect(activeMd).toContain("Second refined summary.");
     expect(activeMd).not.toContain("First draft summary.");
+
+    // Attached @ mentions & / commands (skills + MCPs) persist cleanly through sanitize + parse round-trip
+    const encodedParts = encodeStoreToNoteHtmlParts({
+      schemaVersion: 1,
+      paperItemKey: "PAPER_MAIN",
+      updatedAt: 2000,
+      activeSessionId: session.id,
+      sessions: { [session.id]: session },
+    });
+    const decoded = decodeStoreFromNoteHtmlParts(
+      encodedParts.map((p) => p.html),
+      "PAPER_MAIN",
+    );
+    expect(decoded?.sessions[session.id]?.nodes["u1"]?.attachedMentions).toEqual([
+      {
+        id: "item:PAPER_A",
+        kind: "item",
+        key: "PAPER_A",
+        label: "Attention Is All You Need",
+        subtitle: "Vaswani et al. (2017)",
+        estimatedTokens: 3200,
+      },
+    ]);
+    expect(decoded?.sessions[session.id]?.nodes["u1"]?.attachedCommands).toEqual([
+      {
+        id: "skill:critique",
+        kind: "skill",
+        trigger: "/critique",
+        label: "Critique Methodology",
+        badge: "Reading",
+        skillId: "critique",
+      },
+      {
+        id: "mcp:mcp__semantic_scholar__search",
+        kind: "mcp",
+        trigger: "/mcp__semantic_scholar__search",
+        label: "search",
+        badge: "MCP · Semantic Scholar",
+        toolName: "mcp__semantic_scholar__search",
+        serverName: "Semantic Scholar",
+      },
+    ]);
 
     const fullMd = exportSessionToMarkdown(session, {
       exportScope: "full-session",

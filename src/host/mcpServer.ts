@@ -11,6 +11,11 @@
  */
 
 import {
+  getDescendantCollectionKeys,
+  parseEditNoteOccurrenceIndex,
+  resolveCollectionReferences,
+} from "../core/libraryMutations";
+import {
   buildInboundMcpConfigSnippet,
   buildMcpJsonRpcError,
   buildMcpJsonRpcSuccess,
@@ -26,6 +31,7 @@ import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { logger } from "./logger";
 import { extractPaperBundle, selectRelevantPagesFromBundle } from "./pdfTextIndex";
+import { detectReadingContext } from "./contextDetector";
 import { semanticIndexManager } from "./semanticIndexManager";
 
 const MCP_ENDPOINT_PATH = "/prism/mcp";
@@ -46,6 +52,20 @@ interface McpExposedTool {
 
 const INBOUND_MCP_TOOLS: McpExposedTool[] = [
   {
+    name: "get_active_paper_metadata",
+    description:
+      "Retrieve full structured bibliographic metadata, tags, and collections for the active Zotero paper or a specific itemKey.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemKey: { type: "string" },
+        libraryID: { type: "integer" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    minMode: "read-only",
+  },
+  {
     name: "search_library_metadata",
     description:
       "Search Zotero items by title, creator, year range, venue, DOI, tag, collection, or keywords.",
@@ -61,6 +81,7 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         doi: { type: "string" },
         tag: { type: "string" },
         collectionKey: { type: "string" },
+        libraryID: { type: "integer" },
         limit: { type: "integer" },
       },
     },
@@ -77,6 +98,7 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         fulltextQuery: { type: "string" },
         collectionKey: { type: "string" },
         tag: { type: "string" },
+        libraryID: { type: "integer" },
         limit: { type: "integer" },
       },
       required: ["fulltextQuery"],
@@ -95,9 +117,30 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         tier: { type: "string", enum: ["all", "tier1", "tier2"] },
         collectionKey: { type: "string" },
         tag: { type: "string" },
+        libraryID: { type: "integer" },
         limit: { type: "integer" },
       },
       required: ["query"],
+    },
+    annotations: { readOnlyHint: true },
+    minMode: "read-only",
+  },
+  {
+    name: "get_paper_annotations",
+    description:
+      "Retrieve PDF highlights, comments, colors, and tags for the active Zotero paper or a specified itemKey.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemKey: { type: "string" },
+        text: { type: "string" },
+        comment: { type: "string" },
+        tag: { type: "string" },
+        color: { type: "string" },
+        annotationType: { type: "string" },
+        libraryID: { type: "integer" },
+        limit: { type: "integer" },
+      },
     },
     annotations: { readOnlyHint: true },
     minMode: "read-only",
@@ -115,6 +158,7 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         annotationType: { type: "string" },
         author: { type: "string" },
         collectionKey: { type: "string" },
+        libraryID: { type: "integer" },
         limit: { type: "integer" },
       },
     },
@@ -131,6 +175,7 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         startPage: { type: "integer" },
         endPage: { type: "integer" },
         query: { type: "string" },
+        libraryID: { type: "integer" },
       },
       required: ["itemKey"],
     },
@@ -145,6 +190,7 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
       properties: {
         itemKey: { type: "string" },
         maxNotes: { type: "integer" },
+        libraryID: { type: "integer" },
       },
       required: ["itemKey"],
     },
@@ -156,7 +202,10 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     description: "Read the text content of a Zotero note by noteKey.",
     inputSchema: {
       type: "object",
-      properties: { noteKey: { type: "string" } },
+      properties: {
+        noteKey: { type: "string" },
+        libraryID: { type: "integer" },
+      },
       required: ["noteKey"],
     },
     annotations: { readOnlyHint: true },
@@ -164,8 +213,30 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
   },
   {
     name: "list_library_taxonomy",
-    description: "List existing Zotero collections and library tags.",
-    inputSchema: { type: "object", properties: {} },
+    description: "List existing Zotero collections (with hierarchical paths) and library tags.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        libraryID: { type: "integer" },
+      },
+    },
+    annotations: { readOnlyHint: true },
+    minMode: "read-only",
+  },
+  {
+    name: "inspect_library_metadata_issues",
+    description:
+      "Inspect Zotero items for missing DOIs, abstracts, dates, venues, creators, or tags.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        itemKeys: { type: "array", items: { type: "string" } },
+        collectionKey: { type: "string" },
+        lookupExternal: { type: "boolean" },
+        libraryID: { type: "integer" },
+        limit: { type: "integer" },
+      },
+    },
     annotations: { readOnlyHint: true },
     minMode: "read-only",
   },
@@ -180,11 +251,30 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
         parentItemKey: { type: "string" },
         standalone: { type: "boolean" },
         tags: { type: "array", items: { type: "string" } },
+        libraryID: { type: "integer" },
       },
       required: ["title", "markdown"],
     },
     annotations: { readOnlyHint: false },
     minMode: "additive",
+  },
+  {
+    name: "edit_note",
+    description: "Apply a targeted search-and-replace edit to an existing Zotero note (requires user confirmation).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        noteKey: { type: "string" },
+        findText: { type: "string" },
+        replaceText: { type: "string" },
+        occurrenceIndex: { type: "string" },
+        summary: { type: "string" },
+        libraryID: { type: "integer" },
+      },
+      required: ["noteKey", "findText", "replaceText"],
+    },
+    annotations: { readOnlyHint: false },
+    minMode: "ask-for-approval",
   },
   {
     name: "manage_tags",
@@ -204,8 +294,68 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
             required: ["itemKey"],
           },
         },
+        libraryID: { type: "integer" },
       },
       required: ["changes"],
+    },
+    annotations: { readOnlyHint: false },
+    minMode: "ask-for-approval",
+  },
+  {
+    name: "assign_collections",
+    description:
+      "Add or remove Zotero items from collections by key, name, or hierarchical 'Parent / Child' path (requires user confirmation).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        createIfMissing: { type: "boolean" },
+        libraryID: { type: "integer" },
+        assignments: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              itemKey: { type: "string" },
+              addCollections: { type: "array", items: { type: "string" } },
+              removeCollections: { type: "array", items: { type: "string" } },
+              createIfMissing: { type: "boolean" },
+            },
+            required: ["itemKey"],
+          },
+        },
+      },
+      required: ["assignments"],
+    },
+    annotations: { readOnlyHint: false },
+    minMode: "ask-for-approval",
+  },
+  {
+    name: "update_metadata",
+    description:
+      "Update bibliographic metadata fields, creators, or itemType on Zotero items (requires user confirmation).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        libraryID: { type: "integer" },
+        updates: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              itemKey: { type: "string" },
+              fields: { type: "object", additionalProperties: { type: "string" } },
+              authors: { type: "array", items: { type: "string" } },
+              itemType: { type: "string" },
+              autoLookupExternal: { type: "boolean" },
+              overwriteExisting: { type: "boolean" },
+            },
+            required: ["itemKey"],
+          },
+        },
+      },
+      required: ["updates"],
     },
     annotations: { readOnlyHint: false },
     minMode: "ask-for-approval",
@@ -349,7 +499,7 @@ class InboundMcpServer {
     logger.debug("Unregistered Prism inbound MCP endpoint.");
   }
 
-  private async handleHttpRequest(
+  public async handleHttpRequest(
     req: Record<string, unknown>,
   ): Promise<[number, string, string]> {
     const mode = this.getMode();
@@ -505,68 +655,206 @@ class InboundMcpServer {
     args: Record<string, unknown>,
     mode: InboundMcpMode,
   ): Promise<unknown> {
-    const win = Zotero.getMainWindow?.() as Window;
+    const win = (Zotero.getMainWindow?.() ?? null) as Window;
+    const activeCtx = win ? detectReadingContext(win) : null;
+    const rawLibId =
+      typeof args.libraryID === "number" && Number.isInteger(args.libraryID) && args.libraryID > 0
+        ? args.libraryID
+        : undefined;
+    const libraryID = rawLibId ?? activeCtx?.libraryID ?? Zotero.Libraries.userLibraryID;
+
+    const safeField = (item: Zotero.Item, field: string): string => {
+      try {
+        return String(item.getField?.(field) ?? "").trim();
+      } catch {
+        return "";
+      }
+    };
+
+    if (toolName === "get_active_paper_metadata") {
+      const targetKey =
+        (typeof args.itemKey === "string" && args.itemKey.trim()) || activeCtx?.itemKey || "";
+      if (!targetKey) {
+        return { error: "No active paper or itemKey provided." };
+      }
+      const rawItem = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, targetKey);
+      if (!rawItem || rawItem.deleted) {
+        return { error: `Paper item "${targetKey}" not found.` };
+      }
+      const item =
+        rawItem.isAttachment?.() && rawItem.parentItem && !rawItem.parentItem.deleted
+          ? rawItem.parentItem
+          : rawItem;
+      const taxonomy = await libraryMutationManager.getLibraryTaxonomy(libraryID);
+      const colById = new Map(taxonomy.collections.map((c) => [c.key, c]));
+      const collections: Array<{ key: string; name: string; path: string }> = [];
+      for (const colId of item.getCollections?.() ?? []) {
+        const col = Zotero.Collections.get(colId);
+        if (col && !col.deleted) {
+          const meta = colById.get(col.key);
+          collections.push({
+            key: col.key,
+            name: col.name,
+            path: meta?.path ?? col.name,
+          });
+        }
+      }
+      return {
+        itemKey: item.key,
+        libraryID,
+        itemType: item.itemType,
+        title: safeField(item, "title"),
+        authors: (item.getCreators?.() ?? [])
+          .map((c) => [c.firstName, c.lastName].filter(Boolean).join(" ").trim())
+          .filter(Boolean),
+        date: safeField(item, "date"),
+        publicationTitle:
+          safeField(item, "publicationTitle") ||
+          safeField(item, "proceedingsTitle") ||
+          safeField(item, "conferenceName") ||
+          safeField(item, "bookTitle") ||
+          safeField(item, "repository"),
+        DOI: safeField(item, "DOI"),
+        url: safeField(item, "url"),
+        abstract: safeField(item, "abstractNote"),
+        tags: (item.getTags?.() ?? [])
+          .map((t) => t.tag)
+          .filter((t) => Boolean(t) && !t.startsWith("_ai_")),
+        collections,
+      };
+    }
 
     if (toolName === "search_library_metadata") {
-      const hits = await searchStructuredLibrary(win, {
-        query: typeof args.query === "string" ? args.query : undefined,
-        title: typeof args.title === "string" ? args.title : undefined,
-        creator: typeof args.creator === "string" ? args.creator : undefined,
-        yearFrom: typeof args.yearFrom === "number" ? args.yearFrom : undefined,
-        yearTo: typeof args.yearTo === "number" ? args.yearTo : undefined,
-        venue: typeof args.venue === "string" ? args.venue : undefined,
-        doi: typeof args.doi === "string" ? args.doi : undefined,
-        tag: typeof args.tag === "string" ? args.tag : undefined,
-        collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
-        limit: Number(args.limit) || 12,
-      });
+      const hits = await searchStructuredLibrary(
+        win,
+        {
+          query: typeof args.query === "string" ? args.query : undefined,
+          title: typeof args.title === "string" ? args.title : undefined,
+          creator: typeof args.creator === "string" ? args.creator : undefined,
+          yearFrom: typeof args.yearFrom === "number" ? args.yearFrom : undefined,
+          yearTo: typeof args.yearTo === "number" ? args.yearTo : undefined,
+          venue: typeof args.venue === "string" ? args.venue : undefined,
+          doi: typeof args.doi === "string" ? args.doi : undefined,
+          tag: typeof args.tag === "string" ? args.tag : undefined,
+          collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
+          limit: Number(args.limit) || 12,
+        },
+        libraryID,
+      );
       return { count: hits.length, papers: hits };
     }
 
     if (toolName === "search_library_fulltext") {
-      const hits = await searchStructuredLibrary(win, {
-        fulltextQuery: String(args.fulltextQuery ?? ""),
-        collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
-        tag: typeof args.tag === "string" ? args.tag : undefined,
-        limit: Number(args.limit) || 10,
-      });
+      const hits = await searchStructuredLibrary(
+        win,
+        {
+          fulltextQuery: String(args.fulltextQuery ?? ""),
+          collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
+          tag: typeof args.tag === "string" ? args.tag : undefined,
+          limit: Number(args.limit) || 10,
+        },
+        libraryID,
+      );
       return { count: hits.length, papers: hits };
     }
 
     if (toolName === "semantic_search_library") {
+      let resolvedCollectionKey =
+        typeof args.collectionKey === "string" && args.collectionKey.trim()
+          ? args.collectionKey.trim()
+          : undefined;
+      let resolvedCollectionKeys: string[] | undefined;
+      if (resolvedCollectionKey) {
+        const taxonomy = await libraryMutationManager.getLibraryTaxonomy(libraryID);
+        const resolved = resolveCollectionReferences([resolvedCollectionKey], taxonomy.collections, {
+          createIfMissing: false,
+        });
+        const matched = resolved.matched[0];
+        if (matched?.key) {
+          resolvedCollectionKey = matched.key;
+          resolvedCollectionKeys = getDescendantCollectionKeys(matched.key, taxonomy.collections);
+        }
+      }
       return semanticIndexManager.hybridSearch(String(args.query ?? ""), {
         tier: args.tier === "tier1" || args.tier === "tier2" ? args.tier : "all",
-        collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
+        collectionKey: resolvedCollectionKey,
+        collectionKeys: resolvedCollectionKeys,
         tag: typeof args.tag === "string" ? args.tag : undefined,
         limit: Number(args.limit) || 10,
       });
     }
 
+    if (toolName === "get_paper_annotations") {
+      const targetKey =
+        (typeof args.itemKey === "string" && args.itemKey.trim()) || activeCtx?.itemKey || "";
+      if (!targetKey) {
+        return { error: "No active paper or itemKey provided." };
+      }
+      const rawType = typeof args.annotationType === "string" ? args.annotationType : "all";
+      const { results } = await annotationManager.searchPaperAnnotations(
+        win,
+        {
+          itemKey: targetKey,
+          text: typeof args.text === "string" ? args.text : undefined,
+          comment: typeof args.comment === "string" ? args.comment : undefined,
+          tag: typeof args.tag === "string" ? args.tag : undefined,
+          color: typeof args.color === "string" ? args.color : undefined,
+          annotationType: rawType as "all" | AnnotationKind,
+          libraryID,
+          limit: Number(args.limit) || 40,
+        },
+        libraryID,
+      );
+      return { itemKey: targetKey, count: results.length, annotations: results };
+    }
+
     if (toolName === "search_annotations") {
       const rawType = typeof args.annotationType === "string" ? args.annotationType : "all";
-      const { results } = await annotationManager.searchLibraryAnnotations({
-        text: typeof args.text === "string" ? args.text : undefined,
-        comment: typeof args.comment === "string" ? args.comment : undefined,
-        tag: typeof args.tag === "string" ? args.tag : undefined,
-        color: typeof args.color === "string" ? args.color : undefined,
-        annotationType: rawType as "all" | AnnotationKind,
-        author: typeof args.author === "string" ? args.author : undefined,
-        collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
-        limit: Number(args.limit) || 25,
-      });
+      const { results } = await annotationManager.searchLibraryAnnotations(
+        {
+          text: typeof args.text === "string" ? args.text : undefined,
+          comment: typeof args.comment === "string" ? args.comment : undefined,
+          tag: typeof args.tag === "string" ? args.tag : undefined,
+          color: typeof args.color === "string" ? args.color : undefined,
+          annotationType: rawType as "all" | AnnotationKind,
+          author: typeof args.author === "string" ? args.author : undefined,
+          collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
+          libraryID,
+          limit: Number(args.limit) || 25,
+        },
+        libraryID,
+      );
       return { count: results.length, annotations: results };
     }
 
     if (toolName === "get_paper_notes") {
-      const itemKey = String(args.itemKey ?? "").trim();
-      const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, itemKey);
+      const itemKey = String(args.itemKey ?? "").trim() || activeCtx?.itemKey || "";
+      const item = itemKey
+        ? await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey)
+        : false;
       if (!item || item.deleted || !item.isRegularItem?.()) {
         return { error: `Paper item "${itemKey}" not found.` };
       }
       const maxNotes = Math.min(25, Math.max(1, Number(args.maxNotes) || 10));
-      const notes = (item.getNotes?.() ?? [])
-        .slice(0, maxNotes)
-        .map((id) => Zotero.Items.get(id))
+      const noteIds = (item.getNotes?.() ?? []).slice(0, maxNotes);
+      const itemsApi = Zotero.Items as unknown as {
+        getAsync?: (ids: number[]) => Promise<Zotero.Item[]>;
+      };
+      let loadedNotes: Zotero.Item[] = [];
+      if (noteIds.length > 0 && typeof itemsApi.getAsync === "function") {
+        try {
+          const res = await itemsApi.getAsync(noteIds);
+          if (Array.isArray(res)) loadedNotes = res;
+        } catch {
+          // Fall back to synchronous get below
+        }
+      }
+      if (loadedNotes.length === 0) {
+        loadedNotes = noteIds
+          .map((id) => Zotero.Items.get(id))
+          .filter((n): n is Zotero.Item => Boolean(n && typeof n === "object"));
+      }
+      const notes = loadedNotes
         .filter((n): n is Zotero.Item => {
           if (!n || n.deleted) return false;
           if (n.hasTag?.(PRISM_CHAT_STORE_TAG) || n.hasTag?.(PRISM_WORKSPACE_TAG)) return false;
@@ -584,8 +872,10 @@ class InboundMcpServer {
     }
 
     if (toolName === "read_paper_pages") {
-      const itemKey = String(args.itemKey ?? "").trim();
-      const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, itemKey);
+      const itemKey = String(args.itemKey ?? "").trim() || activeCtx?.itemKey || "";
+      const item = itemKey
+        ? await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey)
+        : false;
       if (!item || item.deleted) return { error: `Item "${itemKey}" not found.` };
       const startPage = typeof args.startPage === "number" && args.startPage > 0 ? Math.floor(args.startPage) : undefined;
       const endPage = typeof args.endPage === "number" && args.endPage > 0 ? Math.floor(args.endPage) : undefined;
@@ -615,12 +905,29 @@ class InboundMcpServer {
     }
 
     if (toolName === "read_note_content") {
-      const note = await libraryMutationManager.readNoteByKey(String(args.noteKey ?? ""));
+      const note = await libraryMutationManager.readNoteByKey(
+        String(args.noteKey ?? ""),
+        libraryID,
+      );
       return note ?? { error: "Note not found." };
     }
 
     if (toolName === "list_library_taxonomy") {
-      return libraryMutationManager.getLibraryTaxonomy();
+      return libraryMutationManager.getLibraryTaxonomy(libraryID);
+    }
+
+    if (toolName === "inspect_library_metadata_issues") {
+      const itemKeys = Array.isArray(args.itemKeys)
+        ? args.itemKeys.map((k) => String(k ?? "").trim()).filter(Boolean)
+        : undefined;
+      const report = await libraryMutationManager.inspectMetadataIssues({
+        itemKeys,
+        collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
+        lookupExternal: Boolean(args.lookupExternal),
+        limit: Number(args.limit) || 10,
+        libraryID,
+      });
+      return { count: report.length, items: report };
     }
 
     if (toolName === "create_note") {
@@ -637,7 +944,36 @@ class InboundMcpServer {
         parentItemKey: typeof args.parentItemKey === "string" ? args.parentItemKey : null,
         standalone: Boolean(args.standalone || !args.parentItemKey),
         tags: Array.isArray(args.tags) ? args.tags.map(String) : ["MCP Note"],
+        libraryID,
       });
+    }
+
+    if (toolName === "edit_note") {
+      const noteKey = String(args.noteKey ?? "").trim();
+      const findText = String(args.findText ?? "");
+      const replaceText = String(args.replaceText ?? "");
+      const ok = confirmInboundMutation(
+        "Prism MCP Approval Request",
+        `An external MCP client wants to edit Zotero note "${noteKey}". Allow this change?`,
+      );
+      if (!ok) return { error: "Denied by Zotero user." };
+      const proposed = await libraryMutationManager.proposeEditNote({
+        noteKey,
+        findText,
+        replaceText,
+        occurrenceIndex: parseEditNoteOccurrenceIndex(args.occurrenceIndex),
+        summary: typeof args.summary === "string" ? args.summary : undefined,
+        libraryID,
+      });
+      if (proposed.error || !proposed.proposal) return { error: proposed.error ?? "Failed." };
+      const committed = await libraryMutationManager.commitProposal(proposed.proposal.id, {
+        libraryID,
+      });
+      return {
+        ok: committed?.status === "committed",
+        appliedCount: committed?.appliedCount ?? 0,
+        ...(committed?.error ? { error: committed.error } : {}),
+      };
     }
 
     if (toolName === "manage_tags") {
@@ -649,10 +985,88 @@ class InboundMcpServer {
         `An external MCP client wants to modify tags on ${changes.length} Zotero item(s). Allow this change?`,
       );
       if (!ok) return { error: "Denied by Zotero user." };
-      const proposed = await libraryMutationManager.proposeManageTags({ changes });
+      const proposed = await libraryMutationManager.proposeManageTags({ changes, libraryID });
       if (proposed.error || !proposed.proposal) return { error: proposed.error ?? "Failed." };
-      const committed = await libraryMutationManager.commitProposal(proposed.proposal.id, {});
-      return { ok: committed?.status === "committed", appliedCount: committed?.appliedCount ?? 0 };
+      const committed = await libraryMutationManager.commitProposal(proposed.proposal.id, {
+        libraryID,
+      });
+      return {
+        ok: committed?.status === "committed",
+        appliedCount: committed?.appliedCount ?? 0,
+        ...(committed?.error ? { error: committed.error } : {}),
+      };
+    }
+
+    if (toolName === "assign_collections") {
+      const assignments = Array.isArray(args.assignments)
+        ? (args.assignments as Array<{
+            itemKey: string;
+            addCollections?: string[];
+            removeCollections?: string[];
+            createIfMissing?: boolean;
+          }>)
+        : [];
+      const ok = confirmInboundMutation(
+        "Prism MCP Approval Request",
+        `An external MCP client wants to update collection memberships for ${assignments.length} Zotero item(s). Allow this change?`,
+      );
+      if (!ok) return { error: "Denied by Zotero user." };
+      const proposed = await libraryMutationManager.proposeAssignCollections({
+        summary: typeof args.summary === "string" ? args.summary : undefined,
+        createIfMissing: Boolean(args.createIfMissing),
+        assignments,
+        libraryID,
+      });
+      if (proposed.error || !proposed.proposal) {
+        return {
+          error: proposed.error ?? "Failed.",
+          ...(proposed.unresolvedCollections
+            ? { unresolvedCollections: proposed.unresolvedCollections }
+            : {}),
+        };
+      }
+      const committed = await libraryMutationManager.commitProposal(proposed.proposal.id, {
+        libraryID,
+      });
+      return {
+        ok: committed?.status === "committed",
+        appliedCount: committed?.appliedCount ?? 0,
+        ...(committed?.error ? { error: committed.error } : {}),
+      };
+    }
+
+    if (toolName === "update_metadata") {
+      const updates = Array.isArray(args.updates)
+        ? (args.updates as Array<{
+            itemKey: string;
+            fields?: Record<string, unknown>;
+            authors?: string[];
+            itemType?: string;
+            autoLookupExternal?: boolean;
+            overwriteExisting?: boolean;
+          }>)
+        : [];
+      const ok = confirmInboundMutation(
+        "Prism MCP Approval Request",
+        `An external MCP client wants to update bibliographic metadata on ${updates.length} Zotero item(s). Allow this change?`,
+      );
+      if (!ok) return { error: "Denied by Zotero user." };
+      const proposed = await libraryMutationManager.proposeUpdateMetadata({
+        summary: typeof args.summary === "string" ? args.summary : undefined,
+        updates,
+        libraryID,
+      });
+      if (proposed.error || !proposed.proposal) {
+        return { error: proposed.error ?? "Failed." };
+      }
+      const committed = await libraryMutationManager.commitProposal(proposed.proposal.id, {
+        libraryID,
+      });
+      return {
+        ok: committed?.status === "committed",
+        appliedCount: committed?.appliedCount ?? 0,
+        ...(committed?.error ? { error: committed.error } : {}),
+      };
     }
 
     return { error: `Unsupported tool "${toolName}".` };

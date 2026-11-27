@@ -85,6 +85,9 @@ jobs:
         run: npm ci
 
       - name: Run full check & production XPI build
+        env:
+          PRISM_WEB3FORMS_KEY: ${{ secrets.PRISM_WEB3FORMS_KEY }}
+          PRISM_FEEDBACK_ENDPOINT: ${{ secrets.PRISM_FEEDBACK_ENDPOINT }}
         run: npm run check
 
       - name: Verify XPI artifact and SHA-512 update manifest hash

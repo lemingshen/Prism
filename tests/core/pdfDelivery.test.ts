@@ -177,6 +177,88 @@ describe("Native PDF upload capabilities & wire serialization", () => {
     expect(tooManyPages).toBeNull();
   });
 
+  it("fast-fails stalled /v1/files uploads via uploadTimeoutMs and negatively caches unavailable endpoints for subsequent PDFs", async () => {
+    const proxyProfile: ProviderProfile = {
+      id: "claude-proxy-slow",
+      name: "Claude Proxy",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://proxy.example.com/v1",
+      model: "claude-sonnet-5-5",
+    };
+    const fakePdfBytes = new TextEncoder().encode("%PDF-1.4 sample proxy bytes");
+    let networkCalls = 0;
+    let attemptNotices = 0;
+
+    // 1. Stalled upload hits `uploadTimeoutMs`, aborts cleanly, and falls back to native inline base64
+    const timedOut = await prepareProviderPdfDocument({
+      profile: proxyProfile,
+      apiKey: "sk-ant-proxy",
+      strategy: "claude-files",
+      attachmentKey: "ATT_TIMEOUT_1",
+      filename: "paper1.pdf",
+      bytes: fakePdfBytes,
+      uploadTimeoutMs: 40,
+      onFilesApiAttemptStart: () => {
+        attemptNotices += 1;
+      },
+      fetchImpl: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          networkCalls += 1;
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    });
+
+    expect(networkCalls).toBe(1);
+    expect(attemptNotices).toBe(1);
+    expect(timedOut?.prepared.method).toBe("claude-inline");
+    expect(timedOut?.prepared.dataBase64).toBeTruthy();
+    expect(timedOut?.filesApiFallbackReason).toContain("timeout");
+
+    // 2. Subsequent PDF on the same profile/endpoint skips /v1/files completely (0 network calls)
+    const secondPdf = await prepareProviderPdfDocument({
+      profile: proxyProfile,
+      apiKey: "sk-ant-proxy",
+      strategy: "claude-files",
+      attachmentKey: "ATT_TIMEOUT_2",
+      filename: "paper2.pdf",
+      bytes: fakePdfBytes,
+      uploadTimeoutMs: 40,
+      onFilesApiAttemptStart: () => {
+        attemptNotices += 1;
+      },
+      fetchImpl: async () => {
+        networkCalls += 1;
+        throw new Error("Should not hit /v1/files while endpoint is negatively cached");
+      },
+    });
+
+    expect(networkCalls).toBe(1);
+    expect(attemptNotices).toBe(1);
+    expect(secondPdf?.prepared.method).toBe("claude-inline");
+    expect(secondPdf?.filesApiFallbackReason).toContain("cached unavailable");
+
+    // 3. Explicit user cancellation returns null without falling back or polluting negative cache
+    clearUploadedFileCache();
+    const userCtrl = new AbortController();
+    userCtrl.abort();
+    const cancelled = await prepareProviderPdfDocument({
+      profile: proxyProfile,
+      apiKey: "sk-ant-proxy",
+      strategy: "claude-files",
+      attachmentKey: "ATT_ABORT",
+      filename: "paper3.pdf",
+      bytes: fakePdfBytes,
+      signal: userCtrl.signal,
+      fetchImpl: async () => {
+        throw new DOMException("User aborted", "AbortError");
+      },
+    });
+    expect(cancelled).toBeNull();
+  });
+
   it("uploads raw PDF to OpenAI Files API (purpose=user_data) and Gemini resumable Files API", async () => {
     const fakePdfBytes = new TextEncoder().encode("%PDF-1.4 payload");
 

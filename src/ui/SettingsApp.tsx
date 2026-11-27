@@ -1,5 +1,9 @@
 import type { JSX } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  DEFAULT_AGENT_APPROVAL_POLICY,
+  sanitizeAgentApprovalPolicy,
+} from "../core/agentApproval";
 import { PLUGIN_NAME } from "../core/config";
 import {
   createTranslator,
@@ -11,12 +15,24 @@ import {
 import { DEFAULT_RESEARCH_PERSONA, resolveTargetResponseLanguage } from "../core/persona";
 import { DEFAULT_PRIVACY_GUARD_CONFIG, isPrivacyGuardActive } from "../core/privacyGuard";
 import { clampFontSize, clampMaxToolSteps, clampUiFontSize } from "../core/providers/catalog";
+import {
+  buildSettingsSearchCatalog,
+  groupSettingsSearchResultsByTab,
+  searchSettings,
+  splitHighlightSegments,
+  type SettingsSearchEntry,
+  type SettingsSearchTabId,
+} from "../core/settingsSearch";
 import { clampMonthlySpendAlertUsd, formatSpendUsd } from "../core/spendTracker";
 import { DEFAULT_TOGGLE_SHORTCUT, normalizeShortcutSpec } from "../core/uiHelpers";
 import {
   BRIDGE_CHANNEL,
+  type AgentApprovalPolicyConfig,
   type ConnectionTestResult,
   type EcosystemStateSnapshot,
+  type FeedbackMetaSnapshot,
+  type FeedbackSubmitInput,
+  type FeedbackSubmitResult,
   type HostToUiMessage,
   type LibraryCollectionOption,
   type ModelsListResult,
@@ -36,16 +52,21 @@ import {
   type UpdateCheckState,
 } from "../core/types";
 import {
+  ChevronRightIcon,
+  CloseIcon,
   DatabaseIcon,
   GlobeIcon,
   KeyIcon,
+  MessageSquareIcon,
   PrismIcon,
   RouteIcon,
+  SearchIcon,
   ShieldCheckIcon,
   SlidersIcon,
   SparklesIcon,
 } from "./components/Icons";
 import { EcosystemSettings } from "./components/EcosystemSettings";
+import { FeedbackPanel } from "./components/FeedbackPanel";
 import { ProviderSettings, type SettingsSectionTab } from "./components/ProviderSettings";
 import { SpendPrivacySettings } from "./components/SpendPrivacySettings";
 import { I18nProvider } from "./i18nContext";
@@ -113,6 +134,7 @@ const NAV_ITEMS: Array<{
   { id: "skills", labelKey: "settings.nav.skills", subtitleKey: "settings.nav.skillsSub" },
   { id: "usage", labelKey: "settings.nav.usage", subtitleKey: "settings.nav.usageSub" },
   { id: "general", labelKey: "settings.nav.general", subtitleKey: "settings.nav.generalSub" },
+  { id: "feedback", labelKey: "settings.nav.feedback", subtitleKey: "settings.nav.feedbackSub" },
 ];
 
 export function SettingsApp(): JSX.Element {
@@ -131,6 +153,7 @@ export function SettingsApp(): JSX.Element {
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
   const [enableProviderNativeTools, setEnableProviderNativeTools] = useState<boolean>(true);
   const [enablePromptCaching, setEnablePromptCaching] = useState<boolean>(true);
+  const [autoTaskRouting, setAutoTaskRouting] = useState<boolean>(true);
   const [researchPersona, setResearchPersona] = useState<ResearchPersonaConfig>(
     DEFAULT_RESEARCH_PERSONA,
   );
@@ -143,7 +166,13 @@ export function SettingsApp(): JSX.Element {
   const [privacyGuard, setPrivacyGuard] = useState<PrivacyGuardConfig>(
     DEFAULT_PRIVACY_GUARD_CONFIG,
   );
+  const [agentApprovalPolicy, setAgentApprovalPolicy] = useState<AgentApprovalPolicyConfig>(
+    DEFAULT_AGENT_APPROVAL_POLICY,
+  );
   const [updateState, setUpdateState] = useState<UpdateCheckState | null>(null);
+  const [feedbackMeta, setFeedbackMeta] = useState<FeedbackMetaSnapshot | null>(null);
+  const [submittingFeedback, setSubmittingFeedback] = useState<boolean>(false);
+  const [feedbackResult, setFeedbackResult] = useState<FeedbackSubmitResult | null>(null);
   const [pendingNewProviderCategory, setPendingNewProviderCategory] =
     useState<ProviderCategory | null>(null);
   const [backupNotice, setBackupNotice] = useState<{ ok: boolean; message: string } | null>(null);
@@ -167,6 +196,18 @@ export function SettingsApp(): JSX.Element {
   const [testingIds, setTestingIds] = useState<Record<string, boolean>>({});
   const [modelsResults, setModelsResults] = useState<Record<string, ModelsListResult>>({});
   const [fetchingModelsIds, setFetchingModelsIds] = useState<Record<string, boolean>>({});
+
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [selectedSearchIndex, setSelectedSearchIndex] = useState<number>(0);
+  const [navigationResetKey, setNavigationResetKey] = useState<number>(0);
+  const [pendingSettingAnchor, setPendingSettingAnchor] = useState<{
+    anchorId: string;
+    token: number;
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const prefsScrollRef = useRef<HTMLDivElement>(null);
+  const spotlightTimerRef = useRef<number | null>(null);
+  const spotlightElRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--prism-font-size", `${clampFontSize(fontSize)}px`);
@@ -202,6 +243,7 @@ export function SettingsApp(): JSX.Element {
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
           setEnableProviderNativeTools(data.enableProviderNativeTools !== false);
           setEnablePromptCaching(data.enablePromptCaching !== false);
+          setAutoTaskRouting(data.autoTaskRouting !== false);
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
           }
@@ -223,21 +265,38 @@ export function SettingsApp(): JSX.Element {
           if (data.privacyGuard) {
             setPrivacyGuard(data.privacyGuard);
           }
+          if (data.agentApprovalPolicy) {
+            setAgentApprovalPolicy(sanitizeAgentApprovalPolicy(data.agentApprovalPolicy));
+          }
           if (data.spendDashboard) {
             setSpendDashboard(data.spendDashboard);
           }
           if (data.updateState) {
             setUpdateState(data.updateState);
           }
+          if (data.feedbackMeta) {
+            setFeedbackMeta(data.feedbackMeta);
+          }
           setProviders(data.providers);
           setActiveProviderId(data.activeProviderId);
           setTaskRouting(data.taskRouting ?? {});
           if (data.modelsByProvider) {
+            const savedIds = new Set(data.providers.map((p) => p.id));
             setModelsResults((prev) => {
               const next = { ...prev };
-              for (const [profileId, models] of Object.entries(data.modelsByProvider!)) {
-                if (models.length > 0) {
-                  next[profileId] = { profileId, ok: true, models };
+              for (const savedId of savedIds) {
+                const live = data.modelsByProvider![savedId];
+                if (live && live.length > 0) {
+                  next[savedId] = {
+                    profileId: savedId,
+                    ok: true,
+                    models: live,
+                    ...(next[savedId]?.modelContextWindows
+                      ? { modelContextWindows: next[savedId]!.modelContextWindows }
+                      : {}),
+                  };
+                } else if (next[savedId]?.ok) {
+                  delete next[savedId];
                 }
               }
               return next;
@@ -245,6 +304,7 @@ export function SettingsApp(): JSX.Element {
           }
           setProviderError(null);
           postToHost({ channel: BRIDGE_CHANNEL, type: "ui:refreshAllModels" });
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getEcosystemState" });
           break;
         }
         case "host:providersUpdated": {
@@ -252,11 +312,22 @@ export function SettingsApp(): JSX.Element {
           setActiveProviderId(data.activeProviderId);
           setTaskRouting(data.taskRouting ?? {});
           if (data.modelsByProvider) {
+            const savedIds = new Set(data.providers.map((p) => p.id));
             setModelsResults((prev) => {
               const next = { ...prev };
-              for (const [profileId, models] of Object.entries(data.modelsByProvider!)) {
-                if (models.length > 0) {
-                  next[profileId] = { profileId, ok: true, models };
+              for (const savedId of savedIds) {
+                const live = data.modelsByProvider![savedId];
+                if (live && live.length > 0) {
+                  next[savedId] = {
+                    profileId: savedId,
+                    ok: true,
+                    models: live,
+                    ...(next[savedId]?.modelContextWindows
+                      ? { modelContextWindows: next[savedId]!.modelContextWindows }
+                      : {}),
+                  };
+                } else if (next[savedId]?.ok) {
+                  delete next[savedId];
                 }
               }
               return next;
@@ -281,6 +352,9 @@ export function SettingsApp(): JSX.Element {
           if (typeof data.enablePromptCaching === "boolean") {
             setEnablePromptCaching(data.enablePromptCaching);
           }
+          if (typeof data.autoTaskRouting === "boolean") {
+            setAutoTaskRouting(data.autoTaskRouting);
+          }
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
           }
@@ -302,11 +376,17 @@ export function SettingsApp(): JSX.Element {
           if (data.privacyGuard) {
             setPrivacyGuard(data.privacyGuard);
           }
+          if (data.agentApprovalPolicy) {
+            setAgentApprovalPolicy(sanitizeAgentApprovalPolicy(data.agentApprovalPolicy));
+          }
           if (data.spendDashboard) {
             setSpendDashboard(data.spendDashboard);
           }
           if (data.updateState) {
             setUpdateState(data.updateState);
+          }
+          if (data.feedbackMeta) {
+            setFeedbackMeta(data.feedbackMeta);
           }
           setProviderError(null);
           break;
@@ -319,6 +399,11 @@ export function SettingsApp(): JSX.Element {
           const { result } = data;
           setTestingIds((prev) => ({ ...prev, [result.profileId]: false }));
           setTestResults((prev) => ({ ...prev, [result.profileId]: result }));
+          break;
+        }
+        case "host:feedbackResult": {
+          setSubmittingFeedback(false);
+          setFeedbackResult(data.result);
           break;
         }
         case "host:modelsListed": {
@@ -432,6 +517,15 @@ export function SettingsApp(): JSX.Element {
         },
       }));
     }
+  };
+
+  const handleClearModelsResult = (profileId: string) => {
+    setModelsResults((prev) => {
+      if (!(profileId in prev)) return prev;
+      const next = { ...prev };
+      delete next[profileId];
+      return next;
+    });
   };
 
   const handleFetchModels = (inputPayload: ProviderSaveInput) => {
@@ -571,6 +665,16 @@ export function SettingsApp(): JSX.Element {
     });
   };
 
+  const handleChangeAgentApprovalPolicy = (nextPolicy: AgentApprovalPolicyConfig) => {
+    const sanitized = sanitizeAgentApprovalPolicy(nextPolicy);
+    setAgentApprovalPolicy(sanitized);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setAgentApprovalPolicy",
+      policy: sanitized,
+    });
+  };
+
   const resolvedLocale = resolveUiLocale(uiLocale, zoteroLocale);
   const tr = useMemo(() => createTranslator(resolvedLocale), [resolvedLocale]);
 
@@ -604,7 +708,250 @@ export function SettingsApp(): JSX.Element {
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setTaskRouting", taskRouting: nextRouting });
   };
 
+  const handleChangeAutoTaskRouting = (enabled: boolean) => {
+    setAutoTaskRouting(enabled);
+    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setAutoTaskRouting", enabled });
+  };
+
+  const handleRefreshAllModels = () => {
+    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:refreshAllModels" });
+  };
+
+  const renderTabIcon = (tabId: SettingsSectionTab, size = 15): JSX.Element => {
+    switch (tabId) {
+      case "providers":
+        return <KeyIcon size={size} />;
+      case "routing":
+        return <RouteIcon size={size} />;
+      case "index":
+        return <DatabaseIcon size={size} />;
+      case "mcp":
+        return <GlobeIcon size={size} />;
+      case "skills":
+        return <SparklesIcon size={size} />;
+      case "usage":
+        return <ShieldCheckIcon size={size} />;
+      case "feedback":
+        return <MessageSquareIcon size={size} />;
+      default:
+        return <SlidersIcon size={size} />;
+    }
+  };
+
+  const renderHighlightedText = (text: string, query: string): JSX.Element => {
+    const segments = splitHighlightSegments(text, query);
+    return (
+      <>
+        {segments.map((seg, idx) =>
+          seg.matched ? (
+            <mark key={idx} class="prism-prefs-search-mark">
+              {seg.text}
+            </mark>
+          ) : (
+            <span key={idx}>{seg.text}</span>
+          ),
+        )}
+      </>
+    );
+  };
+
+  const searchCatalog = useMemo(
+    () =>
+      buildSettingsSearchCatalog({
+        locale: resolvedLocale,
+        providers,
+        externalMcpServers: ecosystemState?.externalMcpServers ?? [],
+        skills: ecosystemState?.skills ?? [],
+      }),
+    [resolvedLocale, providers, ecosystemState],
+  );
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const isSearching = trimmedSearchQuery.length > 0;
+
+  const searchResults = useMemo(
+    () => (isSearching ? searchSettings(searchCatalog, trimmedSearchQuery) : []),
+    [isSearching, searchCatalog, trimmedSearchQuery],
+  );
+
+  const searchGroups = useMemo(
+    () => groupSettingsSearchResultsByTab(searchResults),
+    [searchResults],
+  );
+
+  const flatSearchResults = useMemo(
+    () => searchGroups.flatMap((group) => group.results),
+    [searchGroups],
+  );
+
+  const searchMatchCountByTab = useMemo(() => {
+    const counts: Partial<Record<SettingsSearchTabId, number>> = {};
+    for (const group of searchGroups) {
+      counts[group.tab] = group.results.length;
+    }
+    return counts;
+  }, [searchGroups]);
+
+  const navigateToTab = useCallback(
+    (
+      tabId: SettingsSectionTab,
+      options?: { clearSearch?: boolean; resetSubView?: boolean; anchorId?: string },
+    ) => {
+      if (options?.clearSearch) {
+        setSearchQuery("");
+      }
+      setActiveTab(tabId);
+      if (options?.resetSubView) {
+        setNavigationResetKey((k) => k + 1);
+      }
+      if (tabId === "index") {
+        postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getSemanticIndexStatus" });
+      } else if (tabId === "mcp" || tabId === "skills") {
+        postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getEcosystemState" });
+      } else if (tabId === "usage") {
+        postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getSpendDashboard" });
+      }
+      if (options?.anchorId) {
+        setPendingSettingAnchor({ anchorId: options.anchorId, token: Date.now() });
+      }
+    },
+    [],
+  );
+
+  const handleSelectSearchResult = useCallback(
+    (entry: SettingsSearchEntry) => {
+      navigateToTab(entry.tab, {
+        clearSearch: true,
+        resetSubView: true,
+        anchorId: entry.anchorId,
+      });
+    },
+    [navigateToTab],
+  );
+
+  useEffect(() => {
+    setSelectedSearchIndex(0);
+  }, [trimmedSearchQuery]);
+
+  useEffect(() => {
+    if (flatSearchResults.length === 0) {
+      setSelectedSearchIndex(0);
+    } else if (selectedSearchIndex >= flatSearchResults.length) {
+      setSelectedSearchIndex(flatSearchResults.length - 1);
+    }
+  }, [flatSearchResults.length, selectedSearchIndex]);
+
+  useEffect(() => {
+    if (!isSearching || flatSearchResults.length === 0) return;
+    const container = prefsScrollRef.current;
+    if (!container) return;
+    const activeItem = container.querySelector<HTMLElement>(
+      `[data-search-result-idx="${selectedSearchIndex}"]`,
+    );
+    activeItem?.scrollIntoView({ block: "nearest" });
+  }, [isSearching, flatSearchResults.length, selectedSearchIndex]);
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      const hasModal = Boolean(document.querySelector(".prism-settings-modal-backdrop"));
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        if (hasModal) return;
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (event.key === "Escape" && !event.defaultPrevented && isSearching) {
+        if (hasModal || document.querySelector(".prism-select-menu")) return;
+        event.preventDefault();
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [isSearching]);
+
+  useEffect(() => {
+    if (!pendingSettingAnchor || isSearching) return;
+    const targetId = pendingSettingAnchor.anchorId;
+
+    const findAnchorElement = (): HTMLElement | null => {
+      const container = prefsScrollRef.current;
+      if (!container) return null;
+      const nodes = container.querySelectorAll<HTMLElement>("[data-setting-id]");
+      for (const node of Array.from(nodes)) {
+        if (node.getAttribute("data-setting-id") === targetId) {
+          return node;
+        }
+      }
+      return null;
+    };
+
+    const focusAndHighlight = (el: HTMLElement) => {
+      if (spotlightTimerRef.current !== null) {
+        window.clearTimeout(spotlightTimerRef.current);
+        spotlightTimerRef.current = null;
+      }
+      if (spotlightElRef.current && spotlightElRef.current !== el) {
+        spotlightElRef.current.classList.remove("prism-setting-spotlight");
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.remove("prism-setting-spotlight");
+      void el.offsetWidth;
+      el.classList.add("prism-setting-spotlight");
+      spotlightElRef.current = el;
+      spotlightTimerRef.current = window.setTimeout(() => {
+        el.classList.remove("prism-setting-spotlight");
+        if (spotlightElRef.current === el) {
+          spotlightElRef.current = null;
+        }
+        spotlightTimerRef.current = null;
+      }, 2200);
+    };
+
+    let fallbackTimer: number | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      const el = findAnchorElement();
+      if (el) {
+        focusAndHighlight(el);
+        setPendingSettingAnchor(null);
+      } else {
+        fallbackTimer = window.setTimeout(() => {
+          const retryEl = findAnchorElement();
+          if (retryEl) {
+            focusAndHighlight(retryEl);
+          }
+          setPendingSettingAnchor(null);
+        }, 90);
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+      }
+    };
+  }, [pendingSettingAnchor, activeTab, isSearching]);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightTimerRef.current !== null) {
+        window.clearTimeout(spotlightTimerRef.current);
+      }
+    };
+  }, []);
+
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+
+  const getSearchKindLabel = (kind: SettingsSearchEntry["kind"]): string | null => {
+    if (kind === "provider") return tr("settings.searchKindProvider");
+    if (kind === "skill") return tr("settings.searchKindSkill");
+    if (kind === "mcp") return tr("settings.searchKindMcp");
+    return null;
+  };
+
+  let flatCursor = 0;
 
   return (
     <I18nProvider locale={resolvedLocale}>
@@ -623,7 +970,13 @@ export function SettingsApp(): JSX.Element {
                   type="button"
                   class="prism-update-rail-badge"
                   title={tr("updates.statusAvailable", { version: updateState.latestVersion })}
-                  onClick={() => setActiveTab("general")}
+                  onClick={() =>
+                    navigateToTab("general", {
+                      clearSearch: true,
+                      resetSubView: true,
+                      anchorId: "general-updates",
+                    })
+                  }
                 >
                   ↑ v{updateState.latestVersion}
                 </button>
@@ -632,63 +985,117 @@ export function SettingsApp(): JSX.Element {
           </div>
         </div>
 
-        <nav class="prism-prefs-nav" aria-label={tr("settings.navAria")}>
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              class={`prism-prefs-nav-btn ${activeTab === item.id ? "is-active" : ""}`}
-              onClick={() => {
-                setActiveTab(item.id);
-                if (item.id === "index") {
-                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getSemanticIndexStatus" });
-                } else if (item.id === "mcp" || item.id === "skills") {
-                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getEcosystemState" });
-                } else if (item.id === "usage") {
-                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getSpendDashboard" });
+        <div class="prism-prefs-search-wrap">
+          <span class="prism-prefs-search-icon" aria-hidden="true">
+            <SearchIcon size={13} />
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            class="prism-prefs-search-input"
+            aria-label={tr("settings.searchAria")}
+            placeholder={tr("settings.searchPh")}
+            value={searchQuery}
+            onInput={(e) => setSearchQuery((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" && flatSearchResults.length > 0) {
+                e.preventDefault();
+                setSelectedSearchIndex((idx) => (idx + 1) % flatSearchResults.length);
+              } else if (e.key === "ArrowUp" && flatSearchResults.length > 0) {
+                e.preventDefault();
+                setSelectedSearchIndex(
+                  (idx) => (idx - 1 + flatSearchResults.length) % flatSearchResults.length,
+                );
+              } else if (e.key === "Enter" && flatSearchResults.length > 0) {
+                e.preventDefault();
+                const target =
+                  flatSearchResults[selectedSearchIndex]?.entry ?? flatSearchResults[0]?.entry;
+                if (target) {
+                  handleSelectSearchResult(target);
                 }
+              } else if (e.key === "Escape" && searchQuery) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSearchQuery("");
+              }
+            }}
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              class="prism-prefs-search-clear"
+              aria-label={tr("common.clear")}
+              title={tr("common.clear")}
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
               }}
             >
-              <span class="prism-prefs-nav-left">
-                <span class="prism-prefs-nav-icon">
-                  {item.id === "providers" ? (
-                    <KeyIcon size={15} />
-                  ) : item.id === "routing" ? (
-                    <RouteIcon size={15} />
-                  ) : item.id === "index" ? (
-                    <DatabaseIcon size={15} />
-                  ) : item.id === "mcp" ? (
-                    <GlobeIcon size={15} />
-                  ) : item.id === "skills" ? (
-                    <SparklesIcon size={15} />
-                  ) : item.id === "usage" ? (
-                    <ShieldCheckIcon size={15} />
-                  ) : (
-                    <SlidersIcon size={15} />
-                  )}
-                </span>
-                <span class="prism-prefs-nav-label">{tr(item.labelKey)}</span>
-              </span>
-              {item.id === "providers" && (
-                <span class="prism-prefs-nav-count">{providers.length}</span>
-              )}
-              {item.id === "index" && semanticIndexStatus && semanticIndexStatus.tier1ItemCount > 0 && (
-                <span class="prism-prefs-nav-count">{semanticIndexStatus.tier1ItemCount}</span>
-              )}
-              {item.id === "mcp" && ecosystemState && ecosystemState.externalMcpServers.length > 0 && (
-                <span class="prism-prefs-nav-count">{ecosystemState.externalMcpServers.length}</span>
-              )}
-              {item.id === "skills" && ecosystemState && ecosystemState.skills.length > 0 && (
-                <span class="prism-prefs-nav-count">{ecosystemState.skills.length}</span>
-              )}
-              {item.id === "usage" && usageNavBadge && (
-                <span class="prism-prefs-nav-count">{usageNavBadge}</span>
-              )}
-              {item.id === "general" && generalNavBadge && (
-                <span class="prism-prefs-nav-count">{generalNavBadge}</span>
-              )}
+              <CloseIcon size={12} />
             </button>
-          ))}
+          ) : (
+            <kbd class="prism-prefs-search-kbd" aria-hidden="true">
+              {platform === "mac" ? "⌘K" : "Ctrl K"}
+            </kbd>
+          )}
+        </div>
+
+        <nav class="prism-prefs-nav" aria-label={tr("settings.navAria")}>
+          {NAV_ITEMS.map((item) => {
+            const tabSearchHits = searchMatchCountByTab[item.id] ?? 0;
+            const isDimmedBySearch = isSearching && tabSearchHits === 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                class={`prism-prefs-nav-btn ${
+                  !isSearching && activeTab === item.id ? "is-active" : ""
+                } ${isDimmedBySearch ? "is-search-dim" : ""}`}
+                onClick={() => navigateToTab(item.id, { clearSearch: true })}
+              >
+                <span class="prism-prefs-nav-left">
+                  <span class="prism-prefs-nav-icon">{renderTabIcon(item.id, 15)}</span>
+                  <span class="prism-prefs-nav-label">{tr(item.labelKey)}</span>
+                </span>
+                {isSearching ? (
+                  tabSearchHits > 0 && (
+                    <span class="prism-prefs-nav-count is-search-hit">{tabSearchHits}</span>
+                  )
+                ) : (
+                  <>
+                    {item.id === "providers" && (
+                      <span class="prism-prefs-nav-count">{providers.length}</span>
+                    )}
+                    {item.id === "index" &&
+                      semanticIndexStatus &&
+                      semanticIndexStatus.tier1ItemCount > 0 && (
+                        <span class="prism-prefs-nav-count">
+                          {semanticIndexStatus.tier1ItemCount}
+                        </span>
+                      )}
+                    {item.id === "mcp" &&
+                      ecosystemState &&
+                      ecosystemState.externalMcpServers.length > 0 && (
+                        <span class="prism-prefs-nav-count">
+                          {ecosystemState.externalMcpServers.length}
+                        </span>
+                      )}
+                    {item.id === "skills" &&
+                      ecosystemState &&
+                      ecosystemState.skills.length > 0 && (
+                        <span class="prism-prefs-nav-count">{ecosystemState.skills.length}</span>
+                      )}
+                    {item.id === "usage" && usageNavBadge && (
+                      <span class="prism-prefs-nav-count">{usageNavBadge}</span>
+                    )}
+                    {item.id === "general" && generalNavBadge && (
+                      <span class="prism-prefs-nav-count">{generalNavBadge}</span>
+                    )}
+                  </>
+                )}
+              </button>
+            );
+          })}
         </nav>
 
         <div class="prism-prefs-trust">
@@ -703,20 +1110,165 @@ export function SettingsApp(): JSX.Element {
       <main class="prism-prefs-main">
         <header class="prism-prefs-header">
           <div class="prism-prefs-header-text">
-            <h1 class="prism-prefs-heading">{currentNav ? tr(currentNav.labelKey) : ""}</h1>
-            <p class="prism-prefs-subheading">{currentNav ? tr(currentNav.subtitleKey) : ""}</p>
+            <h1 class="prism-prefs-heading">
+              {isSearching
+                ? tr("settings.searchResultsTitle")
+                : currentNav
+                  ? tr(currentNav.labelKey)
+                  : ""}
+            </h1>
+            <p class="prism-prefs-subheading">
+              {isSearching
+                ? tr("settings.searchResultsSub", {
+                    count: flatSearchResults.length,
+                    query: trimmedSearchQuery,
+                  })
+                : currentNav
+                  ? tr(currentNav.subtitleKey)
+                  : ""}
+            </p>
           </div>
-          <button
-            type="button"
-            class="prism-btn-secondary prism-done-btn"
-            onClick={() => window.close()}
-          >
-            {tr("common.done")}
-          </button>
+          <div class="prism-prefs-header-actions">
+            {isSearching && (
+              <button
+                type="button"
+                class="prism-btn-secondary"
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {tr("settings.searchClearBtn")}
+              </button>
+            )}
+            <button
+              type="button"
+              class="prism-btn-secondary prism-done-btn"
+              onClick={() => window.close()}
+            >
+              {tr("common.done")}
+            </button>
+          </div>
         </header>
 
-        <div class="prism-prefs-scroll">
-          {activeTab === "usage" ? (
+        <div class="prism-prefs-scroll" ref={prefsScrollRef}>
+          {isSearching ? (
+            <section class="prism-settings-pane prism-prefs-search-results">
+              {searchGroups.length === 0 ? (
+                <div class="prism-empty-card prism-prefs-search-empty">
+                  <span class="prism-prefs-search-empty-icon" aria-hidden="true">
+                    <SearchIcon size={20} />
+                  </span>
+                  <div class="prism-empty-card-title">{tr("settings.searchNoMatchesTitle")}</div>
+                  <p class="prism-empty-card-sub">{tr("settings.searchNoMatchesDesc")}</p>
+                  <button
+                    type="button"
+                    class="prism-btn-secondary prism-btn-compact"
+                    onClick={() => {
+                      setSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    {tr("settings.searchClearBtn")}
+                  </button>
+                </div>
+              ) : (
+                searchGroups.map((group) => (
+                  <div key={group.tab} class="prism-settings-section prism-prefs-search-group">
+                    <div class="prism-prefs-search-group-head">
+                      <span class="prism-prefs-search-group-title">
+                        <span class="prism-prefs-search-group-icon" aria-hidden="true">
+                          {renderTabIcon(group.tab, 13)}
+                        </span>
+                        <span class="prism-section-label">{group.tabLabel}</span>
+                      </span>
+                      <span class="prism-prefs-nav-count">{group.results.length}</span>
+                    </div>
+                    <div class="prism-prefs-search-list" role="listbox">
+                      {group.results.map(({ entry }) => {
+                        const resultIndex = flatCursor++;
+                        const isSelected = resultIndex === selectedSearchIndex;
+                        const kindLabel = getSearchKindLabel(entry.kind);
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            data-search-result-idx={resultIndex}
+                            class={`prism-prefs-search-item ${isSelected ? "is-selected" : ""}`}
+                            onMouseEnter={() => setSelectedSearchIndex(resultIndex)}
+                            onClick={() => handleSelectSearchResult(entry)}
+                          >
+                            <div class="prism-prefs-search-item-main">
+                              <div class="prism-prefs-search-item-title-row">
+                                <span class="prism-prefs-search-item-title">
+                                  {renderHighlightedText(entry.title, trimmedSearchQuery)}
+                                </span>
+                                {kindLabel && (
+                                  <span class="prism-prefs-search-kind">{kindLabel}</span>
+                                )}
+                                {entry.badge && (
+                                  <code class="prism-prefs-search-badge">
+                                    {renderHighlightedText(entry.badge, trimmedSearchQuery)}
+                                  </code>
+                                )}
+                              </div>
+                              {entry.description && (
+                                <span class="prism-prefs-search-item-desc">
+                                  {renderHighlightedText(entry.description, trimmedSearchQuery)}
+                                </span>
+                              )}
+                            </div>
+                            <span class="prism-prefs-search-chevron" aria-hidden="true">
+                              <ChevronRightIcon size={13} />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          ) : activeTab === "feedback" ? (
+            <FeedbackPanel
+              meta={feedbackMeta}
+              submitting={submittingFeedback}
+              submitResult={feedbackResult}
+              onSubmitFeedback={(input: FeedbackSubmitInput) => {
+                setSubmittingFeedback(true);
+                setFeedbackResult(null);
+                const sent = postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:submitFeedback",
+                  input,
+                });
+                if (!sent) {
+                  setSubmittingFeedback(false);
+                  setFeedbackResult({
+                    ok: false,
+                    delivery: "failed",
+                    recipientEmail: feedbackMeta?.recipientEmail ?? "james.leming.shen@gmail.com",
+                    error: tr("settings.hostUnreachable"),
+                  });
+                }
+              }}
+              onClearResult={() => setFeedbackResult(null)}
+              onOpenMailto={(url) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openMailto", url })
+              }
+              onOpenExternalUrl={(url) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })
+              }
+              onCopyText={(text) => {
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(text).catch(() => {});
+                }
+              }}
+            />
+          ) : activeTab === "usage" ? (
             <SpendPrivacySettings
               spendDashboard={spendDashboard}
               monthlySpendAlertUsd={monthlySpendAlertUsd}
@@ -735,6 +1287,7 @@ export function SettingsApp(): JSX.Element {
             <EcosystemSettings
               activeTab={activeTab}
               state={ecosystemState}
+              navigationResetKey={navigationResetKey}
               mcpTestResults={mcpTestResults}
               testingMcpIds={testingMcpIds}
               skillBackupNotice={skillBackupNotice}
@@ -806,6 +1359,8 @@ export function SettingsApp(): JSX.Element {
             autoCompactEnabled={autoCompactEnabled}
             enableProviderNativeTools={enableProviderNativeTools}
             enablePromptCaching={enablePromptCaching}
+            autoTaskRouting={autoTaskRouting}
+            agentApprovalPolicy={agentApprovalPolicy}
             researchPersona={researchPersona}
             libraryCollections={libraryCollections}
             locale={resolvedLocale}
@@ -814,6 +1369,7 @@ export function SettingsApp(): JSX.Element {
             availableSkills={ecosystemState?.skills ?? []}
             pendingNewProviderCategory={pendingNewProviderCategory}
             onClearPendingNewProviderCategory={() => setPendingNewProviderCategory(null)}
+            navigationResetKey={navigationResetKey}
             backupNotice={backupNotice}
             pendingBackupImport={pendingBackupImport}
             providerError={providerError}
@@ -830,7 +1386,10 @@ export function SettingsApp(): JSX.Element {
             }
             onTestProvider={handleTestProvider}
             onFetchModels={handleFetchModels}
+            onRefreshAllModels={handleRefreshAllModels}
+            onClearModelsResult={handleClearModelsResult}
             onChangeTaskRouting={handleChangeTaskRouting}
+            onChangeAutoTaskRouting={handleChangeAutoTaskRouting}
             onChangeStorageMode={(mode) =>
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setStorageMode", storageMode: mode })
             }
@@ -842,6 +1401,7 @@ export function SettingsApp(): JSX.Element {
             onChangeAutoCompactEnabled={handleChangeAutoCompactEnabled}
             onChangeEnableProviderNativeTools={handleChangeEnableProviderNativeTools}
             onChangeEnablePromptCaching={handleChangeEnablePromptCaching}
+            onChangeAgentApprovalPolicy={handleChangeAgentApprovalPolicy}
             onChangeResearchPersona={handleChangeResearchPersona}
             onChangeUiLocale={handleChangeUiLocale}
             onChangeStarterPrompts={handleChangeStarterPrompts}

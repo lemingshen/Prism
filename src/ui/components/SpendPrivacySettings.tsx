@@ -168,7 +168,7 @@ export function SpendPrivacySettings({
   return (
     <section class="prism-settings-panel">
       {/* Section 1: FR-14.1 Local Usage & Estimated Spend Dashboard */}
-      <div class="prism-settings-section">
+      <div class="prism-settings-section" data-setting-id="usage-spend">
         <div class="prism-section-label">{tr("spend.sectionTitle")}</div>
         <div class="prism-appearance-card prism-spend-card">
           <div class="prism-spend-header">
@@ -278,7 +278,7 @@ export function SpendPrivacySettings({
           </div>
 
           {/* Monthly Soft Spend Alert */}
-          <div class="prism-spend-alert-box">
+          <div class="prism-spend-alert-box" data-setting-id="usage-alert">
             <div class="prism-appearance-row">
               <span class="prism-appearance-label">{tr("spend.alertSection")}</span>
               <span
@@ -377,7 +377,7 @@ export function SpendPrivacySettings({
       </div>
 
       {/* Section 2: FR-14.2 Tag- & Collection-Based Local-Only Privacy Guardrail */}
-      <div class="prism-settings-section">
+      <div class="prism-settings-section" data-setting-id="usage-privacy">
         <div class="prism-section-label">{tr("privacy.sectionTitle")}</div>
         <div class="prism-appearance-card prism-privacy-card">
           <div class="prism-appearance-row">
@@ -415,7 +415,7 @@ export function SpendPrivacySettings({
           </label>
 
           {/* Protected Tags */}
-          <div class="prism-privacy-subblock">
+          <div class="prism-privacy-subblock" data-setting-id="usage-privacy-tags">
             <span class="prism-appearance-label">{tr("privacy.tagsLabel")}</span>
             {privacyGuard.protectedTags.length > 0 && (
               <div class="prism-privacy-chips">
@@ -482,7 +482,7 @@ export function SpendPrivacySettings({
           </div>
 
           {/* Protected Collections */}
-          <div class="prism-privacy-subblock">
+          <div class="prism-privacy-subblock" data-setting-id="usage-privacy-collections">
             <span class="prism-appearance-label">{tr("privacy.collectionsLabel")}</span>
             <span class="prism-field-hint">{tr("privacy.collectionsHint")}</span>
             {privacyGuard.protectedCollectionKeys.length > 0 && (
@@ -522,7 +522,7 @@ export function SpendPrivacySettings({
           </div>
 
           {/* Block Cloud Embeddings */}
-          <label class="prism-switch-row">
+          <label class="prism-switch-row" data-setting-id="usage-privacy-embed">
             <span class="prism-switch-copy">
               <span class="prism-switch-title">{tr("privacy.blockEmbedTitle")}</span>
               <span class="prism-switch-desc">{tr("privacy.blockEmbedDesc")}</span>
@@ -543,7 +543,7 @@ export function SpendPrivacySettings({
           </label>
 
           {/* Local Providers Status */}
-          <div class="prism-privacy-subblock">
+          <div class="prism-privacy-subblock" data-setting-id="usage-privacy-local">
             <span class="prism-appearance-label">{tr("privacy.localProvidersLabel")}</span>
             {localChatProviders.length > 0 ? (
               <div class="prism-privacy-chips">

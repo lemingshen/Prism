@@ -19,25 +19,248 @@ import type {
   DiffLine,
   MetadataFieldChange,
   NotePatchOccurrence,
+  ProposedCollectionRef,
   ProposedImportCollectionTarget,
+  SerializedCreator,
 } from "./types";
 
 export const METADATA_FIELD_LABELS: Record<string, string> = {
   title: "Title",
+  itemType: "Item Type",
+  creators: "Authors",
   date: "Date",
   publicationTitle: "Publication / Venue",
   proceedingsTitle: "Proceedings",
   conferenceName: "Conference",
+  repository: "Repository",
+  bookTitle: "Book Title",
+  university: "University",
+  institution: "Institution",
+  websiteTitle: "Website",
+  blogTitle: "Blog",
   DOI: "DOI",
   url: "URL",
   abstractNote: "Abstract",
   volume: "Volume",
   issue: "Issue",
   pages: "Pages",
+  numPages: "Pages",
   publisher: "Publisher",
+  place: "Place",
+  series: "Series",
+  ISBN: "ISBN",
+  ISSN: "ISSN",
+  archiveID: "Archive ID",
   language: "Language",
   shortTitle: "Short Title",
+  callNumber: "Call Number",
+  rights: "Rights",
+  extra: "Extra",
 };
+
+/**
+ * Returns the primary Zotero venue/container field name for a given Zotero `itemType`.
+ */
+export function getVenueFieldForItemType(itemType?: string | null): string {
+  switch (String(itemType ?? "").trim().toLowerCase()) {
+    case "conferencepaper":
+      return "proceedingsTitle";
+    case "booksection":
+      return "bookTitle";
+    case "preprint":
+      return "repository";
+    case "book":
+    case "document":
+      return "publisher";
+    case "thesis":
+      return "university";
+    case "report":
+      return "institution";
+    case "webpage":
+      return "websiteTitle";
+    case "blogpost":
+      return "blogTitle";
+    default:
+      return "publicationTitle";
+  }
+}
+
+const METADATA_FIELD_ALIASES: Record<string, string> = {
+  title: "title",
+  date: "date",
+  year: "date",
+  publicationdate: "date",
+  publishdate: "date",
+  published: "date",
+  doi: "DOI",
+  url: "url",
+  link: "url",
+  uri: "url",
+  abstract: "abstractNote",
+  abstractnote: "abstractNote",
+  summary: "abstractNote",
+  volume: "volume",
+  vol: "volume",
+  issue: "issue",
+  number: "issue",
+  pages: "pages",
+  page: "pages",
+  pagerange: "pages",
+  numpages: "numPages",
+  publisher: "publisher",
+  place: "place",
+  location: "place",
+  series: "series",
+  language: "language",
+  lang: "language",
+  shorttitle: "shortTitle",
+  short_title: "shortTitle",
+  isbn: "ISBN",
+  issn: "ISSN",
+  archiveid: "archiveID",
+  archive_id: "archiveID",
+  arxivid: "archiveID",
+  arxiv_id: "archiveID",
+  arxiv: "archiveID",
+  callnumber: "callNumber",
+  call_number: "callNumber",
+  rights: "rights",
+  extra: "extra",
+  repository: "repository",
+  booktitle: "bookTitle",
+  book_title: "bookTitle",
+  university: "university",
+  institution: "institution",
+  websitetitle: "websiteTitle",
+  website_title: "websiteTitle",
+  blogtitle: "blogTitle",
+  blog_title: "blogTitle",
+  conferencename: "conferenceName",
+  conference_name: "conferenceName",
+  proceedingstitle: "proceedingsTitle",
+  proceedings_title: "proceedingsTitle",
+  publicationtitle: "publicationTitle",
+  publication_title: "publicationTitle",
+  itemtype: "itemType",
+  item_type: "itemType",
+  type: "itemType",
+  authors: "creators",
+  author: "creators",
+  creators: "creators",
+  creator: "creators",
+};
+
+const VENUE_ALIAS_KEYS = new Set([
+  "venue",
+  "journal",
+  "journaltitle",
+  "journal_title",
+  "publication",
+  "publicationtitle",
+  "publication_title",
+]);
+
+/**
+ * Normalizes LLM-supplied metadata field names (e.g. `doi`, `abstract`, `year`, `venue`, `journal`,
+ * `URL`, `page`) into canonical Zotero item field names aware of the target item's `itemType`.
+ */
+export function normalizeMetadataFieldKey(rawKey: string, itemType?: string | null): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return "";
+  const lower = trimmed.toLowerCase();
+  const compact = lower.replace(/[\s-]+/g, "");
+  const venueField = getVenueFieldForItemType(itemType);
+
+  if (VENUE_ALIAS_KEYS.has(lower) || VENUE_ALIAS_KEYS.has(compact)) {
+    return venueField;
+  }
+  if (compact === "proceedings" || compact === "proceedingstitle") {
+    return String(itemType ?? "").toLowerCase() === "conferencepaper"
+      ? "proceedingsTitle"
+      : venueField;
+  }
+  if (compact === "conference" || compact === "conferencename") {
+    return String(itemType ?? "").toLowerCase() === "conferencepaper"
+      ? "conferenceName"
+      : venueField;
+  }
+  return METADATA_FIELD_ALIASES[lower] ?? METADATA_FIELD_ALIASES[compact] ?? trimmed;
+}
+
+/**
+ * Safely coerces a string or finite number metadata value into a trimmed string.
+ * Returns `null` for empty strings, non-finite numbers, objects, arrays, or booleans.
+ */
+export function coerceMetadataFieldValue(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return String(raw);
+  }
+  return null;
+}
+
+/**
+ * Parses a human author name string (supporting `"Jane Smith"`, `"Smith, Jane"`, and
+ * single-word/organization names like `"OpenAI"`) into a Zotero creator record.
+ */
+export function parseCreatorName(raw: string, creatorType = "author"): SerializedCreator | null {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  const commaIdx = cleaned.indexOf(",");
+  if (commaIdx > 0) {
+    const lastName = cleaned.slice(0, commaIdx).trim();
+    const firstName = cleaned.slice(commaIdx + 1).trim();
+    if (lastName) {
+      return firstName
+        ? { creatorType, firstName, lastName, fieldMode: 0 }
+        : { creatorType, lastName, fieldMode: 1 };
+    }
+  }
+  const parts = cleaned.split(/\s+/);
+  if (parts.length === 1) {
+    return { creatorType, lastName: parts[0]!, fieldMode: 1 };
+  }
+  const lastName = parts.pop()!;
+  const firstName = parts.join(" ");
+  return { creatorType, firstName, lastName, fieldMode: 0 };
+}
+
+/**
+ * Formats an array of Zotero creators into a readable comma-separated author string for diffs.
+ */
+export function formatCreatorsDisplay(
+  creators: Array<{ firstName?: string; lastName?: string; name?: string }>,
+): string {
+  return creators
+    .map((c) => {
+      if (c.name && c.name.trim()) return c.name.trim();
+      return [c.firstName, c.lastName].filter(Boolean).join(" ").trim();
+    })
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * Parses `edit_note`'s `occurrenceIndex` argument whether supplied as a number (`1`),
+ * a numeric string (`"1"`), or `"all"`.
+ */
+export function parseEditNoteOccurrenceIndex(raw: unknown): number | "all" | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed === "all") return "all";
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+    }
+  }
+  return undefined;
+}
 
 const KNOWN_VENUE_CANONICAL: Record<string, string> = {
   neurips: "Advances in Neural Information Processing Systems (NeurIPS)",
@@ -195,7 +418,12 @@ export function diffMetadataFields(
     if (!after) continue;
     if (field === "DOI") {
       after = normalizeDoi(after);
-    } else if (field === "publicationTitle" || field === "proceedingsTitle" || field === "conferenceName") {
+    } else if (
+      field === "publicationTitle" ||
+      field === "proceedingsTitle" ||
+      field === "conferenceName" ||
+      field === "repository"
+    ) {
       after = normalizeVenueName(after);
     }
     if (before && !overwrite && before === after) continue;
@@ -206,7 +434,8 @@ export function diffMetadataFields(
       !overwrite &&
       field !== "publicationTitle" &&
       field !== "proceedingsTitle" &&
-      field !== "conferenceName"
+      field !== "conferenceName" &&
+      field !== "repository"
     ) {
       continue;
     }
@@ -957,9 +1186,401 @@ export function suggestCollectionsFromPaperContent(
 }
 
 /**
+ * Splits a hierarchical collection path string on explicit path delimiters:
+ * - Spaced slash (`" / "`), or angle arrows (`">"`, `"›"`, spaced or unspaced).
+ * Preserves unspaced slashes inside a collection's own name (e.g. `"Self/Un Supervised Learning"`,
+ * `"AI/ML"`, `"Vision/Language"`).
+ */
+export function splitCollectionPathSegments(raw: string): string[] {
+  return raw
+    .trim()
+    .split(/\s+\/\s+|\s*(?:>|›)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Returns `rootKey` plus all descendant subcollection keys (breadth-first, cycle-safe).
+ */
+export function getDescendantCollectionKeys(
+  rootKey: string,
+  collections: LibraryCollectionNode[],
+): string[] {
+  const trimmed = rootKey.trim();
+  if (!trimmed) return [];
+  const childrenByParent = new Map<string, string[]>();
+  for (const col of collections) {
+    if (!col.key || !col.parentKey) continue;
+    const bucket = childrenByParent.get(col.parentKey) ?? [];
+    bucket.push(col.key);
+    childrenByParent.set(col.parentKey, bucket);
+  }
+  const visited = new Set<string>([trimmed]);
+  const queue: string[] = [trimmed];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const childKey of childrenByParent.get(cur) ?? []) {
+      if (!visited.has(childKey)) {
+        visited.add(childKey);
+        queue.push(childKey);
+      }
+    }
+  }
+  return Array.from(visited);
+}
+
+/**
+ * Formats Zotero collections as a true indented hierarchical tree (parent before children,
+ * sorted alphabetically at each sibling level) with both direct and recursive paper counts
+ * so AI models accurately see parent-child nesting and `collectionKey`s.
+ */
+export function formatCollectionHierarchyTree(
+  collections: LibraryCollectionWithPath[],
+  maxItems = 250,
+): { lines: string[]; omittedCount: number } {
+  if (collections.length === 0) {
+    return { lines: [], omittedCount: 0 };
+  }
+  const byKey = new Map<string, LibraryCollectionWithPath>();
+  const childrenByParent = new Map<string, LibraryCollectionWithPath[]>();
+  for (const col of collections) {
+    byKey.set(col.key, col);
+  }
+  const roots: LibraryCollectionWithPath[] = [];
+  for (const col of collections) {
+    if (col.parentKey && byKey.has(col.parentKey) && col.parentKey !== col.key) {
+      const bucket = childrenByParent.get(col.parentKey) ?? [];
+      bucket.push(col);
+      childrenByParent.set(col.parentKey, bucket);
+    } else {
+      roots.push(col);
+    }
+  }
+
+  const sortSiblings = (list: LibraryCollectionWithPath[]) =>
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  sortSiblings(roots);
+  for (const bucket of childrenByParent.values()) {
+    sortSiblings(bucket);
+  }
+
+  const totalCountMemo = new Map<string, number>();
+  const computeTotalCount = (key: string, stack = new Set<string>()): number => {
+    const cached = totalCountMemo.get(key);
+    if (cached !== undefined) return cached;
+    if (stack.has(key)) return 0;
+    stack.add(key);
+    const col = byKey.get(key);
+    let total = typeof col?.itemCount === "number" ? col.itemCount : 0;
+    for (const child of childrenByParent.get(key) ?? []) {
+      total += computeTotalCount(child.key, stack);
+    }
+    stack.delete(key);
+    totalCountMemo.set(key, total);
+    return total;
+  };
+
+  const ordered: Array<{ col: LibraryCollectionWithPath; depth: number; hasChildren: boolean }> = [];
+  const visited = new Set<string>();
+  const visit = (col: LibraryCollectionWithPath, depth: number) => {
+    if (visited.has(col.key) || depth > 12) return;
+    visited.add(col.key);
+    const children = childrenByParent.get(col.key) ?? [];
+    ordered.push({ col, depth, hasChildren: children.length > 0 });
+    for (const child of children) {
+      visit(child, depth + 1);
+    }
+  };
+  for (const r of roots) visit(r, 0);
+  // Catch any orphaned cycle nodes
+  for (const col of collections) {
+    if (!visited.has(col.key)) visit(col, 0);
+  }
+
+  const visible = ordered.slice(0, maxItems);
+  const lines = visible.map(({ col, depth, hasChildren }) => {
+    const indent = "  ".repeat(depth);
+    const direct = typeof col.itemCount === "number" ? col.itemCount : undefined;
+    const total = direct !== undefined ? computeTotalCount(col.key) : undefined;
+    const countLabel =
+      direct !== undefined
+        ? hasChildren && total !== undefined && total !== direct
+          ? `, ${direct} direct / ${total} total`
+          : `, ${direct} paper${direct === 1 ? "" : "s"}`
+        : "";
+    return `${indent}- ${col.name} [collectionKey: ${col.key}${countLabel}]`;
+  });
+
+  return {
+    lines,
+    omittedCount: Math.max(0, ordered.length - visible.length),
+  };
+}
+
+interface TreeWalkResult {
+  exact?: LibraryCollectionWithPath;
+  longestAncestor?: LibraryCollectionWithPath;
+  remainingTail: string;
+}
+
+/**
+ * Walks an existing Zotero collection tree greedily from root (or `startParentKey`) against a raw
+ * path string, handling BOTH spaced (`"A / B / Self/Un"`) and unspaced (`"A/B/Self/Un"`) separators
+ * while keeping internal `/` characters inside collection names completely intact.
+ */
+function walkExistingCollectionTree(
+  raw: string,
+  allCols: LibraryCollectionWithPath[],
+  startParentKey?: string,
+): TreeWalkResult {
+  const byKey = new Map(allCols.map((c) => [c.key, c]));
+  const childrenByParent = new Map<string, LibraryCollectionWithPath[]>();
+  for (const col of allCols) {
+    const pKey =
+      col.parentKey && byKey.has(col.parentKey) && col.parentKey !== col.key ? col.parentKey : "";
+    const bucket = childrenByParent.get(pKey) ?? [];
+    bucket.push(col);
+    childrenByParent.set(pKey, bucket);
+  }
+  for (const bucket of childrenByParent.values()) {
+    bucket.sort((a, b) => b.name.length - a.name.length || a.name.localeCompare(b.name));
+  }
+
+  const delimLeadRe = /^\s*(?:\/|>|›)\s*/;
+
+  const search = (
+    remaining: string,
+    parentKey: string,
+    depth: number,
+  ): TreeWalkResult => {
+    const trimmed = remaining.trim();
+    if (!trimmed || depth > 12) {
+      return { remainingTail: trimmed };
+    }
+    const lowerRem = trimmed.toLowerCase();
+    const children = childrenByParent.get(parentKey) ?? [];
+    let bestAncestor: LibraryCollectionWithPath | undefined;
+    let bestTail = trimmed;
+    let bestDepthConsumed = -1;
+
+    for (const child of children) {
+      const childName = child.name.trim();
+      if (!childName) continue;
+      const lowerName = childName.toLowerCase();
+      if (!lowerRem.startsWith(lowerName)) continue;
+
+      const afterName = trimmed.slice(childName.length);
+      if (afterName.trim() === "") {
+        return { exact: child, longestAncestor: child, remainingTail: "" };
+      }
+
+      const delimMatch = afterName.match(delimLeadRe);
+      if (!delimMatch) continue;
+      const nextTail = afterName.slice(delimMatch[0].length).trim();
+      if (!nextTail) {
+        return { exact: child, longestAncestor: child, remainingTail: "" };
+      }
+
+      const sub = search(nextTail, child.key, depth + 1);
+      if (sub.exact) {
+        return sub;
+      }
+      if (sub.longestAncestor) {
+        const subConsumed = trimmed.length - sub.remainingTail.length;
+        if (subConsumed > bestDepthConsumed) {
+          bestDepthConsumed = subConsumed;
+          bestAncestor = sub.longestAncestor;
+          bestTail = sub.remainingTail;
+        }
+      } else {
+        const consumed = trimmed.length - nextTail.length;
+        if (consumed > bestDepthConsumed) {
+          bestDepthConsumed = consumed;
+          bestAncestor = child;
+          bestTail = nextTail;
+        }
+      }
+    }
+
+    return {
+      ...(bestAncestor ? { longestAncestor: bestAncestor } : {}),
+      remainingTail: bestTail,
+    };
+  };
+
+  return search(raw, startParentKey ?? "", 0);
+}
+
+interface CollectionLookupContext {
+  allCols: LibraryCollectionWithPath[];
+  byKey: Map<string, LibraryCollectionWithPath>;
+  byLowerKey: Map<string, LibraryCollectionWithPath>;
+  byLowerPath: Map<string, LibraryCollectionWithPath>;
+  byLowerName: Map<string, LibraryCollectionWithPath[]>;
+}
+
+function createCollectionLookupContext(
+  allColsRaw: LibraryCollectionNode[],
+): CollectionLookupContext {
+  const allCols = buildCollectionPaths(allColsRaw);
+  const byKey = new Map(allCols.map((c) => [c.key, c]));
+  const byLowerKey = new Map(allCols.map((c) => [c.key.toLowerCase(), c]));
+  const byLowerPath = new Map(
+    allCols.map((c) => [c.path.replace(/\s+/g, " ").trim().toLowerCase(), c]),
+  );
+  const byLowerName = new Map<string, LibraryCollectionWithPath[]>();
+  for (const col of allCols) {
+    const key = col.name.trim().toLowerCase();
+    const bucket = byLowerName.get(key) ?? [];
+    bucket.push(col);
+    byLowerName.set(key, bucket);
+  }
+  return { allCols, byKey, byLowerKey, byLowerPath, byLowerName };
+}
+
+function matchExistingCollection(
+  raw: string,
+  ctx: CollectionLookupContext,
+  explicitParent?: LibraryCollectionWithPath,
+): LibraryCollectionWithPath | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+
+  // 1. Direct exact collectionKey match (case-exact, then case-insensitive for 8-char Zotero keys)
+  const directKey = ctx.byKey.get(trimmed);
+  if (directKey) return directKey;
+  if (/^[A-Za-z0-9]{8}$/.test(trimmed)) {
+    const ciKey = ctx.byLowerKey.get(trimmed.toLowerCase());
+    if (ciKey) return ciKey;
+  }
+
+  // 2. Exact full display path BEFORE any delimiter splitting (preserves `/` inside names like `Self/Un Supervised Learning`)
+  const collapsedLower = trimmed.replace(/\s+/g, " ").toLowerCase();
+  const exactPath = ctx.byLowerPath.get(collapsedLower);
+  if (exactPath) return exactPath;
+
+  // 3. Spaced-delimiter normalized path (`" / "`, `">"`, `"›"` without splitting unspaced `Self/Un`)
+  const spacedSegs = splitCollectionPathSegments(trimmed);
+  if (spacedSegs.length >= 2) {
+    const spacedNorm = spacedSegs.join(" / ").replace(/\s+/g, " ").toLowerCase();
+    const spacedMatch = ctx.byLowerPath.get(spacedNorm);
+    if (spacedMatch) return spacedMatch;
+  }
+
+  // 4. Tree-aware greedy prefix walk (handles even unspaced `"Parent/Child/Self/Un Supervised Learning"`)
+  const rootWalk = walkExistingCollectionTree(trimmed, ctx.allCols);
+  if (rootWalk.exact) return rootWalk.exact;
+  if (explicitParent) {
+    const parentWalk = walkExistingCollectionTree(trimmed, ctx.allCols, explicitParent.key);
+    if (parentWalk.exact) return parentWalk.exact;
+  }
+
+  // 5. Exact leaf name match (preferring explicitParent when given, then top-level)
+  const nameMatches = ctx.byLowerName.get(collapsedLower);
+  if (nameMatches && nameMatches.length > 0) {
+    if (explicitParent) {
+      const underParent = nameMatches.find((c) => c.parentKey === explicitParent.key);
+      if (underParent) return underParent;
+    }
+    const topLevel = nameMatches.find((c) => !c.parentKey);
+    return topLevel ?? nameMatches[0];
+  }
+
+  // 6. Unique relative path suffix match (e.g. `"Learning Paradigms / Self/Un Supervised Learning"`)
+  if (spacedSegs.length >= 2) {
+    const suffixNeedle = ` / ${spacedSegs.join(" / ").replace(/\s+/g, " ").toLowerCase()}`;
+    const suffixMatches = ctx.allCols.filter((c) =>
+      c.path.replace(/\s+/g, " ").toLowerCase().endsWith(suffixNeedle),
+    );
+    if (suffixMatches.length === 1) {
+      return suffixMatches[0];
+    }
+  }
+
+  return undefined;
+}
+
+function planMissingCollectionChain(
+  cleaned: string,
+  ctx: CollectionLookupContext,
+  explicitParent?: LibraryCollectionWithPath,
+): {
+  name: string;
+  path: string;
+  parentKey?: string;
+  createChain: string[];
+} {
+  // 1. Walk the existing tree first to anchor on the deepest existing ancestor (even when ancestor names contain `/`)
+  const walk = walkExistingCollectionTree(cleaned, ctx.allCols);
+  if (walk.longestAncestor && walk.remainingTail) {
+    const tailSegs = splitCollectionPathSegments(walk.remainingTail)
+      .map((s) => s.slice(0, 80))
+      .filter(Boolean);
+    if (tailSegs.length > 0) {
+      return {
+        name: tailSegs[tailSegs.length - 1]!,
+        path: `${walk.longestAncestor.path} / ${tailSegs.join(" / ")}`,
+        parentKey: walk.longestAncestor.key,
+        createChain: tailSegs,
+      };
+    }
+  }
+
+  if (explicitParent) {
+    const subWalk = walkExistingCollectionTree(cleaned, ctx.allCols, explicitParent.key);
+    const anchor = subWalk.longestAncestor ?? explicitParent;
+    const tailText = subWalk.longestAncestor ? subWalk.remainingTail : cleaned;
+    const tailSegs = splitCollectionPathSegments(tailText)
+      .map((s) => s.slice(0, 80))
+      .filter(Boolean);
+    const chain = tailSegs.length > 0 ? tailSegs : [cleaned.slice(0, 80)];
+    return {
+      name: chain[chain.length - 1]!,
+      path: `${anchor.path} / ${chain.join(" / ")}`,
+      parentKey: anchor.key,
+      createChain: chain,
+    };
+  }
+
+  // 2. Spaced hierarchical path where an intermediate prefix matches an existing parent (e.g. relative suffix parent)
+  const spacedSegs = splitCollectionPathSegments(cleaned)
+    .map((s) => s.slice(0, 80))
+    .filter(Boolean);
+  if (spacedSegs.length >= 2) {
+    for (let splitAt = spacedSegs.length - 1; splitAt >= 1; splitAt -= 1) {
+      const prefixCandidate = spacedSegs.slice(0, splitAt).join(" / ");
+      const matchedParent = matchExistingCollection(prefixCandidate, ctx);
+      if (matchedParent) {
+        const tailSegs = spacedSegs.slice(splitAt);
+        return {
+          name: tailSegs[tailSegs.length - 1]!,
+          path: `${matchedParent.path} / ${tailSegs.join(" / ")}`,
+          parentKey: matchedParent.key,
+          createChain: tailSegs,
+        };
+      }
+    }
+    // All segments are new: create genuine nested hierarchy instead of a single flat "A / B" name
+    return {
+      name: spacedSegs[spacedSegs.length - 1]!,
+      path: spacedSegs.join(" / "),
+      createChain: spacedSegs,
+    };
+  }
+
+  const singleName = cleaned.slice(0, 80);
+  return {
+    name: singleName,
+    path: singleName,
+    createChain: [singleName],
+  };
+}
+
+/**
  * Resolves one or more requested collection targets (keys, exact names, `"Parent / Child"`
  * paths, or `"Existing Parent / New Subcollection"` specs) against the user's Zotero taxonomy,
- * falling back to content-based matching if no collections were explicitly supplied.
+ * preserving internal `/` inside collection names and supporting multi-level nested creation.
+ * Falls back to content-based matching if no collections were explicitly supplied.
  */
 export function resolvePaperImportCollections(
   input: {
@@ -973,19 +1594,9 @@ export function resolvePaperImportCollections(
   },
   allColsRaw: LibraryCollectionNode[],
 ): ProposedImportCollectionTarget[] {
-  const allCols = buildCollectionPaths(allColsRaw);
-  const byKey = new Map(allCols.map((c) => [c.key, c]));
-  const byLowerPath = new Map(allCols.map((c) => [c.path.toLowerCase(), c]));
-  const byLowerName = new Map<string, LibraryCollectionWithPath[]>();
-  for (const col of allCols) {
-    const key = col.name.toLowerCase();
-    const bucket = byLowerName.get(key) ?? [];
-    bucket.push(col);
-    byLowerName.set(key, bucket);
-  }
-
+  const ctx = createCollectionLookupContext(allColsRaw);
   const explicitParent = input.parentCollectionKey?.trim()
-    ? byKey.get(input.parentCollectionKey.trim())
+    ? ctx.byKey.get(input.parentCollectionKey.trim())
     : undefined;
 
   const rawEntries: string[] = [];
@@ -1006,47 +1617,26 @@ export function resolvePaperImportCollections(
   const pushTarget = (target: ProposedImportCollectionTarget) => {
     const dedupKey = target.key
       ? `key:${target.key}`
-      : `new:${target.parentKey ?? ""}:${target.name.toLowerCase()}`;
+      : `new:${target.parentKey ?? ""}:${(target.createChain ?? [target.name]).join(" / ").toLowerCase()}`;
     if (seenDedupKeys.has(dedupKey)) return;
     seenDedupKeys.add(dedupKey);
     resolved.push(target);
   };
 
-  const matchExisting = (raw: string): LibraryCollectionWithPath | undefined => {
-    const directKey = byKey.get(raw);
-    if (directKey) return directKey;
-    const normalizedPath = raw
-      .split(/\s*(?:\/|>|›)\s*/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .join(" / ")
-      .toLowerCase();
-    const pathMatch = byLowerPath.get(normalizedPath);
-    if (pathMatch) return pathMatch;
-    const nameMatches = byLowerName.get(raw.toLowerCase());
-    if (nameMatches && nameMatches.length > 0) {
-      if (explicitParent) {
-        const underParent = nameMatches.find((c) => c.parentKey === explicitParent.key);
-        if (underParent) return underParent;
-      }
-      return nameMatches[0];
-    }
-    return undefined;
-  };
-
   // If both singleKey and singleName refer to the same existing collection, avoid creating a duplicate
-  const resolvedSingleKeyCol = singleKey ? byKey.get(singleKey) : undefined;
+  const resolvedSingleKeyCol = singleKey ? ctx.byKey.get(singleKey) : undefined;
 
   for (const raw of rawEntries) {
-    // Skip redundant singleName when singleKey already matched an existing collection with same name
+    // Skip redundant singleName when singleKey already matched an existing collection with same name or path
     if (
       resolvedSingleKeyCol &&
       raw === singleName &&
-      resolvedSingleKeyCol.name.toLowerCase() === raw.toLowerCase()
+      (resolvedSingleKeyCol.name.toLowerCase() === raw.toLowerCase() ||
+        resolvedSingleKeyCol.path.toLowerCase() === raw.toLowerCase())
     ) {
       continue;
     }
-    const existing = matchExisting(raw);
+    const existing = matchExistingCollection(raw, ctx, explicitParent);
     if (existing) {
       pushTarget({
         key: existing.key,
@@ -1063,48 +1653,85 @@ export function resolvePaperImportCollections(
       continue;
     }
 
-    // Support `"Existing Parent / New Subcollection"` syntax for nested new collections
-    const segments = raw
-      .split(/\s*(?:\/|>|›)\s*/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (segments.length >= 2) {
-      const leafName = segments[segments.length - 1]!.slice(0, 80);
-      const parentPathCandidate = segments.slice(0, -1).join(" / ");
-      const matchedParent = matchExisting(parentPathCandidate);
-      if (matchedParent) {
-        pushTarget({
-          name: leafName,
-          path: `${matchedParent.path} / ${leafName}`,
-          parentKey: matchedParent.key,
-          isNew: true,
-        });
-        continue;
-      }
-    }
-
-    const cleanName = raw.slice(0, 80);
-    if (explicitParent) {
-      pushTarget({
-        name: cleanName,
-        path: `${explicitParent.path} / ${cleanName}`,
-        parentKey: explicitParent.key,
-        isNew: true,
-      });
-    } else {
-      pushTarget({
-        name: cleanName,
-        path: cleanName,
-        isNew: true,
-      });
-    }
+    const planned = planMissingCollectionChain(raw, ctx, explicitParent);
+    pushTarget({
+      name: planned.name,
+      path: planned.path,
+      ...(planned.parentKey ? { parentKey: planned.parentKey } : {}),
+      ...(planned.createChain.length > 1 ? { createChain: planned.createChain } : {}),
+      isNew: true,
+    });
   }
 
   if (resolved.length === 0) {
-    return suggestCollectionsFromPaperContent(input, allCols, 2);
+    return suggestCollectionsFromPaperContent(input, ctx.allCols, 2);
   }
 
   return resolved.slice(0, 4);
+}
+
+/**
+ * Resolves requested Zotero collection identifiers (collection keys, full `"Parent / Child"` paths
+ * with `/`, `>`, or `›` separators, or leaf collection names) against a library's taxonomy for
+ * `assign_collections` and search tools. Preserves `/` characters inside collection names
+ * (e.g. `"Self/Un Supervised Learning"`).
+ *
+ * When `options.createIfMissing` is true, unrecognized names or multi-level `"Existing Parent / New Child / Leaf"`
+ * paths are returned with `isNew: true` and `createChain` so the Approval Card can preview and atomically
+ * create every missing level with the right `parentID` on Approve; otherwise unrecognized inputs are listed
+ * in `unresolved` for explicit error reporting.
+ */
+export function resolveCollectionReferences(
+  rawList: string[] | undefined,
+  allColsRaw: LibraryCollectionNode[],
+  options?: { createIfMissing?: boolean },
+): { matched: ProposedCollectionRef[]; unresolved: string[] } {
+  const ctx = createCollectionLookupContext(allColsRaw);
+  const matched: ProposedCollectionRef[] = [];
+  const unresolved: string[] = [];
+  const seenDedup = new Set<string>();
+
+  for (const raw of rawList ?? []) {
+    const cleaned = String(raw ?? "").trim();
+    if (!cleaned) continue;
+
+    const existing = matchExistingCollection(cleaned, ctx);
+    if (existing) {
+      const dedup = `key:${existing.key}`;
+      if (!seenDedup.has(dedup)) {
+        seenDedup.add(dedup);
+        matched.push({
+          key: existing.key,
+          name: existing.name,
+          path: existing.path,
+          parentKey: existing.parentKey,
+          isNew: false,
+        });
+      }
+      continue;
+    }
+
+    if (options?.createIfMissing && !/^[A-Z0-9]{8}$/.test(cleaned)) {
+      const planned = planMissingCollectionChain(cleaned, ctx);
+      const dedup = `new:${planned.parentKey ?? ""}:${planned.createChain.join(" / ").toLowerCase()}`;
+      if (!seenDedup.has(dedup)) {
+        seenDedup.add(dedup);
+        matched.push({
+          key: dedup,
+          name: planned.name,
+          path: planned.path,
+          ...(planned.parentKey ? { parentKey: planned.parentKey } : {}),
+          ...(planned.createChain.length > 1 ? { createChain: planned.createChain } : {}),
+          isNew: true,
+        });
+      }
+      continue;
+    }
+
+    unresolved.push(cleaned);
+  }
+
+  return { matched, unresolved };
 }
 
 const NON_PAPER_SLIDE_HOSTS_RE =

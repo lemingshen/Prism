@@ -3,7 +3,19 @@ import MarkdownIt from "markdown-it";
 import type { CitationAnchor } from "../types";
 import { resolveEmojiShortcode } from "./inlineExtras";
 import { renderLatexWithKatex } from "./katexRenderer";
-import { parseMermaidDiagram, sanitizeInlineSvg, type MermaidDiagramSvg } from "./mermaidSvg";
+import {
+  parseGraphvizDot,
+  parseMermaidDiagram,
+  sanitizeInlineSvg,
+  type MermaidDiagramSvg,
+} from "./mermaidSvg";
+import {
+  isAsciiArtDiagram,
+  parseChartSpec,
+  parseDelimitedTable,
+  type ChartVisualSpec,
+  type DelimitedTableSpec,
+} from "./multimodalVisuals";
 
 export interface RenderedCodeBlockEntry {
   index: number;
@@ -11,6 +23,16 @@ export interface RenderedCodeBlockEntry {
   code: string;
   mermaid: MermaidDiagramSvg | null;
   sanitizedSvg: string | null;
+  chart?: ChartVisualSpec | null;
+  table?: DelimitedTableSpec | null;
+  isAsciiDiagram?: boolean;
+  visualLabel?: string;
+}
+
+export interface RenderedTableEntry {
+  index: number;
+  markdown: string;
+  tsv: string;
 }
 
 export interface RenderedCitationEntry {
@@ -23,6 +45,7 @@ export interface RenderedMarkdownDocument {
   html: string;
   codeBlocks: RenderedCodeBlockEntry[];
   citations: RenderedCitationEntry[];
+  tables: RenderedTableEntry[];
 }
 
 function escapeAttr(raw: string): string {
@@ -33,14 +56,38 @@ function escapeAttr(raw: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function buildCitationIndex(citations: CitationAnchor[]): Map<string, CitationAnchor> {
-  const map = new Map<string, CitationAnchor>();
+function buildCitationIndex(citations: CitationAnchor[]): {
+  index: Map<string, CitationAnchor>;
+  badgeNumbers: Map<CitationAnchor, string>;
+} {
+  const index = new Map<string, CitationAnchor>();
+  const badgeNumbers = new Map<CitationAnchor, string>();
+  const usedBadges = new Set<string>();
+  let nextSeq = 1;
+
   citations.forEach((cit, idx) => {
-    map.set(String(idx + 1), cit);
-    if (cit.id) map.set(cit.id, cit);
-    if (cit.label) map.set(cit.label.toLowerCase(), cit);
+    let badge: string;
+    const trimmedId = (cit.id ?? "").trim();
+    if (/^\d{1,2}$/.test(trimmedId) && !usedBadges.has(trimmedId)) {
+      badge = trimmedId;
+    } else {
+      while (usedBadges.has(String(nextSeq))) {
+        nextSeq += 1;
+      }
+      badge = String(nextSeq);
+      nextSeq += 1;
+    }
+    usedBadges.add(badge);
+    badgeNumbers.set(cit, badge);
+
+    index.set(String(idx + 1), cit);
+    if (trimmedId) {
+      index.set(trimmedId, cit);
+      index.set(trimmedId.toLowerCase(), cit);
+    }
+    if (cit.label) index.set(cit.label.toLowerCase(), cit);
   });
-  return map;
+  return { index, badgeNumbers };
 }
 
 /**
@@ -81,6 +128,112 @@ function normalizeLooseGfmTables(markdown: string): string {
   }
   return out.join("\n");
 }
+
+/**
+ * Extracts Markdown footnote definitions (`[^id]: text`, including indented continuation lines)
+ * outside fenced code blocks so inline `[^id]` references resolve cleanly without false-firing
+ * inside code spans.
+ */
+function extractMarkdownFootnotes(markdown: string): {
+  body: string;
+  defs: Map<string, string>;
+} {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const defs = new Map<string, string>();
+  const kept: string[] = [];
+  let inFence = false;
+  let activeFnId: string | null = null;
+  let activeFnLines: string[] = [];
+
+  const flushActive = () => {
+    if (activeFnId) {
+      defs.set(activeFnId, activeFnLines.join("\n").trim());
+      activeFnId = null;
+      activeFnLines = [];
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      flushActive();
+      inFence = !inFence;
+      kept.push(line);
+      continue;
+    }
+    if (!inFence) {
+      const defMatch = line.match(/^\[\^([A-Za-z0-9_.-]{1,32})\]:\s*(.*)$/);
+      if (defMatch?.[1]) {
+        flushActive();
+        activeFnId = defMatch[1];
+        activeFnLines = [defMatch[2] ?? ""];
+        continue;
+      }
+      if (activeFnId) {
+        if (/^(?: {2,4}|\t)/.test(line)) {
+          activeFnLines.push(line.replace(/^(?: {2,4}|\t)/, ""));
+          continue;
+        }
+        if (trimmed === "" && i + 1 < lines.length && /^(?: {2,4}|\t)/.test(lines[i + 1] ?? "")) {
+          activeFnLines.push("");
+          continue;
+        }
+        flushActive();
+      }
+    }
+    kept.push(line);
+  }
+  flushActive();
+  return { body: kept.join("\n"), defs };
+}
+
+function getMermaidVisualLabel(mermaid: MermaidDiagramSvg, sourceLang: string): string {
+  if (sourceLang === "dot" || sourceLang === "graphviz") {
+    return "Graphviz DOT";
+  }
+  const map: Record<MermaidDiagramSvg["kind"], string> = {
+    flowchart: "Mermaid · Flowchart",
+    sequence: "Mermaid · Sequence",
+    state: "Mermaid · State",
+    mindmap: "Mermaid · Mindmap",
+    pie: "Mermaid · Pie",
+    timeline: "Mermaid · Timeline",
+    class: "Mermaid · Class",
+    er: "Mermaid · ER",
+    xychart: "Mermaid · XY Chart",
+    gantt: "Mermaid · Gantt",
+  };
+  return map[mermaid.kind] ?? "Mermaid Diagram";
+}
+
+function getChartVisualLabel(chart: ChartVisualSpec): string {
+  const map: Record<ChartVisualSpec["chartType"], string> = {
+    bar: "Bar Chart",
+    line: "Line Chart",
+    area: "Area Chart",
+    pie: "Pie Chart",
+    doughnut: "Donut Chart",
+    scatter: "Scatter Plot",
+  };
+  return map[chart.chartType] ?? "Chart";
+}
+
+const CALLOUT_META: Record<string, { label: string; badge: string; tone: string }> = {
+  note: { label: "Note", badge: "i", tone: "note" },
+  info: { label: "Info", badge: "i", tone: "note" },
+  abstract: { label: "Abstract", badge: "≡", tone: "note" },
+  summary: { label: "Summary", badge: "≡", tone: "note" },
+  tip: { label: "Tip", badge: "✦", tone: "tip" },
+  hint: { label: "Hint", badge: "✦", tone: "tip" },
+  important: { label: "Important", badge: "!", tone: "important" },
+  warning: { label: "Warning", badge: "▲", tone: "warning" },
+  caution: { label: "Caution", badge: "!", tone: "caution" },
+  danger: { label: "Danger", badge: "!", tone: "caution" },
+  example: { label: "Example", badge: "◈", tone: "important" },
+  question: { label: "Question", badge: "?", tone: "tip" },
+  quote: { label: "Quote", badge: "”", tone: "quote" },
+};
 
 function highlightCodeWithHljs(code: string, language: string): string {
   const lang = language.trim().toLowerCase();
@@ -145,13 +298,22 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
       if (!openDelim || !closeDelim) {
         return false;
       }
-      if (silent) {
-        return true;
-      }
+
+      const isEscapedNonMathBracket = (inner: string): boolean =>
+        inner.includes("\\]") ||
+        /^(?:!(?:NOTE|TIP|HINT|IMPORTANT|WARNING|CAUTION|DANGER|ABSTRACT|SUMMARY|INFO|EXAMPLE|QUESTION|QUOTE)|\^[A-Za-z0-9_.-]+|[ xX]?|\d+(?:\s*[,;]\s*\d+)*)$/i.test(
+          inner,
+        );
 
       // Single-line display math: `$$ E = mc^2 $$` or `\[ E = mc^2 \]`
       if (firstLine.length > 4 && firstLine.endsWith(closeDelim)) {
         const latex = firstLine.slice(2, -2).trim();
+        if (openDelim === "\\[" && isEscapedNonMathBracket(latex)) {
+          return false;
+        }
+        if (silent) {
+          return true;
+        }
         const token = state.push("prism_math_block", "div", 0);
         token.block = true;
         token.content = latex;
@@ -160,11 +322,18 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
         return true;
       }
 
+      // Never treat Markdown-escaped brackets like `\[!IMPORTANT\] Title` or `\[^1\]: note`
+      // (where `\]` already closes on the first line) as the start of a multi-line `\[` math block.
+      if (openDelim === "\\[" && firstLine.slice(2).includes("\\]")) {
+        return false;
+      }
+
       const mathLines: string[] = [];
       const firstRest = firstLine.slice(2).trim();
       if (firstRest) mathLines.push(firstRest);
 
       let nextLine = startLine + 1;
+      let foundClose = false;
       while (nextLine < endLine) {
         const lineStart = state.bMarks[nextLine]! + state.tShift[nextLine]!;
         const lineMax = state.eMarks[nextLine]!;
@@ -174,10 +343,19 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
           const before = trimmedLine.slice(0, -closeDelim.length).trim();
           if (before) mathLines.push(before);
           nextLine += 1;
+          foundClose = true;
           break;
         }
         mathLines.push(rawLine);
         nextLine += 1;
+      }
+
+      // Only allow an unclosed `\[` block while streaming if `\[` stands alone on its opening line.
+      if (openDelim === "\\[" && !foundClose && firstLine !== "\\[") {
+        return false;
+      }
+      if (silent) {
+        return true;
       }
 
       const token = state.push("prism_math_block", "div", 0);
@@ -188,6 +366,101 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
       return true;
     },
     { alt: ["paragraph", "reference", "blockquote", "list"] },
+  );
+
+  // Safe collapsible `<details><summary>...</summary>...</details>` block rule (keeps `html: false` XSS-safe)
+  md.block.ruler.before(
+    "html_block",
+    "prism_details_block",
+    (state, startLine, endLine, silent) => {
+      const startPos = state.bMarks[startLine]! + state.tShift[startLine]!;
+      const maxPos = state.eMarks[startLine]!;
+      const firstLine = state.src.slice(startPos, maxPos).trim();
+      const openMatch = firstLine.match(/^<details(\s+open)?\s*>$/i);
+      if (!openMatch) return false;
+
+      let nextLine = startLine + 1;
+      let depth = 1;
+      const innerLines: string[] = [];
+      let closed = false;
+      while (nextLine < endLine) {
+        const lStart = state.bMarks[nextLine]! + state.tShift[nextLine]!;
+        const lMax = state.eMarks[nextLine]!;
+        const raw = state.src.slice(lStart, lMax);
+        const trimmed = raw.trim();
+        if (/^<details(?:\s+open)?\s*>$/i.test(trimmed)) {
+          depth += 1;
+        } else if (/^<\/details>$/i.test(trimmed)) {
+          depth -= 1;
+          if (depth === 0) {
+            closed = true;
+            nextLine += 1;
+            break;
+          }
+        }
+        innerLines.push(raw);
+        nextLine += 1;
+      }
+      if (!closed) return false;
+      if (silent) return true;
+
+      let summary = "Details";
+      const joined = innerLines.join("\n").trim();
+      const sumMatch = joined.match(/^<summary>([\s\S]*?)<\/summary>\s*/i);
+      let bodyMd = joined;
+      if (sumMatch) {
+        summary = sumMatch[1]!.trim() || "Details";
+        bodyMd = joined.slice(sumMatch[0].length).trim();
+      }
+
+      const token = state.push("prism_details_block", "details", 0);
+      token.block = true;
+      token.meta = { open: Boolean(openMatch[1]), summary, bodyMd };
+      token.map = [startLine, nextLine];
+      state.line = nextLine;
+      return true;
+    },
+    { alt: ["paragraph", "reference", "blockquote"] },
+  );
+
+  // Standalone unfenced `<svg ...>...</svg>` block rule (promotes raw model SVG into interactive sanitized visual slot)
+  md.block.ruler.before(
+    "html_block",
+    "prism_raw_svg_block",
+    (state, startLine, endLine, silent) => {
+      const startPos = state.bMarks[startLine]! + state.tShift[startLine]!;
+      const maxPos = state.eMarks[startLine]!;
+      const firstLine = state.src.slice(startPos, maxPos).trim();
+      if (!/^<svg(?:\s|>)/i.test(firstLine)) return false;
+
+      const svgLines: string[] = [state.src.slice(startPos, maxPos)];
+      let nextLine = startLine + 1;
+      let foundClose = /<\/svg>\s*$/i.test(firstLine);
+      while (!foundClose && nextLine < endLine) {
+        const lStart = state.bMarks[nextLine]! + state.tShift[nextLine]!;
+        const lMax = state.eMarks[nextLine]!;
+        const raw = state.src.slice(lStart, lMax);
+        svgLines.push(raw);
+        if (/<\/svg>\s*$/i.test(raw.trim())) {
+          foundClose = true;
+        }
+        nextLine += 1;
+      }
+      if (!foundClose) return false;
+      const rawSvg = svgLines.join("\n").trim();
+      const sanitizedSvg = sanitizeInlineSvg(rawSvg);
+      if (!sanitizedSvg) return false;
+      if (silent) return true;
+
+      const token = state.push("prism_raw_svg_block", "div", 0);
+      token.block = true;
+      token.content = rawSvg;
+      token.meta = { sanitizedSvg };
+      token.map = [startLine, nextLine];
+      state.line = nextLine;
+      return true;
+    },
+    { alt: ["paragraph", "reference", "blockquote"] },
   );
 
   // Inline Math rule: `$...$` (excluding currency like `$10 and $20`) and `\(...\)`
@@ -251,13 +524,22 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     return false;
   });
 
-  // Safe inline HTML formatting subset (`<sub>`, `<sup>`, `<s>`, `<del>`, `<mark>`, `<u>`, `<kbd>`, `<abbr title="...">`)
+  // Safe inline HTML formatting subset (`<br>`, `<sub>`, `<sup>`, `<s>`, `<del>`, `<mark>`, `<u>`, `<kbd>`, `<abbr title="...">`)
   // while keeping `html: false` so `<script>`, `<iframe>`, and event handlers stay 100% escaped/XSS-safe.
   md.inline.ruler.before("html_inline", "prism_safe_html_inline", (state, silent) => {
     const src = state.src;
     const pos = state.pos;
     if (src.charCodeAt(pos) !== 0x3c /* < */) return false;
     const rest = src.slice(pos, state.posMax);
+
+    const brMatch = rest.match(/^<br\s*\/?>/i);
+    if (brMatch) {
+      if (!silent) {
+        state.push("hardbreak", "br", 0);
+      }
+      state.pos += brMatch[0].length;
+      return true;
+    }
 
     const abbrMatch = rest.match(
       /^<abbr(?:\s+title=(?:"([^"]*)"|'([^']*)'))?\s*>([\s\S]+?)<\/abbr>/i,
@@ -360,7 +642,7 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     return false;
   });
 
-  // Inline Citation Chip rule: `[1]`, `[1, 2]`, `[p. 4]`, `[S1]`, `[Smith et al., 2024, p. 4]`
+  // Inline Citation Chip rule: `[1]`, `[1][2]`, `[1, 2]`, `[p. 4]`, `[S1]`, `[Smith et al., 2024, p. 4]`
   md.inline.ruler.before("link", "prism_citation", (state, silent) => {
     const src = state.src;
     const pos = state.pos;
@@ -368,77 +650,146 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
       return false;
     }
     const rest = src.slice(pos, state.posMax);
-    // Do not hijack Markdown links `[label](url)` or reference links `[label][ref]`
     const closeIdx = rest.indexOf("]");
     if (closeIdx <= 1) return false;
     const afterClose = rest[closeIdx + 1];
-    if (afterClose === "(" || afterClose === "[") {
+    // Never hijack standard Markdown links `[label](url)`
+    if (afterClose === "(") {
       return false;
     }
 
     const env = (state.env ?? {}) as {
       citationAnchors?: CitationAnchor[];
       citationIndex?: Map<string, CitationAnchor>;
+      citationBadges?: Map<CitationAnchor, string>;
       collectedCitations?: RenderedCitationEntry[];
     };
     const anchors = env.citationAnchors ?? [];
     const citIndex = env.citationIndex ?? new Map<string, CitationAnchor>();
+    const citBadges = env.citationBadges ?? new Map<CitationAnchor, string>();
     const collected = env.collectedCitations;
 
-    const multiNumMatch = anchors.length > 0 ? rest.match(/^\[(\d+(?:\s*,\s*\d+)+)\]/) : null;
-    if (multiNumMatch) {
-      if (!silent) {
-        const parts = multiNumMatch[1]!.split(",").map((s) => s.trim()).filter(Boolean);
-        for (const num of parts) {
-          const matched = citIndex.get(num) ?? citIndex.get(num.toLowerCase());
-          const entryIdx = collected ? collected.length : 0;
-          const label = matched?.label ?? num;
-          collected?.push({ index: entryIdx, label, citation: matched });
-          const token = state.push("prism_citation", "button", 0);
-          token.meta = { index: entryIdx, label, grounded: Boolean(matched) };
-        }
+    // Allow adjacent citations like `[1][2]` while still leaving Markdown reference links `[label][ref]` intact
+    if (afterClose === "[") {
+      const nextSlice = rest.slice(closeIdx + 1);
+      const isAdjacentCitation =
+        anchors.length > 0 && /^\[(?:\d+(?:\s*[,;]\s*\d+)*|S\d+|pp?\.\s*\d+)/i.test(nextSlice);
+      if (!isAdjacentCitation) {
+        return false;
       }
-      state.pos += multiNumMatch[0].length;
-      return true;
+    }
+
+    const getCompactBadgeLabel = (matched: CitationAnchor | undefined, fallback: string): string => {
+      if (!matched) return fallback;
+      const mapped = citBadges.get(matched);
+      if (mapped) return mapped;
+      const anchorIdx = anchors.indexOf(matched);
+      return anchorIdx >= 0 ? String(anchorIdx + 1) : fallback;
+    };
+
+    const multiNumMatch = anchors.length > 0 ? rest.match(/^\[(\d+(?:\s*[,;]\s*\d+)+)\]/) : null;
+    if (multiNumMatch) {
+      const parts = multiNumMatch[1]!
+        .split(/[,;]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const matchedParts = parts.map((num) => ({
+        num,
+        matched: citIndex.get(num) ?? citIndex.get(num.toLowerCase()),
+      }));
+      // Only turn `[a, b]` into citation chips if every item resolves to a grounded anchor;
+      // otherwise leave genuine non-citation brackets like `[1, 2]` untouched as plain text.
+      if (matchedParts.every((p) => Boolean(p.matched))) {
+        if (!silent) {
+          for (const { num, matched } of matchedParts) {
+            const entryIdx = collected ? collected.length : 0;
+            const label = getCompactBadgeLabel(matched, num);
+            const ariaHint = matched
+              ? `${matched.authorYear || matched.paperTitle || "Citation"}, Page ${matched.pageNumber}`
+              : `Citation ${label}`;
+            collected?.push({ index: entryIdx, label, citation: matched });
+            const token = state.push("prism_citation", "button", 0);
+            token.meta = { index: entryIdx, label, grounded: Boolean(matched), ariaHint };
+          }
+        }
+        state.pos += multiNumMatch[0].length;
+        return true;
+      }
+      return false;
     }
 
     const citMatch = rest.match(
-      /^\[(\d+|S\d+|pp?\.\s*\d+(?:[-–]\d+)?|[\p{L}][\p{L}.'-]*(?:\s+(?:(?:van|von|de|del|der|la|le|da|di|el)\s+)*[\p{L}][\p{L}.'-]*)*(?:\s+(?:et\s+al\.?|&\s+[\p{L}][\p{L}.'-]*))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*pp?\.\s*\d+(?:[-–]\d+)?)?)\]/iu,
+      /^\[(\d+|S\d+|(?:(?:fig(?:ure)?|sec(?:tion)?|table|eq(?:uation)?|alg(?:orithm)?|appendix)\s*[\w.-]+,\s*)?(?:pp?\.?|pages?)\s*\d+(?:[-–]\d+)?|[\p{L}][\p{L}.'-]*(?:\s+(?:(?:van|von|de|del|der|la|le|da|di|el)\s+)*[\p{L}][\p{L}.'-]*)*(?:\s+(?:et\s+al\.?|&\s+[\p{L}][\p{L}.'-]*))?,?\s+(?:19|20)\d{2}[a-z]?(?:,\s*(?:pp?\.?|pages?)\s*\d+(?:[-–]\d+)?)?)\]/iu,
     );
     if (!citMatch) {
       return false;
     }
     const inner = citMatch[1]!.trim();
-    // Avoid hijacking plain numeric array indices (`arr[1]`) when no citation anchors exist
-    if (/^\d+$/.test(inner) && anchors.length === 0) {
+    const lowerInner = inner.toLowerCase();
+    const pageNumFromInner = inner.match(/(?:pp?\.?|pages?)\s*(\d+)/i)?.[1];
+    const matched =
+      citIndex.get(inner) ??
+      citIndex.get(lowerInner) ??
+      (pageNumFromInner
+        ? (anchors.find((c) => {
+            const samePage = c.pageNumber === Number(pageNumFromInner);
+            if (!samePage) return false;
+            const surname = inner.match(/^([\p{L}][\p{L}.'-]*)/u)?.[1]?.toLowerCase();
+            if (!surname || surname === "p" || surname === "pp") return true;
+            return (
+              (c.authorYear ?? "").toLowerCase().includes(surname) ||
+              (c.label ?? "").toLowerCase().includes(surname) ||
+              (c.paperTitle ?? "").toLowerCase().includes(surname)
+            );
+          }) ?? anchors.find((c) => c.pageNumber === Number(pageNumFromInner)))
+        : undefined) ??
+      anchors.find((c) => `p. ${c.pageNumber}` === lowerInner);
+
+    // Never render ungrounded plain brackets (e.g. bibliography refs `[42]` or array indices)
+    // as dead, dimmed unclickable green chips — keep them as normal text unless grounded!
+    if (!matched) {
       return false;
     }
     if (!silent) {
-      const lowerInner = inner.toLowerCase();
-      const pageNumFromInner = inner.match(/pp?\.\s*(\d+)/i)?.[1];
-      const matched =
-        citIndex.get(inner) ??
-        citIndex.get(lowerInner) ??
-        (pageNumFromInner
-          ? anchors.find((c) => {
-              const samePage = c.pageNumber === Number(pageNumFromInner);
-              if (!samePage) return false;
-              const surname = inner.match(/^([\p{L}][\p{L}.'-]*)/u)?.[1]?.toLowerCase();
-              if (!surname || surname === "p" || surname === "pp") return true;
-              return (
-                (c.label ?? "").toLowerCase().includes(surname) ||
-                (c.paperTitle ?? "").toLowerCase().includes(surname)
-              );
-            })
-          : undefined) ??
-        anchors.find((c) => `p. ${c.pageNumber}` === lowerInner);
       const entryIdx = collected ? collected.length : 0;
-      const label = matched?.label ?? inner;
+      const label = getCompactBadgeLabel(matched, inner);
+      const ariaHint = `${matched.authorYear || matched.paperTitle || "Citation"}, Page ${matched.pageNumber}`;
       collected?.push({ index: entryIdx, label, citation: matched });
       const token = state.push("prism_citation", "button", 0);
-      token.meta = { index: entryIdx, label, grounded: Boolean(matched) };
+      token.meta = { index: entryIdx, label, grounded: true, ariaHint };
     }
     state.pos += citMatch[0].length;
+    return true;
+  });
+
+  // Inline Footnote reference rule (`[^id]` resolving against definitions extracted in `env.footnoteDefs`)
+  md.inline.ruler.before("prism_citation", "prism_footnote_ref", (state, silent) => {
+    const src = state.src;
+    const pos = state.pos;
+    if (src.charCodeAt(pos) !== 0x5b || src.charCodeAt(pos + 1) !== 0x5e) {
+      return false;
+    }
+    const rest = src.slice(pos, state.posMax);
+    const m = rest.match(/^\[\^([A-Za-z0-9_.-]{1,32})\]/);
+    if (!m?.[1]) return false;
+    const env = (state.env ?? {}) as {
+      footnoteDefs?: Map<string, string>;
+      footnoteOrder?: string[];
+    };
+    const defText = env.footnoteDefs?.get(m[1]);
+    if (defText === undefined) return false;
+
+    if (!silent) {
+      const order = env.footnoteOrder ?? [];
+      let num = order.indexOf(m[1]) + 1;
+      if (num === 0) {
+        order.push(m[1]);
+        num = order.length;
+      }
+      const token = state.push("prism_footnote_ref", "sup", 0);
+      token.meta = { id: m[1], num, preview: defText.replace(/\s+/g, " ").slice(0, 180) };
+    }
+    state.pos += m[0].length;
     return true;
   });
 
@@ -468,6 +819,122 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
       const cbToken = new state.Token("prism_task_checkbox", "input", 0);
       cbToken.meta = { checked };
       children.unshift(cbToken);
+    }
+  });
+
+  // GitHub / Obsidian Callout Admonitions core rule (`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`, etc.)
+  md.core.ruler.after("prism_task_lists", "prism_callouts", (state) => {
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length - 2; i += 1) {
+      const bqOpen = tokens[i];
+      const pOpen = tokens[i + 1];
+      const inlineTok = tokens[i + 2];
+      if (
+        bqOpen?.type !== "blockquote_open" ||
+        pOpen?.type !== "paragraph_open" ||
+        inlineTok?.type !== "inline" ||
+        !inlineTok.children?.length
+      ) {
+        continue;
+      }
+
+      const firstChild = inlineTok.children[0];
+      if (!firstChild || firstChild.type !== "text") continue;
+      const calloutMatch = firstChild.content.match(
+        /^\[!(NOTE|TIP|HINT|IMPORTANT|WARNING|CAUTION|DANGER|ABSTRACT|SUMMARY|INFO|EXAMPLE|QUESTION|QUOTE)\]([+-])?(?:[ \t]+([^\n]+))?/i,
+      );
+      if (!calloutMatch?.[1]) continue;
+
+      const rawType = calloutMatch[1].toLowerCase();
+      const foldFlag = calloutMatch[2] ?? "";
+      const metaInfo = CALLOUT_META[rawType] ?? CALLOUT_META.note!;
+      const customTitle = calloutMatch[3]?.trim() ?? "";
+
+      // Strip the `[!TYPE] Title` prefix from the first inline child (and any immediate softbreak/hardbreak)
+      const remainder = firstChild.content.slice(calloutMatch[0].length).replace(/^\n/, "");
+      firstChild.content = remainder;
+      if (!firstChild.content) {
+        inlineTok.children.shift();
+        if (
+          inlineTok.children[0]?.type === "softbreak" ||
+          inlineTok.children[0]?.type === "hardbreak"
+        ) {
+          inlineTok.children.shift();
+        }
+      }
+
+      // Find matching `blockquote_close` respecting nested blockquotes
+      let depth = 1;
+      let closeIdx = -1;
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        if (tokens[j]?.type === "blockquote_open") depth += 1;
+        else if (tokens[j]?.type === "blockquote_close") {
+          depth -= 1;
+          if (depth === 0) {
+            closeIdx = j;
+            break;
+          }
+        }
+      }
+      if (closeIdx < 0) continue;
+
+      bqOpen.type = "prism_callout_open";
+      bqOpen.meta = {
+        tone: metaInfo.tone,
+        badge: metaInfo.badge,
+        title: customTitle || metaInfo.label,
+        foldable: foldFlag === "+" || foldFlag === "-",
+        open: foldFlag !== "-",
+      };
+      tokens[closeIdx]!.type = "prism_callout_close";
+      tokens[closeIdx]!.meta = { foldable: foldFlag === "+" || foldFlag === "-" };
+    }
+  });
+
+  // Collect structured Markdown/TSV data for every GFM table so users can copy any table with 1 click
+  md.core.ruler.after("prism_callouts", "prism_collect_tables", (state) => {
+    const env = (state.env ?? {}) as { collectedTables?: RenderedTableEntry[] };
+    if (!env.collectedTables) return;
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (tokens[i]?.type !== "table_open") continue;
+      let closeIdx = i + 1;
+      while (closeIdx < tokens.length && tokens[closeIdx]?.type !== "table_close") {
+        closeIdx += 1;
+      }
+      const rows: string[][] = [];
+      let currentRow: string[] | null = null;
+      let inCell = false;
+      let cellParts: string[] = [];
+      for (let j = i + 1; j < closeIdx; j += 1) {
+        const tok = tokens[j]!;
+        if (tok.type === "tr_open") {
+          currentRow = [];
+        } else if (tok.type === "tr_close" && currentRow) {
+          rows.push(currentRow);
+          currentRow = null;
+        } else if (tok.type === "th_open" || tok.type === "td_open") {
+          inCell = true;
+          cellParts = [];
+        } else if ((tok.type === "th_close" || tok.type === "td_close") && inCell) {
+          currentRow?.push(cellParts.join("").replace(/\s+/g, " ").trim());
+          inCell = false;
+        } else if (inCell && tok.type === "inline") {
+          cellParts.push(tok.content);
+        }
+      }
+      if (rows.length > 0) {
+        const tableIdx = env.collectedTables.length;
+        const header = rows[0]!;
+        const mdLines = [
+          `| ${header.join(" | ")} |`,
+          `| ${header.map(() => "---").join(" | ")} |`,
+          ...rows.slice(1).map((r) => `| ${r.join(" | ")} |`),
+        ];
+        const tsv = rows.map((r) => r.join("\t")).join("\n");
+        env.collectedTables.push({ index: tableIdx, markdown: mdLines.join("\n"), tsv });
+        tokens[i]!.meta = { tableIdx };
+      }
     }
   });
 
@@ -503,15 +970,25 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   };
 
   md.renderer.rules.prism_citation = (tokens, idx) => {
-    const meta = (tokens[idx]?.meta ?? {}) as { index?: number; label?: string; grounded?: boolean };
-    const groundedCls = meta.grounded ? " is-grounded" : "";
-    const disabledAttr = meta.grounded ? "" : " disabled";
-    return `<button type="button" class="prism-citation-chip${groundedCls}" data-prism-citation-idx="${meta.index ?? 0}"${disabledAttr}>${escapeAttr(meta.label ?? "")}</button>`;
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      index?: number;
+      label?: string;
+      grounded?: boolean;
+      ariaHint?: string;
+    };
+    const citIdx = meta.index ?? 0;
+    const groundedCls = meta.grounded ? " is-grounded" : " is-disabled";
+    const tabIdxAttr = meta.grounded ? ' tabindex="0"' : "";
+    const ariaAttr = meta.ariaHint ? ` aria-label="${escapeAttr(meta.ariaHint)}"` : "";
+    // Use `<span>` + class-encoded index (`prism-cit-idx-N`) instead of `<button>` so Gecko's
+    // privileged `chrome://` `innerHTML` sanitizer (`nsTreeSanitizer`, which drops form elements
+    // like `<button>`/`<input>` and strips `data-*` attributes) never deletes inline citation chips!
+    return `<span class="prism-citation-chip${groundedCls} prism-cit-idx-${citIdx}" data-prism-citation-idx="${citIdx}" role="button"${tabIdxAttr}${ariaAttr}>${escapeAttr(meta.label ?? "")}</span>`;
   };
 
   md.renderer.rules.prism_task_checkbox = (tokens, idx) => {
     const checked = Boolean((tokens[idx]?.meta as { checked?: boolean } | undefined)?.checked);
-    return `<input type="checkbox" class="prism-task-check" disabled${checked ? ' checked="checked"' : ""} tabindex="-1" /> `;
+    return `<span class="prism-task-check${checked ? " is-checked" : ""}" aria-hidden="true">${checked ? "✓" : ""}</span> `;
   };
 
   md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
@@ -536,8 +1013,86 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     return `<code class="prism-inline-code">${escapeAttr(code)}</code>`;
   };
 
-  md.renderer.rules.table_open = () => `<div class="prism-table-wrap"><table class="prism-md-table">`;
-  md.renderer.rules.table_close = () => `</table></div>\n`;
+  md.renderer.rules.prism_footnote_ref = (tokens, idx) => {
+    const meta = (tokens[idx]?.meta ?? {}) as { id?: string; num?: number; preview?: string };
+    const num = meta.num ?? 1;
+    const titleAttr = meta.preview ? ` title="${escapeAttr(meta.preview)}"` : "";
+    return `<sup class="prism-fn-ref"${titleAttr}><span>${num}</span></sup>`;
+  };
+
+  md.renderer.rules.prism_callout_open = (tokens, idx) => {
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      tone?: string;
+      badge?: string;
+      title?: string;
+      foldable?: boolean;
+      open?: boolean;
+    };
+    const tone = escapeAttr(meta.tone ?? "note");
+    const badge = escapeAttr(meta.badge ?? "i");
+    const title = escapeAttr(meta.title ?? "Note");
+    if (meta.foldable) {
+      const openAttr = meta.open ? " open" : "";
+      return (
+        `<details class="prism-md-callout is-${tone} is-foldable"${openAttr}>` +
+        `<summary class="prism-md-callout-title"><span class="prism-md-callout-badge" aria-hidden="true">${badge}</span><span>${title}</span></summary>` +
+        `<div class="prism-md-callout-body">\n`
+      );
+    }
+    return (
+      `<div class="prism-md-callout is-${tone}">` +
+      `<div class="prism-md-callout-title"><span class="prism-md-callout-badge" aria-hidden="true">${badge}</span><span>${title}</span></div>` +
+      `<div class="prism-md-callout-body">\n`
+    );
+  };
+
+  md.renderer.rules.prism_callout_close = (tokens, idx) => {
+    const meta = (tokens[idx]?.meta ?? {}) as { foldable?: boolean };
+    return meta.foldable ? `</div></details>\n` : `</div></div>\n`;
+  };
+
+  md.renderer.rules.prism_details_block = (tokens, idx, _options, env) => {
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      open?: boolean;
+      summary?: string;
+      bodyMd?: string;
+    };
+    const openAttr = meta.open ? " open" : "";
+    const summaryHtml = md.renderInline(meta.summary ?? "Details", env);
+    const bodyHtml = meta.bodyMd ? md.render(meta.bodyMd, env) : "";
+    return (
+      `<details class="prism-md-details"${openAttr}>` +
+      `<summary class="prism-md-summary">${summaryHtml}</summary>` +
+      `<div class="prism-md-details-body">${bodyHtml}</div>` +
+      `</details>\n`
+    );
+  };
+
+  md.renderer.rules.prism_raw_svg_block = (tokens, idx, _options, env) => {
+    const token = tokens[idx]!;
+    const sanitizedSvg = (token.meta as { sanitizedSvg?: string } | undefined)?.sanitizedSvg ?? null;
+    const typedEnv = env as { collectedCodeBlocks?: RenderedCodeBlockEntry[] };
+    const blockIdx = typedEnv.collectedCodeBlocks ? typedEnv.collectedCodeBlocks.length : 0;
+    typedEnv.collectedCodeBlocks?.push({
+      index: blockIdx,
+      language: "svg",
+      code: token.content,
+      mermaid: null,
+      sanitizedSvg,
+      visualLabel: "SVG Diagram",
+    });
+    return `<div class="prism-md-diagram-slot" data-prism-code-idx="${blockIdx}"></div>\n`;
+  };
+
+  md.renderer.rules.table_open = (tokens, idx) => {
+    const tableIdx = (tokens[idx]?.meta as { tableIdx?: number } | undefined)?.tableIdx;
+    const copyBar =
+      typeof tableIdx === "number"
+        ? `<div class="prism-table-bar"><span class="prism-table-copy prism-tbl-idx-${tableIdx}" data-prism-table-idx="${tableIdx}" role="button" tabindex="0">Copy</span></div>`
+        : "";
+    return `<div class="prism-table-wrap">${copyBar}<div class="prism-table-scroll"><table class="prism-md-table">`;
+  };
+  md.renderer.rules.table_close = () => `</table></div></div>\n`;
 
   md.renderer.rules.blockquote_open = () => `<blockquote class="prism-md-blockquote">\n`;
 
@@ -550,8 +1105,36 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   ): string => {
     const cleanCode = code.replace(/\n$/, "");
     const lowerLang = language.trim().toLowerCase();
-    const mermaid = lowerLang === "mermaid" ? parseMermaidDiagram(cleanCode) : null;
-    const sanitizedSvg = lowerLang === "svg" ? sanitizeInlineSvg(cleanCode) : null;
+
+    let mermaid: MermaidDiagramSvg | null = null;
+    let sanitizedSvg: string | null = null;
+    let chart: ChartVisualSpec | null = null;
+    let table: DelimitedTableSpec | null = null;
+    let isAsciiDiagram = false;
+    let visualLabel: string | undefined;
+
+    if (lowerLang === "mermaid") {
+      mermaid = parseMermaidDiagram(cleanCode);
+      if (mermaid) visualLabel = getMermaidVisualLabel(mermaid, lowerLang);
+    } else if (lowerLang === "dot" || lowerLang === "graphviz") {
+      mermaid = parseGraphvizDot(cleanCode);
+      if (mermaid) visualLabel = "Graphviz DOT";
+    } else if (lowerLang === "svg" || (lowerLang === "xml" && /^<svg[\s>]/i.test(cleanCode.trim()))) {
+      sanitizedSvg = sanitizeInlineSvg(cleanCode);
+      if (sanitizedSvg) visualLabel = "SVG Diagram";
+    } else if (
+      ["chart", "chartjs", "vega-lite", "vega", "plot", "echarts", "json"].includes(lowerLang)
+    ) {
+      chart = parseChartSpec(cleanCode);
+      if (chart) visualLabel = getChartVisualLabel(chart);
+    } else if (lowerLang === "csv" || lowerLang === "tsv") {
+      table = parseDelimitedTable(cleanCode, lowerLang);
+      if (table) visualLabel = lowerLang.toUpperCase() + " Table";
+    } else if (isAsciiArtDiagram(cleanCode, lowerLang)) {
+      isAsciiDiagram = true;
+      visualLabel = "ASCII Diagram";
+    }
+
     const blockIdx = env.collectedCodeBlocks ? env.collectedCodeBlocks.length : 0;
     env.collectedCodeBlocks?.push({
       index: blockIdx,
@@ -559,21 +1142,25 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
       code: cleanCode,
       mermaid,
       sanitizedSvg,
+      chart,
+      table,
+      isAsciiDiagram,
+      visualLabel,
     });
 
-    if (mermaid || sanitizedSvg) {
-      // Placeholder mounted interactively in MarkdownRenderer (Mermaid/SVG Preview <-> Source)
+    if (mermaid || sanitizedSvg || chart || table || isAsciiDiagram) {
+      // Placeholder mounted interactively in MarkdownRenderer (Preview <-> Source, Zoom, Download, Save to Note)
       return `<div class="prism-md-diagram-slot" data-prism-code-idx="${blockIdx}"></div>\n`;
     }
 
     const highlighted = highlightCodeWithHljs(cleanCode, lowerLang);
     const displayLang = escapeAttr(language.trim() || "code");
     return (
-      `<div class="prism-code-wrap" data-prism-code-idx="${blockIdx}">` +
+      `<div class="prism-code-wrap prism-code-idx-${blockIdx}" data-prism-code-idx="${blockIdx}">` +
       `<div class="prism-code-head">` +
       `<span class="prism-code-lang">${displayLang}</span>` +
       `<div class="prism-code-head-actions">` +
-      `<button type="button" class="prism-code-copy" data-prism-copy-idx="${blockIdx}">Copy</button>` +
+      `<span class="prism-code-copy prism-copy-idx-${blockIdx}" data-prism-copy-idx="${blockIdx}" role="button" tabindex="0">Copy</span>` +
       `</div>` +
       `</div>` +
       `<pre class="prism-code-block"><code class="hljs">${highlighted}</code></pre>` +
@@ -606,23 +1193,44 @@ export function renderMarkdownDocument(
   citations: CitationAnchor[] = [],
 ): RenderedMarkdownDocument {
   if (!markdown) {
-    return { html: "", codeBlocks: [], citations: [] };
+    return { html: "", codeBlocks: [], citations: [], tables: [] };
   }
 
-  const normalized = normalizeLooseGfmTables(markdown);
+  const { body: withoutFootnoteDefs, defs: footnoteDefs } = extractMarkdownFootnotes(markdown);
+  const normalized = normalizeLooseGfmTables(withoutFootnoteDefs);
   const collectedCodeBlocks: RenderedCodeBlockEntry[] = [];
   const collectedCitations: RenderedCitationEntry[] = [];
+  const collectedTables: RenderedTableEntry[] = [];
+  const footnoteOrder: string[] = [];
+  const { index: citationIndex, badgeNumbers: citationBadges } = buildCitationIndex(citations);
   const env = {
     citationAnchors: citations,
-    citationIndex: buildCitationIndex(citations),
+    citationIndex,
+    citationBadges,
     collectedCodeBlocks,
     collectedCitations,
+    collectedTables,
+    footnoteDefs,
+    footnoteOrder,
   };
 
-  const html = SHARED_MD_INSTANCE.render(normalized, env);
+  let html = SHARED_MD_INSTANCE.render(normalized, env);
+
+  if (footnoteOrder.length > 0) {
+    const fnItems = footnoteOrder
+      .map((id, idx) => {
+        const rawDef = footnoteDefs.get(id) ?? "";
+        const renderedDef = SHARED_MD_INSTANCE.renderInline(rawDef, env);
+        return `<li class="prism-fn-item"><span class="prism-fn-num">${idx + 1}.</span><span class="prism-fn-text">${renderedDef}</span></li>`;
+      })
+      .join("");
+    html += `<section class="prism-footnotes" aria-label="Footnotes"><ol class="prism-fn-list">${fnItems}</ol></section>\n`;
+  }
+
   return {
     html,
     codeBlocks: collectedCodeBlocks,
     citations: collectedCitations,
+    tables: collectedTables,
   };
 }

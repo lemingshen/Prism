@@ -8,6 +8,7 @@
  */
 
 import {
+  buildMcpSlashCommandCandidates,
   BUILTIN_RESEARCH_SKILLS,
   formatSkillCategoryBadge,
   normalizeSkillCategory,
@@ -16,6 +17,7 @@ import {
   slugifySkillTrigger,
 } from "../core/skills";
 import type {
+  ExternalMcpServerSummary,
   PrismSkill,
   SlashCommandCandidate,
 } from "../core/types";
@@ -386,15 +388,18 @@ class SkillsManager {
   }
 
   /**
-   * Builds the `/` slash command list from enabled Skills only (`FR-8.5`).
-   * Built-in Zotero tools, native server tools, and MCP tools are chosen autonomously by the agent.
+   * Builds the `/` slash command list from enabled Skills and enabled External MCP servers & tools (`FR-8.4`, `FR-8.5`).
    */
-  public async buildSlashCommands(): Promise<SlashCommandCandidate[]> {
+  public async buildSlashCommands(
+    externalMcpServers: ExternalMcpServerSummary[] = [],
+  ): Promise<SlashCommandCandidate[]> {
     const skills = await this.listSkills();
     const out: SlashCommandCandidate[] = [];
+    const usedTriggers = new Set<string>();
 
     for (const s of skills) {
       if (!s.enabled) continue;
+      usedTriggers.add(s.trigger.toLowerCase());
       out.push({
         id: `skill:${s.id}`,
         kind: "skill",
@@ -405,6 +410,8 @@ class SkillsManager {
         skillId: s.id,
       });
     }
+
+    out.push(...buildMcpSlashCommandCandidates(externalMcpServers, usedTriggers));
 
     return out;
   }

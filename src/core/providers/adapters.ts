@@ -15,10 +15,15 @@ import type {
   ToolDefinition,
 } from "../types";
 import {
+  isDedicatedImageGenerationModel,
+  lookupModelContextWindow,
   normalizeBaseUrl,
+  parseModelReleaseTimestampMs,
   resolveApiStyle,
   resolveModelCapabilities,
-  sortModelsBySotaPriority,
+  sanitizeContextWindowValue,
+  sortModelsByReleaseRecency,
+  type FetchedModelEntry,
 } from "./catalog";
 import { ANTHROPIC_FILES_BETA } from "./fileUpload";
 import type { SseEvent } from "./sse";
@@ -34,6 +39,8 @@ export interface ToolCallDelta {
   id?: string;
   name?: string;
   argumentsDelta?: string;
+  /** Authoritative full JSON arguments string (e.g. OpenAI Responses `output_item.done` / `function_call_arguments.done`). */
+  argumentsFull?: string;
 }
 
 export interface ParsedStreamChunk {
@@ -157,20 +164,254 @@ const GEMINI_BUDGET_MAP: Record<ReasoningEffort, number> = {
   max: 24576,
 };
 
+let geminiSyntheticCallSeq = 0;
+
+function stripFencedJson(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced?.[1] ? fenced[1].trim() : trimmed;
+}
+
 export function safeParseToolArguments(rawJson: string): Record<string, unknown> {
-  const trimmed = rawJson.trim();
-  if (!trimmed) {
+  const cleaned = stripFencedJson(rawJson);
+  if (!cleaned) {
     return {};
   }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+  const tryParseObject = (input: string, depth = 0): { ok: true; value: unknown } | { ok: false } => {
+    try {
+      const parsed = JSON.parse(input) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { ok: true, value: parsed };
+      }
+      // Some OpenAI-compatible models (DeepSeek/Qwen/Ollama) double-encode JSON tool args as a string
+      if (typeof parsed === "string" && depth < 2) {
+        const inner = stripFencedJson(parsed);
+        if (inner.startsWith("{") && inner.endsWith("}")) {
+          const nested = tryParseObject(inner, depth + 1);
+          if (nested.ok && nested.value && typeof nested.value === "object" && !Array.isArray(nested.value)) {
+            return nested;
+          }
+        }
+      }
+      return { ok: true, value: parsed };
+    } catch {
+      return { ok: false };
     }
-    return { value: parsed };
-  } catch {
-    return {};
+  };
+
+  const direct = tryParseObject(cleaned);
+  if (direct.ok) {
+    if (direct.value && typeof direct.value === "object" && !Array.isArray(direct.value)) {
+      return direct.value as Record<string, unknown>;
+    }
+    return { value: direct.value };
   }
+
+  // Fallback: recover the first balanced/outermost JSON object if surrounded by stray text
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const recovered = tryParseObject(cleaned.slice(firstBrace, lastBrace + 1));
+    if (
+      recovered.ok &&
+      recovered.value &&
+      typeof recovered.value === "object" &&
+      !Array.isArray(recovered.value)
+    ) {
+      return recovered.value as Record<string, unknown>;
+    }
+  }
+
+  return {};
+}
+
+const UNSUPPORTED_SCHEMA_META_KEYS = new Set(["$schema", "$id", "$comment", "$vocabulary"]);
+
+function sanitizeSchemaNode(node: unknown, isRoot: boolean): Record<string, unknown> {
+  if (!node || typeof node !== "object" || Array.isArray(node)) {
+    return isRoot ? { type: "object", properties: {} } : {};
+  }
+
+  const source = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(source)) {
+    if (UNSUPPORTED_SCHEMA_META_KEYS.has(key) || value === undefined) {
+      continue;
+    }
+    if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+      const nextProps: Record<string, unknown> = {};
+      for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
+        if (propName) {
+          nextProps[propName] = sanitizeSchemaNode(propSchema, false);
+        }
+      }
+      out.properties = nextProps;
+    } else if (key === "items") {
+      if (Array.isArray(value)) {
+        out.items = value.map((entry) => sanitizeSchemaNode(entry, false));
+      } else if (value && typeof value === "object") {
+        out.items = sanitizeSchemaNode(value, false);
+      }
+    } else if (key === "additionalProperties") {
+      if (typeof value === "boolean") {
+        out.additionalProperties = value;
+      } else if (value && typeof value === "object" && !Array.isArray(value)) {
+        out.additionalProperties = sanitizeSchemaNode(value, false);
+      }
+    } else if ((key === "anyOf" || key === "oneOf" || key === "allOf") && Array.isArray(value)) {
+      out[key] = value.map((entry) => sanitizeSchemaNode(entry, false));
+    } else if (key === "required" && Array.isArray(value)) {
+      const deduped = Array.from(
+        new Set(value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)),
+      );
+      if (deduped.length > 0) {
+        out.required = deduped;
+      }
+    } else {
+      out[key] = value;
+    }
+  }
+
+  if (isRoot) {
+    out.type = "object";
+    if (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties)) {
+      out.properties = {};
+    }
+  } else if (
+    out.type === "object" &&
+    (!out.properties || typeof out.properties !== "object" || Array.isArray(out.properties)) &&
+    out.additionalProperties === undefined
+  ) {
+    out.properties = {};
+  }
+
+  return out;
+}
+
+/**
+ * Normalizes a tool's JSON Schema so built-in Zotero tools and arbitrary external MCP server tools
+ * are accepted consistently across Claude (`input_schema`), OpenAI (`parameters`), and Gemini (`parametersJsonSchema`).
+ */
+export function normalizeToolParametersSchema(schema: unknown): Record<string, unknown> {
+  return sanitizeSchemaNode(schema, true);
+}
+
+function sanitizeToolDefinitions(
+  tools?: ToolDefinition[],
+  reservedNames?: ReadonlySet<string>,
+): ToolDefinition[] {
+  if (!tools || tools.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const sanitized: ToolDefinition[] = [];
+  for (const tool of tools) {
+    const name = typeof tool?.name === "string" ? tool.name.trim() : "";
+    if (!name || seen.has(name) || reservedNames?.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    sanitized.push({
+      name,
+      description:
+        typeof tool.description === "string" && tool.description.trim()
+          ? tool.description
+          : name,
+      parameters: normalizeToolParametersSchema(tool.parameters),
+    });
+  }
+  return sanitized;
+}
+
+const SUPPORTED_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+function normalizeRasterImageMime(mimeType: string): string | null {
+  const lower = (mimeType || "").trim().toLowerCase();
+  if (lower === "image/jpg") return "image/jpeg";
+  if (SUPPORTED_RASTER_IMAGE_MIMES.has(lower)) return lower;
+  return null;
+}
+
+function decodeBase64Utf8Safe(base64: string, maxChars = 8_000): string | null {
+  try {
+    if (typeof atob !== "function") return null;
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
+    if (!decoded) return null;
+    return decoded.length > maxChars ? `${decoded.slice(0, maxChars)}\n...[truncated]` : decoded;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Adapts a provider-agnostic multimodal conversation history to the exact capabilities of the
+ * currently selected model/provider so switching between ANY models (vision ↔ text-only,
+ * OpenAI ↔ Claude ↔ Gemini ↔ Ollama/OpenRouter) preserves context without HTTP 400 errors.
+ */
+export function adaptMessagesForModelCapabilities(
+  messages: LlmChatMessage[],
+  options: {
+    supportsVision: boolean;
+    allowOpaqueCompaction: boolean;
+    modelName?: string;
+  },
+): LlmChatMessage[] {
+  const { supportsVision, allowOpaqueCompaction, modelName } = options;
+  const adapted: LlmChatMessage[] = [];
+
+  for (const msg of messages) {
+    const nextParts: LlmChatMessage["parts"] = [];
+    for (const part of msg.parts) {
+      if (part.type === "compaction") {
+        if (allowOpaqueCompaction) {
+          nextParts.push(part);
+        }
+        continue;
+      }
+      if (part.type === "image") {
+        const rasterMime = normalizeRasterImageMime(part.mimeType);
+        if (supportsVision && rasterMime) {
+          nextParts.push(
+            rasterMime === part.mimeType ? part : { ...part, mimeType: rasterMime },
+          );
+          continue;
+        }
+        if (part.mimeType.toLowerCase().includes("svg")) {
+          const svgText = decodeBase64Utf8Safe(part.dataBase64, 6_000);
+          nextParts.push({
+            type: "text",
+            text: svgText
+              ? `[SVG image from conversation]\n\`\`\`svg\n${svgText}\n\`\`\``
+              : `[SVG image from conversation (${part.mimeType})]`,
+          });
+          continue;
+        }
+        nextParts.push({
+          type: "text",
+          text: `[Image from conversation (${part.mimeType}) — raw image pixels omitted because the active model${modelName ? ` "${modelName}"` : ""} does not accept direct image input; use any surrounding descriptions in this thread]`,
+        });
+        continue;
+      }
+      nextParts.push(part);
+    }
+    if (nextParts.length > 0) {
+      adapted.push({ role: msg.role, parts: nextParts });
+    }
+  }
+
+  return adapted;
 }
 
 function mergeCustomHeaders(
@@ -276,10 +517,12 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
         continue;
       }
       const assistantText = textParts.map((p) => p.text).join("\n").trim();
-      if (assistantText) {
+      const effectiveAssistantText =
+        assistantText || (imageParts.length > 0 ? "[Generated image]" : "");
+      if (effectiveAssistantText) {
         input.push({
           role: "assistant",
-          content: [{ type: "output_text", text: assistantText }],
+          content: [{ type: "output_text", text: effectiveAssistantText }],
         });
       }
       for (const tc of toolCalls) {
@@ -298,10 +541,18 @@ function buildOpenAiResponsesInput(messages: LlmChatMessage[]): {
       if (part.type === "text" && part.text.length > 0) {
         content.push({ type: "input_text", text: part.text });
       } else if (part.type === "image") {
-        content.push({
-          type: "input_image",
-          image_url: `data:${part.mimeType};base64,${part.dataBase64}`,
-        });
+        const rasterMime = normalizeRasterImageMime(part.mimeType);
+        if (rasterMime) {
+          content.push({
+            type: "input_image",
+            image_url: `data:${rasterMime};base64,${part.dataBase64}`,
+          });
+        } else {
+          content.push({
+            type: "input_text",
+            text: `[Attached image (${part.mimeType})]`,
+          });
+        }
       } else if (part.type === "pdf_document") {
         if (part.fileId) {
           content.push({
@@ -417,7 +668,17 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
         p.type === "pdf_document",
     );
 
-    if (imageParts.length === 0 && pdfParts.length === 0) {
+    if (msg.role === "assistant") {
+      // OpenAI-compatible Chat Completions endpoints forbid `image_url` / `file` blocks in assistant turns.
+      const textChunks = textParts.map((p) => p.text).filter(Boolean);
+      if (imageParts.length > 0) {
+        textChunks.push(imageParts.length === 1 ? "[Generated image]" : `[Generated ${imageParts.length} images]`);
+      }
+      out.push({
+        role: "assistant",
+        content: textChunks.join("\n"),
+      });
+    } else if (imageParts.length === 0 && pdfParts.length === 0) {
       out.push({
         role: msg.role,
         content: textParts.map((p) => p.text).join("\n"),
@@ -428,10 +689,15 @@ function buildOpenAiMessages(messages: LlmChatMessage[]): Array<Record<string, u
         if (part.type === "text") {
           multiParts.push({ type: "text", text: part.text });
         } else if (part.type === "image") {
-          multiParts.push({
-            type: "image_url",
-            image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` },
-          });
+          const rasterMime = normalizeRasterImageMime(part.mimeType);
+          if (rasterMime) {
+            multiParts.push({
+              type: "image_url",
+              image_url: { url: `data:${rasterMime};base64,${part.dataBase64}` },
+            });
+          } else {
+            multiParts.push({ type: "text", text: `[Attached image (${part.mimeType})]` });
+          }
         } else if (part.type === "pdf_document") {
           if (part.fileId) {
             multiParts.push({ type: "file", file: { file_id: part.fileId } });
@@ -501,16 +767,31 @@ function buildAnthropicMessages(
           contentBlocks.push({ type: "text", text: part.text });
         }
       } else if (part.type === "image") {
-        contentBlocks.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: part.mimeType,
-            data: part.dataBase64,
-          },
-        });
+        if (msg.role === "assistant") {
+          // Anthropic Messages API forbids `image` blocks inside `assistant` turns (HTTP 400).
+          contentBlocks.push({ type: "text", text: "[Generated image]" });
+        } else {
+          const rasterMime = normalizeRasterImageMime(part.mimeType);
+          if (rasterMime) {
+            contentBlocks.push({
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: rasterMime,
+                data: part.dataBase64,
+              },
+            });
+          } else {
+            contentBlocks.push({ type: "text", text: `[Attached image (${part.mimeType})]` });
+          }
+        }
       } else if (part.type === "pdf_document") {
-        if (part.fileId) {
+        if (msg.role === "assistant") {
+          contentBlocks.push({
+            type: "text",
+            text: `[Attached PDF: ${part.title || part.filename || "document.pdf"}]`,
+          });
+        } else if (part.fileId) {
           usesFilesApi = true;
           contentBlocks.push({
             type: "document",
@@ -636,12 +917,8 @@ export function buildGeminiUnifiedTool(
   nativeServerTools: NativeServerToolKind[] = [],
 ): Record<string, unknown> | null {
   const hasNativeGoogleSearch = nativeServerTools.includes("google_search");
-  const filteredClientTools =
-    tools && tools.length > 0
-      ? hasNativeGoogleSearch
-        ? tools.filter((t) => t.name !== "web_search")
-        : tools
-      : [];
+  const reservedNames = hasNativeGoogleSearch ? new Set(["web_search"]) : undefined;
+  const filteredClientTools = sanitizeToolDefinitions(tools, reservedNames);
 
   const unifiedTool: Record<string, unknown> = {};
   if (hasNativeGoogleSearch) {
@@ -700,12 +977,22 @@ function buildGeminiPayload(
           parts.push({ text: part.text });
         }
       } else if (part.type === "image") {
-        parts.push({
-          inlineData: {
-            mimeType: part.mimeType,
-            data: part.dataBase64,
-          },
-        });
+        if (msg.role === "assistant") {
+          // Avoid unsigned synthetic `inlineData` blocks inside `model` turns across follow-up chats.
+          parts.push({ text: "[Generated image]" });
+        } else {
+          const rasterMime = normalizeRasterImageMime(part.mimeType);
+          if (rasterMime) {
+            parts.push({
+              inlineData: {
+                mimeType: rasterMime,
+                data: part.dataBase64,
+              },
+            });
+          } else {
+            parts.push({ text: `[Attached image (${part.mimeType})]` });
+          }
+        }
       } else if (part.type === "pdf_document") {
         // When an explicit Gemini CachedContent already holds the active paper PDF, omit
         // duplicate cached PDF parts from live `contents` while keeping uncached external PDFs.
@@ -785,10 +1072,16 @@ function buildGeminiPayload(
           });
         }
       } else {
-        contents.push({
-          role: msg.role === "assistant" ? "model" : "user",
-          parts,
-        });
+        const geminiRole: "user" | "model" = msg.role === "assistant" ? "model" : "user";
+        const prev = contents[contents.length - 1];
+        if (prev && prev.role === geminiRole) {
+          prev.parts = [...prev.parts, ...parts];
+        } else {
+          contents.push({
+            role: geminiRole,
+            parts,
+          });
+        }
       }
     }
   }
@@ -820,6 +1113,9 @@ function buildGeminiPayload(
   const generationConfig: Record<string, unknown> = {};
   if (maxOutputTokens) {
     generationConfig.maxOutputTokens = maxOutputTokens;
+  }
+  if (caps.supportsImageOutput) {
+    generationConfig.responseModalities = ["TEXT", "IMAGE"];
   }
 
   if (reasoningEffort && caps.thinkingStrategy === "gemini-level") {
@@ -918,6 +1214,7 @@ export function buildProviderRequest(options: {
     profile.reasoningEffortsOverride,
     baseUrl,
     profile.capabilitiesOverride,
+    lookupModelContextWindow(profile.modelContextWindows, profile.model),
   );
   const activeNativeTools = resolveEffectiveNativeServerTools(
     profile,
@@ -965,13 +1262,11 @@ export function buildProviderRequest(options: {
       }
     }
 
-    const clientTools = (tools ?? [])
-      .filter((tool) => !reservedToolNames.has(tool.name))
-      .map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        input_schema: tool.parameters,
-      }));
+    const clientTools = sanitizeToolDefinitions(tools, reservedToolNames).map((tool) => ({
+      name: tool.name,
+      description: tool.description,
+      input_schema: tool.parameters,
+    }));
     const combinedClaudeTools: Array<Record<string, unknown>> = [
       ...claudeServerTools,
       ...clientTools,
@@ -1186,14 +1481,15 @@ export function buildProviderRequest(options: {
       }
     }
 
-    const clientTools = (tools ?? [])
-      .filter((tool) => !(hasNativeWebSearch && tool.name === "web_search"))
-      .map((tool) => ({
-        type: "function",
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.parameters,
-      }));
+    const clientTools = sanitizeToolDefinitions(
+      tools,
+      hasNativeWebSearch ? new Set(["web_search"]) : undefined,
+    ).map((tool) => ({
+      type: "function",
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    }));
     const combinedOpenAiTools = [...openAiServerTools, ...clientTools];
     if (combinedOpenAiTools.length > 0) {
       body.tools = combinedOpenAiTools;
@@ -1252,8 +1548,9 @@ export function buildProviderRequest(options: {
     body.stream_options = { include_usage: true };
   }
 
-  if (tools && tools.length > 0) {
-    body.tools = tools.map((tool) => ({
+  const sanitizedCompatTools = sanitizeToolDefinitions(tools);
+  if (sanitizedCompatTools.length > 0) {
+    body.tools = sanitizedCompatTools.map((tool) => ({
       type: "function",
       function: {
         name: tool.name,
@@ -1632,7 +1929,6 @@ export function parseProviderSseEvent(
 
     const firstCandidate = candidates?.[0];
     const parts = firstCandidate?.content?.parts ?? [];
-    let toolCounter = 0;
     const serverToolActivities: ToolActivityRecord[] = [];
     const webSources: ProviderWebSource[] = [];
     const geminiRawParts: Array<Record<string, unknown>> = [];
@@ -1644,7 +1940,9 @@ export function parseProviderSseEvent(
       if (part.functionCall?.name) {
         const args = part.functionCall.args ?? {};
         const call: ToolCall = {
-          id: part.functionCall.id || `gemini-call-${Date.now().toString(36)}-${toolCounter++}`,
+          id:
+            part.functionCall.id ||
+            `gemini-call-${Date.now().toString(36)}-${(geminiSyntheticCallSeq += 1)}`,
           name: part.functionCall.name,
           argumentsJson: JSON.stringify(args),
           parsedArguments: args,
@@ -1895,6 +2193,9 @@ export function parseProviderSseEvent(
         | {
             type?: string;
             id?: string;
+            call_id?: string;
+            name?: string;
+            arguments?: string;
             status?: string;
             result?: string;
             output_format?: string;
@@ -1909,6 +2210,30 @@ export function parseProviderSseEvent(
         | undefined;
       if (item?.type === "reasoning") {
         return { reasoningEnded: true, openAiOutputItem };
+      }
+      if (item?.type === "function_call") {
+        const callId =
+          (typeof item.call_id === "string" && item.call_id) ||
+          (typeof item.id === "string" && item.id) ||
+          `oai-call-${idx}`;
+        const hasToolMeta = Boolean(item.name || typeof item.arguments === "string" || item.call_id);
+        return {
+          ...(hasToolMeta
+            ? {
+                toolCallDeltas: [
+                  {
+                    index: idx,
+                    id: callId,
+                    ...(typeof item.name === "string" && item.name ? { name: item.name } : {}),
+                    ...(typeof item.arguments === "string"
+                      ? { argumentsFull: item.arguments }
+                      : {}),
+                  },
+                ],
+              }
+            : {}),
+          openAiOutputItem,
+        };
       }
       if (item?.type === "web_search_call") {
         const webSources: ProviderWebSource[] = [];
@@ -1998,6 +2323,15 @@ export function parseProviderSseEvent(
       const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
       return {
         toolCallDeltas: [{ index: idx, argumentsDelta: parsed.delta }],
+      };
+    }
+    if (
+      responseEventType === "response.function_call_arguments.done" &&
+      typeof parsed.arguments === "string"
+    ) {
+      const idx = typeof parsed.output_index === "number" ? parsed.output_index : 0;
+      return {
+        toolCallDeltas: [{ index: idx, argumentsFull: parsed.arguments }],
       };
     }
     if (responseEventType === "response.completed") {
@@ -2315,48 +2649,118 @@ export function buildListModelsRequest(options: {
   };
 }
 
-export function parseListModelsResponse(
+export function extractModelContextWindowFromApiEntry(
+  rawObj: Record<string, unknown> | undefined,
+): number | undefined {
+  if (!rawObj || typeof rawObj !== "object") return undefined;
+  const topProvider =
+    rawObj.top_provider && typeof rawObj.top_provider === "object"
+      ? (rawObj.top_provider as Record<string, unknown>)
+      : undefined;
+  const architecture =
+    rawObj.architecture && typeof rawObj.architecture === "object"
+      ? (rawObj.architecture as Record<string, unknown>)
+      : undefined;
+  const limits =
+    rawObj.limits && typeof rawObj.limits === "object"
+      ? (rawObj.limits as Record<string, unknown>)
+      : undefined;
+  const metadata =
+    rawObj.metadata && typeof rawObj.metadata === "object"
+      ? (rawObj.metadata as Record<string, unknown>)
+      : undefined;
+
+  const candidates: unknown[] = [
+    rawObj.inputTokenLimit,
+    rawObj.input_token_limit,
+    rawObj.max_input_tokens,
+    rawObj.context_length,
+    rawObj.context_window,
+    rawObj.contextWindow,
+    rawObj.max_context_length,
+    rawObj.max_context_tokens,
+    rawObj.max_model_len,
+    rawObj.loaded_context_length,
+    rawObj.n_ctx,
+    topProvider?.context_length,
+    architecture?.context_length,
+    limits?.context,
+    limits?.context_length,
+    limits?.max_input_tokens,
+    limits?.input,
+    metadata?.context_length,
+    metadata?.context_window,
+  ];
+  for (const val of candidates) {
+    const clean = sanitizeContextWindowValue(val);
+    if (clean !== undefined) return clean;
+  }
+  return undefined;
+}
+
+export interface ParsedListModelsResult {
+  models: string[];
+  modelContextWindows: Record<string, number>;
+}
+
+export function parseListModelsResponseWithMetadata(
   apiStyle: ApiWireStyle,
   rawJson: unknown,
   category?: ProviderProfile["category"],
-): string[] {
+): ParsedListModelsResult {
   const obj = (rawJson ?? {}) as Record<string, unknown>;
   const seen = new Set<string>();
-  const ids: string[] = [];
+  const entries: FetchedModelEntry[] = [];
+  const modelContextWindows: Record<string, number> = {};
 
-  const push = (id: unknown) => {
+  const push = (id: unknown, rawObj?: Record<string, unknown>) => {
     if (typeof id !== "string") return;
     const cleaned = id.trim().replace(/^models\//, "");
-    if (cleaned && !seen.has(cleaned)) {
-      seen.add(cleaned);
-      ids.push(cleaned);
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    const createdAtMs = rawObj
+      ? (parseModelReleaseTimestampMs(rawObj.created_at) ??
+        parseModelReleaseTimestampMs(rawObj.created) ??
+        parseModelReleaseTimestampMs(rawObj.createTime) ??
+        parseModelReleaseTimestampMs(rawObj.create_time) ??
+        parseModelReleaseTimestampMs(rawObj.release_date) ??
+        parseModelReleaseTimestampMs(rawObj.modified_at))
+      : undefined;
+    const apiContextWindow = extractModelContextWindowFromApiEntry(rawObj);
+    if (apiContextWindow !== undefined) {
+      modelContextWindows[cleaned] = apiContextWindow;
     }
+    entries.push({ id: cleaned, createdAtMs });
   };
 
   if (apiStyle === "google") {
     const models = obj.models as
-      | Array<{ name?: string; supportedGenerationMethods?: string[] }>
+      | Array<Record<string, unknown> & { name?: string; supportedGenerationMethods?: string[] }>
       | undefined;
     if (Array.isArray(models)) {
       for (const m of models) {
         if (
           Array.isArray(m?.supportedGenerationMethods) &&
           m.supportedGenerationMethods.length > 0 &&
-          !m.supportedGenerationMethods.some((g) => /generateContent|embedContent/i.test(g))
+          !m.supportedGenerationMethods.some((g) => /generateContent|embedContent|predict/i.test(g))
         ) {
           continue;
         }
-        push(m?.name);
+        push(m?.name, m);
       }
     }
-    return sortModelsBySotaPriority(ids, category ?? "google");
+    return {
+      models: sortModelsByReleaseRecency(entries, category ?? "google"),
+      modelContextWindows,
+    };
   }
 
-  const data = obj.data as Array<{ id?: string }> | undefined;
+  const data = obj.data as Array<Record<string, unknown> & { id?: string }> | undefined;
   if (Array.isArray(data)) {
     for (const m of data) {
       const id = typeof m?.id === "string" ? m.id.trim() : "";
-      // Exclude non-chat audio/moderation/legacy-completion/fine-tune endpoints from OpenAI model lists
+      // Exclude legacy non-chat audio/moderation/completion/fine-tune/dall-e endpoints from OpenAI
+      // model lists while preserving modern image generation (`gpt-image-*`) and embedding models.
       if (
         category === "openai" &&
         (/(?:^|[-/])(?:whisper|tts|dall-e|moderation|omni-moderation|babbage|davinci|ada-002|realtime|transcribe|audio-preview|sora)/i.test(
@@ -2366,10 +2770,21 @@ export function parseListModelsResponse(
       ) {
         continue;
       }
-      push(id);
+      push(id, m);
     }
   }
-  return sortModelsBySotaPriority(ids, category);
+  return {
+    models: sortModelsByReleaseRecency(entries, category),
+    modelContextWindows,
+  };
+}
+
+export function parseListModelsResponse(
+  apiStyle: ApiWireStyle,
+  rawJson: unknown,
+  category?: ProviderProfile["category"],
+): string[] {
+  return parseListModelsResponseWithMetadata(apiStyle, rawJson, category).models;
 }
 
 /**
@@ -2379,10 +2794,12 @@ export function buildOpenAiNativeCompactRequest(options: {
   profile: ProviderProfile;
   apiKey: string;
   messages: LlmChatMessage[];
+  instructions?: string;
 }): BuiltProviderRequest {
-  const { profile, apiKey, messages } = options;
+  const { profile, apiKey, messages, instructions: customInstructions } = options;
   const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
-  const { instructions, input } = buildOpenAiResponsesInput(messages);
+  const { instructions: extractedInstructions, input } = buildOpenAiResponsesInput(messages);
+  const instructions = extractedInstructions || customInstructions?.trim() || undefined;
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -2404,15 +2821,24 @@ export function buildOpenAiNativeCompactRequest(options: {
 
 /**
  * Extracts either a human-readable summary or OpenAI's opaque `encrypted_content` compaction item
- * from `POST /v1/responses/compact`.
+ * (plus any provider-reported compacted output token count) from `POST /v1/responses/compact`.
  */
 export function parseOpenAiNativeCompactPayload(rawJson: unknown): {
   summary: string;
   encryptedContent?: string;
+  reportedOutputTokens?: number;
 } | null {
   if (!rawJson || typeof rawJson !== "object") return null;
   const obj = rawJson as Record<string, unknown>;
   const outputs = Array.isArray(obj.output) ? (obj.output as Array<Record<string, unknown>>) : [];
+  const usageObj =
+    obj.usage && typeof obj.usage === "object"
+      ? (obj.usage as { output_tokens?: number; total_tokens?: number })
+      : undefined;
+  const reportedOutputTokens =
+    typeof usageObj?.output_tokens === "number" && usageObj.output_tokens > 0
+      ? Math.round(usageObj.output_tokens)
+      : undefined;
   const textSnippets: string[] = [];
   let encryptedContent: string | undefined;
 
@@ -2447,16 +2873,21 @@ export function parseOpenAiNativeCompactPayload(rawJson: unknown): {
   }
 
   if (textSnippets.length > 0) {
-    return { summary: textSnippets.join("\n\n").trim(), encryptedContent };
+    return {
+      summary: textSnippets.join("\n\n").trim(),
+      encryptedContent,
+      reportedOutputTokens,
+    };
   }
   if (typeof obj.output_text === "string" && obj.output_text.trim()) {
-    return { summary: obj.output_text.trim(), encryptedContent };
+    return { summary: obj.output_text.trim(), encryptedContent, reportedOutputTokens };
   }
   if (encryptedContent) {
     return {
       summary:
         "Conversation context compacted natively via OpenAI `/v1/responses/compact` (encrypted server-side context state preserved for continuation).",
       encryptedContent,
+      reportedOutputTokens,
     };
   }
   return null;
@@ -2471,14 +2902,23 @@ export function parseOpenAiNativeCompactResponse(rawJson: unknown): string | nul
 
 /**
  * Builds an Anthropic Messages API native Context Compaction request (`compact-2026-01-12` beta).
- * Respects Anthropic's 50,000-token minimum `trigger.value` requirement.
+ * Respects Anthropic's 50,000-token minimum `trigger.value` requirement and passes custom
+ * academic compaction `instructions` so server-side compaction stays dense and high-signal.
  */
 export function buildClaudeNativeCompactRequest(options: {
   profile: ProviderProfile;
   apiKey: string;
   messages: LlmChatMessage[];
+  instructions?: string;
+  maxOutputTokens?: number;
 }): BuiltProviderRequest {
-  const { profile, apiKey, messages } = options;
+  const {
+    profile,
+    apiKey,
+    messages,
+    instructions,
+    maxOutputTokens = 1024,
+  } = options;
   const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
   const { systemBlocks, messages: anthropicMessages } = buildAnthropicMessages(messages);
   const system = systemBlocks.map((b) => b.text).join("\n\n");
@@ -2497,7 +2937,7 @@ export function buildClaudeNativeCompactRequest(options: {
     headers: mergeCustomHeaders(headers, profile.customHeaders),
     body: {
       model: profile.model,
-      max_tokens: 1024,
+      max_tokens: Math.max(512, Math.round(maxOutputTokens)),
       stream: false,
       ...(system ? { system } : {}),
       messages: [
@@ -2514,6 +2954,7 @@ export function buildClaudeNativeCompactRequest(options: {
             type: "compact_20260112",
             trigger: { type: "input_tokens", value: 50000 },
             pause_after_compaction: true,
+            ...(instructions?.trim() ? { instructions: instructions.trim() } : {}),
           },
         ],
       },
@@ -2539,4 +2980,378 @@ export function parseClaudeNativeCompactResponse(rawJson: unknown): string | nul
     }
   }
   return null;
+}
+
+export type ImageGenerationProtocol =
+  | "google-imagen"
+  | "google-gemini-image"
+  | "openai-responses-image"
+  | "openrouter-chat-image"
+  | "openai-images-api";
+
+export interface BuiltImageGenerationRequest extends BuiltProviderRequest {
+  protocol: ImageGenerationProtocol;
+}
+
+export interface ParsedImageGenerationPayload {
+  images: Array<{ mimeType: string; dataBase64: string; caption?: string }>;
+  imageUrls: string[];
+  text?: string;
+  revisedPrompt?: string;
+}
+
+function mapAspectRatioToOpenAiSize(aspectRatio: string | undefined, model: string): string {
+  const ratio = (aspectRatio ?? "").trim();
+  const isGptImage = /^gpt-image/i.test(model);
+  if (ratio === "16:9" || ratio === "4:3" || ratio === "3:2") {
+    return isGptImage ? "1536x1024" : "1792x1024";
+  }
+  if (ratio === "9:16" || ratio === "3:4" || ratio === "2:3") {
+    return isGptImage ? "1024x1536" : "1024x1792";
+  }
+  return "1024x1024";
+}
+
+function resolveImageGenerationProtocol(profile: ProviderProfile): ImageGenerationProtocol {
+  const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
+  const model = profile.model.trim();
+  const lowerModel = model.toLowerCase();
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category).toLowerCase();
+
+  if (apiStyle === "google") {
+    if (/(?:^|[-/])imagen(?:[-.]|$)/.test(lowerModel)) {
+      return "google-imagen";
+    }
+    return "google-gemini-image";
+  }
+  if (profile.category === "openai" && !isDedicatedImageGenerationModel(model)) {
+    return "openai-responses-image";
+  }
+  if (baseUrl.includes("openrouter")) {
+    return "openrouter-chat-image";
+  }
+  return "openai-images-api";
+}
+
+/**
+ * Builds a provider-appropriate image generation HTTP request across Google Imagen (`:predict`),
+ * Google Gemini native image output (`:generateContent` with `responseModalities: ["TEXT", "IMAGE"]`),
+ * OpenAI Responses API (`image_generation` tool), OpenRouter image-modalities chat, and
+ * OpenAI / OpenAI-compatible `/images/generations`.
+ */
+export function buildImageGenerationRequest(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  prompt: string;
+  aspectRatio?: string;
+}): BuiltImageGenerationRequest {
+  const { profile, apiKey, prompt, aspectRatio } = options;
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
+  const protocol = resolveImageGenerationProtocol(profile);
+  const cleanPrompt = prompt.trim();
+  const cleanRatio = aspectRatio?.trim() || undefined;
+
+  if (protocol === "google-imagen") {
+    const encodedModel = encodeURIComponent(profile.model.trim().replace(/^models\//i, ""));
+    return {
+      protocol,
+      url: `${baseUrl}/models/${encodedModel}:predict`,
+      headers: mergeCustomHeaders(
+        {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey.trim(),
+        },
+        profile.customHeaders,
+      ),
+      body: {
+        instances: [{ prompt: cleanPrompt }],
+        parameters: {
+          sampleCount: 1,
+          ...(cleanRatio ? { aspectRatio: cleanRatio } : {}),
+        },
+      },
+    };
+  }
+
+  if (protocol === "google-gemini-image") {
+    const encodedModel = encodeURIComponent(profile.model.trim().replace(/^models\//i, ""));
+    const generationConfig: Record<string, unknown> = {
+      responseModalities: ["TEXT", "IMAGE"],
+    };
+    if (cleanRatio) {
+      generationConfig.imageConfig = { aspectRatio: cleanRatio };
+    }
+    return {
+      protocol,
+      url: `${baseUrl}/models/${encodedModel}:generateContent`,
+      headers: mergeCustomHeaders(
+        {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey.trim(),
+        },
+        profile.customHeaders,
+      ),
+      body: {
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: cleanPrompt }],
+          },
+        ],
+        generationConfig,
+      },
+    };
+  }
+
+  if (protocol === "openai-responses-image") {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (apiKey.trim()) {
+      headers.Authorization = `Bearer ${apiKey.trim()}`;
+    }
+    return {
+      protocol,
+      url: `${baseUrl}/responses`,
+      headers: mergeCustomHeaders(headers, profile.customHeaders),
+      body: {
+        model: profile.model,
+        input: cleanPrompt,
+        stream: false,
+        store: false,
+        tools: [{ type: "image_generation" }],
+        tool_choice: { type: "image_generation" },
+      },
+    };
+  }
+
+  if (protocol === "openrouter-chat-image") {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://github.com/lemingshen/Prism",
+      "X-Title": "Prism for Zotero",
+    };
+    if (apiKey.trim()) {
+      headers.Authorization = `Bearer ${apiKey.trim()}`;
+    }
+    return {
+      protocol,
+      url: `${baseUrl}/chat/completions`,
+      headers: mergeCustomHeaders(headers, profile.customHeaders),
+      body: {
+        model: profile.model,
+        messages: [{ role: "user", content: cleanPrompt }],
+        modalities: ["image", "text"],
+        ...(cleanRatio ? { image_config: { aspect_ratio: cleanRatio } } : {}),
+      },
+    };
+  }
+
+  // OpenAI & OpenAI-compatible `/images/generations` (`gpt-image-*`, `dall-e-*`, `flux*`, `sdxl*`)
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+  const isGptImage = /^gpt-image/i.test(profile.model.trim());
+  const body: Record<string, unknown> = {
+    model: profile.model,
+    prompt: cleanPrompt,
+    n: 1,
+    size: mapAspectRatioToOpenAiSize(cleanRatio, profile.model),
+  };
+  if (!isGptImage) {
+    body.response_format = "b64_json";
+  }
+
+  return {
+    protocol,
+    url: `${baseUrl}/images/generations`,
+    headers: mergeCustomHeaders(headers, profile.customHeaders),
+    body,
+  };
+}
+
+function parseDataUrlImage(
+  rawUrl: string,
+): { mimeType: string; dataBase64: string } | null {
+  const match = rawUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+  if (!match?.[1] || !match[2]) return null;
+  return { mimeType: match[1], dataBase64: match[2].trim() };
+}
+
+/**
+ * Parses generated image payloads from any supported image generation protocol.
+ */
+export function parseImageGenerationResponse(
+  protocol: ImageGenerationProtocol,
+  rawJson: unknown,
+): ParsedImageGenerationPayload {
+  const images: ParsedImageGenerationPayload["images"] = [];
+  const imageUrls: string[] = [];
+  const texts: string[] = [];
+  let revisedPrompt: string | undefined;
+
+  if (!rawJson || typeof rawJson !== "object") {
+    return { images, imageUrls };
+  }
+  const obj = rawJson as Record<string, unknown>;
+
+  if (protocol === "google-imagen") {
+    const preds = Array.isArray(obj.predictions)
+      ? (obj.predictions as Array<Record<string, unknown>>)
+      : [];
+    for (const pred of preds) {
+      const b64 = typeof pred.bytesBase64Encoded === "string" ? pred.bytesBase64Encoded.trim() : "";
+      if (b64) {
+        const mimeType =
+          typeof pred.mimeType === "string" && pred.mimeType.trim()
+            ? pred.mimeType.trim()
+            : "image/png";
+        images.push({ mimeType, dataBase64: b64 });
+      }
+    }
+    return { images, imageUrls };
+  }
+
+  if (protocol === "google-gemini-image") {
+    const candidates = Array.isArray(obj.candidates)
+      ? (obj.candidates as Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              inlineData?: { mimeType?: string; mime_type?: string; data?: string };
+              inline_data?: { mimeType?: string; mime_type?: string; data?: string };
+            }>;
+          };
+        }>)
+      : [];
+    for (const cand of candidates) {
+      for (const part of cand.content?.parts ?? []) {
+        if (typeof part.text === "string" && part.text.trim()) {
+          texts.push(part.text.trim());
+        }
+        const inline = part.inlineData ?? part.inline_data;
+        const inlineMime = inline?.mimeType ?? inline?.mime_type;
+        if (inline?.data && inlineMime?.toLowerCase().startsWith("image/")) {
+          images.push({
+            mimeType: inlineMime,
+            dataBase64: inline.data.trim(),
+          });
+        }
+      }
+    }
+    return {
+      images,
+      imageUrls,
+      ...(texts.length > 0 ? { text: texts.join("\n\n") } : {}),
+    };
+  }
+
+  if (protocol === "openai-responses-image") {
+    const outputs = Array.isArray(obj.output)
+      ? (obj.output as Array<Record<string, unknown>>)
+      : [];
+    for (const item of outputs) {
+      if (item.type === "image_generation_call" && typeof item.result === "string" && item.result.trim()) {
+        const caption =
+          typeof item.revised_prompt === "string" && item.revised_prompt.trim()
+            ? item.revised_prompt.trim()
+            : undefined;
+        if (caption && !revisedPrompt) revisedPrompt = caption;
+        images.push({
+          mimeType: "image/png",
+          dataBase64: item.result.trim(),
+          ...(caption ? { caption } : {}),
+        });
+      } else if (item.type === "message" && Array.isArray(item.content)) {
+        for (const blk of item.content as Array<{ text?: string }>) {
+          if (typeof blk?.text === "string" && blk.text.trim()) {
+            texts.push(blk.text.trim());
+          }
+        }
+      }
+    }
+    return {
+      images,
+      imageUrls,
+      ...(texts.length > 0 ? { text: texts.join("\n\n") } : {}),
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+    };
+  }
+
+  if (protocol === "openrouter-chat-image") {
+    const choices = Array.isArray(obj.choices)
+      ? (obj.choices as Array<{
+          message?: {
+            content?: string | Array<{ type?: string; text?: string; image_url?: { url?: string } }>;
+            images?: Array<{ image_url?: { url?: string } }>;
+          };
+        }>)
+      : [];
+    const msg = choices[0]?.message;
+    if (typeof msg?.content === "string" && msg.content.trim()) {
+      texts.push(msg.content.trim());
+    } else if (Array.isArray(msg?.content)) {
+      for (const blk of msg.content) {
+        if (typeof blk.text === "string" && blk.text.trim()) {
+          texts.push(blk.text.trim());
+        }
+        const url = blk.image_url?.url?.trim();
+        if (url) {
+          const parsedData = parseDataUrlImage(url);
+          if (parsedData) {
+            images.push(parsedData);
+          } else if (/^https?:\/\//i.test(url)) {
+            imageUrls.push(url);
+          }
+        }
+      }
+    }
+    for (const img of msg?.images ?? []) {
+      const url = img.image_url?.url?.trim();
+      if (!url) continue;
+      const parsedData = parseDataUrlImage(url);
+      if (parsedData) {
+        images.push(parsedData);
+      } else if (/^https?:\/\//i.test(url)) {
+        imageUrls.push(url);
+      }
+    }
+    return {
+      images,
+      imageUrls,
+      ...(texts.length > 0 ? { text: texts.join("\n\n") } : {}),
+    };
+  }
+
+  // `openai-images-api`
+  const data = Array.isArray(obj.data) ? (obj.data as Array<Record<string, unknown>>) : [];
+  for (const entry of data) {
+    const caption =
+      typeof entry.revised_prompt === "string" && entry.revised_prompt.trim()
+        ? entry.revised_prompt.trim()
+        : undefined;
+    if (caption && !revisedPrompt) revisedPrompt = caption;
+    if (typeof entry.b64_json === "string" && entry.b64_json.trim()) {
+      images.push({
+        mimeType: "image/png",
+        dataBase64: entry.b64_json.trim(),
+        ...(caption ? { caption } : {}),
+      });
+    } else if (typeof entry.url === "string" && entry.url.trim()) {
+      const parsedData = parseDataUrlImage(entry.url.trim());
+      if (parsedData) {
+        images.push({ ...parsedData, ...(caption ? { caption } : {}) });
+      } else if (/^https?:\/\//i.test(entry.url.trim())) {
+        imageUrls.push(entry.url.trim());
+      }
+    }
+  }
+  return {
+    images,
+    imageUrls,
+    ...(revisedPrompt ? { revisedPrompt } : {}),
+  };
 }

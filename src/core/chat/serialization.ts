@@ -165,6 +165,18 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
   lines.push(`### ${roleHeading}${metaSuffix}${branchSuffix}`);
   lines.push("");
 
+  if (node.attachedCommands && node.attachedCommands.length > 0) {
+    const cmdList = node.attachedCommands
+      .map((c) => (c.kind === "mcp" && c.serverName ? `${c.trigger} (${c.serverName})` : c.trigger))
+      .join(" · ");
+    lines.push(`*Commands: ${cmdList}*`, "");
+  }
+
+  if (node.attachedMentions && node.attachedMentions.length > 0) {
+    const mentionList = node.attachedMentions.map((m) => `@${m.label}`).join(" · ");
+    lines.push(`*Attached context: ${mentionList}*`, "");
+  }
+
   if (node.attachedQuotes && node.attachedQuotes.length > 0) {
     for (const q of node.attachedQuotes) {
       const pageTag = q.pageNumber ? ` *(p. ${q.pageNumber})*` : "";
@@ -187,12 +199,19 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
     lines.push(text);
   }
 
-  const mediaParts = node.parts.filter((p) => p.type === "media_ref" || p.type === "pdf_crop_ref");
+  const mediaParts = node.parts.filter(
+    (p) => p.type === "media_ref" || p.type === "pdf_crop_ref" || p.type === "file_ref",
+  );
   for (const mp of mediaParts) {
     if (mp.type === "media_ref") {
-      lines.push("", `*[Attached media: ${mp.caption ?? mp.assetId} (${mp.mimeType})]*`);
+      const modelTag = mp.model
+        ? ` — generated with ${mp.provider ? `${mp.provider} · ` : ""}${mp.model}`
+        : "";
+      lines.push("", `*[Attached media: ${mp.caption ?? mp.assetId} (${mp.mimeType})${modelTag}]*`);
     } else if (mp.type === "pdf_crop_ref") {
       lines.push("", `*[PDF figure crop: p. ${mp.pageIndex + 1}${mp.caption ? ` — ${mp.caption}` : ""}]*`);
+    } else if (mp.type === "file_ref") {
+      lines.push("", `*[Attached file: ${mp.name} (${mp.mimeType})]*`);
     }
   }
 

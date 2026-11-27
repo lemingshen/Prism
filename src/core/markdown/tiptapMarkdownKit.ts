@@ -148,13 +148,21 @@ export function preprocessMarkdownForTipTap(markdown: string): string {
     }
 
     if (!inFence) {
-      // Convert display `\[ ... \]` (single-line or multi-line) into `$$ ... $$` for BlockMath
+      // Convert display `\[ ... \]` (single-line or multi-line) into `$$ ... $$` for BlockMath,
+      // while never hijacking Markdown-escaped brackets like `\[!IMPORTANT\]` or `\[^1\]: ...`.
+      const isEscapedNonMath = (inner: string) =>
+        inner.includes("\\]") ||
+        /^(?:!(?:NOTE|TIP|HINT|IMPORTANT|WARNING|CAUTION|DANGER|ABSTRACT|SUMMARY|INFO|EXAMPLE|QUESTION|QUOTE)|\^[A-Za-z0-9_.-]+|[ xX]?|\d+(?:\s*[,;]\s*\d+)*)$/i.test(
+          inner,
+        );
       if (trimmed.startsWith("\\[") && trimmed.endsWith("\\]") && trimmed.length > 4) {
         const inner = trimmed.slice(2, -2).trim();
-        out.push(`$$${inner}$$`);
-        continue;
+        if (!isEscapedNonMath(inner)) {
+          out.push(`$$${inner}$$`);
+          continue;
+        }
       }
-      if (trimmed === "\\[" || trimmed.startsWith("\\[")) {
+      if (trimmed === "\\[" || (trimmed.startsWith("\\[") && !trimmed.slice(2).includes("\\]"))) {
         const mathLines: string[] = [];
         const firstRest = trimmed.slice(2).trim();
         if (firstRest) mathLines.push(firstRest);
@@ -183,6 +191,90 @@ export function preprocessMarkdownForTipTap(markdown: string): string {
   }
 
   return out.join("\n");
+}
+
+function unescapeNonCodeInlineMarkdown(line: string): string {
+  // Split by inline backtick spans so code spans stay strictly verbatim
+  const parts = line.split(/(`+[^`]*`+)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part
+        .replace(/\\\[\^([A-Za-z0-9_.-]{1,32})\\\]/g, "[^$1]")
+        .replace(/&lt;br\s*\/?&gt;/gi, "<br/>")
+        .replace(/&lt;(\/?(?:details(?:\s+open)?|summary))&gt;/gi, "<$1>");
+    })
+    .join("");
+}
+
+/**
+ * Cleans up `@tiptap/markdown` serialization artifacts outside fenced code blocks so
+ * GitHub/Obsidian callouts (`> [!IMPORTANT]`), footnotes (`[^1]`, `[^1]: ...`), table `<br/>`,
+ * `<details><summary>`, and standalone `<svg>...</svg>` blocks round-trip cleanly into both
+ * the sent user bubble and the outgoing AI prompt.
+ */
+export function normalizeComposerMarkdown(raw: string): string {
+  const cleaned = raw.replace(/\r\n/g, "\n").replace(/^(&nbsp;|\u00A0)$/gm, "");
+  if (cleaned.trim() === "") return "";
+
+  const lines = cleaned.split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  let inEncodedSvg = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i] ?? "";
+    const trimmed = line.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+      } else if (ch === fenceChar && trimmed.replace(new RegExp(`^${ch}+`), "").trim() === "") {
+        inFence = false;
+        fenceChar = "";
+      }
+      out.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      // Restore standalone HTML-entity-encoded `<svg>...</svg>` blocks produced by TipTap's text encoder
+      if (!inEncodedSvg && /^&lt;svg(?:\s|&gt;)/i.test(trimmed)) {
+        inEncodedSvg = true;
+      }
+      if (inEncodedSvg) {
+        line = line
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&amp;/g, "&")
+          .replace(/\\([\\`*_[\]~])/g, "$1");
+        if (/<\/svg>\s*$/i.test(line.trim())) {
+          inEncodedSvg = false;
+        }
+        out.push(line);
+        continue;
+      }
+
+      // Restore GitHub / Obsidian callout headers inside blockquotes: `> \[!IMPORTANT\]` -> `> [!IMPORTANT]`
+      line = line.replace(
+        /^((?:[ \t]*>[ \t]*)+)\\\[!(NOTE|TIP|HINT|IMPORTANT|WARNING|CAUTION|DANGER|ABSTRACT|SUMMARY|INFO|EXAMPLE|QUESTION|QUOTE)\\\]([+-]?)(?=\s|$)/i,
+        "$1[!$2]$3",
+      );
+      // Restore Markdown footnote definitions at start of line: `\[^1\]:` -> `[^1]:`
+      line = line.replace(/^\\\[\^([A-Za-z0-9_.-]{1,32})\\\]:/, "[^$1]:");
+      // Restore inline footnote references, `<br/>`, and `<details>`/`<summary>` tags outside code spans
+      line = unescapeNonCodeInlineMarkdown(line);
+    }
+
+    out.push(line);
+  }
+
+  return out.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
 function isSafeMarkdownUrl(url: string): boolean {
@@ -1654,6 +1746,59 @@ export interface CreatePrismTipTapExtensionsOptions {
 }
 
 /**
+ * Preserves `<details>`, `<summary>...</summary>`, `</details>`, and standalone `<svg>...</svg>`
+ * lines as editable composer text instead of letting browser DOMParser strip unknown HTML tags
+ * when Markdown prompts are pasted into the live TipTap composer.
+ */
+const PrismPreservedHtmlBlocks = Extension.create({
+  name: "prismPreservedHtmlBlocks",
+  markdownTokenName: "prismPreservedHtml",
+  markdownTokenizer: {
+    name: "prismPreservedHtml",
+    level: "block",
+    start(src: string) {
+      const m = src.match(/<(?:details(?:\s+open)?|\/details|summary|svg(?:\s|>))/i);
+      return m?.index ?? -1;
+    },
+    tokenize(src: string) {
+      const tagMatch = src.match(
+        /^(?:<details(?:\s+open)?\s*>|<\/details>|<summary>[^\n]*<\/summary>)[ \t]*(?:\n|$)/i,
+      );
+      if (tagMatch) {
+        return {
+          type: "prismPreservedHtml",
+          raw: tagMatch[0],
+          text: tagMatch[0].trim(),
+        };
+      }
+      const svgMatch = src.match(/^<svg(?:\s[^>]*)?>[\s\S]*?<\/svg>[ \t]*(?:\n|$)/i);
+      if (svgMatch) {
+        return {
+          type: "prismPreservedHtml",
+          raw: svgMatch[0],
+          text: svgMatch[0].trim(),
+        };
+      }
+      return undefined;
+    },
+  },
+  parseMarkdown(token, helpers) {
+    const rawText = String(token.text ?? token.raw ?? "").trim();
+    if (!rawText) return [];
+    const lines = rawText.split("\n");
+    if (lines.length <= 1) {
+      return helpers.createNode("paragraph", undefined, [helpers.createTextNode(rawText)]);
+    }
+    const content: Array<ReturnType<typeof helpers.createTextNode> | ReturnType<typeof helpers.createNode>> = [];
+    lines.forEach((ln, idx) => {
+      if (idx > 0) content.push(helpers.createNode("hardBreak"));
+      if (ln) content.push(helpers.createTextNode(ln));
+    });
+    return helpers.createNode("paragraph", undefined, content);
+  },
+});
+
+/**
  * Builds the complete TipTap v3 real-time Markdown extension suite.
  * Used identically by `MarkdownComposer` (browser) and unit tests (`MarkdownManager`).
  */
@@ -1703,6 +1848,7 @@ export function createPrismTipTapExtensions(
     PrismHtmlStrike,
     PrismHtmlEntities,
     PrismEmoji,
+    PrismPreservedHtmlBlocks,
     PrismLiveTypingRules,
     PrismInlineMath.configure({
       katexOptions: { ...PRISM_KATEX_OPTIONS, displayMode: false },

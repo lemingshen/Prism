@@ -137,9 +137,9 @@ export const OTHER_ENDPOINT_TEMPLATES: OtherEndpointTemplate[] = [
     label: "DeepSeek",
     apiStyle: "openai",
     baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
+    model: "deepseek-flash",
     apiKeyRequired: true,
-    suggestedModels: ["deepseek-chat", "deepseek-reasoner"],
+    suggestedModels: ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
   },
   {
     id: "openrouter",
@@ -355,6 +355,220 @@ export function clampMaxToolSteps(steps: number): number {
   return Math.min(15, Math.max(1, Math.round(steps)));
 }
 
+export const MIN_MODEL_CONTEXT_WINDOW = 2_048;
+export const MAX_MODEL_CONTEXT_WINDOW = 20_000_000;
+
+/**
+ * Normalizes a candidate API-reported or user-configured context window into a valid integer
+ * token count, returning `undefined` for missing/out-of-range values.
+ */
+export function sanitizeContextWindowValue(raw: unknown): number | undefined {
+  let num: number | undefined;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    num = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        num = parsed;
+      }
+    }
+  }
+  if (num === undefined) return undefined;
+  const rounded = Math.round(num);
+  if (rounded < MIN_MODEL_CONTEXT_WINDOW || rounded > MAX_MODEL_CONTEXT_WINDOW) {
+    return undefined;
+  }
+  return rounded;
+}
+
+/**
+ * Sanitizes a persisted map of live API-reported model context windows (`modelId -> tokens`).
+ */
+export function sanitizeModelContextWindows(
+  raw: unknown,
+): Record<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(raw as Record<string, unknown>)) {
+    const key = rawKey.trim().replace(/^models\//, "").slice(0, 120);
+    if (!key) continue;
+    const valid = sanitizeContextWindowValue(rawVal);
+    if (valid === undefined) continue;
+    out[key] = valid;
+    count += 1;
+    if (count >= 200) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
+/**
+ * Looks up a live API-reported context window for `model` in a `modelContextWindows` map
+ * (exact match, `models/`-stripped match, or case-insensitive match).
+ */
+export function lookupModelContextWindow(
+  modelContextWindows: Record<string, number> | undefined,
+  model: string,
+): number | undefined {
+  if (!modelContextWindows) return undefined;
+  const trimmed = model.trim();
+  if (!trimmed) return undefined;
+  const stripped = trimmed.replace(/^models\//, "");
+
+  const direct =
+    sanitizeContextWindowValue(modelContextWindows[trimmed]) ??
+    sanitizeContextWindowValue(modelContextWindows[stripped]);
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  const lowerTarget = stripped.toLowerCase();
+  for (const [key, val] of Object.entries(modelContextWindows)) {
+    if (key.trim().replace(/^models\//, "").toLowerCase() === lowerTarget) {
+      return sanitizeContextWindowValue(val);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses an explicit context-window size suffix embedded in a model ID (e.g., `moonshot-v1-32k`,
+ * `qwen2.5-1m`, `glm-4-9b-chat-1m`, `custom-200k`), avoiding confusion with parameter counts (`7b`, `135m`).
+ */
+export function parseExplicitModelContextSuffix(model: string): number | undefined {
+  const m = model.trim().toLowerCase();
+  if (!m) return undefined;
+
+  // Match explicit million-token context tags like `-1m`, `-2m`, `-10m` (not parameter counts like `135m`)
+  const millionMatch = m.match(/(?:^|[-_/:.])(1|2|4|10)m(?:$|[-_/:.])/);
+  if (millionMatch?.[1]) {
+    return Number(millionMatch[1]) * 1_000_000;
+  }
+
+  const kiloMatch = m.match(
+    /(?:^|[-_/:.])(4|8|16|24|32|48|64|100|128|131|160|192|200|256|262|300|400|500|512)k(?:$|[-_/:.])/,
+  );
+  if (kiloMatch?.[1]) {
+    const k = Number(kiloMatch[1]);
+    const exactPow2: Record<number, number> = {
+      4: 4_096,
+      8: 8_192,
+      16: 16_384,
+      32: 32_768,
+      64: 65_536,
+      131: 131_072,
+      256: 262_144,
+      262: 262_144,
+      512: 524_288,
+    };
+    return exactPow2[k] ?? k * 1_000;
+  }
+  return undefined;
+}
+
+/**
+ * Infers the official default context window for a model ID when the upstream `/models`
+ * API does not publish an explicit `context_length` / `inputTokenLimit` field.
+ */
+export function inferModelFamilyContextWindow(
+  model: string,
+  options?: {
+    category?: ProviderCategory;
+    apiStyle?: ApiWireStyle;
+    baseUrl?: string;
+  },
+): number {
+  const m = model.trim().toLowerCase().replace(/^models\//, "");
+  const url = (options?.baseUrl ?? "").toLowerCase();
+  const apiStyle = options?.apiStyle;
+
+  if (m) {
+    // 1. Explicit context-length suffix in model ID (e.g. moonshot-v1-32k, qwen2.5-1m)
+    const explicit = parseExplicitModelContextSuffix(m);
+    if (explicit !== undefined) {
+      return explicit;
+    }
+
+    // 2. Google Gemini / Gemma
+    if (/gemini-1\.5-pro/.test(m)) return 2_097_152;
+    if (/gemini-(?:1\.5-flash|[2-9])/.test(m)) return 1_048_576;
+    if (/gemma-[3-9]/.test(m)) return 128_000;
+    if (/gemma-2/.test(m)) return 8_192;
+
+    // 3. OpenAI GPT / o-series
+    if (/(?:^|\/)gpt-[6-9]/.test(m)) return 1_050_000;
+    if (/(?:^|\/)gpt-4\.1/.test(m)) return 1_047_576;
+    if (/(?:^|\/)gpt-5\.[4-9]/.test(m)) return 1_000_000;
+    if (/(?:^|\/)gpt-5/.test(m)) return 400_000;
+    if (/(?:^|\/)o[134](?:$|[-.])/.test(m)) return 200_000;
+    if (/(?:^|\/)(?:gpt-4o|gpt-4-turbo|chatgpt-4o)/.test(m)) return 128_000;
+    if (/(?:^|\/)gpt-3\.5/.test(m)) return 16_385;
+
+    // 4. Anthropic Claude (supports both `-` and `.` version separators like `4-6` and `4.6`)
+    if (
+      /claude-(?:opus|sonnet|haiku|fable|mythos)-[5-9]/.test(m) ||
+      /claude-[5-9]/.test(m) ||
+      /claude-(?:opus|sonnet|haiku|fable)-4[.-][6-9]/.test(m) ||
+      /claude-4[.-][6-9]/.test(m)
+    ) {
+      return 1_000_000;
+    }
+    if (/claude-/.test(m)) return 200_000;
+
+    // 5. DeepSeek (V4 / V4.1 / Flash / Pro generation = 1M; V3 / R1 / legacy chat & reasoner = 128k)
+    if (m.includes("deepseek") || url.includes("deepseek")) {
+      if (/(?:^|[-_/.])(?:v[4-9]|flash|vlash)(?:$|[-_/.0-9])/.test(m)) {
+        return 1_000_000;
+      }
+      return 128_000;
+    }
+
+    // 6. Alibaba Qwen
+    if (/qwen-?long|qwen-?[4-9]|qwen-?3\.[5-9]/.test(m)) return 1_000_000;
+    if (/qwen-?3/.test(m)) {
+      if (/(?:max|coder|plus|235b|480b)/.test(m)) return 262_144;
+      return 131_072;
+    }
+    if (/qwen-?2\.5/.test(m)) return 131_072;
+
+    // 7. Moonshot / Kimi
+    if (/kimi-?k[3-9]/.test(m)) return 1_048_576;
+    if (/kimi-?k2\.[5-9]|kimi-?k2-thinking/.test(m)) return 262_144;
+    if (/kimi-?k2|moonshot/.test(m)) return 131_072;
+
+    // 8. Zhipu / Z.ai GLM
+    if (/glm-?4-long|glm-?5\.[2-9]|glm-?[6-9]/.test(m)) return 1_000_000;
+    if (/glm-?5|glm-?4\.[5-9]/.test(m)) return 200_000;
+    if (/glm-?4/.test(m)) return 128_000;
+
+    // 9. xAI Grok
+    if (/grok-?4-fast|grok-?4\.2/.test(m)) return 2_000_000;
+    if (/grok-?4\.[6-9]|grok-?[5-9]/.test(m)) return 500_000;
+    if (/grok-?4/.test(m)) return 256_000;
+    if (/grok-?3/.test(m)) return 131_072;
+
+    // 10. Meta Llama
+    if (/llama-?4[-_.]?scout/.test(m)) return 10_000_000;
+    if (/llama-?4/.test(m)) return 1_000_000;
+    if (/llama-?3\.[1-9]/.test(m)) return 131_072;
+    if (/llama-?3(?![.])/.test(m)) return 8_192;
+
+    // 11. Mistral & MiniMax
+    if (/mistral-large-?3|codestral|devstral/.test(m)) return 256_000;
+    if (/minimax-?m1/.test(m)) return 1_000_000;
+    if (/minimax-?m2/.test(m)) return 200_000;
+  }
+
+  if (apiStyle === "google") return 1_048_576;
+  if (apiStyle === "claude") return 200_000;
+  if (url.includes("openrouter")) return 200_000;
+  return 128_000;
+}
+
 /**
  * Resolves the active prompt context budget: defaults to the model's full supported
  * `contextWindow` unless the user explicitly sets a custom cap (`maxContextTokens >= 2048`).
@@ -381,6 +595,73 @@ export function isLikelyEmbeddingModel(model: string): boolean {
   );
 }
 
+/**
+ * Returns true when a model ID identifies a dedicated image-generation model
+ * (e.g., `gpt-image-1.5`, `dall-e-3`, `imagen-4.0-generate-001`, `gemini-2.5-flash-image`,
+ * `nano-banana`, `flux-*`, `sdxl-*`).
+ */
+export function isDedicatedImageGenerationModel(model: string): boolean {
+  const m = model.trim().toLowerCase();
+  if (!m) return false;
+  return (
+    /(?:^|[-/])gpt-image(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])dall-e(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])imagen(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])flux(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])sdxl(?:[-.]|$)/.test(m) ||
+    m.includes("stable-diffusion") ||
+    m.includes("image-generation") ||
+    m.includes("image-preview") ||
+    m.includes("flash-image") ||
+    m.includes("pro-image") ||
+    /(?:^|[-/])gemini-[^/]*-image(?:[-.]|$)/.test(m) ||
+    m.includes("nano-banana") ||
+    /(?:^|[-/])banana(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])seedream(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])recraft(?:[-.]|$)/.test(m) ||
+    /(?:^|[-/])ideogram(?:[-.]|$)/.test(m)
+  );
+}
+
+/**
+ * Returns true when a model can generate images either natively/directly (dedicated image model
+ * or `supportsImageOutput`) or through a built-in server-side `image_generation` tool.
+ */
+export function isModelImageGenerationCapable(
+  model: string,
+  caps: ModelCapabilities,
+): boolean {
+  if (caps.isEmbeddingModel) return false;
+  if (caps.supportsImageOutput) return true;
+  if (caps.nativeServerTools?.includes("image_generation")) return true;
+  return isDedicatedImageGenerationModel(model);
+}
+
+/**
+ * Returns true when a model is a lightweight, low-latency / low-cost tier suitable for
+ * Fast / Cheap routing (Flash, Lite, Mini, Nano, Haiku, DeepSeek-Chat, small local models).
+ */
+export function isFastLightweightModel(
+  model: string,
+  caps?: ModelCapabilities,
+): boolean {
+  if (caps?.isEmbeddingModel) return false;
+  if (isDedicatedImageGenerationModel(model)) return false;
+  const m = model.trim().toLowerCase();
+  if (!m) return false;
+  if (
+    /(?:^|[-/_.])(?:flash|lite|mini|nano|haiku|instant|fast|small|turbo|luna|deepseek-chat)(?:$|[-/_.])/.test(
+      m,
+    )
+  ) {
+    return true;
+  }
+  if (typeof caps?.inputCostPer1M === "number" && caps.inputCostPer1M <= 0.85) {
+    return true;
+  }
+  return false;
+}
+
 export function resolveApiStyle(
   category: ProviderCategory,
   preferredStyle?: ApiWireStyle,
@@ -403,6 +684,7 @@ export function resolveModelCapabilities(
   reasoningEffortsOverride?: ReasoningEffort[],
   baseUrl?: string,
   capabilitiesOverride?: ModelCapabilityOverrides,
+  apiContextWindow?: number,
 ): ModelCapabilities {
   const m = model.trim().toLowerCase();
   const url = (baseUrl ?? "").toLowerCase();
@@ -456,7 +738,7 @@ export function resolveModelCapabilities(
         : [];
 
     caps = {
-      contextWindow: isAdaptive ? 1_000_000 : 200_000,
+      contextWindow: inferModelFamilyContextWindow(m, { category, apiStyle, baseUrl }),
       supportsVision: true,
       supportsImageOutput: false,
       supportsTools: true,
@@ -533,7 +815,7 @@ export function resolveModelCapabilities(
         : [];
 
     caps = {
-      contextWindow: /gemini-1\.5-pro/.test(m) ? 2_097_152 : 1_048_576,
+      contextWindow: inferModelFamilyContextWindow(m, { category, apiStyle, baseUrl }),
       supportsVision: true,
       supportsImageOutput: isImageModel,
       supportsTools: !isNonToolGoogleModel,
@@ -583,7 +865,6 @@ export function resolveModelCapabilities(
   } else if (category === "openai") {
     const isGpt6Plus = /^gpt-[6-9]/.test(m);
     const isGpt56Plus = /^gpt-5\.[6-9]/.test(m);
-    const isGpt54Plus = /^gpt-5\.[4-9]/.test(m);
     const isGpt52Plus = /^gpt-5\.[2-9]/.test(m);
     const isGpt51 = /^gpt-5\.1/.test(m);
     const isGpt5 = /^gpt-5/.test(m);
@@ -594,7 +875,8 @@ export function resolveModelCapabilities(
     const isLuna = m.includes("luna");
     const isMini = m.includes("mini") || m.includes("nano");
     const isSpecializedNonChat =
-      /(?:image|realtime|audio|transcribe|tts|whisper|moderation|babbage|davinci)/i.test(m);
+      /(?:image|dall-e|realtime|audio|transcribe|tts|whisper|moderation|babbage|davinci)/i.test(m);
+    const isImageModel = isDedicatedImageGenerationModel(m) || m.includes("image");
     const supportsOpenAiBuiltins =
       !isSpecializedNonChat &&
       (/^(?:gpt-[456789]|o[34](?:$|[-.])|chatgpt-)/.test(m));
@@ -607,19 +889,9 @@ export function resolveModelCapabilities(
       : [];
 
     caps = {
-      contextWindow: isGpt6Plus
-        ? 1_050_000
-        : isGpt54Plus
-          ? 1_000_000
-          : /^gpt-4\.1/.test(m)
-            ? 1_047_576
-            : isGpt5
-              ? 400_000
-              : isOSeries
-                ? 200_000
-                : 128_000,
+      contextWindow: inferModelFamilyContextWindow(m, { category, apiStyle, baseUrl }),
       supportsVision: true,
-      supportsImageOutput: m.includes("image"),
+      supportsImageOutput: isImageModel,
       supportsTools: !isSpecializedNonChat && !/^o1-(?:mini|preview)$/i.test(m),
       supportsNativePdf: !isSpecializedNonChat && supportsOpenAiBuiltins,
       pdfUploadStrategy: !isSpecializedNonChat && supportsOpenAiBuiltins ? "openai-files" : "none",
@@ -680,36 +952,25 @@ export function resolveModelCapabilities(
       !isOpenRouter &&
       /(?:^gpt-[5-9]|^o[134](?:$|[-.])|r1|qwq|qwen3|thinking|reasoner)/.test(m);
 
-    const inferredOtherContextWindow = /gemini-1\.5-pro/.test(m)
-      ? 2_097_152
-      : /gemini-(?:[2-9])/.test(m)
-        ? 1_048_576
-        : /(?:^|\/)gpt-[6-9]/.test(m)
-          ? 1_050_000
-          : /(?:^|\/)gpt-4\.1/.test(m)
-            ? 1_047_576
-            : /(?:^|\/)gpt-5\.[4-9]/.test(m) ||
-                /claude-(?:opus|sonnet|haiku|fable|mythos)-(?:[5-9]|4-[6-9])/.test(m)
-              ? 1_000_000
-              : /(?:^|\/)gpt-5/.test(m)
-                ? 400_000
-                : /(?:claude-|\/o[134](?:$|[-.]))/.test(m)
-                  ? 200_000
-                  : isDeepSeek
-                    ? 128_000
-                    : isOpenRouter
-                      ? 200_000
-                      : 128_000;
+    const inferredOtherContextWindow = inferModelFamilyContextWindow(m, {
+      category,
+      apiStyle,
+      baseUrl,
+    });
+    const isDeepSeekVision =
+      isDeepSeek && /(?:^|[-_/.])(?:flash|vlash|vl\d*|vision)(?:$|[-_/.0-9])/.test(m);
 
+    const isImageOther = isDedicatedImageGenerationModel(m) || m.includes("image");
     const isNonToolOther =
+      isImageOther ||
       /(?:^|[-/])(?:whisper|tts|dall-e|imagen|moderation|babbage|davinci|ada-002|transcribe|sora)/i.test(
         m,
       );
 
     caps = {
       contextWindow: inferredOtherContextWindow,
-      supportsVision: !isDeepSeek,
-      supportsImageOutput: m.includes("image"),
+      supportsVision: !isDeepSeek || isDeepSeekVision,
+      supportsImageOutput: isImageOther,
       supportsTools: !isNonToolOther,
       supportsNativePdf: false,
       pdfUploadStrategy: "none",
@@ -729,6 +990,14 @@ export function resolveModelCapabilities(
         isOpenRouterReasoning || isGenericReasoning ? "medium" : undefined,
       inputCostPer1M: isDeepSeek ? (isDeepSeekReasoner ? 0.55 : 0.27) : undefined,
       outputCostPer1M: isDeepSeek ? (isDeepSeekReasoner ? 2.19 : 1.1) : undefined,
+    };
+  }
+
+  const sanitizedApiContextWindow = sanitizeContextWindowValue(apiContextWindow);
+  if (sanitizedApiContextWindow !== undefined) {
+    caps = {
+      ...caps,
+      contextWindow: sanitizedApiContextWindow,
     };
   }
 
@@ -917,6 +1186,40 @@ export function isLocalEndpointUrl(baseUrl: string): boolean {
   }
 }
 
+export const MAX_RECENT_FETCHED_MODELS = 5;
+
+export interface FetchedModelEntry {
+  id: string;
+  /** Release timestamp in Unix milliseconds when supplied by the provider API */
+  createdAtMs?: number;
+}
+
+/**
+ * Normalizes provider-supplied creation/release timestamps (`created` Unix seconds/ms,
+ * `created_at` / `createTime` / `modified_at` ISO strings) into Unix milliseconds.
+ */
+export function parseModelReleaseTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    // Unix seconds (< 1e12) vs Unix milliseconds (>= 1e12)
+    return raw < 1e12 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (/^\d{9,13}$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num) && num > 0) {
+        return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Ranks live-fetched model IDs so flagship SOTA chat/reasoning models appear first,
  * followed by current-gen models, embeddings, and legacy models.
@@ -937,7 +1240,11 @@ export function sortModelsBySotaPriority(
     }
 
     // Demote legacy / non-chat utility artifacts
-    if (/(whisper|tts|dall-e|moderation|babbage|davinci|ada-002|audio-preview|realtime)/i.test(lower)) {
+    if (
+      /(whisper|tts|dall-e|gpt-image|imagen|moderation|babbage|davinci|ada-002|audio-preview|realtime)/i.test(
+        lower,
+      )
+    ) {
       return -200;
     }
     if (/(embed|embedding|bge-|nomic-embed)/i.test(lower)) {
@@ -969,6 +1276,69 @@ export function sortModelsBySotaPriority(
 }
 
 /**
+ * Sorts fetched model entries with the most recently released models first.
+ * When the endpoint returns real release timestamps (`created`, `created_at`, etc.)
+ * that differentiate entries, orders strictly by newest release timestamp first
+ * (breaking ties via SOTA generation priority). Otherwise falls back to SOTA generation
+ * priority so providers without timestamps (e.g., Google Gemini) still surface their
+ * newest generations first.
+ */
+export function sortModelsByReleaseRecency(
+  entries: FetchedModelEntry[],
+  category?: ProviderCategory,
+): string[] {
+  if (entries.length <= 1) {
+    return entries.map((e) => e.id);
+  }
+  const sotaOrder = sortModelsBySotaPriority(
+    entries.map((e) => e.id),
+    category,
+  );
+  const sotaRank = new Map<string, number>();
+  sotaOrder.forEach((id, idx) => sotaRank.set(id, idx));
+
+  const distinctTimestamps = new Set(
+    entries
+      .map((e) => e.createdAtMs)
+      .filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts > 0),
+  );
+
+  // Only sort by timestamp when the endpoint supplies meaningful differentiating release timestamps
+  if (distinctTimestamps.size < 2) {
+    return sotaOrder;
+  }
+
+  return [...entries]
+    .sort((a, b) => {
+      const tsA = a.createdAtMs ?? 0;
+      const tsB = b.createdAtMs ?? 0;
+      if (tsB !== tsA) {
+        return tsB - tsA;
+      }
+      return (sotaRank.get(a.id) ?? 0) - (sotaRank.get(b.id) ?? 0);
+    })
+    .map((e) => e.id);
+}
+
+/**
+ * Sanitizes a user-maintained list of manually added model IDs on a provider profile.
+ */
+export function sanitizeAddedModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().slice(0, 120);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 50) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
  * Returns the built-in curated model lineup for a provider family (OpenAI, Claude, Google,
  * or matching "Others" endpoint template such as DeepSeek, OpenRouter, Ollama, LM Studio).
  */
@@ -995,8 +1365,9 @@ export function getPresetModelsForProfile(
 
 /**
  * Resolves the selectable chat models shown for a provider family inside the sidebar model
- * selector popover. Prefers live-fetched SOTA models when available and falls back to the
- * family's built-in curated lineup so all four model families always offer multiple models.
+ * selector popover. Presents at most the 5 most recently released live-fetched chat models
+ * plus any additional models explicitly added by the user in Settings (`profile.addedModels`).
+ * Never injects unfetched or hardcoded preset model names.
  */
 export function resolveSelectorModelsForProfile(
   profile: {
@@ -1004,15 +1375,31 @@ export function resolveSelectorModelsForProfile(
     apiStyle: ApiWireStyle;
     baseUrl?: string;
     model: string;
+    addedModels?: string[];
   },
   liveModels?: string[],
-  maxCount = 6,
+  maxRecentCount = MAX_RECENT_FETCHED_MODELS,
 ): string[] {
-  const limit = Math.max(1, Math.round(maxCount));
-  const dedupeChat = (list: string[]): string[] => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const raw of list) {
+  const limit = Math.max(1, Math.round(maxRecentCount));
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  if (Array.isArray(liveModels) && liveModels.length > 0) {
+    for (const raw of liveModels) {
+      const id = raw.trim();
+      if (!id || seen.has(id) || isLikelyEmbeddingModel(id)) {
+        continue;
+      }
+      seen.add(id);
+      out.push(id);
+      if (out.length >= limit) {
+        break;
+      }
+    }
+  }
+
+  if (Array.isArray(profile.addedModels) && profile.addedModels.length > 0) {
+    for (const raw of profile.addedModels) {
       const id = raw.trim();
       if (!id || seen.has(id) || isLikelyEmbeddingModel(id)) {
         continue;
@@ -1020,38 +1407,7 @@ export function resolveSelectorModelsForProfile(
       seen.add(id);
       out.push(id);
     }
-    return out;
-  };
-
-  const cleanLive = dedupeChat(liveModels ?? []);
-  const cleanPreset = dedupeChat(
-    getPresetModelsForProfile(profile.category, profile.apiStyle, profile.baseUrl),
-  );
-
-  let combined: string[];
-  if (cleanLive.length >= 2) {
-    combined = cleanLive;
-  } else if (profile.category !== "other") {
-    combined = dedupeChat([...cleanLive, ...cleanPreset]);
-  } else {
-    const normalizedUrl = (profile.baseUrl ?? "").trim().toLowerCase();
-    const hasTemplateMatch = OTHER_ENDPOINT_TEMPLATES.some((tpl) =>
-      normalizedUrl.includes(tpl.baseUrl.replace(/^https?:\/\//, "").toLowerCase()),
-    );
-    combined =
-      cleanLive.length === 0 || hasTemplateMatch
-        ? dedupeChat([...cleanLive, ...cleanPreset])
-        : cleanLive;
   }
 
-  const sliced = combined.slice(0, limit);
-  const current = profile.model.trim();
-  if (current && !isLikelyEmbeddingModel(current) && !sliced.includes(current)) {
-    if (sliced.length >= limit) {
-      sliced[sliced.length - 1] = current;
-    } else {
-      sliced.push(current);
-    }
-  }
-  return sliced;
+  return out;
 }

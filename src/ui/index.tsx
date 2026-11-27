@@ -1,6 +1,7 @@
 import "katex/dist/katex.min.css";
 import { render } from "preact";
 import { App } from "./App";
+import { VisualPreviewApp } from "./VisualPreviewApp";
 import "./styles.css";
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately
@@ -12,7 +13,12 @@ if (stylesheetLink) {
   }
 }
 
-const container = document.getElementById("prism-root");
-if (container) {
-  render(<App />, container);
+const previewContainer = document.getElementById("prism-preview-root");
+if (previewContainer) {
+  render(<VisualPreviewApp />, previewContainer);
+} else {
+  const container = document.getElementById("prism-root");
+  if (container) {
+    render(<App />, container);
+  }
 }

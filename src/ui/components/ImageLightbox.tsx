@@ -1,11 +1,23 @@
 import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { useI18n } from "../i18nContext";
-import { CheckIcon, CloseIcon, CopyIcon, DownloadIcon, NoteIcon } from "./Icons";
+import {
+  CheckIcon,
+  CloseIcon,
+  CopyIcon,
+  DownloadIcon,
+  ExternalWindowIcon,
+  NoteIcon,
+  SparklesIcon,
+} from "./Icons";
 
 export interface LightboxImage {
   src: string;
   alt: string;
+  model?: string;
+  provider?: string;
+  rawSvg?: string;
+  kind?: "svg" | "diagram" | "image";
 }
 
 async function copyImageDataUrlToClipboard(src: string): Promise<boolean> {
@@ -42,21 +54,36 @@ export function ImageLightbox({
   image,
   onClose,
   onSaveToNote,
+  onDownloadImage,
+  onOpenInWindow,
 }: {
   image: LightboxImage | null;
   onClose: () => void;
   onSaveToNote?: (src: string, alt: string) => void;
+  onDownloadImage?: (src: string, alt: string) => void;
+  onOpenInWindow?: (image: LightboxImage) => void;
 }): JSX.Element | null {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const [zoom, setZoom] = useState(1);
 
   useEffect(() => {
     setCopied(false);
+    setZoom(1);
     if (!image) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setZoom((z) => Math.min(4, Math.round(z * 1.25 * 100) / 100));
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.5, Math.round((z / 1.25) * 100) / 100));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoom(1);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -79,8 +106,62 @@ export function ImageLightbox({
     <div class="prism-lightbox-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
       <div class="prism-lightbox-content" onClick={(e) => e.stopPropagation()}>
         <div class="prism-lightbox-bar">
-          <span class="prism-lightbox-title">{image.alt}</span>
+          <div class="prism-lightbox-title-group">
+            <span class="prism-lightbox-title">{image.alt}</span>
+            {image.model && (
+              <span
+                class="prism-lightbox-model-badge"
+                title={image.provider ? `${image.provider} · ${image.model}` : image.model}
+              >
+                <SparklesIcon size={11} />
+                <span>
+                  {t("msg.generatedWithModel", {
+                    model: image.provider ? `${image.provider} · ${image.model}` : image.model,
+                  })}
+                </span>
+              </span>
+            )}
+          </div>
           <div class="prism-lightbox-actions">
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={t("preview.zoomOut")}
+              onClick={() => setZoom((z) => Math.max(0.5, Math.round((z / 1.25) * 100) / 100))}
+              disabled={zoom <= 0.5}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              class="prism-icon-btn prism-lightbox-zoom-pct"
+              title={t("preview.fit")}
+              onClick={() => setZoom(1)}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={t("preview.zoomIn")}
+              onClick={() => setZoom((z) => Math.min(4, Math.round(z * 1.25 * 100) / 100))}
+              disabled={zoom >= 4}
+            >
+              +
+            </button>
+            {onOpenInWindow && (
+              <button
+                type="button"
+                class="prism-icon-btn"
+                title={t("preview.openInWindow")}
+                onClick={() => {
+                  onOpenInWindow(image);
+                  onClose();
+                }}
+              >
+                <ExternalWindowIcon size={13} />
+              </button>
+            )}
             <button
               type="button"
               class="prism-icon-btn"
@@ -101,14 +182,23 @@ export function ImageLightbox({
                 <NoteIcon size={13} />
               </button>
             )}
-            <a
-              href={image.src}
-              download={`${image.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`}
+            <button
+              type="button"
               class="prism-icon-btn"
               title={t("msg.downloadImage")}
+              onClick={() => {
+                if (onDownloadImage) {
+                  onDownloadImage(image.src, image.alt);
+                  return;
+                }
+                const a = document.createElement("a");
+                a.href = image.src;
+                a.download = `${image.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`;
+                a.click();
+              }}
             >
               <DownloadIcon size={14} />
-            </a>
+            </button>
             <button
               type="button"
               class="prism-icon-btn"
@@ -119,7 +209,23 @@ export function ImageLightbox({
             </button>
           </div>
         </div>
-        <img src={image.src} alt={image.alt} class="prism-lightbox-img" />
+        <div
+          class="prism-lightbox-scroll"
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey || zoom > 1) {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+              setZoom((z) => Math.max(0.5, Math.min(4, Math.round(z * factor * 100) / 100)));
+            }
+          }}
+        >
+          <img
+            src={image.src}
+            alt={image.alt}
+            class="prism-lightbox-img"
+            style={zoom !== 1 ? { width: `${Math.round(zoom * 100)}%`, maxWidth: "none", maxHeight: "none" } : undefined}
+          />
+        </div>
       </div>
     </div>
   );

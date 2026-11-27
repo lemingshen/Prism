@@ -11,21 +11,23 @@ import { useI18n } from "../i18nContext";
 import {
   CloseIcon,
   EyeIcon,
+  FileTextIcon,
   FilterIcon,
   HighlighterIcon,
   QuoteIcon,
   SearchIcon,
   TagIcon,
 } from "./Icons";
-import { PrismSelect } from "./PrismSelect";
 
 interface AnnotationSearchDrawerProps {
   results: AnnotationSearchResult[];
-  collections: Array<{ key: string; name: string }>;
   tags: string[];
   loading: boolean;
   activeItemKey: string | null;
+  activeAttachmentKey?: string | null;
+  activeLibraryId?: number | null;
   activePaperTitle: string | null;
+  refreshToken?: number;
   onSearch: (query: AnnotationSearchQuery) => void;
   onJump: (ann: AnnotationSearchResult) => void;
   onAttachQuote: (ann: AnnotationSearchResult) => void;
@@ -48,11 +50,13 @@ function formatShortDate(iso: string): string {
 
 export function AnnotationSearchDrawer({
   results,
-  collections,
   tags,
   loading,
   activeItemKey,
+  activeAttachmentKey = null,
+  activeLibraryId = null,
   activePaperTitle,
+  refreshToken = 0,
   onSearch,
   onJump,
   onAttachQuote,
@@ -64,14 +68,12 @@ export function AnnotationSearchDrawer({
   const [tag, setTag] = useState("");
   const [color, setColor] = useState("");
   const [annotationType, setAnnotationType] = useState<"all" | AnnotationKind>("all");
-  const [author, setAuthor] = useState("");
-  const [collectionKey, setCollectionKey] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [onlyCurrentPaper, setOnlyCurrentPaper] = useState(false);
   const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hasActivePaper = Boolean(activeItemKey || activeAttachmentKey);
 
   const query = useMemo<AnnotationSearchQuery>(
     () => ({
@@ -80,12 +82,12 @@ export function AnnotationSearchDrawer({
       tag: tag.trim() || undefined,
       color: color || undefined,
       annotationType,
-      author: author.trim() || undefined,
-      collectionKey: collectionKey || undefined,
       dateFrom: dateFrom || undefined,
       dateTo: dateTo || undefined,
-      itemKey: onlyCurrentPaper && activeItemKey ? activeItemKey : undefined,
-      limit: 60,
+      itemKey: activeItemKey || undefined,
+      attachmentKey: activeAttachmentKey || undefined,
+      libraryID: activeLibraryId ?? undefined,
+      limit: 500,
     }),
     [
       text,
@@ -93,12 +95,11 @@ export function AnnotationSearchDrawer({
       tag,
       color,
       annotationType,
-      author,
-      collectionKey,
       dateFrom,
       dateTo,
-      onlyCurrentPaper,
       activeItemKey,
+      activeAttachmentKey,
+      activeLibraryId,
     ],
   );
 
@@ -106,12 +107,9 @@ export function AnnotationSearchDrawer({
     let count = 0;
     if (comment.trim()) count += 1;
     if (tag.trim()) count += 1;
-    if (author.trim()) count += 1;
-    if (collectionKey) count += 1;
     if (dateFrom || dateTo) count += 1;
-    if (onlyCurrentPaper && activeItemKey) count += 1;
     return count;
-  }, [comment, tag, author, collectionKey, dateFrom, dateTo, onlyCurrentPaper, activeItemKey]);
+  }, [comment, tag, dateFrom, dateTo]);
 
   const hasAnyFilter =
     Boolean(text.trim() || color || annotationType !== "all") || activeFilterCount > 0;
@@ -121,11 +119,12 @@ export function AnnotationSearchDrawer({
   }, []);
 
   useEffect(() => {
+    if (!hasActivePaper) return;
     const timer = setTimeout(() => {
       onSearch(query);
-    }, 180);
+    }, 150);
     return () => clearTimeout(timer);
-  }, [query, onSearch]);
+  }, [query, hasActivePaper, refreshToken, onSearch]);
 
   const handleResetFilters = () => {
     setText("");
@@ -133,12 +132,11 @@ export function AnnotationSearchDrawer({
     setTag("");
     setColor("");
     setAnnotationType("all");
-    setAuthor("");
-    setCollectionKey("");
     setDateFrom("");
     setDateTo("");
-    setOnlyCurrentPaper(false);
   };
+
+  const displayResults = hasActivePaper ? results : [];
 
   return (
     <section class="prism-ann-drawer" aria-label={t("annSearch.aria")}>
@@ -146,9 +144,11 @@ export function AnnotationSearchDrawer({
         <span class="prism-ann-head-title">
           <HighlighterIcon size={13} />
           <span>{t("annSearch.title")}</span>
-          <span class="prism-ann-count">
-            {loading ? "…" : `${results.length}`}
-          </span>
+          {hasActivePaper && (
+            <span class="prism-ann-count">
+              {loading ? "…" : `${displayResults.length}`}
+            </span>
+          )}
         </span>
         <div class="prism-ann-head-actions">
           {hasAnyFilter && (
@@ -167,6 +167,13 @@ export function AnnotationSearchDrawer({
         </div>
       </div>
 
+      {hasActivePaper && activePaperTitle && (
+        <div class="prism-ann-scope-bar" title={activePaperTitle}>
+          <FileTextIcon size={11} />
+          <span class="prism-ann-scope-title">{activePaperTitle}</span>
+        </div>
+      )}
+
       <div class="prism-ann-search-row">
         <div class="prism-ann-search-box">
           <SearchIcon size={13} class="prism-ann-search-icon" />
@@ -176,12 +183,13 @@ export function AnnotationSearchDrawer({
             class="prism-ann-search-input"
             placeholder={t("annSearch.placeholder")}
             value={text}
+            disabled={!hasActivePaper}
             onInput={(e) => setText((e.currentTarget as HTMLInputElement).value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();
-              } else if (e.key === "Enter") {
+              } else if (e.key === "Enter" && hasActivePaper) {
                 e.preventDefault();
                 onSearch(query);
               }
@@ -202,6 +210,7 @@ export function AnnotationSearchDrawer({
           type="button"
           class={`prism-ann-filter-toggle ${showMoreFilters || activeFilterCount > 0 ? "is-active" : ""}`}
           title={t("annSearch.filtersTooltip")}
+          disabled={!hasActivePaper}
           onClick={() => setShowMoreFilters((v) => !v)}
         >
           <FilterIcon size={12} />
@@ -212,45 +221,47 @@ export function AnnotationSearchDrawer({
         </button>
       </div>
 
-      <div class="prism-ann-quick-filters">
-        <div class="prism-ann-color-row" role="group" aria-label={t("annSearch.colorGroupAria")}>
-          <button
-            type="button"
-            class={`prism-ann-color-all ${color === "" ? "is-active" : ""}`}
-            title={t("annSearch.allColors")}
-            onClick={() => setColor("")}
-          >
-            {t("common.all")}
-          </button>
-          {ZOTERO_ANNOTATION_COLORS.map((c) => (
+      {hasActivePaper && (
+        <div class="prism-ann-quick-filters">
+          <div class="prism-ann-color-row" role="group" aria-label={t("annSearch.colorGroupAria")}>
             <button
-              key={c.hex}
               type="button"
-              class={`prism-ann-color-dot ${color === c.hex ? "is-active" : ""}`}
-              style={{ backgroundColor: c.hex }}
-              title={c.name}
-              aria-label={t("annSearch.filterByColor", { color: c.name })}
-              aria-pressed={color === c.hex}
-              onClick={() => setColor((prev) => (prev === c.hex ? "" : c.hex))}
-            />
-          ))}
-        </div>
-
-        <div class="prism-ann-type-row" role="group" aria-label={t("annSearch.typeGroupAria")}>
-          {ANNOTATION_TYPE_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              class={`prism-ann-type-chip ${annotationType === opt.value ? "is-active" : ""}`}
-              onClick={() => setAnnotationType(opt.value)}
+              class={`prism-ann-color-all ${color === "" ? "is-active" : ""}`}
+              title={t("annSearch.allColors")}
+              onClick={() => setColor("")}
             >
-              {t(opt.labelKey)}
+              {t("common.all")}
             </button>
-          ))}
-        </div>
-      </div>
+            {ZOTERO_ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                class={`prism-ann-color-dot ${color === c.hex ? "is-active" : ""}`}
+                style={{ backgroundColor: c.hex }}
+                title={c.name}
+                aria-label={t("annSearch.filterByColor", { color: c.name })}
+                aria-pressed={color === c.hex}
+                onClick={() => setColor((prev) => (prev === c.hex ? "" : c.hex))}
+              />
+            ))}
+          </div>
 
-      {showMoreFilters && (
+          <div class="prism-ann-type-row" role="group" aria-label={t("annSearch.typeGroupAria")}>
+            {ANNOTATION_TYPE_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                class={`prism-ann-type-chip ${annotationType === opt.value ? "is-active" : ""}`}
+                onClick={() => setAnnotationType(opt.value)}
+              >
+                {t(opt.labelKey)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {hasActivePaper && showMoreFilters && (
         <div class="prism-ann-more-filters">
           <div class="prism-ann-filters-grid">
             <label class="prism-ann-field">
@@ -280,32 +291,6 @@ export function AnnotationSearchDrawer({
               </datalist>
             </label>
             <label class="prism-ann-field">
-              <span>{t("annSearch.authorLabel")}</span>
-              <input
-                type="text"
-                class="prism-ann-input"
-                placeholder={t("annSearch.authorPh")}
-                value={author}
-                onInput={(e) => setAuthor((e.currentTarget as HTMLInputElement).value)}
-              />
-            </label>
-            <div class="prism-ann-field">
-              <span>{t("annSearch.collectionLabel")}</span>
-              <PrismSelect
-                size="sm"
-                value={collectionKey}
-                ariaLabel={t("annSearch.collectionAria")}
-                options={[
-                  { value: "", label: t("annSearch.allCollections") },
-                  ...collections.map((col) => ({
-                    value: col.key,
-                    label: col.name,
-                  })),
-                ]}
-                onChange={(val) => setCollectionKey(val)}
-              />
-            </div>
-            <label class="prism-ann-field">
               <span>{t("annSearch.fromDate")}</span>
               <input
                 type="date"
@@ -324,32 +309,18 @@ export function AnnotationSearchDrawer({
               />
             </label>
           </div>
-
-          {activeItemKey && (
-            <label class="prism-ann-scope-check">
-              <input
-                type="checkbox"
-                checked={onlyCurrentPaper}
-                onChange={(e) =>
-                  setOnlyCurrentPaper((e.currentTarget as HTMLInputElement).checked)
-                }
-              />
-              <span>
-                {t("annSearch.onlyCurrentPaper")}
-                {activePaperTitle ? ` (“${activePaperTitle.slice(0, 30)}${activePaperTitle.length > 30 ? "…" : ""}”)` : ""}
-              </span>
-            </label>
-          )}
         </div>
       )}
 
       <div class="prism-ann-results">
-        {loading && results.length === 0 ? (
+        {!hasActivePaper ? (
+          <div class="prism-ann-empty">{t("annSearch.noOpenPaper")}</div>
+        ) : loading && displayResults.length === 0 ? (
           <div class="prism-ann-empty">{t("annSearch.searching")}</div>
-        ) : results.length === 0 ? (
+        ) : displayResults.length === 0 ? (
           <div class="prism-ann-empty">{t("annSearch.empty")}</div>
         ) : (
-          results.map((ann) => (
+          displayResults.map((ann) => (
             <article
               key={ann.annotationKey}
               class="prism-ann-card"

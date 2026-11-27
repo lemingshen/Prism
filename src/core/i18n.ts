@@ -282,6 +282,10 @@ export function getLocalizedTaskRoleMeta(
     chat: { label: "providers.role.chat.label", desc: "providers.role.chat.desc" },
     fast: { label: "providers.role.fast.label", desc: "providers.role.fast.desc" },
     vision: { label: "providers.role.vision.label", desc: "providers.role.vision.desc" },
+    image_generation: {
+      label: "providers.role.image_generation.label",
+      desc: "providers.role.image_generation.desc",
+    },
     embedding: { label: "providers.role.embedding.label", desc: "providers.role.embedding.desc" },
   };
   const keys = keyMap[role];

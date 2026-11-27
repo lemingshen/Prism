@@ -602,17 +602,32 @@ export function filterAndRankAnnotations(
     query.annotationType && query.annotationType !== "all" ? query.annotationType : null;
   const authorQuery = (query.author ?? "").trim().toLowerCase();
   const collectionFilter = (query.collectionKey ?? "").trim();
+  const collectionFilterSet =
+    query.collectionKeys && query.collectionKeys.length > 0
+      ? new Set(query.collectionKeys.map((k) => k.trim()).filter(Boolean))
+      : collectionFilter
+        ? new Set([collectionFilter])
+        : null;
   const itemFilter = (query.itemKey ?? "").trim();
+  const attachmentFilter = (query.attachmentKey ?? "").trim();
   const dateFromMs = parseDateFloorMs(query.dateFrom);
   const dateToMs = parseDateCeilMs(query.dateTo);
-  const limit = Math.min(120, Math.max(1, query.limit ?? 50));
+  const limit = Math.min(500, Math.max(1, query.limit ?? 50));
 
   const scored: Array<{ rec: AnnotationSearchResult; score: number }> = [];
 
   for (const rec of records) {
-    if (itemFilter && rec.itemKey !== itemFilter) continue;
+    if (itemFilter || attachmentFilter) {
+      const matchesPaper =
+        (itemFilter && (rec.itemKey === itemFilter || rec.attachmentKey === itemFilter)) ||
+        (attachmentFilter &&
+          (rec.attachmentKey === attachmentFilter || rec.itemKey === attachmentFilter));
+      if (!matchesPaper) continue;
+    }
     if (typeFilter && rec.annotationType !== typeFilter) continue;
-    if (collectionFilter && !rec.collectionKeys.includes(collectionFilter)) continue;
+    if (collectionFilterSet && !rec.collectionKeys.some((ck) => collectionFilterSet.has(ck))) {
+      continue;
+    }
 
     if (colorFilterHex) {
       const recHex = normalizeAnnotationColor(rec.color).hex.toLowerCase();
@@ -645,6 +660,7 @@ export function filterAndRankAnnotations(
       const commentLower = rec.comment.toLowerCase();
       const titleLower = rec.paperTitle.toLowerCase();
       const tagsLower = rec.tags.join(" ").toLowerCase();
+      const metaLower = `${rec.colorName} p.${rec.pageNumber} p. ${rec.pageNumber} page ${rec.pageNumber}`.toLowerCase();
       let allMatched = true;
       for (const term of textTerms) {
         if (textLower.includes(term)) {
@@ -655,6 +671,8 @@ export function filterAndRankAnnotations(
           score += 2;
         } else if (titleLower.includes(term)) {
           score += 1.5;
+        } else if (metaLower.includes(term)) {
+          score += 1;
         } else {
           allMatched = false;
           break;
@@ -666,8 +684,17 @@ export function filterAndRankAnnotations(
     scored.push({ rec, score });
   }
 
+  const singlePaperBrowse = textTerms.length === 0 && Boolean(itemFilter || attachmentFilter);
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
+    if (singlePaperBrowse) {
+      if (a.rec.pageIndex !== b.rec.pageIndex) {
+        return a.rec.pageIndex - b.rec.pageIndex;
+      }
+      if (a.rec.sortIndex && b.rec.sortIndex && a.rec.sortIndex !== b.rec.sortIndex) {
+        return a.rec.sortIndex.localeCompare(b.rec.sortIndex);
+      }
+    }
     return (Date.parse(b.rec.dateModified) || 0) - (Date.parse(a.rec.dateModified) || 0);
   });
 

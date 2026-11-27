@@ -1,5 +1,9 @@
 import type { JSX } from "preact";
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  composeMcpSafetyPolicy,
+  decomposeMcpSafetyPolicy,
+} from "../../core/agentApproval";
 import {
   DEFAULT_FREE_SEARCH_ENGINES,
   FREE_SEARCH_ENGINE_LIST,
@@ -31,6 +35,7 @@ import { createUuid } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import {
   CheckIcon,
+  CloseIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
@@ -38,6 +43,7 @@ import {
   NoteIcon,
   PlusIcon,
   RefreshIcon,
+  SearchIcon,
   SparklesIcon,
   TrashIcon,
   ZapIcon,
@@ -47,6 +53,7 @@ import { PrismSelect } from "./PrismSelect";
 interface EcosystemSettingsProps {
   activeTab: "mcp" | "skills";
   state: EcosystemStateSnapshot | null;
+  navigationResetKey?: number;
   mcpTestResults: Record<string, { ok: boolean; message: string }>;
   testingMcpIds: Record<string, boolean>;
   skillBackupNotice: { ok: boolean; message: string } | null;
@@ -68,6 +75,7 @@ interface EcosystemSettingsProps {
 
 interface McpDraft {
   id: string;
+  isNew: boolean;
   name: string;
   transport: McpTransportType;
   enabled: boolean;
@@ -84,6 +92,7 @@ interface McpDraft {
 
 interface SkillDraft {
   id: string;
+  isNew: boolean;
   name: string;
   trigger: string;
   description: string;
@@ -173,6 +182,7 @@ const INBOUND_MODE_META: Array<{ id: InboundMcpMode; titleKey: I18nKey; descKey:
 export function EcosystemSettings({
   activeTab,
   state,
+  navigationResetKey = 0,
   mcpTestResults,
   testingMcpIds,
   skillBackupNotice,
@@ -204,9 +214,13 @@ export function EcosystemSettings({
 
   const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
   const [skillCategoryFilter, setSkillCategoryFilter] = useState<"all" | SkillCategory>("all");
+  const [skillSearchQuery, setSkillSearchQuery] = useState("");
   const [showImportBox, setShowImportBox] = useState(false);
   const [importMdText, setImportMdText] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const skillNameInputRef = useRef<HTMLInputElement>(null);
+  const mcpNameInputRef = useRef<HTMLInputElement>(null);
+  const importTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const inbound = state?.inboundMcp;
   const externalServers = state?.externalMcpServers ?? [];
@@ -218,6 +232,76 @@ export function EcosystemSettings({
     enabledFreeEngines: [...DEFAULT_FREE_SEARCH_ENGINES],
   };
   const skills = state?.skills ?? [];
+
+  const anyModalOpen = Boolean(skillDraft || showImportBox || mcpDraft);
+
+  useEffect(() => {
+    setMcpDraft(null);
+    setSkillDraft(null);
+    setShowImportBox(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (navigationResetKey > 0) {
+      setMcpDraft(null);
+      setSkillDraft(null);
+      setShowImportBox(false);
+      setSkillSearchQuery("");
+      setSkillCategoryFilter("all");
+    }
+  }, [navigationResetKey]);
+
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector(".prism-select-menu")) return;
+      event.preventDefault();
+      setSkillDraft(null);
+      setShowImportBox(false);
+      setMcpDraft(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [anyModalOpen]);
+
+  const activeSkillModalId = skillDraft?.id ?? null;
+  useEffect(() => {
+    if (activeSkillModalId) {
+      skillNameInputRef.current?.focus();
+    }
+  }, [activeSkillModalId]);
+
+  const activeMcpModalId = mcpDraft?.id ?? null;
+  useEffect(() => {
+    if (activeMcpModalId) {
+      mcpNameInputRef.current?.focus();
+    }
+  }, [activeMcpModalId]);
+
+  useEffect(() => {
+    if (showImportBox) {
+      importTextareaRef.current?.focus();
+    }
+  }, [showImportBox]);
+
+  const normalizedSkillQuery = skillSearchQuery.trim().toLowerCase();
+  const searchMatchedSkills = useMemo(() => {
+    if (!normalizedSkillQuery) return skills;
+    return skills.filter((s) => {
+      const haystack = [s.name, s.trigger, s.slug, s.description, ...(s.allowedTools ?? [])]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(normalizedSkillQuery);
+    });
+  }, [skills, normalizedSkillQuery]);
+
+  const filteredSkills = useMemo(() => {
+    if (skillCategoryFilter === "all") return searchMatchedSkills;
+    return searchMatchedSkills.filter(
+      (s) => normalizeSkillCategory(s.category, s.source) === skillCategoryFilter,
+    );
+  }, [searchMatchedSkills, skillCategoryFilter]);
 
   const effectiveWebProvider = webProvider ?? webSearch.provider;
   const effectiveWebMax = webMaxResults ?? webSearch.maxResults;
@@ -242,6 +326,7 @@ export function EcosystemSettings({
   const openNewMcpDraft = () => {
     setMcpDraft({
       id: `mcp-${createUuid().slice(0, 8)}`,
+      isNew: true,
       name: "",
       transport: "http",
       enabled: true,
@@ -260,6 +345,7 @@ export function EcosystemSettings({
   const openEditMcpDraft = (srv: ExternalMcpServerSummary) => {
     setMcpDraft({
       id: srv.id,
+      isNew: false,
       name: srv.name,
       transport: srv.transport,
       enabled: srv.enabled,
@@ -306,6 +392,7 @@ export function EcosystemSettings({
     setShowImportBox(false);
     setSkillDraft({
       id: `skill-${createUuid().slice(0, 8)}`,
+      isNew: true,
       name: "",
       trigger: "",
       description: "",
@@ -322,6 +409,7 @@ export function EcosystemSettings({
     setShowImportBox(false);
     setSkillDraft({
       id: skill.id,
+      isNew: false,
       name: skill.name,
       trigger: skill.trigger,
       description: skill.description,
@@ -363,7 +451,7 @@ export function EcosystemSettings({
     return (
       <section class="prism-settings-pane">
         {/* 1. Built-In Inbound Local MCP Server (FR-8.3) */}
-        <div class="prism-settings-section">
+        <div class="prism-settings-section" data-setting-id="mcp-inbound">
           <div class="prism-section-label">{t("mcp.inboundSection")}</div>
           <div class="prism-appearance-card">
             <div class="prism-index-status-head">
@@ -419,238 +507,22 @@ export function EcosystemSettings({
         </div>
 
         {/* 2. External Outbound MCP Servers (FR-8.4) */}
-        <div class="prism-settings-section">
+        <div class="prism-settings-section" data-setting-id="mcp-external">
           <div class="prism-mcp-section-head">
             <span class="prism-section-label">
               {t("mcp.externalSection", { count: externalServers.length })}
             </span>
-            {!mcpDraft && (
-              <button
-                type="button"
-                class="prism-btn-primary prism-btn-inline-icon"
-                onClick={openNewMcpDraft}
-              >
-                <PlusIcon size={13} />
-                <span>{t("mcp.addServerBtn")}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              class="prism-btn-primary prism-btn-inline-icon prism-btn-compact"
+              onClick={openNewMcpDraft}
+            >
+              <PlusIcon size={13} />
+              <span>{t("mcp.addServerBtn")}</span>
+            </button>
           </div>
 
-          {mcpDraft && (
-            <form class="prism-appearance-card prism-eco-form" onSubmit={handleSaveMcpForm}>
-              <div class="prism-eco-grid">
-                <label class="prism-field">
-                  <span class="prism-field-label">{t("mcp.serverName")}</span>
-                  <input
-                    type="text"
-                    class="prism-input"
-                    required
-                    placeholder={t("mcp.serverNamePh")}
-                    value={mcpDraft.name}
-                    onInput={(e) =>
-                      setMcpDraft({ ...mcpDraft, name: (e.currentTarget as HTMLInputElement).value })
-                    }
-                  />
-                </label>
-
-                <div class="prism-field">
-                  <span class="prism-field-label">{t("mcp.transport")}</span>
-                  <PrismSelect
-                    value={mcpDraft.transport}
-                    ariaLabel={t("mcp.transportAria")}
-                    options={[
-                      {
-                        value: "http",
-                        label: t("mcp.transportHttp"),
-                        description: t("mcp.transportHttpDesc"),
-                      },
-                      {
-                        value: "stdio",
-                        label: t("mcp.transportStdio"),
-                        description: t("mcp.transportStdioDesc"),
-                      },
-                    ]}
-                    onChange={(val) =>
-                      setMcpDraft({
-                        ...mcpDraft,
-                        transport: val as McpTransportType,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <div class="prism-field">
-                <span class="prism-field-label">{t("mcp.safetyPolicy")}</span>
-                <PrismSelect
-                  value={mcpDraft.safetyPolicy}
-                  ariaLabel={t("mcp.safetyPolicyAria")}
-                  options={[
-                    {
-                      value: "ask",
-                      label: t("mcp.policyAsk"),
-                      description: t("mcp.policyAskDesc"),
-                      badge: t("common.recommended"),
-                    },
-                    {
-                      value: "auto-read",
-                      label: t("mcp.policyAutoRead"),
-                      description: t("mcp.policyAutoReadDesc"),
-                    },
-                    {
-                      value: "trusted",
-                      label: t("mcp.policyTrusted"),
-                      description: t("mcp.policyTrustedDesc"),
-                    },
-                  ]}
-                  onChange={(val) =>
-                    setMcpDraft({
-                      ...mcpDraft,
-                      safetyPolicy: val as McpSafetyPolicy,
-                    })
-                  }
-                />
-              </div>
-
-              {mcpDraft.transport === "http" ? (
-                <>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("mcp.endpointUrl")}</span>
-                    <input
-                      type="url"
-                      class="prism-input"
-                      required
-                      placeholder="https://example.com/mcp or http://127.0.0.1:8000/mcp"
-                      value={mcpDraft.url}
-                      onInput={(e) =>
-                        setMcpDraft({ ...mcpDraft, url: (e.currentTarget as HTMLInputElement).value })
-                      }
-                    />
-                  </label>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("mcp.authTokenLabel")}</span>
-                    <div class="prism-key-row">
-                      <input
-                        type="password"
-                        class="prism-input"
-                        placeholder={
-                          mcpDraft.clearAuthToken
-                            ? t("mcp.tokenClearPh")
-                            : mcpDraft.hasExistingToken
-                              ? t("mcp.tokenSavedPh")
-                              : t("mcp.tokenOptionalPh")
-                        }
-                        value={mcpDraft.authTokenInput}
-                        onInput={(e) =>
-                          setMcpDraft({
-                            ...mcpDraft,
-                            authTokenInput: (e.currentTarget as HTMLInputElement).value,
-                            clearAuthToken: false,
-                          })
-                        }
-                      />
-                      {mcpDraft.hasExistingToken && !mcpDraft.clearAuthToken && (
-                        <button
-                          type="button"
-                          class="prism-btn-secondary"
-                          onClick={() =>
-                            setMcpDraft({
-                              ...mcpDraft,
-                              authTokenInput: "",
-                              clearAuthToken: true,
-                            })
-                          }
-                        >
-                          {t("mcp.removeToken")}
-                        </button>
-                      )}
-                    </div>
-                  </label>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("mcp.customHeaders")}</span>
-                    <textarea
-                      class="prism-input prism-input-area"
-                      rows={2}
-                      placeholder="X-Client: zotero-prism"
-                      value={mcpDraft.headersText}
-                      onInput={(e) =>
-                        setMcpDraft({
-                          ...mcpDraft,
-                          headersText: (e.currentTarget as HTMLTextAreaElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                </>
-              ) : (
-                <>
-                  <div class="prism-eco-grid">
-                    <label class="prism-field">
-                      <span class="prism-field-label">{t("mcp.execCommand")}</span>
-                      <input
-                        type="text"
-                        class="prism-input"
-                        required
-                        placeholder="/usr/local/bin/npx or python3"
-                        value={mcpDraft.command}
-                        onInput={(e) =>
-                          setMcpDraft({
-                            ...mcpDraft,
-                            command: (e.currentTarget as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </label>
-                    <label class="prism-field">
-                      <span class="prism-field-label">{t("mcp.execArgs")}</span>
-                      <input
-                        type="text"
-                        class="prism-input"
-                        placeholder="-y @modelcontextprotocol/server-arxiv"
-                        value={mcpDraft.argsText}
-                        onInput={(e) =>
-                          setMcpDraft({
-                            ...mcpDraft,
-                            argsText: (e.currentTarget as HTMLInputElement).value,
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("mcp.envVars")}</span>
-                    <textarea
-                      class="prism-input prism-input-area"
-                      rows={2}
-                      placeholder="LOG_LEVEL=warn"
-                      value={mcpDraft.envText}
-                      onInput={(e) =>
-                        setMcpDraft({
-                          ...mcpDraft,
-                          envText: (e.currentTarget as HTMLTextAreaElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                </>
-              )}
-
-              <div class="prism-index-action-row">
-                <button type="submit" class="prism-btn-primary">
-                  {t("mcp.saveServerBtn")}
-                </button>
-                <button
-                  type="button"
-                  class="prism-btn-secondary"
-                  onClick={() => setMcpDraft(null)}
-                >
-                  {t("common.cancel")}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {externalServers.length === 0 && !mcpDraft ? (
+          {externalServers.length === 0 ? (
             <div class="prism-empty-card">
               <div class="prism-empty-card-title">{t("mcp.emptyTitle")}</div>
               <p class="prism-empty-card-sub">{t("mcp.emptyDesc")}</p>
@@ -660,14 +532,21 @@ export function EcosystemSettings({
               {externalServers.map((srv) => {
                 const isTesting = Boolean(testingMcpIds[srv.id]);
                 const testRes = mcpTestResults[srv.id];
-                const policyLabel =
-                  srv.safetyPolicy === "ask"
-                    ? t("mcp.policyAsk")
-                    : srv.safetyPolicy === "auto-read"
-                      ? t("mcp.policyAutoRead")
-                      : t("mcp.policyTrusted");
+                const srvModes = decomposeMcpSafetyPolicy(srv.safetyPolicy);
+                const readModeShort =
+                  srvModes.read === "auto"
+                    ? t("mcp.policyModeAutoShort")
+                    : t("mcp.policyModeAskShort");
+                const writeModeShort =
+                  srvModes.write === "auto"
+                    ? t("mcp.policyModeAutoShort")
+                    : t("mcp.policyModeAskShort");
                 return (
-                  <div key={srv.id} class={`prism-provider-card ${srv.enabled ? "is-active" : ""}`}>
+                  <div
+                    key={srv.id}
+                    data-setting-id={`mcp-${srv.id}`}
+                    class={`prism-provider-card ${srv.enabled ? "is-active" : ""}`}
+                  >
                     <div class="prism-provider-card-top">
                       <div class="prism-provider-info">
                         <span class="prism-provider-name">
@@ -724,8 +603,15 @@ export function EcosystemSettings({
 
                     <div class="prism-cap-pills-row">
                       <span class="prism-cap-pill">{srv.transport.toUpperCase()}</span>
-                      <span class="prism-cap-pill">
-                        {t("mcp.policyPrefix", { policy: policyLabel })}
+                      <span
+                        class={`prism-cap-pill ${srvModes.read === "auto" ? "is-on" : ""}`}
+                      >
+                        {t("mcp.policyReadPill", { mode: readModeShort })}
+                      </span>
+                      <span
+                        class={`prism-cap-pill ${srvModes.write === "auto" ? "is-on" : ""}`}
+                      >
+                        {t("mcp.policyWritePill", { mode: writeModeShort })}
                       </span>
                       <span
                         class={`prism-cap-pill ${srv.health === "connected" ? "is-on" : ""}`}
@@ -747,7 +633,11 @@ export function EcosystemSettings({
                           <span
                             key={tool.qualifiedName}
                             class="prism-approval-tag"
-                            title={`${tool.qualifiedName} — ${tool.description}`}
+                            title={`[${
+                              tool.readOnlyHint
+                                ? t("approval.categoryRead")
+                                : t("approval.categoryWrite")
+                            }] ${tool.qualifiedName} — ${tool.description}`}
                           >
                             <ZapIcon size={9} />
                             <span>{tool.name}</span>
@@ -778,7 +668,7 @@ export function EcosystemSettings({
         </div>
 
         {/* 3. Web Search & Direct URL Fetch (FR-8.2) */}
-        <div class="prism-settings-section">
+        <div class="prism-settings-section" data-setting-id="mcp-web">
           <div class="prism-section-label">{t("mcp.webSection")}</div>
           <div class="prism-appearance-card">
             <span class="prism-field-hint">{t("mcp.webIntro")}</span>
@@ -956,31 +846,375 @@ export function EcosystemSettings({
             </div>
           </div>
         </div>
+
+        {mcpDraft && (
+          <div
+            class="prism-settings-modal-backdrop"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setMcpDraft(null);
+            }}
+          >
+            <div
+              class="prism-settings-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="prism-mcp-modal-title"
+            >
+              <div class="prism-settings-modal-head">
+                <div class="prism-settings-modal-head-main">
+                  <span class="prism-settings-modal-icon" aria-hidden="true">
+                    <GlobeIcon size={14} />
+                  </span>
+                  <h2 id="prism-mcp-modal-title" class="prism-settings-modal-title">
+                    {mcpDraft.isNew ? t("mcp.newServerTitle") : t("mcp.editServerTitle")}
+                  </h2>
+                  <span class="prism-skill-pill">{mcpDraft.transport.toUpperCase()}</span>
+                </div>
+                <button
+                  type="button"
+                  class="prism-settings-modal-close"
+                  aria-label={t("common.close")}
+                  onClick={() => setMcpDraft(null)}
+                >
+                  <CloseIcon size={15} />
+                </button>
+              </div>
+
+              <form class="prism-settings-modal-form" onSubmit={handleSaveMcpForm}>
+                <div class="prism-settings-modal-body">
+                  <div class="prism-eco-grid">
+                    <label class="prism-field">
+                      <span class="prism-field-label">{t("mcp.serverName")}</span>
+                      <input
+                        ref={mcpNameInputRef}
+                        type="text"
+                        class="prism-input"
+                        required
+                        placeholder={t("mcp.serverNamePh")}
+                        value={mcpDraft.name}
+                        onInput={(e) =>
+                          setMcpDraft({
+                            ...mcpDraft,
+                            name: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </label>
+
+                    <div class="prism-field">
+                      <span class="prism-field-label">{t("mcp.transport")}</span>
+                      <PrismSelect
+                        value={mcpDraft.transport}
+                        ariaLabel={t("mcp.transportAria")}
+                        options={[
+                          {
+                            value: "http",
+                            label: t("mcp.transportHttp"),
+                            description: t("mcp.transportHttpDesc"),
+                          },
+                          {
+                            value: "stdio",
+                            label: t("mcp.transportStdio"),
+                            description: t("mcp.transportStdioDesc"),
+                          },
+                        ]}
+                        onChange={(val) =>
+                          setMcpDraft({
+                            ...mcpDraft,
+                            transport: val as McpTransportType,
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div class="prism-field">
+                    <span class="prism-field-label">{t("mcp.permissionsLabel")}</span>
+                    {(() => {
+                      const draftModes = decomposeMcpSafetyPolicy(mcpDraft.safetyPolicy);
+                      return (
+                        <div class="prism-mcp-perm-box">
+                          <div class="prism-mcp-perm-row">
+                            <div class="prism-mcp-perm-copy">
+                              <div class="prism-mcp-perm-title-row">
+                                <span class="prism-perm-badge is-read">
+                                  {t("approval.categoryRead")}
+                                </span>
+                                <span class="prism-agent-approval-title">
+                                  {t("mcp.permissionsReadTitle")}
+                                </span>
+                              </div>
+                              <span class="prism-agent-approval-sub">
+                                {t("mcp.permissionsReadDesc")}
+                              </span>
+                            </div>
+                            <div
+                              class="prism-approval-mode-seg"
+                              role="radiogroup"
+                              aria-label={t("mcp.permissionsReadTitle")}
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={draftModes.read === "ask"}
+                                class={`prism-approval-mode-btn ${
+                                  draftModes.read === "ask" ? "is-active is-ask" : ""
+                                }`}
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    safetyPolicy: composeMcpSafetyPolicy("ask", draftModes.write),
+                                  })
+                                }
+                              >
+                                {t("settings.agentApprovalModeAsk")}
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={draftModes.read === "auto"}
+                                class={`prism-approval-mode-btn ${
+                                  draftModes.read === "auto" ? "is-active is-auto" : ""
+                                }`}
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    safetyPolicy: composeMcpSafetyPolicy("auto", draftModes.write),
+                                  })
+                                }
+                              >
+                                {t("settings.agentApprovalModeAuto")}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div class="prism-mcp-perm-row">
+                            <div class="prism-mcp-perm-copy">
+                              <div class="prism-mcp-perm-title-row">
+                                <span class="prism-perm-badge is-write">
+                                  {t("approval.categoryWrite")}
+                                </span>
+                                <span class="prism-agent-approval-title">
+                                  {t("mcp.permissionsWriteTitle")}
+                                </span>
+                              </div>
+                              <span class="prism-agent-approval-sub">
+                                {t("mcp.permissionsWriteDesc")}
+                              </span>
+                            </div>
+                            <div
+                              class="prism-approval-mode-seg"
+                              role="radiogroup"
+                              aria-label={t("mcp.permissionsWriteTitle")}
+                            >
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={draftModes.write === "ask"}
+                                class={`prism-approval-mode-btn ${
+                                  draftModes.write === "ask" ? "is-active is-ask" : ""
+                                }`}
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    safetyPolicy: composeMcpSafetyPolicy(draftModes.read, "ask"),
+                                  })
+                                }
+                              >
+                                {t("settings.agentApprovalModeAsk")}
+                              </button>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={draftModes.write === "auto"}
+                                class={`prism-approval-mode-btn ${
+                                  draftModes.write === "auto" ? "is-active is-auto" : ""
+                                }`}
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    safetyPolicy: composeMcpSafetyPolicy(draftModes.read, "auto"),
+                                  })
+                                }
+                              >
+                                {t("settings.agentApprovalModeAuto")}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {mcpDraft.transport === "http" ? (
+                    <>
+                      <label class="prism-field">
+                        <span class="prism-field-label">{t("mcp.endpointUrl")}</span>
+                        <input
+                          type="url"
+                          class="prism-input prism-input-mono"
+                          required
+                          placeholder="https://example.com/mcp or http://127.0.0.1:8000/mcp"
+                          value={mcpDraft.url}
+                          onInput={(e) =>
+                            setMcpDraft({
+                              ...mcpDraft,
+                              url: (e.currentTarget as HTMLInputElement).value,
+                            })
+                          }
+                        />
+                      </label>
+                      <label class="prism-field">
+                        <span class="prism-field-label">{t("mcp.authTokenLabel")}</span>
+                        <div class="prism-key-row">
+                          <input
+                            type="password"
+                            class="prism-input"
+                            placeholder={
+                              mcpDraft.clearAuthToken
+                                ? t("mcp.tokenClearPh")
+                                : mcpDraft.hasExistingToken
+                                  ? t("mcp.tokenSavedPh")
+                                  : t("mcp.tokenOptionalPh")
+                            }
+                            value={mcpDraft.authTokenInput}
+                            onInput={(e) =>
+                              setMcpDraft({
+                                ...mcpDraft,
+                                authTokenInput: (e.currentTarget as HTMLInputElement).value,
+                                clearAuthToken: false,
+                              })
+                            }
+                          />
+                          {mcpDraft.hasExistingToken && !mcpDraft.clearAuthToken && (
+                            <button
+                              type="button"
+                              class="prism-btn-secondary"
+                              onClick={() =>
+                                setMcpDraft({
+                                  ...mcpDraft,
+                                  authTokenInput: "",
+                                  clearAuthToken: true,
+                                })
+                              }
+                            >
+                              {t("mcp.removeToken")}
+                            </button>
+                          )}
+                        </div>
+                      </label>
+                      <label class="prism-field">
+                        <span class="prism-field-label">{t("mcp.customHeaders")}</span>
+                        <textarea
+                          class="prism-input prism-input-area prism-input-mono"
+                          rows={3}
+                          placeholder="X-Client: zotero-prism"
+                          value={mcpDraft.headersText}
+                          onInput={(e) =>
+                            setMcpDraft({
+                              ...mcpDraft,
+                              headersText: (e.currentTarget as HTMLTextAreaElement).value,
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <div class="prism-eco-grid">
+                        <label class="prism-field">
+                          <span class="prism-field-label">{t("mcp.execCommand")}</span>
+                          <input
+                            type="text"
+                            class="prism-input prism-input-mono"
+                            required
+                            placeholder="/usr/local/bin/npx or python3"
+                            value={mcpDraft.command}
+                            onInput={(e) =>
+                              setMcpDraft({
+                                ...mcpDraft,
+                                command: (e.currentTarget as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </label>
+                        <label class="prism-field">
+                          <span class="prism-field-label">{t("mcp.execArgs")}</span>
+                          <input
+                            type="text"
+                            class="prism-input prism-input-mono"
+                            placeholder="-y @modelcontextprotocol/server-arxiv"
+                            value={mcpDraft.argsText}
+                            onInput={(e) =>
+                              setMcpDraft({
+                                ...mcpDraft,
+                                argsText: (e.currentTarget as HTMLInputElement).value,
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+                      <label class="prism-field">
+                        <span class="prism-field-label">{t("mcp.envVars")}</span>
+                        <textarea
+                          class="prism-input prism-input-area prism-input-mono"
+                          rows={3}
+                          placeholder="LOG_LEVEL=warn"
+                          value={mcpDraft.envText}
+                          onInput={(e) =>
+                            setMcpDraft({
+                              ...mcpDraft,
+                              envText: (e.currentTarget as HTMLTextAreaElement).value,
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+
+                <div class="prism-settings-modal-foot">
+                  <span class="prism-settings-modal-foot-hint">{t("skills.escHint")}</span>
+                  <div class="prism-settings-modal-foot-actions">
+                    <button
+                      type="button"
+                      class="prism-btn-secondary"
+                      onClick={() => setMcpDraft(null)}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                    <button type="submit" class="prism-btn-primary">
+                      {t("mcp.saveServerBtn")}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </section>
     );
   }
 
   // Skills Management Tab (FR-8.5)
-  const filteredSkills =
-    skillCategoryFilter === "all"
-      ? skills
-      : skills.filter(
-          (s) => normalizeSkillCategory(s.category, s.source) === skillCategoryFilter,
-        );
+  const isFiltered = skillCategoryFilter !== "all" || normalizedSkillQuery.length > 0;
+  const skillsCountText = isFiltered
+    ? `${filteredSkills.length} / ${skills.length}`
+    : String(filteredSkills.length);
 
-  const skillsCountText =
-    skillCategoryFilter !== "all"
-      ? `${filteredSkills.length} / ${skills.length}`
-      : String(filteredSkills.length);
+  const draftPreviewTrigger =
+    skillDraft && (skillDraft.trigger.trim() || skillDraft.name.trim())
+      ? `/${slugifySkillTrigger(skillDraft.trigger || skillDraft.name)}`
+      : null;
 
   return (
     <section class="prism-settings-pane">
-      <div class="prism-settings-section">
-        <div class="prism-mcp-section-head">
+      <div class="prism-settings-section" data-setting-id="skills-library">
+        <div class="prism-skills-head">
           <span class="prism-section-label">
             {t("skills.sectionTitle", { count: skillsCountText })}
           </span>
-          <div class="prism-index-action-row">
+          <div class="prism-skills-toolbar-actions">
             <input
               ref={fileInputRef}
               type="file"
@@ -990,21 +1224,28 @@ export function EcosystemSettings({
                 const file = (e.currentTarget as HTMLInputElement).files?.[0];
                 if (!file) return;
                 void file.text().then((txt) => {
-                  if (txt.trim()) onImportSkillMarkdown(txt);
+                  if (txt.trim()) {
+                    onImportSkillMarkdown(txt);
+                    setImportMdText("");
+                    setShowImportBox(false);
+                  }
                 });
                 (e.currentTarget as HTMLInputElement).value = "";
               }}
             />
             <button
               type="button"
-              class="prism-btn-secondary"
-              onClick={() => setShowImportBox((v) => !v)}
+              class="prism-btn-secondary prism-btn-compact"
+              onClick={() => {
+                setSkillDraft(null);
+                setShowImportBox(true);
+              }}
             >
               {t("skills.importBtn")}
             </button>
             <button
               type="button"
-              class="prism-btn-secondary prism-btn-inline-icon"
+              class="prism-btn-secondary prism-btn-inline-icon prism-btn-compact"
               title={t("skills.backupTooltip")}
               onClick={onBackupSkillsToNote}
             >
@@ -1014,7 +1255,7 @@ export function EcosystemSettings({
             {onRestoreSkillsFromNote && (
               <button
                 type="button"
-                class="prism-btn-secondary prism-btn-inline-icon"
+                class="prism-btn-secondary prism-btn-inline-icon prism-btn-compact"
                 title={t("skills.restoreTooltip")}
                 onClick={onRestoreSkillsFromNote}
               >
@@ -1024,7 +1265,7 @@ export function EcosystemSettings({
             )}
             <button
               type="button"
-              class="prism-btn-primary prism-btn-inline-icon"
+              class="prism-btn-primary prism-btn-inline-icon prism-btn-compact"
               onClick={openNewSkillDraft}
             >
               <PlusIcon size={13} />
@@ -1039,29 +1280,234 @@ export function EcosystemSettings({
           </div>
         )}
 
-        {showImportBox && (
-          <div class="prism-appearance-card prism-eco-form">
-            <span class="prism-field-hint">{t("skills.importHint")}</span>
-            <textarea
-              class="prism-input prism-input-area"
-              rows={6}
-              placeholder={`---\nname: "Statistical Rigor Audit"\ntrigger: /stats-audit\ndescription: "Check sample sizes, p-values, and confidence intervals."\nallowed-tools: [read_paper_pages]\n---\n\nInspect every statistical test reported in the paper...`}
-              value={importMdText}
-              onInput={(e) => setImportMdText((e.currentTarget as HTMLTextAreaElement).value)}
+        <div class="prism-skills-controls">
+          <div class="prism-skills-search-wrap">
+            <span class="prism-skills-search-icon" aria-hidden="true">
+              <SearchIcon size={13} />
+            </span>
+            <input
+              type="text"
+              class="prism-skills-search-input"
+              aria-label={t("skills.searchAria")}
+              placeholder={t("skills.searchPh")}
+              value={skillSearchQuery}
+              onInput={(e) => setSkillSearchQuery((e.currentTarget as HTMLInputElement).value)}
             />
-            <div class="prism-index-action-row">
+            {skillSearchQuery && (
               <button
                 type="button"
-                class="prism-btn-primary"
-                disabled={!importMdText.trim()}
+                class="prism-skills-search-clear"
+                aria-label={t("common.clear")}
+                title={t("common.clear")}
+                onClick={() => setSkillSearchQuery("")}
+              >
+                <CloseIcon size={12} />
+              </button>
+            )}
+          </div>
+
+          <div class="prism-skill-filter-bar" role="tablist" aria-label={t("skills.filterAria")}>
+            {SKILL_FILTER_IDS.map((tabId) => {
+              const totalCount =
+                tabId === "all"
+                  ? skills.length
+                  : skills.filter(
+                      (s) => normalizeSkillCategory(s.category, s.source) === tabId,
+                    ).length;
+              if (tabId !== "all" && totalCount === 0 && skillCategoryFilter !== tabId) {
+                return null;
+              }
+              const visibleCount =
+                tabId === "all"
+                  ? searchMatchedSkills.length
+                  : searchMatchedSkills.filter(
+                      (s) => normalizeSkillCategory(s.category, s.source) === tabId,
+                    ).length;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  role="tab"
+                  aria-selected={skillCategoryFilter === tabId}
+                  class={`prism-skill-filter-pill ${skillCategoryFilter === tabId ? "is-active" : ""} ${
+                    visibleCount === 0 && skillCategoryFilter !== tabId ? "is-zero" : ""
+                  }`}
+                  onClick={() => setSkillCategoryFilter(tabId)}
+                >
+                  <span>{getSkillCategoryLabel(tabId, locale)}</span>
+                  <span class="prism-skill-filter-count">{visibleCount}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {filteredSkills.length === 0 ? (
+          <div class="prism-empty-card prism-skills-empty">
+            <div class="prism-empty-card-title">{t("skills.noMatchesTitle")}</div>
+            <p class="prism-empty-card-sub">{t("skills.noMatchesDesc")}</p>
+            {isFiltered && (
+              <button
+                type="button"
+                class="prism-btn-secondary prism-btn-compact"
                 onClick={() => {
-                  onImportSkillMarkdown(importMdText);
-                  setImportMdText("");
-                  setShowImportBox(false);
+                  setSkillSearchQuery("");
+                  setSkillCategoryFilter("all");
                 }}
               >
-                {t("skills.importPastedBtn")}
+                {t("skills.clearFiltersBtn")}
               </button>
+            )}
+          </div>
+        ) : (
+          <div class="prism-skill-list">
+            {filteredSkills.map((skill) => {
+              const isEditing = skillDraft?.id === skill.id;
+              return (
+                <div
+                  key={skill.id}
+                  data-setting-id={`skill-${skill.id}`}
+                  class={`prism-skill-card ${skill.enabled ? "" : "is-disabled"} ${
+                    isEditing ? "is-editing" : ""
+                  }`}
+                  onDblClick={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest("button, input, label, a")) return;
+                    openEditSkillDraft(skill);
+                  }}
+                >
+                  <div class="prism-skill-card-head">
+                    <div class="prism-skill-title-group">
+                      <span class="prism-skill-icon" aria-hidden="true">
+                        <SparklesIcon size={13} />
+                      </span>
+                      <span class="prism-skill-title">{skill.name}</span>
+                      <code class="prism-skill-trig-code">{skill.trigger}</code>
+                    </div>
+
+                    <div class="prism-skill-actions">
+                      <button
+                        type="button"
+                        class="prism-btn-mini prism-btn-inline-icon prism-skill-edit-btn"
+                        title={t("skills.editTooltip")}
+                        onClick={() => openEditSkillDraft(skill)}
+                      >
+                        <EditIcon size={11} />
+                        <span>{t("common.edit")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-btn-mini"
+                        title={t("skills.exportTooltip")}
+                        aria-label={t("skills.exportTooltip")}
+                        onClick={() => onExportSkillMarkdown?.(skill.id)}
+                      >
+                        <DownloadIcon size={12} />
+                      </button>
+                      {skill.source === "user" && (
+                        <button
+                          type="button"
+                          class="prism-btn-mini is-danger"
+                          title={t("skills.deleteTooltip")}
+                          aria-label={t("skills.deleteTooltip")}
+                          onClick={() => onDeleteSkill(skill.id)}
+                        >
+                          <TrashIcon size={12} />
+                        </button>
+                      )}
+                      <span class="prism-skill-action-sep" aria-hidden="true" />
+                      <label class="prism-toggle-inline" title={t("skills.toggleTooltip")}>
+                        <span class="prism-toggle-switch is-sm">
+                          <input
+                            type="checkbox"
+                            aria-label={`${skill.name} — ${t("skills.toggleTooltip")}`}
+                            checked={skill.enabled}
+                            onChange={(e) =>
+                              onToggleSkill(skill.id, (e.currentTarget as HTMLInputElement).checked)
+                            }
+                          />
+                          <span class="prism-toggle-track" aria-hidden="true" />
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {skill.description && <p class="prism-skill-desc">{skill.description}</p>}
+
+                  <div class="prism-skill-meta">
+                    <span class="prism-skill-pill">
+                      {getSkillCategoryLabel(
+                        normalizeSkillCategory(skill.category, skill.source),
+                        locale,
+                      )}
+                    </span>
+                    <span
+                      class={`prism-skill-pill ${skill.source === "user" ? "is-custom" : ""}`}
+                    >
+                      {skill.source === "builtin" ? t("common.builtin") : t("common.custom")}
+                    </span>
+                    {skill.disableTools ? (
+                      <span class="prism-skill-pill is-notools">{t("skills.noToolsBadge")}</span>
+                    ) : (
+                      skill.allowedTools?.map((toolName) => (
+                        <span key={toolName} class="prism-skill-pill is-tool">
+                          {toolName}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {showImportBox && (
+        <div
+          class="prism-settings-modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowImportBox(false);
+          }}
+        >
+          <div
+            class="prism-settings-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="prism-skill-import-title"
+          >
+            <div class="prism-settings-modal-head">
+              <div class="prism-settings-modal-head-main">
+                <span class="prism-settings-modal-icon" aria-hidden="true">
+                  <NoteIcon size={14} />
+                </span>
+                <h2 id="prism-skill-import-title" class="prism-settings-modal-title">
+                  {t("skills.importModalTitle")}
+                </h2>
+              </div>
+              <button
+                type="button"
+                class="prism-settings-modal-close"
+                aria-label={t("common.close")}
+                onClick={() => setShowImportBox(false)}
+              >
+                <CloseIcon size={15} />
+              </button>
+            </div>
+
+            <div class="prism-settings-modal-body">
+              <span class="prism-field-hint">{t("skills.importHint")}</span>
+              <textarea
+                ref={importTextareaRef}
+                class="prism-input prism-input-area prism-input-mono prism-skill-instructions-area"
+                rows={10}
+                placeholder={`---\nname: "Statistical Rigor Audit"\ntrigger: /stats-audit\ndescription: "Check sample sizes, p-values, and confidence intervals."\nallowed-tools: [read_paper_pages]\n---\n\nInspect every statistical test reported in the paper...`}
+                value={importMdText}
+                onInput={(e) => setImportMdText((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </div>
+
+            <div class="prism-settings-modal-foot">
               <button
                 type="button"
                 class="prism-btn-secondary"
@@ -1069,256 +1515,226 @@ export function EcosystemSettings({
               >
                 {t("skills.chooseFileBtn")}
               </button>
-              <button
-                type="button"
-                class="prism-btn-secondary"
-                onClick={() => setShowImportBox(false)}
-              >
-                {t("common.cancel")}
-              </button>
+              <div class="prism-settings-modal-foot-actions">
+                <button
+                  type="button"
+                  class="prism-btn-secondary"
+                  onClick={() => setShowImportBox(false)}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-primary"
+                  disabled={!importMdText.trim()}
+                  onClick={() => {
+                    onImportSkillMarkdown(importMdText);
+                    setImportMdText("");
+                    setShowImportBox(false);
+                  }}
+                >
+                  {t("skills.importPastedBtn")}
+                </button>
+              </div>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {skillDraft && (
-          <form class="prism-appearance-card prism-eco-form" onSubmit={handleSaveSkillForm}>
-            <div class="prism-eco-grid">
-              <label class="prism-field">
-                <span class="prism-field-label">{t("skills.skillName")}</span>
-                <input
-                  type="text"
-                  class="prism-input"
-                  required
-                  placeholder={t("skills.skillNamePh")}
-                  value={skillDraft.name}
-                  onInput={(e) =>
-                    setSkillDraft({
-                      ...skillDraft,
-                      name: (e.currentTarget as HTMLInputElement).value,
-                    })
-                  }
-                />
-              </label>
-              <label class="prism-field">
-                <span class="prism-field-label">{t("skills.slashTrigger")}</span>
-                <input
-                  type="text"
-                  class="prism-input"
-                  placeholder="/review-matrix"
-                  value={skillDraft.trigger}
-                  onInput={(e) =>
-                    setSkillDraft({
-                      ...skillDraft,
-                      trigger: (e.currentTarget as HTMLInputElement).value,
-                    })
-                  }
-                />
-              </label>
-            </div>
-
-            <label class="prism-field">
-              <span class="prism-field-label">{t("skills.description")}</span>
-              <input
-                type="text"
-                class="prism-input"
-                placeholder={t("skills.descriptionPh")}
-                value={skillDraft.description}
-                onInput={(e) =>
-                  setSkillDraft({
-                    ...skillDraft,
-                    description: (e.currentTarget as HTMLInputElement).value,
-                  })
-                }
-              />
-            </label>
-
-            <div class="prism-eco-grid">
-              <label class="prism-field">
-                <span class="prism-field-label">{t("skills.category")}</span>
-                <PrismSelect
-                  value={skillDraft.category}
-                  options={(Object.keys(SKILL_CATEGORY_LABELS) as SkillCategory[]).map((cat) => ({
-                    value: cat,
-                    label: getSkillCategoryLabel(cat, locale),
-                  }))}
-                  onChange={(val) =>
-                    setSkillDraft({
-                      ...skillDraft,
-                      category: val as SkillCategory,
-                    })
-                  }
-                />
-              </label>
-              <label class="prism-field">
-                <span class="prism-field-label">{t("skills.recTools")}</span>
-                <input
-                  type="text"
-                  class="prism-input"
-                  disabled={skillDraft.disableTools}
-                  placeholder={
-                    skillDraft.disableTools
-                      ? t("skills.recToolsDisabledPh")
-                      : "read_paper_pages, semantic_search_library, create_note"
-                  }
-                  value={skillDraft.allowedToolsText}
-                  onInput={(e) =>
-                    setSkillDraft({
-                      ...skillDraft,
-                      allowedToolsText: (e.currentTarget as HTMLInputElement).value,
-                    })
-                  }
-                />
-              </label>
-            </div>
-
-            <label class="prism-toggle-inline">
-              <span class="prism-toggle-switch is-sm">
-                <input
-                  type="checkbox"
-                  checked={skillDraft.disableTools}
-                  onChange={(e) =>
-                    setSkillDraft({
-                      ...skillDraft,
-                      disableTools: (e.currentTarget as HTMLInputElement).checked,
-                    })
-                  }
-                />
-                <span class="prism-toggle-track" aria-hidden="true" />
-              </span>
-              <span>{t("skills.noToolsToggle")}</span>
-            </label>
-
-            <label class="prism-field">
-              <span class="prism-field-label">{t("skills.instructionsLabel")}</span>
-              <textarea
-                class="prism-input prism-input-area"
-                rows={6}
-                required
-                placeholder={t("skills.instructionsPh")}
-                value={skillDraft.instructions}
-                onInput={(e) =>
-                  setSkillDraft({
-                    ...skillDraft,
-                    instructions: (e.currentTarget as HTMLTextAreaElement).value,
-                  })
-                }
-              />
-            </label>
-
-            <div class="prism-index-action-row">
-              <button type="submit" class="prism-btn-primary">
-                {t("skills.saveSkillBtn")}
-              </button>
+      {skillDraft && (
+        <div
+          class="prism-settings-modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSkillDraft(null);
+          }}
+        >
+          <div
+            class="prism-settings-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="prism-skill-editor-title"
+          >
+            <div class="prism-settings-modal-head">
+              <div class="prism-settings-modal-head-main">
+                <span class="prism-settings-modal-icon" aria-hidden="true">
+                  <SparklesIcon size={14} />
+                </span>
+                <h2 id="prism-skill-editor-title" class="prism-settings-modal-title">
+                  {skillDraft.isNew ? t("skills.newModalTitle") : t("skills.editModalTitle")}
+                </h2>
+                {draftPreviewTrigger && (
+                  <code class="prism-skill-trig-code">{draftPreviewTrigger}</code>
+                )}
+                <span
+                  class={`prism-skill-pill ${skillDraft.source === "user" ? "is-custom" : ""}`}
+                >
+                  {skillDraft.source === "builtin" ? t("common.builtin") : t("common.custom")}
+                </span>
+              </div>
               <button
                 type="button"
-                class="prism-btn-secondary"
+                class="prism-settings-modal-close"
+                aria-label={t("common.close")}
                 onClick={() => setSkillDraft(null)}
               >
-                {t("common.cancel")}
+                <CloseIcon size={15} />
               </button>
             </div>
-          </form>
-        )}
 
-        <div class="prism-skill-filter-bar" role="tablist" aria-label={t("skills.filterAria")}>
-          {SKILL_FILTER_IDS.map((tabId) => {
-            const count =
-              tabId === "all"
-                ? skills.length
-                : skills.filter(
-                    (s) => normalizeSkillCategory(s.category, s.source) === tabId,
-                  ).length;
-            if (tabId !== "all" && count === 0) return null;
-            return (
-              <button
-                key={tabId}
-                type="button"
-                role="tab"
-                aria-selected={skillCategoryFilter === tabId}
-                class={`prism-skill-filter-pill ${skillCategoryFilter === tabId ? "is-active" : ""}`}
-                onClick={() => setSkillCategoryFilter(tabId)}
-              >
-                <span>{getSkillCategoryLabel(tabId, locale)}</span>
-                <span class="prism-skill-filter-count">{count}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div class="prism-provider-list">
-          {filteredSkills.map((skill) => (
-            <div key={skill.id} class={`prism-provider-card ${skill.enabled ? "is-active" : ""}`}>
-              <div class="prism-provider-card-top">
-                <div class="prism-provider-info">
-                  <span class="prism-provider-name">
-                    <SparklesIcon size={12} /> {skill.name}{" "}
-                    <code class="prism-skill-trig-code">{skill.trigger}</code>
-                  </span>
-                  <span class="prism-provider-model">{skill.description}</span>
+            <form class="prism-settings-modal-form" onSubmit={handleSaveSkillForm}>
+              <div class="prism-settings-modal-body">
+                <div class="prism-eco-grid">
+                  <label class="prism-field">
+                    <span class="prism-field-label">{t("skills.skillName")}</span>
+                    <input
+                      ref={skillNameInputRef}
+                      type="text"
+                      class="prism-input"
+                      required
+                      placeholder={t("skills.skillNamePh")}
+                      value={skillDraft.name}
+                      onInput={(e) =>
+                        setSkillDraft({
+                          ...skillDraft,
+                          name: (e.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </label>
+                  <label class="prism-field">
+                    <span class="prism-field-label">{t("skills.slashTrigger")}</span>
+                    <input
+                      type="text"
+                      class="prism-input prism-input-mono"
+                      placeholder="/review-matrix"
+                      value={skillDraft.trigger}
+                      onInput={(e) =>
+                        setSkillDraft({
+                          ...skillDraft,
+                          trigger: (e.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </label>
                 </div>
-                <div class="prism-provider-actions">
-                  <label class="prism-toggle-inline" title={t("skills.toggleTooltip")}>
+
+                <label class="prism-field">
+                  <span class="prism-field-label">{t("skills.description")}</span>
+                  <input
+                    type="text"
+                    class="prism-input"
+                    placeholder={t("skills.descriptionPh")}
+                    value={skillDraft.description}
+                    onInput={(e) =>
+                      setSkillDraft({
+                        ...skillDraft,
+                        description: (e.currentTarget as HTMLInputElement).value,
+                      })
+                    }
+                  />
+                </label>
+
+                <div class="prism-eco-grid">
+                  <div class="prism-field">
+                    <span class="prism-field-label">{t("skills.category")}</span>
+                    <PrismSelect
+                      value={skillDraft.category}
+                      ariaLabel={t("skills.category")}
+                      options={(Object.keys(SKILL_CATEGORY_LABELS) as SkillCategory[]).map(
+                        (cat) => ({
+                          value: cat,
+                          label: getSkillCategoryLabel(cat, locale),
+                        }),
+                      )}
+                      onChange={(val) =>
+                        setSkillDraft({
+                          ...skillDraft,
+                          category: val as SkillCategory,
+                        })
+                      }
+                    />
+                  </div>
+                  <label class="prism-field">
+                    <span class="prism-field-label">{t("skills.recTools")}</span>
+                    <input
+                      type="text"
+                      class="prism-input prism-input-mono"
+                      disabled={skillDraft.disableTools}
+                      placeholder={
+                        skillDraft.disableTools
+                          ? t("skills.recToolsDisabledPh")
+                          : "read_paper_pages, semantic_search_library, create_note"
+                      }
+                      value={skillDraft.allowedToolsText}
+                      onInput={(e) =>
+                        setSkillDraft({
+                          ...skillDraft,
+                          allowedToolsText: (e.currentTarget as HTMLInputElement).value,
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+
+                <div class="prism-modal-option-row">
+                  <label class="prism-toggle-inline">
                     <span class="prism-toggle-switch is-sm">
                       <input
                         type="checkbox"
-                        checked={skill.enabled}
+                        checked={skillDraft.disableTools}
                         onChange={(e) =>
-                          onToggleSkill(skill.id, (e.currentTarget as HTMLInputElement).checked)
+                          setSkillDraft({
+                            ...skillDraft,
+                            disableTools: (e.currentTarget as HTMLInputElement).checked,
+                          })
                         }
                       />
                       <span class="prism-toggle-track" aria-hidden="true" />
                     </span>
-                    <span>{t("common.enabled")}</span>
+                    <span>{t("skills.noToolsToggle")}</span>
                   </label>
+                </div>
+
+                <label class="prism-field">
+                  <div class="prism-field-label-row">
+                    <span class="prism-field-label">{t("skills.instructionsLabel")}</span>
+                    <span class="prism-field-hint">{t("skills.instructionsHint")}</span>
+                  </div>
+                  <textarea
+                    class="prism-input prism-input-area prism-input-mono prism-skill-instructions-area"
+                    rows={10}
+                    required
+                    placeholder={t("skills.instructionsPh")}
+                    value={skillDraft.instructions}
+                    onInput={(e) =>
+                      setSkillDraft({
+                        ...skillDraft,
+                        instructions: (e.currentTarget as HTMLTextAreaElement).value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div class="prism-settings-modal-foot">
+                <span class="prism-settings-modal-foot-hint">{t("skills.escHint")}</span>
+                <div class="prism-settings-modal-foot-actions">
                   <button
                     type="button"
-                    class="prism-btn-mini"
-                    title={t("skills.editTooltip")}
-                    onClick={() => openEditSkillDraft(skill)}
+                    class="prism-btn-secondary"
+                    onClick={() => setSkillDraft(null)}
                   >
-                    <EditIcon size={11} />
+                    {t("common.cancel")}
                   </button>
-                  <button
-                    type="button"
-                    class="prism-btn-mini"
-                    title={t("skills.exportTooltip")}
-                    onClick={() => onExportSkillMarkdown?.(skill.id)}
-                  >
-                    <DownloadIcon size={11} />
+                  <button type="submit" class="prism-btn-primary">
+                    {t("skills.saveSkillBtn")}
                   </button>
-                  {skill.source === "user" && (
-                    <button
-                      type="button"
-                      class="prism-btn-mini is-danger"
-                      title={t("skills.deleteTooltip")}
-                      onClick={() => onDeleteSkill(skill.id)}
-                    >
-                      <TrashIcon size={11} />
-                    </button>
-                  )}
                 </div>
               </div>
-              <div class="prism-cap-pills-row">
-                <span class="prism-cap-pill">
-                  {getSkillCategoryLabel(normalizeSkillCategory(skill.category, skill.source), locale)}
-                </span>
-                <span class="prism-cap-pill">
-                  {skill.source === "builtin" ? t("common.builtin") : t("common.custom")}
-                </span>
-                {skill.disableTools ? (
-                  <span class="prism-cap-pill">{t("skills.noToolsBadge")}</span>
-                ) : (
-                  skill.allowedTools?.map((toolName) => (
-                    <span key={toolName} class="prism-cap-pill">
-                      {toolName}
-                    </span>
-                  ))
-                )}
-              </div>
-            </div>
-          ))}
+            </form>
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }

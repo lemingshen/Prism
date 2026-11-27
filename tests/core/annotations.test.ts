@@ -327,4 +327,33 @@ describe("Library-wide multi-facet annotation search (FR-5.2)", () => {
     });
     expect(matches.map((r) => r.annotationKey)).toEqual(["ANN1", "ANN3"]);
   });
+
+  it("sorts paper-scoped browsing in reading order and supports >120 annotations without silent truncation", () => {
+    const manyRecords: AnnotationSearchResult[] = Array.from({ length: 145 }, (_, idx) => ({
+      annotationKey: `A${idx}`,
+      itemKey: "OPEN_PAPER",
+      attachmentKey: "OPEN_PDF",
+      paperTitle: "Heavily Annotated Paper",
+      authorsSummary: "Author A",
+      collectionKeys: [],
+      annotationType: "highlight",
+      color: "#ffd400",
+      colorName: "Yellow",
+      pageNumber: (145 - idx), // intentionally inserted in reverse page order
+      pageIndex: (144 - idx),
+      sortIndex: `${String(144 - idx).padStart(5, "0")}|000000|00100`,
+      text: `Highlight number ${idx}`,
+      comment: "",
+      tags: [],
+      dateModified: "2026-05-01T00:00:00Z",
+    }));
+
+    const results = filterAndRankAnnotations(manyRecords, {
+      itemKey: "OPEN_PAPER",
+      limit: 500,
+    });
+    expect(results).toHaveLength(145);
+    expect(results[0]?.pageNumber).toBe(1);
+    expect(results[144]?.pageNumber).toBe(145);
+  });
 });

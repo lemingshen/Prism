@@ -10,9 +10,17 @@
  *   and updates changed items asynchronously in debounced background batches without freezing UI.
  */
 
+import {
+  buildCollectionPaths,
+  getDescendantCollectionKeys,
+  resolveCollectionReferences,
+} from "../core/libraryMutations";
 import { isLocalEndpointUrl, isPrivacyGuardActive } from "../core/privacyGuard";
 import { generateEmbeddings, type FetchLike, type ProviderRuntime } from "../core/providers/client";
-import { resolveProviderForTask } from "../core/providers/routing";
+import {
+  materializeProfileWithModel,
+  resolveProviderForTask,
+} from "../core/providers/routing";
 import {
   buildTier1DocumentText,
   createEmptySemanticIndex,
@@ -31,7 +39,7 @@ import type {
 } from "../core/types";
 import { redactSecrets } from "../core/redact";
 import { getPref, setPref } from "../utils/prefs";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
 import { extractPaperBundle } from "./pdfTextIndex";
 import {
@@ -81,7 +89,11 @@ function stripHtml(html: string): string {
 
 function isInternalItem(item: Zotero.Item): boolean {
   try {
-    if (item.hasTag?.(PRISM_CHAT_STORE_TAG) || item.hasTag?.(PRISM_WORKSPACE_TAG)) {
+    if (
+      item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+      item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
+      item.hasTag?.(PRISM_WORKSPACE_TAG)
+    ) {
       return true;
     }
     if (item.isNote?.()) {
@@ -399,31 +411,60 @@ class SemanticIndexManager {
   private resolveEmbeddingProfile(): { profile: ProviderProfile; apiKey: string } | null {
     const summaries = providerStore.listSummaries();
     const routing = providerStore.getTaskRouting();
+    const cachedModels = providerStore.getCachedModelsByProvider();
     const activeId = providerStore.getActiveProviderId();
-    const resolved = resolveProviderForTask("embedding", summaries, activeId, routing);
+    const resolved = resolveProviderForTask(
+      "embedding",
+      summaries,
+      activeId,
+      routing,
+      cachedModels,
+    );
     if (!resolved.profile) return null;
-    const profile = providerStore.getProfile(resolved.profile.id);
-    if (!profile) return null;
+    const baseProfile = providerStore.getProfile(resolved.profile.id);
+    if (!baseProfile) return null;
+    const profile = materializeProfileWithModel(baseProfile, resolved.profile.model);
     const apiKey = providerStore.resolveApiKey(profile.id);
     if (profile.apiKeyRequired !== false && !apiKey) return null;
     return { profile, apiKey };
   }
 
-  private listCollections(): Array<{ key: string; name: string }> {
+  private resolveLibraryId(libraryIDOverride?: number | null): number {
+    return typeof libraryIDOverride === "number" && Number.isFinite(libraryIDOverride) && libraryIDOverride > 0
+      ? libraryIDOverride
+      : Zotero.Libraries.userLibraryID;
+  }
+
+  private listCollections(libraryIDOverride?: number | null): Array<{ key: string; name: string }> {
     if (typeof Zotero === "undefined") return [];
     const out: Array<{ key: string; name: string }> = [];
     try {
-      const cols = Zotero.Collections.getByLibrary(Zotero.Libraries.userLibraryID, true) ?? [];
-      for (const c of cols) {
-        if (c && !c.deleted) out.push({ key: c.key, name: c.name });
+      const libraryID = this.resolveLibraryId(libraryIDOverride);
+      const rawCols = (Zotero.Collections.getByLibrary(libraryID, true) ?? [])
+        .filter((c) => Boolean(c && !c.deleted))
+        .map((c) => {
+          const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+          return {
+            key: c.key,
+            name: c.name,
+            parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+          };
+        });
+      for (const c of buildCollectionPaths(rawCols)) {
+        out.push({ key: c.key, name: c.path });
       }
+      out.sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       // Non-fatal
     }
     return out;
   }
 
-  public getStatusSync(activePaper?: { key?: string | null; title?: string | null }): SemanticIndexStatus {
+  public getStatusSync(activePaper?: {
+    key?: string | null;
+    title?: string | null;
+    libraryID?: number | null;
+  }): SemanticIndexStatus {
     const resolved = this.resolveEmbeddingProfile();
     const data = this.index ?? createEmptySemanticIndex();
     const chunks = Object.values(data.chunks);
@@ -452,7 +493,7 @@ class SemanticIndexManager {
       tier2ItemCount: tier2Items.size,
       totalChunks: chunks.length,
       autoIndexTier2OnOpen: this.getAutoIndexTier2OnOpen(),
-      collections: this.listCollections(),
+      collections: this.listCollections(activePaper?.libraryID),
       activePaperKey: activePaper?.key ?? null,
       activePaperTitle: activePaper?.title ?? null,
       progressCurrent: this.isIndexing ? this.progressCurrent : undefined,
@@ -464,7 +505,11 @@ class SemanticIndexManager {
     };
   }
 
-  public async getStatus(activePaper?: { key?: string | null; title?: string | null }): Promise<SemanticIndexStatus> {
+  public async getStatus(activePaper?: {
+    key?: string | null;
+    title?: string | null;
+    libraryID?: number | null;
+  }): Promise<SemanticIndexStatus> {
     await this.ensureLoaded();
     return this.getStatusSync(activePaper);
   }
@@ -520,16 +565,19 @@ class SemanticIndexManager {
    * Builds or incrementally updates Tier 1 embeddings (titles, abstracts, notes, annotations)
    * across the entire user library (`FR-6.2` Tier 1).
    */
-  public async indexLibraryTier1(force = false): Promise<SemanticIndexStatus> {
+  public async indexLibraryTier1(
+    force = false,
+    libraryIDOverride?: number | null,
+  ): Promise<SemanticIndexStatus> {
     if (this.isIndexing) {
-      return this.getStatusSync();
+      return this.getStatusSync({ libraryID: libraryIDOverride });
     }
     const resolved = this.resolveEmbeddingProfile();
     if (!resolved) {
       this.lastError =
         "No embedding model configured. Assign an Ollama or BYOK embedding profile under Model Routing.";
       this.emitStatus();
-      return this.getStatusSync();
+      return this.getStatusSync({ libraryID: libraryIDOverride });
     }
 
     const data = await this.ensureLoaded();
@@ -546,7 +594,7 @@ class SemanticIndexManager {
     this.activeAbortController = typeof AbortController === "function" ? new AbortController() : null;
 
     try {
-      const libraryID = Zotero.Libraries.userLibraryID;
+      const libraryID = this.resolveLibraryId(libraryIDOverride);
       const itemsApi = Zotero.Items as unknown as {
         getAll?: (
           libId: number,
@@ -696,22 +744,27 @@ class SemanticIndexManager {
   /**
    * Indexes full-text PDF chunks for a single paper (`FR-6.2` Tier 2 on-demand / on-open).
    */
-  public async indexItemTier2(win: Window, itemKey: string): Promise<SemanticIndexStatus> {
-    if (this.isIndexing) return this.getStatusSync();
+  public async indexItemTier2(
+    win: Window,
+    itemKey: string,
+    libraryIDOverride?: number | null,
+  ): Promise<SemanticIndexStatus> {
+    if (this.isIndexing) return this.getStatusSync({ libraryID: libraryIDOverride });
     const resolved = this.resolveEmbeddingProfile();
     if (!resolved) {
       this.lastError =
         "No embedding model configured. Assign an Ollama or BYOK embedding profile under Model Routing.";
       this.emitStatus();
-      return this.getStatusSync();
+      return this.getStatusSync({ libraryID: libraryIDOverride });
     }
 
     const data = await this.ensureLoaded();
     this.ensureModelCompatibility(data, resolved.profile);
 
-    const paper = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, itemKey);
+    const libraryID = this.resolveLibraryId(libraryIDOverride);
+    const paper = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
     const regular = resolveRegularParentFromAnyItem(paper);
-    if (!regular) return this.getStatusSync();
+    if (!regular) return this.getStatusSync({ libraryID });
 
     // FR-14.2 & NFR-8: Never transmit privacy-protected items to a cloud embedding API
     const privacyConfig = getPrivacyGuardConfig();
@@ -720,7 +773,7 @@ class SemanticIndexManager {
       privacyConfig.blockCloudEmbeddings &&
       !isLocalEndpointUrl(resolved.profile.baseUrl)
     ) {
-      const hierarchy = listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID);
+      const hierarchy = listLibraryCollectionsWithHierarchyStrict(libraryID);
       if (
         isZoteroItemBlockedForCloudProvider(regular, resolved.profile.baseUrl, {
           config: privacyConfig,
@@ -731,7 +784,7 @@ class SemanticIndexManager {
       ) {
         this.skippedProtectedCount = Math.max(1, this.skippedProtectedCount);
         this.emitStatus();
-        return this.getStatusSync();
+        return this.getStatusSync({ libraryID });
       }
     }
 
@@ -755,35 +808,75 @@ class SemanticIndexManager {
       this.emitStatus();
     }
 
-    return this.getStatusSync();
+    return this.getStatusSync({ libraryID });
   }
 
   /**
    * Indexes full-text PDF chunks for every paper in a Zotero collection (`FR-6.2` Tier 2).
    */
-  public async indexCollectionTier2(win: Window, collectionKey: string): Promise<SemanticIndexStatus> {
-    if (this.isIndexing) return this.getStatusSync();
+  public async indexCollectionTier2(
+    win: Window,
+    collectionKey: string,
+    libraryIDOverride?: number | null,
+  ): Promise<SemanticIndexStatus> {
+    if (this.isIndexing) return this.getStatusSync({ libraryID: libraryIDOverride });
     const resolved = this.resolveEmbeddingProfile();
     if (!resolved) {
       this.lastError =
         "No embedding model configured. Assign an Ollama or BYOK embedding profile under Model Routing.";
       this.emitStatus();
-      return this.getStatusSync();
+      return this.getStatusSync({ libraryID: libraryIDOverride });
     }
 
     const data = await this.ensureLoaded();
     this.ensureModelCompatibility(data, resolved.profile);
 
-    const rawCol = Zotero.Collections.getByLibraryAndKey(Zotero.Libraries.userLibraryID, collectionKey);
+    const libraryID = this.resolveLibraryId(libraryIDOverride);
+    const trimmedRef = collectionKey.trim();
+    const allCols = (Zotero.Collections.getByLibrary(libraryID, true) ?? []).filter(
+      (c) => Boolean(c && !c.deleted),
+    );
+    const rawColMeta = allCols.map((c) => {
+      const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+      return {
+        key: c.key,
+        name: c.name,
+        parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+      };
+    });
+    let rawCol = Zotero.Collections.getByLibraryAndKey(libraryID, trimmedRef);
+    if (!rawCol || typeof rawCol !== "object") {
+      const resolved = resolveCollectionReferences([trimmedRef], rawColMeta, {
+        createIfMissing: false,
+      });
+      const matchedKey = resolved.matched[0]?.key;
+      if (matchedKey) {
+        rawCol =
+          Zotero.Collections.getByLibraryAndKey(libraryID, matchedKey) ||
+          allCols.find((c) => c.key === matchedKey) ||
+          false;
+      }
+    }
     if (!rawCol || typeof rawCol !== "object") {
       this.lastError = "Selected collection could not be found.";
       this.emitStatus();
-      return this.getStatusSync();
+      return this.getStatusSync({ libraryID });
     }
 
-    const papers = (rawCol.getChildItems?.(false) ?? []).filter(
-      (it) => it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it),
-    );
+    const descendantKeys = getDescendantCollectionKeys(rawCol.key, rawColMeta);
+    const colByKey = new Map(allCols.map((c) => [c.key, c]));
+    const seenPaperIds = new Set<number>();
+    const papers: Zotero.Item[] = [];
+    for (const ck of descendantKeys) {
+      const targetCol = colByKey.get(ck) ?? Zotero.Collections.getByLibraryAndKey(libraryID, ck);
+      if (!targetCol || typeof targetCol !== "object") continue;
+      for (const it of targetCol.getChildItems?.(false) ?? []) {
+        if (!it || it.deleted || !it.isRegularItem?.() || isInternalItem(it)) continue;
+        if (seenPaperIds.has(it.id)) continue;
+        seenPaperIds.add(it.id);
+        papers.push(it);
+      }
+    }
 
     const privacyConfig = getPrivacyGuardConfig();
     const enforceCloudPrivacy =
@@ -791,7 +884,7 @@ class SemanticIndexManager {
       privacyConfig.blockCloudEmbeddings &&
       !isLocalEndpointUrl(resolved.profile.baseUrl);
     const hierarchy = enforceCloudPrivacy
-      ? listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID)
+      ? listLibraryCollectionsWithHierarchyStrict(libraryID)
       : undefined;
 
     const allowedPapers: Zotero.Item[] = [];
@@ -953,13 +1046,17 @@ class SemanticIndexManager {
   /**
    * Automatically queues on-open Tier 2 PDF indexing when the opt-in setting is active (`FR-6.2`).
    */
-  public notifyPaperOpened(win: Window, itemKey: string | null): void {
+  public notifyPaperOpened(
+    win: Window,
+    itemKey: string | null,
+    libraryIDOverride?: number | null,
+  ): void {
     if (!itemKey || !this.getAutoIndexTier2OnOpen() || this.isIndexing) return;
     if (!this.resolveEmbeddingProfile()) return;
     void (async () => {
       const data = await this.ensureLoaded();
       if (data.tier2IndexedItemKeys.includes(itemKey)) return;
-      await this.indexItemTier2(win, itemKey);
+      await this.indexItemTier2(win, itemKey, libraryIDOverride);
     })();
   }
 
@@ -1039,7 +1136,44 @@ class SemanticIndexManager {
       }
     }
 
-    const hits = await computeWorkerClient.searchSemanticIndex(data, query, queryVector, options);
+    let effectiveOptions = options;
+    if (
+      options?.collectionKey?.trim() &&
+      (!options.collectionKeys || options.collectionKeys.length === 0) &&
+      typeof Zotero !== "undefined"
+    ) {
+      try {
+        const libId = this.resolveLibraryId();
+        const rawCols = (Zotero.Collections.getByLibrary(libId, true) ?? [])
+          .filter((c) => Boolean(c && !c.deleted))
+          .map((c) => {
+            const parentCol = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+            return {
+              key: c.key,
+              name: c.name,
+              parentKey: parentCol && typeof parentCol === "object" ? parentCol.key : undefined,
+            };
+          });
+        const resolvedCol = resolveCollectionReferences([options.collectionKey.trim()], rawCols, {
+          createIfMissing: false,
+        });
+        const matchedKey = resolvedCol.matched[0]?.key ?? options.collectionKey.trim();
+        effectiveOptions = {
+          ...options,
+          collectionKey: matchedKey,
+          collectionKeys: getDescendantCollectionKeys(matchedKey, rawCols),
+        };
+      } catch {
+        // Keep original options on error
+      }
+    }
+
+    const hits = await computeWorkerClient.searchSemanticIndex(
+      data,
+      query,
+      queryVector,
+      effectiveOptions,
+    );
     return {
       hits,
       mode,
@@ -1160,11 +1294,21 @@ class SemanticIndexManager {
         isPrivacyGuardActive(privacyConfig) &&
         privacyConfig.blockCloudEmbeddings &&
         !isLocalEndpointUrl(resolved.profile.baseUrl);
-      const hierarchy = enforceCloudPrivacy
-        ? listLibraryCollectionsWithHierarchyStrict(Zotero.Libraries.userLibraryID)
-        : undefined;
+      const hierarchyByLibrary = new Map<
+        number,
+        ReturnType<typeof listLibraryCollectionsWithHierarchyStrict>
+      >();
 
       for (const paper of affectedPapers.values()) {
+        const paperLibraryId =
+          typeof paper.libraryID === "number" && paper.libraryID > 0
+            ? paper.libraryID
+            : Zotero.Libraries.userLibraryID;
+        let hierarchy = hierarchyByLibrary.get(paperLibraryId);
+        if (enforceCloudPrivacy && !hierarchy) {
+          hierarchy = listLibraryCollectionsWithHierarchyStrict(paperLibraryId);
+          hierarchyByLibrary.set(paperLibraryId, hierarchy);
+        }
         if (
           enforceCloudPrivacy &&
           isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {

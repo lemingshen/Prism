@@ -10,6 +10,7 @@ pref("extensions.zotero.prism.showCostEstimates", true);
 pref("extensions.zotero.prism.autoCompactEnabled", true);
 pref("extensions.zotero.prism.enableProviderNativeTools", true);
 pref("extensions.zotero.prism.enablePromptCaching", true);
+pref("extensions.zotero.prism.autoTaskRouting", true);
 pref("extensions.zotero.prism.webSearchProvider", "free");
 pref("extensions.zotero.prism.webSearchMaxResults", 6);
 pref("extensions.zotero.prism.webSearchSearxngUrl", "");
