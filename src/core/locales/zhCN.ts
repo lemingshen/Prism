@@ -1278,4 +1278,5 @@ export const ZH_CN: Record<I18nKey, string> = {
   "chatNav.jumpToTurn": "跳转到第 {index} 轮：{label}",
   "chatNav.imageTurn": "图片附件",
   "chatNav.turnFallback": "第 {index} 轮",
+  "chatNav.scrollToBottom": "滚动到最新内容",
 };

@@ -9,6 +9,7 @@ import {
   decodeHtmlEntityToken,
   detectCodeFenceTrigger,
   detectSetextHeadingTrigger,
+  hasTipTapDocContent,
   looksLikeMarkdownText,
   normalizeComposerMarkdown,
   parsePipeTableTrigger,
@@ -782,5 +783,72 @@ describe("Live Shift+Enter Markdown newline & block transitions", () => {
     expect(rendered.html).toContain('class="prism-fn-ref"');
     expect(rendered.html).toContain('class="prism-footnotes"');
     expect(rendered.codeBlocks.some((b) => Boolean(b.sanitizedSvg))).toBe(true);
+  });
+
+  it("detects non-empty TipTap documents in O(1) for text and atomic nodes without Markdown serialization", () => {
+    const emptyDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "paragraph" }],
+    });
+    expect(hasTipTapDocContent(emptyDoc)).toBe(false);
+
+    const whitespaceDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "   \t  " }] }],
+    });
+    expect(hasTipTapDocContent(whitespaceDoc)).toBe(false);
+
+    const textDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "Hello Prism" }] }],
+    });
+    expect(hasTipTapDocContent(textDoc)).toBe(true);
+
+    const inlineMathDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "inlineMath", attrs: { latex: "E = mc^2" } }] },
+      ],
+    });
+    expect(hasTipTapDocContent(inlineMathDoc)).toBe(true);
+
+    const blockMathDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "blockMath", attrs: { latex: "\\alpha + \\beta" } }],
+    });
+    expect(hasTipTapDocContent(blockMathDoc)).toBe(true);
+
+    const hrDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "horizontalRule" }],
+    });
+    expect(hasTipTapDocContent(hrDoc)).toBe(true);
+
+    const imageDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "image", attrs: { src: "https://example.com/fig.png", alt: "fig" } }],
+        },
+      ],
+    });
+    expect(hasTipTapDocContent(imageDoc)).toBe(true);
+
+    const emptyTableDoc = schema.nodeFromJSON({
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [{ type: "tableHeader", content: [{ type: "paragraph" }] }],
+            },
+          ],
+        },
+      ],
+    });
+    expect(hasTipTapDocContent(emptyTableDoc)).toBe(true);
   });
 });

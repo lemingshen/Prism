@@ -43,6 +43,37 @@ export { decodeHtmlEntityToken, resolveEmojiShortcode };
 
 export const PRISM_LOWLIGHT = createLowlight(common);
 
+const CONTENTFUL_LEAF_NODE_TYPES = new Set([
+  "image",
+  "inlineMath",
+  "blockMath",
+  "horizontalRule",
+  "table",
+]);
+
+/**
+ * O(1) fast check for whether a ProseMirror/TipTap document contains any non-whitespace
+ * text or non-empty atomic content node (images, math, horizontal rules, tables), avoiding
+ * expensive full-document Markdown serialization on every keystroke.
+ */
+export function hasTipTapDocContent(doc: {
+  textContent: string;
+  descendants: (callback: (node: { type: { name: string } }) => boolean | void) => void;
+}): boolean {
+  if (doc.textContent.trim().length > 0) {
+    return true;
+  }
+  let found = false;
+  doc.descendants((node) => {
+    if (CONTENTFUL_LEAF_NODE_TYPES.has(node.type.name)) {
+      found = true;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+
 /**
  * Detects whether a plain-text clipboard string contains real Markdown syntax that should be
  * parsed into live WYSIWYG nodes on paste — including when copied from VS Code / code editors

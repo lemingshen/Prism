@@ -428,6 +428,20 @@ export function ChevronDownIcon({ size = 12, class: className }: IconProps): JSX
   );
 }
 
+export function ArrowDownIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M8 3.2V12.4M8 12.4L4.2 8.6M8 12.4L11.8 8.6"
+        stroke="currentColor"
+        stroke-width="1.65"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function DownloadIcon({ size = 14, class: className }: IconProps): JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>

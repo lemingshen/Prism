@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { memo } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderLatexWithKatex } from "../../core/markdown/katexRenderer";
 import { renderMarkdownDocument } from "../../core/markdown/markdownItEngine";
@@ -98,7 +99,7 @@ function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
  * callout admonitions, footnotes, collapsible details, copyable tables, syntax-highlighted
  * code blocks, rich Mermaid/DOT/SVG/Chart/CSV/ASCII visual cards, and lightbox images.
  */
-export function MarkdownRenderer({
+function MarkdownRendererImpl({
   content,
   citations,
   onJumpToCitation,
@@ -441,3 +442,5 @@ export function MarkdownRenderer({
     </div>
   );
 }
+
+export const MarkdownRenderer = memo(MarkdownRendererImpl);

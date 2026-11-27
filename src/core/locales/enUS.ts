@@ -1377,6 +1377,7 @@ export const EN_US = {
   "chatNav.jumpToTurn": "Jump to turn {index}: {label}",
   "chatNav.imageTurn": "Image attachment",
   "chatNav.turnFallback": "Turn {index}",
+  "chatNav.scrollToBottom": "Scroll to latest",
 } as const;
 
 export type I18nKey = keyof typeof EN_US;

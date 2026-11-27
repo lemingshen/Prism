@@ -16,6 +16,7 @@ import {
 } from "../../core/dropParser";
 import {
   createPrismTipTapExtensions,
+  hasTipTapDocContent,
   normalizeComposerMarkdown,
   performMarkdownNewline,
   preprocessMarkdownForTipTap,
@@ -54,6 +55,12 @@ export interface DraftMediaAttachment {
 
 export interface ComposerFocusHandle {
   focus: () => void;
+  /** Reads and normalizes the current TipTap document as Markdown on demand (zero cost while typing). */
+  getMarkdown: () => string;
+  /** Programmatically replaces the TipTap document content without per-keystroke controlled syncing. */
+  setMarkdown: (next: string, options?: { focusEnd?: boolean }) => void;
+  /** Fast check for whether the composer currently contains non-whitespace text or atomic content. */
+  hasContent: () => boolean;
 }
 
 const MAX_IMAGE_DIM = 1600;
@@ -481,7 +488,10 @@ interface TriggerPopupState {
 }
 
 export interface MarkdownComposerProps {
-  value: string;
+  /** Controlled Markdown value (optional; omit when driving via `focusHandleRef` for zero-rerender typing). */
+  value?: string;
+  /** Initial Markdown seed used on mount when uncontrolled (`value` omitted). */
+  initialValue?: string;
   placeholder: string;
   images?: DraftMediaAttachment[];
   maxHeightPx?: number;
@@ -496,7 +506,12 @@ export interface MarkdownComposerProps {
   mentionLoading?: boolean;
   onSearchMentions?: (query: string) => void;
   onSelectMention?: (candidate: MentionCandidate) => void;
-  onChange: (next: string) => void;
+  /** Optional controlled change callback (coalesced while typing and flushed before submit). */
+  onChange?: (next: string) => void;
+  /** Fires ONLY when the composer transitions between empty and non-empty (zero per-keystroke parent re-renders). */
+  onHasContentChange?: (hasContent: boolean) => void;
+  /** Lightweight notification on user document edits (zero serialization, e.g. reset prompt recall index). */
+  onUserEdit?: () => void;
   onSubmit: () => void;
   onEscape?: () => void;
   onRecallPrompt?: (direction: "prev" | "next") => boolean;
@@ -566,8 +581,11 @@ function normalizeEditorMarkdown(raw: string): string {
  * lists, task checkboxes, tables, blockquotes, links, images, and inline/block LaTeX math),
  * `@` object mentions, `/` skill commands, and rich drag-and-drop.
  */
+const EMPTY_SLASH_CANDIDATES: SlashCommandCandidate[] = [];
+
 export function MarkdownComposer({
   value,
+  initialValue,
   placeholder,
   images = [],
   maxHeightPx = 180,
@@ -582,6 +600,8 @@ export function MarkdownComposer({
   onSearchMentions,
   onSelectMention,
   onChange,
+  onHasContentChange,
+  onUserEdit,
   onSubmit,
   onEscape,
   onRecallPrompt,
@@ -592,7 +612,7 @@ export function MarkdownComposer({
   onRemoveImage,
   onOpenImage,
   onOpenUrl,
-  slashCommands = [],
+  slashCommands = EMPTY_SLASH_CANDIDATES,
   onSelectSlashCommand,
   onDropTextContext,
   onDropZoteroData,
@@ -604,7 +624,12 @@ export function MarkdownComposer({
   const editorRef = useRef<Editor | null>(null);
   const mathInputRef = useRef<HTMLInputElement>(null);
 
-  const lastSyncedMdRef = useRef<string>(value);
+  const initialSeedValue = value ?? initialValue ?? "";
+  const lastSyncedMdRef = useRef<string>(initialSeedValue);
+  const lastHasContentRef = useRef<boolean>(initialSeedValue.trim().length > 0);
+  const prevPlaceholderRef = useRef<string>(placeholder);
+  const pendingOnChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTriggerSnapshotRef = useRef<{ doc: unknown; from: number; to: number } | null>(null);
   const mentionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragDepthRef = useRef<number>(0);
 
@@ -640,21 +665,24 @@ export function MarkdownComposer({
   }, [mentionState, slashState, pickerPlacement]);
 
   const visibleMentionCandidates = useMemo(
-    () => filterMentionCandidatesByTab(mentionCandidates, mentionFilter),
-    [mentionCandidates, mentionFilter],
+    () => (mentionState ? filterMentionCandidatesByTab(mentionCandidates, mentionFilter) : []),
+    [mentionState, mentionCandidates, mentionFilter],
   );
 
   const visibleSlashCandidates = useMemo(() => {
+    if (!slashState) return EMPTY_SLASH_CANDIDATES;
     const eligible = slashCommands.filter(
       (c) => c.kind === "skill" || (c.kind === "mcp" && !c.toolName),
     );
-    return scoreAndFilterSlashCommands(eligible, slashState?.query ?? "", 64);
-  }, [slashCommands, slashState?.query]);
+    return scoreAndFilterSlashCommands(eligible, slashState.query, 64);
+  }, [slashCommands, slashState]);
 
   // Keep latest callbacks/state accessible inside stable ProseMirror and native DOM event handlers
   const latestRef = useRef({
     placeholder,
     onChange,
+    onHasContentChange,
+    onUserEdit,
     onSubmit,
     onEscape,
     onRecallPrompt,
@@ -677,11 +705,13 @@ export function MarkdownComposer({
     mentionIndex,
     slashIndex,
     slashCommands,
-    value,
+    initialSeedValue,
   });
   latestRef.current = {
     placeholder,
     onChange,
+    onHasContentChange,
+    onUserEdit,
     onSubmit,
     onEscape,
     onRecallPrompt,
@@ -704,7 +734,7 @@ export function MarkdownComposer({
     mentionIndex,
     slashIndex,
     slashCommands,
-    value,
+    initialSeedValue,
   };
 
   useEffect(() => {
@@ -719,6 +749,9 @@ export function MarkdownComposer({
     return () => {
       if (mentionTimerRef.current !== null) {
         clearTimeout(mentionTimerRef.current);
+      }
+      if (pendingOnChangeTimerRef.current !== null) {
+        clearTimeout(pendingOnChangeTimerRef.current);
       }
     };
   }, []);
@@ -943,51 +976,98 @@ export function MarkdownComposer({
 
   const updateTriggersFromTipTap = useCallback(
     (editor: Editor) => {
-      const { selection } = editor.state;
+      const { doc, selection } = editor.state;
+      const prevSnap = lastTriggerSnapshotRef.current;
+      if (
+        prevSnap &&
+        prevSnap.doc === doc &&
+        prevSnap.from === selection.from &&
+        prevSnap.to === selection.to
+      ) {
+        return;
+      }
+      lastTriggerSnapshotRef.current = { doc, from: selection.from, to: selection.to };
+
+      const clearMention = () => setMentionState((prev) => (prev === null ? prev : null));
+      const clearSlash = () => setSlashState((prev) => (prev === null ? prev : null));
+
       if (!selection.empty) {
-        setMentionState(null);
-        setSlashState(null);
+        clearMention();
+        clearSlash();
         return;
       }
       const $from = selection.$from;
       // Don't trigger `@` or `/` inside code blocks
       if ($from.parent.type.name === "codeBlock") {
-        setMentionState(null);
-        setSlashState(null);
+        clearMention();
+        clearSlash();
         return;
       }
       const textBefore = $from.parent.textBetween(0, $from.parentOffset, "\n", "\ufffc");
+
+      // Fast path: 99% of plain typing contains neither `@` nor `/`
+      const hasAt = textBefore.includes("@");
+      const hasSlash = textBefore.includes("/");
+      if (!hasAt && !hasSlash) {
+        clearMention();
+        clearSlash();
+        return;
+      }
+
       const blockStart = $from.start();
 
-      if (latestRef.current.onSearchMentions) {
+      if (hasAt && latestRef.current.onSearchMentions) {
         const mention = extractAtMentionQuery(textBefore);
         if (mention) {
           const matchLen = mention.endOffset - mention.startOffset;
-          setSlashState(null);
-          setMentionState({
+          const nextState: TriggerPopupState = {
             query: mention.query,
             from: Math.max(blockStart, selection.from - matchLen),
             to: selection.from,
-          });
-          scheduleMentionSearch(mention.query);
+          };
+          clearSlash();
+          const prevMention = latestRef.current.mentionState;
+          if (
+            !prevMention ||
+            prevMention.query !== nextState.query ||
+            prevMention.from !== nextState.from ||
+            prevMention.to !== nextState.to
+          ) {
+            setMentionState(nextState);
+          }
+          if (!prevMention || prevMention.query !== nextState.query) {
+            scheduleMentionSearch(mention.query);
+          }
           return;
         }
       }
-      setMentionState(null);
+      clearMention();
 
-      if (latestRef.current.slashCommands.length > 0 && latestRef.current.onSelectSlashCommand) {
+      if (
+        hasSlash &&
+        latestRef.current.slashCommands.length > 0 &&
+        latestRef.current.onSelectSlashCommand
+      ) {
         const slash = extractSlashCommandQuery(textBefore);
         if (slash) {
           const matchLen = slash.endOffset - slash.startOffset;
-          setSlashState({
+          const nextState: TriggerPopupState = {
             query: slash.query,
             from: Math.max(blockStart, selection.from - matchLen),
             to: selection.from,
-          });
+          };
+          setSlashState((prev) =>
+            prev &&
+            prev.query === nextState.query &&
+            prev.from === nextState.from &&
+            prev.to === nextState.to
+              ? prev
+              : nextState,
+          );
           return;
         }
       }
-      setSlashState(null);
+      clearSlash();
     },
     [scheduleMentionSearch],
   );
@@ -1112,7 +1192,7 @@ export function MarkdownComposer({
           });
         },
       }),
-      content: preprocessMarkdownForTipTap(latestRef.current.value || ""),
+      content: preprocessMarkdownForTipTap(latestRef.current.initialSeedValue || ""),
       contentType: "markdown",
       editorProps: {
         attributes: {
@@ -1216,6 +1296,15 @@ export function MarkdownComposer({
             const lower = event.key.toLowerCase();
             if (lower === "enter") {
               event.preventDefault();
+              if (pendingOnChangeTimerRef.current !== null) {
+                clearTimeout(pendingOnChangeTimerRef.current);
+                pendingOnChangeTimerRef.current = null;
+              }
+              if (cur.onChange) {
+                const md = normalizeEditorMarkdown(editor.getMarkdown());
+                lastSyncedMdRef.current = md;
+                cur.onChange(md);
+              }
               cur.onSubmit();
               return true;
             }
@@ -1239,11 +1328,10 @@ export function MarkdownComposer({
             cur.onRecallPrompt &&
             !cur.activeMathEdit
           ) {
-            const plainText = editor.getText().trim();
             const sel = editor.state.selection;
             const atStart = sel.empty && sel.from <= 2;
             const atEnd = sel.empty && sel.to >= editor.state.doc.content.size - 2;
-            if (event.key === "ArrowUp" && (!plainText || atStart)) {
+            if (event.key === "ArrowUp" && (atStart || !hasTipTapDocContent(editor.state.doc))) {
               if (cur.onRecallPrompt("prev")) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -1329,6 +1417,15 @@ export function MarkdownComposer({
               return true;
             }
             event.preventDefault();
+            if (pendingOnChangeTimerRef.current !== null) {
+              clearTimeout(pendingOnChangeTimerRef.current);
+              pendingOnChangeTimerRef.current = null;
+            }
+            if (cur.onChange) {
+              const md = normalizeEditorMarkdown(editor.getMarkdown());
+              lastSyncedMdRef.current = md;
+              cur.onChange(md);
+            }
             cur.onSubmit();
             return true;
           }
@@ -1428,9 +1525,25 @@ export function MarkdownComposer({
         },
       },
       onUpdate: ({ editor: ed }) => {
-        const md = normalizeEditorMarkdown(ed.getMarkdown());
-        lastSyncedMdRef.current = md;
-        latestRef.current.onChange(md);
+        latestRef.current.onUserEdit?.();
+        const nextHasContent = hasTipTapDocContent(ed.state.doc);
+        if (nextHasContent !== lastHasContentRef.current) {
+          lastHasContentRef.current = nextHasContent;
+          latestRef.current.onHasContentChange?.(nextHasContent);
+        }
+        if (latestRef.current.onChange) {
+          if (pendingOnChangeTimerRef.current !== null) {
+            clearTimeout(pendingOnChangeTimerRef.current);
+          }
+          pendingOnChangeTimerRef.current = setTimeout(() => {
+            pendingOnChangeTimerRef.current = null;
+            const liveEd = editorRef.current;
+            if (!liveEd) return;
+            const md = normalizeEditorMarkdown(liveEd.getMarkdown());
+            lastSyncedMdRef.current = md;
+            latestRef.current.onChange?.(md);
+          }, 120);
+        }
         updateTriggersFromTipTap(ed);
       },
       onSelectionUpdate: ({ editor: ed }) => {
@@ -1439,7 +1552,10 @@ export function MarkdownComposer({
     });
 
     editorRef.current = editor;
-    lastSyncedMdRef.current = latestRef.current.value || "";
+    lastSyncedMdRef.current = latestRef.current.initialSeedValue || "";
+    const initialHasContent = hasTipTapDocContent(editor.state.doc);
+    lastHasContentRef.current = initialHasContent;
+    latestRef.current.onHasContentChange?.(initialHasContent);
 
     // Gecko / Zotero chrome:// caret navigation guard:
     // Runs in bubble phase on `hostEl` AFTER ProseMirror's own `handlers.keydown` (which handles
@@ -1491,6 +1607,8 @@ export function MarkdownComposer({
 
   // Refresh dynamic placeholder & aria-label without tearing down TipTap undo history
   useEffect(() => {
+    if (prevPlaceholderRef.current === placeholder) return;
+    prevPlaceholderRef.current = placeholder;
     const editor = editorRef.current;
     if (!editor) return;
     editor.view.dom.setAttribute("aria-label", placeholder);
@@ -1498,22 +1616,47 @@ export function MarkdownComposer({
     editor.view.dispatch(editor.state.tr.setMeta("prismPlaceholderUpdate", placeholder));
   }, [placeholder]);
 
-  // Sync external `value` changes into TipTap without resetting the user's cursor on internal edits
-  useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    if (value !== lastSyncedMdRef.current) {
-      lastSyncedMdRef.current = value;
+  const applyExternalMarkdown = useCallback(
+    (next: string, options?: { focusEnd?: boolean }) => {
+      if (pendingOnChangeTimerRef.current !== null) {
+        clearTimeout(pendingOnChangeTimerRef.current);
+        pendingOnChangeTimerRef.current = null;
+      }
+      lastSyncedMdRef.current = next;
+      const editor = editorRef.current;
+      if (!editor) {
+        const nextHasContent = next.trim().length > 0;
+        if (nextHasContent !== lastHasContentRef.current) {
+          lastHasContentRef.current = nextHasContent;
+          latestRef.current.onHasContentChange?.(nextHasContent);
+        }
+        return;
+      }
       const wasFocused = editor.isFocused;
-      editor.commands.setContent(preprocessMarkdownForTipTap(value || ""), {
+      editor.commands.setContent(preprocessMarkdownForTipTap(next || ""), {
         contentType: "markdown",
         emitUpdate: false,
       });
-      if (wasFocused) {
+      lastTriggerSnapshotRef.current = null;
+      const nextHasContent = hasTipTapDocContent(editor.state.doc);
+      if (nextHasContent !== lastHasContentRef.current) {
+        lastHasContentRef.current = nextHasContent;
+        latestRef.current.onHasContentChange?.(nextHasContent);
+      }
+      if (options?.focusEnd || wasFocused) {
         editor.commands.focus("end");
       }
+    },
+    [],
+  );
+
+  // Sync external controlled `value` changes into TipTap without resetting the user's cursor on internal edits
+  useEffect(() => {
+    if (value === undefined) return;
+    if (value !== lastSyncedMdRef.current) {
+      applyExternalMarkdown(value);
     }
-  }, [value]);
+  }, [value, applyExternalMarkdown]);
 
   const focusEditor = useCallback(() => {
     try {
@@ -1524,16 +1667,35 @@ export function MarkdownComposer({
     editorRef.current?.commands.focus("end");
   }, []);
 
+  const getEditorMarkdown = useCallback((): string => {
+    const editor = editorRef.current;
+    if (!editor) return lastSyncedMdRef.current;
+    const md = normalizeEditorMarkdown(editor.getMarkdown());
+    lastSyncedMdRef.current = md;
+    return md;
+  }, []);
+
+  const hasEditorContent = useCallback((): boolean => {
+    const editor = editorRef.current;
+    if (!editor) return lastSyncedMdRef.current.trim().length > 0;
+    return hasTipTapDocContent(editor.state.doc);
+  }, []);
+
   useEffect(() => {
     if (focusHandleRef) {
-      focusHandleRef.current = { focus: focusEditor };
+      focusHandleRef.current = {
+        focus: focusEditor,
+        getMarkdown: getEditorMarkdown,
+        setMarkdown: applyExternalMarkdown,
+        hasContent: hasEditorContent,
+      };
     }
     return () => {
       if (focusHandleRef) {
         focusHandleRef.current = null;
       }
     };
-  }, [focusHandleRef, focusEditor]);
+  }, [focusHandleRef, focusEditor, getEditorMarkdown, applyExternalMarkdown, hasEditorContent]);
 
   useEffect(() => {
     if (autoFocus) {

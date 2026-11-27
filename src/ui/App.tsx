@@ -8,6 +8,13 @@ import {
   upsertProposalList,
   upsertToolActivity,
 } from "../core/chat/activeStream";
+import {
+  getDistanceFromBottom,
+  resolveScrollStateAfterScroll,
+  shouldDisengageOnWheelUp,
+  STREAMING_SCROLL_TO_BOTTOM_BUTTON_PX,
+  SCROLL_TO_BOTTOM_BUTTON_PX,
+} from "../core/chat/autoScroll";
 import { computeEffectivePaperTokenBudget } from "../core/chat/compaction";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
 import { extractChatTurnNavItems } from "../core/chat/turnNavigation";
@@ -140,6 +147,7 @@ import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
 import { ExtractionDrawer } from "./components/ExtractionDrawer";
 import {
+  ArrowDownIcon,
   CheckIcon,
   CloseIcon,
   CloudCheckIcon,
@@ -368,7 +376,8 @@ export function App(): JSX.Element {
   const [mentionLoading, setMentionLoading] = useState(false);
   const mentionRequestIdRef = useRef<string | null>(null);
   const [includeActivePaper, setIncludeActivePaper] = useState(true);
-  const [input, setInput] = useState("");
+  const [hasInputText, setHasInputText] = useState(false);
+  const pendingComposerTextRef = useRef<string>("");
   const [draftImages, setDraftImages] = useState<DraftMediaAttachment[]>([]);
   const [draftFiles, setDraftFiles] = useState<AttachedExternalFile[]>([]);
   const [isSidebarDragOver, setIsSidebarDragOver] = useState(false);
@@ -423,11 +432,53 @@ export function App(): JSX.Element {
   const lastAutoCompactLeafRef = useRef<string | null>(null);
 
   const composerFocusRef = useRef<ComposerFocusHandle | null>(null);
+  const contextItemKeyRef = useRef<string | undefined>(context.itemKey);
+  contextItemKeyRef.current = context.itemKey;
+
+  const getComposerText = useCallback((): string => {
+    if (composerFocusRef.current) {
+      return composerFocusRef.current.getMarkdown();
+    }
+    return pendingComposerTextRef.current;
+  }, []);
+
+  const hasComposerContent = useCallback((): boolean => {
+    if (composerFocusRef.current) {
+      return composerFocusRef.current.hasContent();
+    }
+    return pendingComposerTextRef.current.trim().length > 0;
+  }, []);
+
+  const setComposerText = useCallback(
+    (next: string, options?: { focusEnd?: boolean }) => {
+      pendingComposerTextRef.current = next;
+      if (composerFocusRef.current) {
+        composerFocusRef.current.setMarkdown(next, options);
+      } else {
+        setHasInputText(next.trim().length > 0);
+      }
+    },
+    [],
+  );
+
+  const fillComposerIfEmpty = useCallback(
+    (prompt: string) => {
+      if (!hasComposerContent()) {
+        setComposerText(prompt);
+      }
+    },
+    [hasComposerContent, setComposerText],
+  );
   const composerDropHandlerRef = useRef<((dt: DataTransfer | null) => boolean) | null>(null);
   const globalDragDepthRef = useRef<number>(0);
   const externalFileInputRef = useRef<HTMLInputElement>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLElement>(null);
+  const autoFollowRef = useRef<boolean>(true);
+  const lastScrollTopRef = useRef<number>(0);
+  const isUserPointerScrollingRef = useRef<boolean>(false);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const jumpHighlightTimerRef = useRef<number | null>(null);
   const inChatFindMarksRef = useRef<HTMLElement[]>([]);
   const inChatFindPrevFocusRef = useRef<HTMLElement | null>(null);
@@ -439,7 +490,6 @@ export function App(): JSX.Element {
     sessionId: string;
   }>({ query: "", caseSensitive: false, sessionId: "" });
   const openInChatFindRef = useRef<() => void>(() => {});
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const extractionBtnRef = useRef<HTMLButtonElement>(null);
   const extractionMenuRef = useRef<HTMLDivElement>(null);
   const annotationsBtnRef = useRef<HTMLButtonElement>(null);
@@ -449,7 +499,46 @@ export function App(): JSX.Element {
   const exportWrapRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = streamingRequestId !== null;
+  const isStreamingRef = useRef<boolean>(isStreaming);
+  isStreamingRef.current = isStreaming;
   const isCompacting = compactingRequestId !== null;
+
+  const scrollToBottomImmediate = useCallback(() => {
+    const container = chatScrollRef.current;
+    if (!container) return;
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (Math.abs(container.scrollTop - maxTop) > 0.5) {
+      container.scrollTop = maxTop;
+    }
+    lastScrollTopRef.current = container.scrollTop;
+  }, []);
+
+  const scheduleScrollToBottom = useCallback(() => {
+    if (autoScrollRafRef.current !== null) return;
+    autoScrollRafRef.current = window.requestAnimationFrame(() => {
+      autoScrollRafRef.current = null;
+      if (autoFollowRef.current && !isUserPointerScrollingRef.current) {
+        scrollToBottomImmediate();
+      }
+    });
+  }, [scrollToBottomImmediate]);
+
+  const engageAutoFollow = useCallback(
+    (smooth = false) => {
+      autoFollowRef.current = true;
+      setShowScrollToBottom(false);
+      const container = chatScrollRef.current;
+      if (!container) return;
+      if (smooth && !isStreamingRef.current) {
+        container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+        lastScrollTopRef.current = container.scrollTop;
+      } else {
+        scrollToBottomImmediate();
+        scheduleScrollToBottom();
+      }
+    },
+    [scheduleScrollToBottom, scrollToBottomImmediate],
+  );
 
   const showTransientNotice = useCallback((kind: "info" | "err", text: string) => {
     setNoticeBanner({ kind, text });
@@ -1296,7 +1385,7 @@ export function App(): JSX.Element {
             setPendingAutoSelectionSend({ selection: selectionItem, prompt: data.autoPrompt });
           } else {
             if (data.autoPrompt) {
-              setInput((curr) => (curr.trim() ? curr : data.autoPrompt!));
+              fillComposerIfEmpty(data.autoPrompt);
             }
             if (data.focusInput !== false) {
               setTimeout(() => composerFocusRef.current?.focus(), 40);
@@ -1328,7 +1417,7 @@ export function App(): JSX.Element {
             return unique.length > 0 ? [...prev, ...unique] : prev;
           });
           if (data.autoPrompt) {
-            setInput((curr) => (curr.trim() ? curr : data.autoPrompt!));
+            fillComposerIfEmpty(data.autoPrompt);
           }
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           break;
@@ -1712,9 +1801,204 @@ export function App(): JSX.Element {
     };
   }, []);
 
+  const hasChatMessages = Boolean(activeSession && activePath.length > 0);
+  const lastPathNode = activePath.length > 0 ? activePath[activePath.length - 1] : null;
+  const lastNodeStreamPhase = lastPathNode ? (streamPhaseByNode[lastPathNode.id] ?? null) : null;
+  const lastNodeScrollSignal = lastPathNode
+    ? `${lastPathNode.id}:${lastPathNode.updatedAt}:${lastPathNode.parts.length}:${lastPathNode.toolActivities?.length ?? 0}:${lastPathNode.proposals?.length ?? 0}:${lastPathNode.clarifications?.length ?? 0}:${lastPathNode.ephemeralImages?.length ?? 0}:${lastPathNode.error ? 1 : 0}`
+    : "";
+  const activeScrollScopeKey = `${chatStore.paperItemKey}:${activeSession?.id ?? ""}`;
+
+  // Track user scroll / wheel / scrollbar-drag intent so live streaming follows the bottom
+  // smoothly without ever fighting a user who intentionally scrolls up to read earlier messages.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [activePath.length, isStreaming]);
+    const container = chatScrollRef.current;
+    if (!container) return;
+
+    const canInnerElementScrollUp = (target: EventTarget | null): boolean => {
+      let el = target instanceof HTMLElement ? target : null;
+      while (el && el !== container) {
+        if (el.classList.contains("prism-chat-nav")) {
+          return true;
+        }
+        if (el.scrollHeight > el.clientHeight + 1 && el.scrollTop > 0) {
+          const overflowY = window.getComputedStyle(el)?.overflowY;
+          if (overflowY === "auto" || overflowY === "scroll") {
+            return true;
+          }
+        }
+        el = el.parentElement;
+      }
+      return false;
+    };
+
+    const readMetrics = () => ({
+      scrollTop: container.scrollTop,
+      clientHeight: container.clientHeight,
+      scrollHeight: container.scrollHeight,
+    });
+
+    const onScroll = () => {
+      const metrics = readMetrics();
+      const decision = resolveScrollStateAfterScroll(
+        autoFollowRef.current,
+        lastScrollTopRef.current,
+        metrics,
+        isStreamingRef.current,
+      );
+      lastScrollTopRef.current = metrics.scrollTop;
+      autoFollowRef.current = decision.autoFollow;
+      setShowScrollToBottom((prev) =>
+        prev === decision.showScrollToBottom ? prev : decision.showScrollToBottom,
+      );
+    };
+
+    const onWheel = (event: WheelEvent) => {
+      if (canInnerElementScrollUp(event.target)) {
+        return;
+      }
+      const metrics = readMetrics();
+      if (shouldDisengageOnWheelUp(event.deltaY, event.deltaX, metrics)) {
+        autoFollowRef.current = false;
+        const distance = getDistanceFromBottom(metrics);
+        const threshold = isStreamingRef.current
+          ? STREAMING_SCROLL_TO_BOTTOM_BUTTON_PX
+          : SCROLL_TO_BOTTOM_BUTTON_PX;
+        if (distance >= threshold) {
+          setShowScrollToBottom(true);
+        }
+      }
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target !== container) return;
+      const rect = container.getBoundingClientRect();
+      // Clicking on the vertical scrollbar gutter pauses auto-follow while dragging
+      if (event.clientX >= rect.left + container.clientWidth) {
+        isUserPointerScrollingRef.current = true;
+      }
+    };
+
+    const onPointerRelease = () => {
+      if (!isUserPointerScrollingRef.current) return;
+      isUserPointerScrollingRef.current = false;
+      onScroll();
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "PageUp" && event.key !== "ArrowUp" && event.key !== "Home") {
+        return;
+      }
+      const activeTag = (event.target as HTMLElement | null)?.tagName;
+      if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
+      if ((event.target as HTMLElement | null)?.isContentEditable) return;
+      if (container.scrollHeight > container.clientHeight + 4) {
+        autoFollowRef.current = false;
+      }
+    };
+
+    lastScrollTopRef.current = container.scrollTop;
+    container.addEventListener("scroll", onScroll, { passive: true });
+    container.addEventListener("wheel", onWheel, { passive: true });
+    container.addEventListener("pointerdown", onPointerDown, { passive: true });
+    container.addEventListener("keydown", onKeyDown, { passive: true });
+    window.addEventListener("pointerup", onPointerRelease, { passive: true });
+    window.addEventListener("pointercancel", onPointerRelease, { passive: true });
+
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("wheel", onWheel);
+      container.removeEventListener("pointerdown", onPointerDown);
+      container.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerup", onPointerRelease);
+      window.removeEventListener("pointercancel", onPointerRelease);
+    };
+  }, []);
+
+  // Observe both the message list (streaming text, tool/approval cards, async images, diagrams)
+  // and scroll container (composer height changes) to keep bottom pinned whenever auto-follow is on.
+  useEffect(() => {
+    const container = chatScrollRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+
+    const ro = new ResizeObserver(() => {
+      if (autoFollowRef.current && !isUserPointerScrollingRef.current) {
+        scheduleScrollToBottom();
+      } else {
+        const metrics = {
+          scrollTop: container.scrollTop,
+          clientHeight: container.clientHeight,
+          scrollHeight: container.scrollHeight,
+        };
+        const threshold = isStreamingRef.current
+          ? STREAMING_SCROLL_TO_BOTTOM_BUTTON_PX
+          : SCROLL_TO_BOTTOM_BUTTON_PX;
+        const shouldShow = getDistanceFromBottom(metrics) >= threshold;
+        setShowScrollToBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+      }
+    });
+
+    ro.observe(container);
+    const listEl = messageListRef.current;
+    if (listEl) {
+      ro.observe(listEl);
+    }
+
+    return () => {
+      ro.disconnect();
+    };
+  }, [hasChatMessages, scheduleScrollToBottom]);
+
+  // Re-engage auto-follow whenever a new generation starts or re-attaches
+  useEffect(() => {
+    if (!streamingRequestId) return;
+    engageAutoFollow(false);
+  }, [streamingRequestId, engageAutoFollow]);
+
+  const pendingChatNavigationRef = useRef(pendingChatNavigation);
+  pendingChatNavigationRef.current = pendingChatNavigation;
+
+  // Reset auto-follow when switching papers or chat sessions (unless jumping to a search hit)
+  useEffect(() => {
+    if (pendingChatNavigationRef.current) return;
+    engageAutoFollow(false);
+  }, [activeScrollScopeKey, engageAutoFollow]);
+
+  // Synchronous same-frame pin to bottom as streaming tokens, reasoning, tools, and cards commit
+  useLayoutEffect(() => {
+    if (!hasChatMessages) {
+      setShowScrollToBottom(false);
+      return;
+    }
+    if (autoFollowRef.current && !isUserPointerScrollingRef.current) {
+      scrollToBottomImmediate();
+    } else {
+      const container = chatScrollRef.current;
+      if (!container) return;
+      const distance = getDistanceFromBottom({
+        scrollTop: container.scrollTop,
+        clientHeight: container.clientHeight,
+        scrollHeight: container.scrollHeight,
+      });
+      const threshold = isStreaming
+        ? STREAMING_SCROLL_TO_BOTTOM_BUTTON_PX
+        : SCROLL_TO_BOTTOM_BUTTON_PX;
+      const shouldShow = distance >= threshold;
+      setShowScrollToBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+    }
+  }, [
+    hasChatMessages,
+    activePath.length,
+    lastNodeScrollSignal,
+    isStreaming,
+    lastNodeStreamPhase,
+    reasoningActiveNodeId,
+    scrollToBottomImmediate,
+  ]);
+
+  const handleScrollToBottomClick = useCallback(() => {
+    engageAutoFollow(true);
+  }, [engageAutoFollow]);
 
   const chatTurnNavItems = useMemo(
     () =>
@@ -1728,6 +2012,7 @@ export function App(): JSX.Element {
   const handleJumpToTurn = useCallback((nodeId: string) => {
     const container = chatScrollRef.current;
     if (!container) return;
+    autoFollowRef.current = false;
     const escaped =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
         ? CSS.escape(nodeId)
@@ -1753,6 +2038,9 @@ export function App(): JSX.Element {
     return () => {
       if (jumpHighlightTimerRef.current !== null) {
         window.clearTimeout(jumpHighlightTimerRef.current);
+      }
+      if (autoScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(autoScrollRafRef.current);
       }
     };
   }, []);
@@ -1920,6 +2208,7 @@ export function App(): JSX.Element {
         });
         return nextStore;
       });
+      engageAutoFollow(false);
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:approveProposal",
@@ -1932,7 +2221,7 @@ export function App(): JSX.Element {
         libraryID: context.libraryID,
       });
     },
-    [scope, context.libraryID],
+    [scope, context.libraryID, engageAutoFollow],
   );
 
   const handleSaveReplyAsNote = useCallback(
@@ -1975,6 +2264,7 @@ export function App(): JSX.Element {
 
   const handleSubmitClarification = useCallback(
     (clarificationId: string, answers: ClarificationAnswer[], skipped = false) => {
+      engageAutoFollow(false);
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:submitClarification",
@@ -1983,7 +2273,7 @@ export function App(): JSX.Element {
         skipped,
       });
     },
-    [],
+    [engageAutoFollow],
   );
 
   const handleUndoProposal = useCallback(
@@ -2495,7 +2785,7 @@ export function App(): JSX.Element {
     overrideText?: string,
     overrideQuotes?: Array<{ text: string; pageNumber?: number }>,
   ) => {
-    const rawText = (overrideText ?? input).trim();
+    const rawText = (overrideText ?? getComposerText()).trim();
     const imagesToSend = overrideText ? [] : draftImages;
     const filesToSend = overrideText ? [] : draftFiles;
     const quotesSnapshot =
@@ -2692,7 +2982,7 @@ export function App(): JSX.Element {
 
     setChatStore(nextStore);
     promptRecallIndexRef.current = -1;
-    setInput("");
+    setComposerText("");
     setDraftImages([]);
     setDraftFiles([]);
     setAttachedSelections([]);
@@ -2721,12 +3011,12 @@ export function App(): JSX.Element {
     const { selection, prompt } = pendingAutoSelectionSend;
     setPendingAutoSelectionSend(null);
     if (!activeProvider) {
-      setInput((curr) => (curr.trim() ? curr : prompt));
+      fillComposerIfEmpty(prompt);
       openSettingsWindow();
       return;
     }
     if (isStreaming || isCompacting) {
-      setInput((curr) => (curr.trim() ? curr : prompt));
+      fillComposerIfEmpty(prompt);
       showTransientNotice("info", tr("sidebar.noticeTranslatePending"));
       return;
     }
@@ -2742,6 +3032,7 @@ export function App(): JSX.Element {
     activeProvider,
     isStreaming,
     isCompacting,
+    fillComposerIfEmpty,
     openSettingsWindow,
     showTransientNotice,
   ]);
@@ -2823,7 +3114,7 @@ export function App(): JSX.Element {
     };
     setChatStore(nextStore);
     setAttachedMentions(mentions);
-    setInput(suggestedPrompt);
+    setComposerText(suggestedPrompt);
     setTimeout(() => composerFocusRef.current?.focus(), 60);
 
     if (totalSelected > cappedAt) {
@@ -2837,7 +3128,15 @@ export function App(): JSX.Element {
         tr("sidebar.noticeCompareAttached", { count: mentions.length }),
       );
     }
-  }, [pendingCompareLaunch, storeReady, chatStore, activeSession, showTransientNotice, tr]);
+  }, [
+    pendingCompareLaunch,
+    storeReady,
+    chatStore,
+    activeSession,
+    setComposerText,
+    showTransientNotice,
+    tr,
+  ]);
 
   // Execute queued global chat search jump once the target store finishes loading (FR-12.4)
   useEffect(() => {
@@ -2870,6 +3169,7 @@ export function App(): JSX.Element {
     }));
 
     if (nodeId) {
+      autoFollowRef.current = false;
       setJumpHighlightNodeId(nodeId);
       setTimeout(() => {
         const el = document.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`);
@@ -3523,12 +3823,46 @@ export function App(): JSX.Element {
     [],
   );
 
-  const handleCopy = (text: string) => {
+  const handleCopy = useCallback((text: string) => {
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
-  };
+  }, []);
+
+  const handleOpenUrl = useCallback((url: string) => {
+    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url });
+  }, []);
+
+  const handleJumpToCitation = useCallback((citation: CitationAnchor) => {
+    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation });
+  }, []);
+
+  const handleOpenMessageImage = useCallback(
+    (
+      src: string,
+      alt: string,
+      meta?: {
+        model?: string;
+        provider?: string;
+        rawSvg?: string;
+        kind?: "svg" | "diagram" | "image";
+      },
+    ) => {
+      openVisualPreviewWindow({
+        src,
+        title: alt,
+        rawSvg: meta?.rawSvg,
+        kind:
+          meta?.kind ??
+          (meta?.rawSvg || src.startsWith("data:image/svg+xml") ? "svg" : "image"),
+        model: meta?.model,
+        provider: meta?.provider,
+        itemKey: contextItemKeyRef.current,
+      });
+    },
+    [openVisualPreviewWindow],
+  );
 
   const sentUserPrompts = useMemo(
     () =>
@@ -3539,9 +3873,8 @@ export function App(): JSX.Element {
     [activePath],
   );
 
-  const handleComposerInputChange = useCallback((next: string) => {
+  const handleComposerUserEdit = useCallback(() => {
     promptRecallIndexRef.current = -1;
-    setInput(next);
   }, []);
 
   // Prompt Recall (FR-13.4): ArrowUp when composer is empty recalls previous sent prompts
@@ -3552,15 +3885,15 @@ export function App(): JSX.Element {
 
       if (direction === "prev") {
         if (curIdx === -1) {
-          if (input.trim().length > 0) return false;
+          if (hasComposerContent()) return false;
           const nextIdx = sentUserPrompts.length - 1;
           promptRecallIndexRef.current = nextIdx;
-          setInput(sentUserPrompts[nextIdx]!);
+          setComposerText(sentUserPrompts[nextIdx]!, { focusEnd: true });
           return true;
         }
         const nextIdx = Math.max(0, curIdx - 1);
         promptRecallIndexRef.current = nextIdx;
-        setInput(sentUserPrompts[nextIdx]!);
+        setComposerText(sentUserPrompts[nextIdx]!, { focusEnd: true });
         return true;
       }
 
@@ -3568,15 +3901,15 @@ export function App(): JSX.Element {
       if (curIdx === -1) return false;
       if (curIdx >= sentUserPrompts.length - 1) {
         promptRecallIndexRef.current = -1;
-        setInput("");
+        setComposerText("", { focusEnd: true });
         return true;
       }
       const nextIdx = curIdx + 1;
       promptRecallIndexRef.current = nextIdx;
-      setInput(sentUserPrompts[nextIdx]!);
+      setComposerText(sentUserPrompts[nextIdx]!, { focusEnd: true });
       return true;
     },
-    [input, sentUserPrompts],
+    [hasComposerContent, sentUserPrompts, setComposerText],
   );
 
   const placeholder = !activeProvider
@@ -4295,22 +4628,8 @@ export function App(): JSX.Element {
                     disabledActions={isStreaming || isCompacting}
                     showCostEstimates={showCostEstimates}
                     onCopy={handleCopy}
-                    onOpenUrl={(url) =>
-                      postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })
-                    }
-                    onOpenImage={(src, alt, meta) => {
-                      openVisualPreviewWindow({
-                        src,
-                        title: alt,
-                        rawSvg: meta?.rawSvg,
-                        kind:
-                          meta?.kind ??
-                          (meta?.rawSvg || src.startsWith("data:image/svg+xml") ? "svg" : "image"),
-                        model: meta?.model,
-                        provider: meta?.provider,
-                        itemKey: context.itemKey,
-                      });
-                    }}
+                    onOpenUrl={handleOpenUrl}
+                    onOpenImage={handleOpenMessageImage}
                     onSaveImageToNote={handleSaveImageToNote}
                     onDownloadImage={handleDownloadImage}
                     onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
@@ -4323,18 +4642,14 @@ export function App(): JSX.Element {
                     mentionCandidates={node.role === "user" ? mentionResults : undefined}
                     mentionLoading={node.role === "user" ? mentionLoading : false}
                     onSearchMentions={node.role === "user" ? handleSearchMentions : undefined}
-                    slashCommands={
-                      node.role === "user" ? (ecosystemState?.slashCommands ?? []) : undefined
-                    }
+                    slashCommands={node.role === "user" ? ecosystemState?.slashCommands : undefined}
                     onRegenerate={
                       node.role === "assistant" ? () => handleRegenerate(node.id) : undefined
                     }
                     onOpenSettings={() => openSettingsWindow()}
                     onCompactContext={canCompact ? () => handleCompactContext(false) : undefined}
                     onSwitchToLocalProvider={handleSwitchToLocalProvider}
-                    onJumpToCitation={(citation) =>
-                      postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
-                    }
+                    onJumpToCitation={handleJumpToCitation}
                     onOpenImportedPaper={(target) =>
                       postToHost({
                         channel: BRIDGE_CHANNEL,
@@ -4380,10 +4695,20 @@ export function App(): JSX.Element {
                 </div>
               );
             })}
-            <div ref={messagesEndRef} />
           </div>
         )}
         </main>
+        {showScrollToBottom && (
+          <button
+            type="button"
+            class={`prism-scroll-bottom-btn ${isStreaming ? "is-streaming" : ""}`}
+            aria-label={tr("chatNav.scrollToBottom")}
+            title={tr("chatNav.scrollToBottom")}
+            onClick={handleScrollToBottomClick}
+          >
+            <ArrowDownIcon size={15} />
+          </button>
+        )}
         <ChatTurnNavigator
           items={chatTurnNavItems}
           scrollContainerRef={chatScrollRef}
@@ -4519,7 +4844,7 @@ export function App(): JSX.Element {
             </div>
           )}
           <MarkdownComposer
-            value={input}
+            initialValue={pendingComposerTextRef.current}
             placeholder={placeholder}
             images={draftImages}
             maxHeightPx={260}
@@ -4532,13 +4857,14 @@ export function App(): JSX.Element {
             mentionLoading={mentionLoading}
             onSearchMentions={handleSearchMentions}
             onSelectMention={handleSelectMention}
-            slashCommands={ecosystemState?.slashCommands ?? []}
+            slashCommands={ecosystemState?.slashCommands}
             onSelectSlashCommand={handleSelectSlashCommand}
             onDropTextContext={handleDropTextContext}
             onDropZoteroData={handleDropZoteroData}
             onDropLocalFilePaths={handleDropLocalFilePaths}
             onDropNotice={showTransientNotice}
-            onChange={handleComposerInputChange}
+            onHasContentChange={setHasInputText}
+            onUserEdit={handleComposerUserEdit}
             onSubmit={() => handleSend()}
             onEscape={isStreaming ? stopStreaming : undefined}
             onRecallPrompt={handleRecallPrompt}
@@ -4550,19 +4876,10 @@ export function App(): JSX.Element {
             }
             onAddFiles={handleAddExternalFiles}
             onRemoveImage={(id) => setDraftImages((prev) => prev.filter((item) => item.id !== id))}
-            onOpenImage={(src, alt) =>
-              openVisualPreviewWindow({
-                src,
-                title: alt,
-                kind: src.startsWith("data:image/svg+xml") ? "svg" : "image",
-                itemKey: context.itemKey,
-              })
-            }
-            onOpenUrl={(url) => postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openUrl", url })}
+            onOpenImage={handleOpenMessageImage}
+            onOpenUrl={handleOpenUrl}
             onCopy={handleCopy}
-            onJumpToCitation={(citation) =>
-              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
-            }
+            onJumpToCitation={handleJumpToCitation}
           />
 
           <div class="prism-composer-bar">
@@ -4801,7 +5118,7 @@ export function App(): JSX.Element {
                   type="button"
                   class="prism-send-btn"
                   disabled={
-                    (!input.trim() &&
+                    (!hasInputText &&
                       draftImages.length === 0 &&
                       draftFiles.length === 0 &&
                       attachedSelections.length === 0 &&

@@ -1296,4 +1296,5 @@ export const KO_KR: Record<I18nKey, string> = {
   "chatNav.jumpToTurn": "{index}번째 대화로 이동: {label}",
   "chatNav.imageTurn": "이미지 첨부",
   "chatNav.turnFallback": "대화 {index}",
+  "chatNav.scrollToBottom": "최신 내용으로 스크롤",
 };

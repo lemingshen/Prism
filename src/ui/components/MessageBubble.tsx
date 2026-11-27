@@ -41,7 +41,11 @@ import {
   SparklesIcon,
   TagIcon,
 } from "./Icons";
-import { MarkdownComposer, type DraftMediaAttachment } from "./MarkdownComposer";
+import {
+  MarkdownComposer,
+  type ComposerFocusHandle,
+  type DraftMediaAttachment,
+} from "./MarkdownComposer";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 interface MessageBubbleProps {
@@ -599,7 +603,9 @@ export function MessageBubble({
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [compactionExpanded, setCompactionExpanded] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [editText, setEditText] = useState(content);
+  const [editInitialText, setEditInitialText] = useState(content);
+  const [editHasText, setEditHasText] = useState(content.trim().length > 0);
+  const editComposerRef = useRef<ComposerFocusHandle | null>(null);
   const [editImages, setEditImages] = useState<DraftMediaAttachment[]>([]);
   const [editMentions, setEditMentions] = useState<AttachedMentionContext[]>([]);
   const [editCommands, setEditCommands] = useState<AttachedSlashCommand[]>([]);
@@ -697,7 +703,8 @@ export function MessageBubble({
   };
 
   const handleStartEdit = () => {
-    setEditText(content);
+    setEditInitialText(content);
+    setEditHasText(content.trim().length > 0);
     setEditImages([]);
     setEditMentions(node.attachedMentions ? [...node.attachedMentions] : []);
     setEditCommands(node.attachedCommands ? [...node.attachedCommands] : []);
@@ -861,14 +868,19 @@ export function MessageBubble({
   }
 
   const canConfirmEdit =
-    editText.trim().length > 0 ||
+    editHasText ||
     editImages.length > 0 ||
     displayImageUrls.length > 0 ||
     editCommands.length > 0;
 
   const handleConfirmEdit = () => {
-    const trimmed = editText.trim();
-    if (!canConfirmEdit) {
+    const trimmed = (editComposerRef.current?.getMarkdown() ?? editInitialText).trim();
+    const canSubmit =
+      trimmed.length > 0 ||
+      editImages.length > 0 ||
+      displayImageUrls.length > 0 ||
+      editCommands.length > 0;
+    if (!canSubmit) {
       return;
     }
     const added = editImages;
@@ -1032,7 +1044,7 @@ export function MessageBubble({
               </div>
             )}
             <MarkdownComposer
-              value={editText}
+              initialValue={editInitialText}
               placeholder={t("composer.editPlaceholder")}
               images={editImages}
               maxHeightPx={180}
@@ -1040,13 +1052,14 @@ export function MessageBubble({
               resizeDirection="bottom"
               pickerPlacement="auto"
               autoFocus
+              focusHandleRef={editComposerRef}
               mentionCandidates={mentionCandidates}
               mentionLoading={mentionLoading}
               onSearchMentions={onSearchMentions}
               onSelectMention={handleSelectEditMention}
               slashCommands={slashCommands}
               onSelectSlashCommand={handleSelectEditSlashCommand}
-              onChange={setEditText}
+              onHasContentChange={setEditHasText}
               onSubmit={handleConfirmEdit}
               onEscape={handleCancelEdit}
               onAddImages={(items) => setEditImages((prev) => [...prev, ...items])}

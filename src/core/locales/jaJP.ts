@@ -1297,4 +1297,5 @@ export const JA_JP: Record<I18nKey, string> = {
   "chatNav.jumpToTurn": "ターン {index} へ移動: {label}",
   "chatNav.imageTurn": "画像添付",
   "chatNav.turnFallback": "ターン {index}",
+  "chatNav.scrollToBottom": "最新の内容へスクロール",
 };
