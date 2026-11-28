@@ -2289,6 +2289,16 @@ export class SidebarHost {
           });
           break;
         }
+        case "ui:installUpdate": {
+          const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
+          void updateCheckerHost.installUpdate({
+            currentVersion,
+            fetchImpl: this.getNonStreamingFetch(),
+            hasActiveStreams: this.activeStreams.size > 0,
+            force: Boolean(data.force),
+          });
+          break;
+        }
         case "ui:setAutoCheckUpdates": {
           const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
           const nextState = updateCheckerHost.setAutoCheckEnabled(data.enabled, currentVersion);

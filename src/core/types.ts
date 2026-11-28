@@ -386,13 +386,25 @@ export interface PrivacyBlockedEvent {
 }
 
 export interface UpdateCheckState {
-  status: "idle" | "checking" | "up-to-date" | "update-available" | "error";
+  status:
+    | "idle"
+    | "checking"
+    | "up-to-date"
+    | "update-available"
+    | "downloading"
+    | "installing"
+    | "installed"
+    | "error";
   currentVersion: string;
   latestVersion?: string;
   downloadUrl?: string;
+  updateHash?: string;
   releasePageUrl: string;
   checkedAt?: number;
   error?: string;
+  installProgress?: number;
+  installError?: string;
+  activeStreamWarning?: boolean;
   autoCheckEnabled: boolean;
 }
 
@@ -2170,6 +2182,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setPrivacyGuard"; privacyGuard: PrivacyGuardConfig }
     | { type: "ui:setAgentApprovalPolicy"; policy: AgentApprovalPolicyConfig }
     | { type: "ui:checkForUpdates" }
+    | { type: "ui:installUpdate"; force?: boolean }
     | { type: "ui:setAutoCheckUpdates"; enabled: boolean }
     | { type: "ui:openAddonsManager" }
     | { type: "ui:openExternalUrl"; url: string }

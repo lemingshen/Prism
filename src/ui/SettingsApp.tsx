@@ -1022,7 +1022,10 @@ export function SettingsApp(): JSX.Element {
             <span class="prism-prefs-brand-name">{PLUGIN_NAME}</span>
             <span class="prism-brand-ver-row">
               <span class="prism-prefs-brand-ver">v{version}</span>
-              {updateState?.status === "update-available" && updateState.latestVersion && (
+              {(updateState?.status === "update-available" ||
+                updateState?.status === "downloading" ||
+                updateState?.status === "installing") &&
+                updateState.latestVersion && (
                 <button
                   type="button"
                   class="prism-update-rail-badge"
@@ -1509,6 +1512,9 @@ export function SettingsApp(): JSX.Element {
             updateState={updateState}
             onCheckForUpdates={() =>
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:checkForUpdates" })
+            }
+            onInstallUpdate={(force) =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:installUpdate", force })
             }
             onSetAutoCheckUpdates={(enabled) =>
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setAutoCheckUpdates", enabled })

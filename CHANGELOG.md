@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-11-28
+
+### Added
+- **One-Click In-App Plugin Updates:**
+  - Clicking **Check for Updates** in **Settings → General → About & Updates** now surfaces a direct **Install vX.Y.Z** button alongside Zotero Add-ons Manager fallback.
+  - Downloads, verifies (`SHA-512` against `update.json`), and installs the updated `.xpi` natively inside Zotero via Gecko's `AddonManager` (`addon.findUpdates` with strict HTTPS + SHA-512 `getInstallForURL` fallback), complete with live download progress bar and an active-stream safety warning before hot-reloading Prism.
+
 ## [1.2.1] - 2026-11-28
 
 ### Fixed

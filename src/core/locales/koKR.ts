@@ -1285,15 +1285,28 @@ export const KO_KR: Record<I18nKey, string> = {
   "updates.statusUpToDate": "최신 버전입니다",
   "updates.statusAvailable": "업데이트 가능: v{version}",
   "updates.statusChecking": "확인 중…",
+  "updates.statusDownloading": "다운로드 중…",
+  "updates.statusDownloadingPct": "다운로드 중… {percent}%",
+  "updates.statusInstalling": "설치 중…",
+  "updates.statusInstalled": "v{version} 업데이트 완료",
   "updates.statusError": "확인 실패",
   "updates.badgeShort": "v{version} 출시",
   "updates.checkNowBtn": "업데이트 확인",
+  "updates.installBtn": "v{version} 설치",
+  "updates.installAnywayBtn": "계속 설치",
   "updates.autoCheckTitle": "매일 자동 업데이트 확인",
   "updates.autoCheckDesc":
     "선택 시 24시간에 최대 한 번 공식 릴리스 매니페스트를 가볍게 확인합니다. 오프라인에서는 조용히 건너뛰며 시작이나 채팅을 방해하지 않습니다.",
   "updates.availableTitle": "Prism v{version} 버전을 사용할 수 있습니다",
   "updates.availableGuide":
-    "Zotero 부가 기능 관리자(도구 → 플러그인 → ⚙ → 업데이트 확인)에서 자동 업데이트하거나 GitHub Releases에서 .xpi를 다운로드하세요.",
+    "설치를 클릭하면 Zotero 내에서 바로 다운로드 및 SHA-512 검증 후 업데이트할 수 있으며, Zotero 부가 기능 관리자에서도 업데이트할 수 있습니다.",
+  "updates.activeStreamWarning":
+    "현재 AI 응답이 스트리밍 중입니다. 지금 설치하면 진행 중인 응답이 중단되고 Prism이 다시 로드됩니다.",
+  "updates.installFailed":
+    "자동 설치에 실패했습니다 ({error}). 다시 시도하거나 Zotero 부가 기능 관리자에서 업데이트하세요.",
+  "updates.installedTitle": "Prism v{version} 설치가 완료되었습니다",
+  "updates.installedGuide":
+    "Prism이 자동으로 다시 로드됩니다. 새 버전이 반영되지 않으면 Zotero를 다시 시작하세요.",
   "updates.openAddonsBtn": "Zotero 부가 기능 관리자 열기",
   "updates.viewReleaseBtn": "릴리스 노트 보기",
   "updates.lastChecked": "마지막 확인: {time}",

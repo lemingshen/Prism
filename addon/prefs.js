@@ -24,6 +24,7 @@ pref("extensions.zotero.prism.autoCheckUpdates", false);
 pref("extensions.zotero.prism.lastUpdateCheckAt", "0");
 pref("extensions.zotero.prism.cachedLatestVersion", "");
 pref("extensions.zotero.prism.cachedUpdateUrl", "");
+pref("extensions.zotero.prism.cachedUpdateHash", "");
 pref("extensions.zotero.prism.toggleShortcut", "Accel+J");
 pref("extensions.zotero.prism.activeProviderId", "");
 pref("extensions.zotero.prism.providers", "[]");

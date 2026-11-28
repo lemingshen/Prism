@@ -1286,15 +1286,28 @@ export const JA_JP: Record<I18nKey, string> = {
   "updates.statusUpToDate": "最新です",
   "updates.statusAvailable": "アップデート利用可能: v{version}",
   "updates.statusChecking": "確認中…",
+  "updates.statusDownloading": "ダウンロード中…",
+  "updates.statusDownloadingPct": "ダウンロード中… {percent}%",
+  "updates.statusInstalling": "インストール中…",
+  "updates.statusInstalled": "v{version} に更新済み",
   "updates.statusError": "確認に失敗しました",
   "updates.badgeShort": "v{version} 公開中",
   "updates.checkNowBtn": "アップデートを確認",
+  "updates.installBtn": "v{version} をインストール",
+  "updates.installAnywayBtn": "このままインストール",
   "updates.autoCheckTitle": "1 日 1 回の自動アップデート確認",
   "updates.autoCheckDesc":
     "オプトインで 24 時間に最大 1 回、公式リリースマニフェストを確認します。オフライン時は静かにスキップし、起動やチャットを妨げません。",
   "updates.availableTitle": "Prism v{version} が利用可能です",
   "updates.availableGuide":
-    "Zotero のアドオンマネージャー（ツール → プラグイン → ⚙ → アップデートを確認）から自動更新するか、GitHub Releases から .xpi をダウンロードしてください。",
+    "「インストール」をクリックすると Zotero 内で直接ダウンロード・SHA-512 検証して更新できます。Zotero アドオンマネージャーからも更新可能です。",
+  "updates.activeStreamWarning":
+    "現在 AI が応答を生成中です。今すぐインストールすると生成中の応答が中断され、Prism が再読み込みされます。",
+  "updates.installFailed":
+    "自動インストールに失敗しました（{error}）。再試行するか、Zotero アドオンマネージャーから更新してください。",
+  "updates.installedTitle": "Prism v{version} をインストールしました",
+  "updates.installedGuide":
+    "Prism は自動的に再読み込みされます。新しいバージョンが反映されない場合は Zotero を再起動してください。",
   "updates.openAddonsBtn": "Zotero アドオンマネージャーを開く",
   "updates.viewReleaseBtn": "リリースノートを見る",
   "updates.lastChecked": "最終確認: {time}",

@@ -1276,15 +1276,28 @@ export const ZH_CN: Record<I18nKey, string> = {
   "updates.statusUpToDate": "已是最新版本",
   "updates.statusAvailable": "发现新版本：v{version}",
   "updates.statusChecking": "正在检查…",
+  "updates.statusDownloading": "正在下载…",
+  "updates.statusDownloadingPct": "正在下载… {percent}%",
+  "updates.statusInstalling": "正在安装…",
+  "updates.statusInstalled": "已更新至 v{version}",
   "updates.statusError": "检查失败",
   "updates.badgeShort": "可更新 v{version}",
   "updates.checkNowBtn": "检查更新",
+  "updates.installBtn": "安装 v{version}",
+  "updates.installAnywayBtn": "仍然安装",
   "updates.autoCheckTitle": "每日自动检查更新",
   "updates.autoCheckDesc":
     "可选的轻量更新检查，每 24 小时最多请求一次官方发布清单。离线时静默失败，绝不阻塞启动或对话。",
   "updates.availableTitle": "Prism v{version} 现已发布",
   "updates.availableGuide":
-    "打开 Zotero 插件管理器（工具 → 插件 → ⚙ → 检查更新）即可自动升级，或前往 GitHub Releases 下载最新 .xpi。",
+    "点击“安装”即可在 Zotero 内直接下载、校验 SHA-512 并完成更新，或打开 Zotero 插件管理器升级。",
+  "updates.activeStreamWarning":
+    "当前有 AI 回复正在生成。现在安装将中断正在进行的回复并重新加载 Prism。",
+  "updates.installFailed":
+    "自动安装失败（{error}）。您可以重试，或通过 Zotero 插件管理器更新。",
+  "updates.installedTitle": "Prism v{version} 已安装完成",
+  "updates.installedGuide":
+    "Prism 将自动重新加载。如果新版本未生效，请重启 Zotero。",
   "updates.openAddonsBtn": "打开 Zotero 插件管理器",
   "updates.viewReleaseBtn": "查看更新日志",
   "updates.lastChecked": "上次检查：{time}",

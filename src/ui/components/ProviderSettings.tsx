@@ -115,6 +115,7 @@ import {
   CheckIcon,
   CloseIcon,
   DatabaseIcon,
+  DownloadIcon,
   EditIcon,
   EyeIcon,
   EyeOffIcon,
@@ -213,6 +214,7 @@ interface ProviderSettingsProps {
   appVersion?: string;
   updateState?: UpdateCheckState | null;
   onCheckForUpdates?: () => void;
+  onInstallUpdate?: (force?: boolean) => void;
   onSetAutoCheckUpdates?: (enabled: boolean) => void;
   onOpenAddonsManager?: () => void;
   onOpenExternalUrl?: (url: string) => void;
@@ -515,6 +517,7 @@ export function ProviderSettings({
   appVersion = "1.0.0",
   updateState = null,
   onCheckForUpdates,
+  onInstallUpdate,
   onSetAutoCheckUpdates,
   onOpenAddonsManager,
   onOpenExternalUrl,
@@ -3934,7 +3937,10 @@ export function ProviderSettings({
                 </span>
                 <span
                   class={`prism-key-pill ${
-                    updateState?.status === "update-available"
+                    updateState?.status === "update-available" ||
+                    updateState?.status === "downloading" ||
+                    updateState?.status === "installing" ||
+                    updateState?.status === "installed"
                       ? "is-saved"
                       : updateState?.status === "error"
                         ? "is-missing"
@@ -3943,13 +3949,24 @@ export function ProviderSettings({
                 >
                   {updateState?.status === "checking"
                     ? tr("updates.statusChecking")
-                    : updateState?.status === "update-available" && updateState.latestVersion
-                      ? tr("updates.statusAvailable", { version: updateState.latestVersion })
-                      : updateState?.status === "up-to-date"
-                        ? tr("updates.statusUpToDate")
-                        : updateState?.status === "error"
-                          ? tr("updates.statusError")
-                          : `v${appVersion}`}
+                    : updateState?.status === "downloading"
+                      ? typeof updateState.installProgress === "number" &&
+                        updateState.installProgress > 0
+                        ? tr("updates.statusDownloadingPct", {
+                            percent: String(updateState.installProgress),
+                          })
+                        : tr("updates.statusDownloading")
+                      : updateState?.status === "installing"
+                        ? tr("updates.statusInstalling")
+                        : updateState?.status === "installed" && updateState.latestVersion
+                          ? tr("updates.statusInstalled", { version: updateState.latestVersion })
+                          : updateState?.status === "update-available" && updateState.latestVersion
+                            ? tr("updates.statusAvailable", { version: updateState.latestVersion })
+                            : updateState?.status === "up-to-date"
+                              ? tr("updates.statusUpToDate")
+                              : updateState?.status === "error"
+                                ? tr("updates.statusError")
+                                : `v${appVersion}`}
                 </span>
               </div>
 
@@ -3974,7 +3991,11 @@ export function ProviderSettings({
                 <button
                   type="button"
                   class={`prism-btn-secondary prism-btn-inline-icon${updateState?.status === "checking" ? " is-spinning" : ""}`}
-                  disabled={updateState?.status === "checking"}
+                  disabled={
+                    updateState?.status === "checking" ||
+                    updateState?.status === "downloading" ||
+                    updateState?.status === "installing"
+                  }
                   onClick={() => onCheckForUpdates?.()}
                 >
                   <RefreshIcon size={13} />
@@ -4002,21 +4023,108 @@ export function ProviderSettings({
                 )}
               </div>
 
-              {updateState?.status === "update-available" && updateState.latestVersion && (
+              {(updateState?.status === "update-available" ||
+                updateState?.status === "downloading" ||
+                updateState?.status === "installing") &&
+                updateState.latestVersion && (
+                  <div
+                    class={`prism-callout ${
+                      updateState.activeStreamWarning ? "is-warn" : "is-info"
+                    } prism-update-callout`}
+                  >
+                    <div class="prism-callout-text">
+                      <strong>
+                        {tr("updates.availableTitle", { version: updateState.latestVersion })}
+                      </strong>
+                      <div>
+                        {updateState.activeStreamWarning
+                          ? tr("updates.activeStreamWarning")
+                          : tr("updates.availableGuide")}
+                      </div>
+                      {(updateState.status === "downloading" ||
+                        updateState.status === "installing") && (
+                        <div class="prism-update-progress-track" aria-hidden="true">
+                          <div
+                            class="prism-update-progress-fill"
+                            style={{
+                              width: `${
+                                updateState.status === "installing"
+                                  ? 100
+                                  : Math.max(8, updateState.installProgress ?? 8)
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      {updateState.installError && (
+                        <div class="prism-update-inline-error">
+                          {tr("updates.installFailed", { error: updateState.installError })}
+                        </div>
+                      )}
+                    </div>
+                    <div class="prism-update-callout-actions">
+                      <button
+                        type="button"
+                        class={`prism-btn-primary prism-btn-inline-icon${
+                          updateState.status === "downloading" ||
+                          updateState.status === "installing"
+                            ? " is-spinning"
+                            : ""
+                        }`}
+                        disabled={
+                          updateState.status === "downloading" ||
+                          updateState.status === "installing"
+                        }
+                        onClick={() =>
+                          onInstallUpdate?.(Boolean(updateState.activeStreamWarning))
+                        }
+                      >
+                        {updateState.status === "downloading" ||
+                        updateState.status === "installing" ? (
+                          <RefreshIcon size={13} />
+                        ) : (
+                          <DownloadIcon size={13} />
+                        )}
+                        <span>
+                          {updateState.status === "downloading"
+                            ? typeof updateState.installProgress === "number" &&
+                              updateState.installProgress > 0
+                              ? tr("updates.statusDownloadingPct", {
+                                  percent: String(updateState.installProgress),
+                                })
+                              : tr("updates.statusDownloading")
+                            : updateState.status === "installing"
+                              ? tr("updates.statusInstalling")
+                              : updateState.activeStreamWarning
+                                ? tr("updates.installAnywayBtn")
+                                : tr("updates.installBtn", {
+                                    version: updateState.latestVersion,
+                                  })}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-btn-secondary"
+                        disabled={
+                          updateState.status === "downloading" ||
+                          updateState.status === "installing"
+                        }
+                        onClick={() => onOpenAddonsManager?.()}
+                      >
+                        {tr("updates.openAddonsBtn")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {updateState?.status === "installed" && updateState.latestVersion && (
                 <div class="prism-callout is-info">
                   <div class="prism-callout-text">
                     <strong>
-                      {tr("updates.availableTitle", { version: updateState.latestVersion })}
+                      {tr("updates.installedTitle", { version: updateState.latestVersion })}
                     </strong>
-                    <div>{tr("updates.availableGuide")}</div>
+                    <div>{tr("updates.installedGuide")}</div>
                   </div>
-                  <button
-                    type="button"
-                    class="prism-btn-primary"
-                    onClick={() => onOpenAddonsManager?.()}
-                  >
-                    {tr("updates.openAddonsBtn")}
-                  </button>
                 </div>
               )}
 

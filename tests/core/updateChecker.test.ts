@@ -3,8 +3,14 @@ import { PLUGIN_ID } from "../../src/core/config";
 import {
   compareSemver,
   deriveReleasePageUrl,
+  type GeckoAddonInstall,
+  type GeckoAddonInstallListener,
+  type GeckoAddonManager,
   getUpdateManifestUrl,
+  installAddonUpdateWithManager,
   isSafeReleaseUrl,
+  isSafeXpiDownloadUrl,
+  isValidSha512Hash,
   OFFICIAL_BETA_UPDATE_JSON_URL,
   OFFICIAL_RELEASES_URL,
   OFFICIAL_UPDATE_JSON_URL,
@@ -131,5 +137,143 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
     expect(
       parseZoteroUpdateManifest({ addons: { [PLUGIN_ID]: { updates: [] } } }, "1.0.0").ok,
     ).toBe(false);
+  });
+
+  it("strictly validates official .xpi download URLs and 128-hex SHA-512 hashes", () => {
+    const validHash = `sha512:${"a".repeat(128)}`;
+    expect(
+      isSafeXpiDownloadUrl(
+        "https://github.com/lemingshen/Prism/releases/download/v1.2.2/zotero-prism-1.2.2.xpi",
+      ),
+    ).toBe(true);
+    expect(isSafeXpiDownloadUrl("https://github.com/lemingshen/Prism/releases/tag/v1.2.2")).toBe(
+      false,
+    );
+    expect(
+      isSafeXpiDownloadUrl("https://evil.example/lemingshen/Prism/releases/download/v1.2.2/a.xpi"),
+    ).toBe(false);
+    expect(isValidSha512Hash(validHash)).toBe(true);
+    expect(isValidSha512Hash("sha512:short")).toBe(false);
+    expect(isValidSha512Hash(`sha256:${"a".repeat(64)}`)).toBe(false);
+  });
+
+  it("installs via native addon.findUpdates with download progress and install phase reporting", async () => {
+    const phases: Array<{ phase: string; progress?: number }> = [];
+    const listeners: GeckoAddonInstallListener[] = [];
+    const mockInstall: GeckoAddonInstall = {
+      version: "1.2.2",
+      progress: 0,
+      maxProgress: 1000,
+      addListener: (l) => listeners.push(l),
+      removeListener: () => {},
+      install: () => {
+        for (const l of listeners) {
+          l.onDownloadStarted?.(mockInstall);
+          mockInstall.progress = 500;
+          l.onDownloadProgress?.(mockInstall);
+          mockInstall.progress = 1000;
+          l.onDownloadEnded?.(mockInstall);
+          l.onInstallStarted?.(mockInstall);
+          l.onInstallEnded?.(mockInstall);
+        }
+      },
+    };
+    const mockManager: GeckoAddonManager = {
+      UPDATE_WHEN_USER_REQUESTED: 16,
+      getAddonByID: async () => ({
+        id: PLUGIN_ID,
+        version: "1.2.1",
+        findUpdates: (listener) => {
+          listener.onUpdateAvailable?.({}, mockInstall);
+          listener.onUpdateFinished?.({});
+        },
+      }),
+    };
+
+    const result = await installAddonUpdateWithManager({
+      addonManager: mockManager,
+      currentVersion: "1.2.1",
+      expectedVersion: "1.2.2",
+      onPhase: (phase, progress) => phases.push({ phase, progress }),
+    });
+
+    expect(result).toEqual({ installedVersion: "1.2.2", method: "findUpdates" });
+    expect(phases).toContainEqual({ phase: "downloading", progress: 50 });
+    expect(phases).toContainEqual({ phase: "installing", progress: 100 });
+  });
+
+  it("falls back to AddonManager.getInstallForURL with strict SHA-512 hash and surfaces failures cleanly", async () => {
+    const validHash = `sha512:${"b".repeat(128)}`;
+    const validUrl =
+      "https://github.com/lemingshen/Prism/releases/download/v1.2.2/zotero-prism-1.2.2.xpi";
+    let capturedUrl = "";
+    let capturedHash = "";
+
+    const fallbackManager: GeckoAddonManager = {
+      getAddonByID: async () => ({
+        id: PLUGIN_ID,
+        version: "1.2.1",
+        findUpdates: (listener) => {
+          listener.onNoUpdateAvailable?.({});
+        },
+      }),
+      getInstallForURL: async (url, opts) => {
+        capturedUrl = url;
+        capturedHash = opts?.hash ?? "";
+        return {
+          version: "1.2.2",
+          install: async () => {},
+        };
+      },
+    };
+
+    const ok = await installAddonUpdateWithManager({
+      addonManager: fallbackManager,
+      currentVersion: "1.2.1",
+      expectedVersion: "1.2.2",
+      downloadUrl: validUrl,
+      updateHash: validHash,
+    });
+    expect(ok).toEqual({ installedVersion: "1.2.2", method: "getInstallForURL" });
+    expect(capturedUrl).toBe(validUrl);
+    expect(capturedHash).toBe(validHash);
+
+    // Reject missing/invalid hash on fallback
+    await expect(
+      installAddonUpdateWithManager({
+        addonManager: fallbackManager,
+        currentVersion: "1.2.1",
+        expectedVersion: "1.2.2",
+        downloadUrl: validUrl,
+        updateHash: "sha512:not-valid",
+      }),
+    ).rejects.toThrow(/SHA-512/);
+
+    // Surface mapped Gecko install errors
+    const failingListeners: GeckoAddonInstallListener[] = [];
+    const failingInstall: GeckoAddonInstall = {
+      version: "1.2.2",
+      error: -2,
+      addListener: (l) => failingListeners.push(l),
+      install: () => {
+        for (const l of failingListeners) {
+          l.onDownloadFailed?.(failingInstall);
+        }
+      },
+    };
+    const failingManager: GeckoAddonManager = {
+      errorToString: (code) => (code === -2 ? "ERROR_INCORRECT_HASH" : "UNKNOWN"),
+      getInstallForURL: async () => failingInstall,
+    };
+
+    await expect(
+      installAddonUpdateWithManager({
+        addonManager: failingManager,
+        currentVersion: "1.2.1",
+        expectedVersion: "1.2.2",
+        downloadUrl: validUrl,
+        updateHash: validHash,
+      }),
+    ).rejects.toThrow("Download failed (ERROR_INCORRECT_HASH)");
   });
 });

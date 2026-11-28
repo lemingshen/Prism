@@ -14,8 +14,12 @@ import type { UpdateCheckState } from "../core/types";
 import {
   compareSemver,
   deriveReleasePageUrl,
+  type GeckoAddonManager,
   getUpdateManifestUrl,
+  installAddonUpdateWithManager,
   isSafeReleaseUrl,
+  isSafeXpiDownloadUrl,
+  isValidSha512Hash,
   OFFICIAL_RELEASES_URL,
   parseZoteroUpdateManifest,
   shouldRunAutoUpdateCheck,
@@ -25,10 +29,49 @@ import { logger } from "./logger";
 
 const UPDATE_FETCH_TIMEOUT_MS = 8_000;
 
+function loadGeckoAddonManager(): GeckoAddonManager | null {
+  try {
+    const g = globalThis as {
+      ChromeUtils?: {
+        importESModule?: (uri: string) => Record<string, unknown>;
+        import?: (uri: string) => Record<string, unknown>;
+      };
+      AddonManager?: GeckoAddonManager;
+    };
+    if (typeof g.ChromeUtils?.importESModule === "function") {
+      try {
+        const mod = g.ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        if (mod?.AddonManager) return mod.AddonManager as GeckoAddonManager;
+      } catch {
+        // Older Zotero 7.0 builds may still expose AddonManager.jsm
+      }
+    }
+    if (typeof g.ChromeUtils?.import === "function") {
+      try {
+        const mod = g.ChromeUtils.import("resource://gre/modules/AddonManager.jsm");
+        if (mod?.AddonManager) return mod.AddonManager as GeckoAddonManager;
+      } catch {
+        // Ignore
+      }
+    }
+    if (g.AddonManager && typeof g.AddonManager === "object") {
+      return g.AddonManager;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
 class UpdateCheckerHost {
   private inFlightPromise: Promise<UpdateCheckState> | null = null;
+  private installInFlightPromise: Promise<UpdateCheckState> | null = null;
   private isChecking = false;
+  private installPhase: "idle" | "downloading" | "installing" | "installed" = "idle";
+  private installProgress: number | undefined;
   private lastManualError: string | undefined;
+  private lastInstallError: string | undefined;
+  private activeStreamWarning = false;
   private readonly listeners = new Set<(state: UpdateCheckState) => void>();
 
   public isAutoCheckEnabled(): boolean {
@@ -46,13 +89,45 @@ class UpdateCheckerHost {
     const checkedAt = this.getLastCheckedAt() || undefined;
     const cachedLatest = String(getPref<string>("cachedLatestVersion", "") ?? "").trim();
     const cachedUrl = String(getPref<string>("cachedUpdateUrl", "") ?? "").trim();
+    const cachedHash = String(getPref<string>("cachedUpdateHash", "") ?? "").trim();
+    const safeDownloadUrl = isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined;
+    const safeUpdateHash = isValidSha512Hash(cachedHash) ? cachedHash : undefined;
+
+    if (this.installPhase === "downloading" || this.installPhase === "installing") {
+      return {
+        status: this.installPhase,
+        currentVersion,
+        latestVersion: cachedLatest || undefined,
+        downloadUrl: safeDownloadUrl,
+        updateHash: safeUpdateHash,
+        releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        checkedAt,
+        installProgress: this.installProgress,
+        autoCheckEnabled,
+      };
+    }
+
+    if (this.installPhase === "installed") {
+      return {
+        status: "installed",
+        currentVersion,
+        latestVersion: cachedLatest || undefined,
+        downloadUrl: safeDownloadUrl,
+        updateHash: safeUpdateHash,
+        releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        checkedAt,
+        installProgress: 100,
+        autoCheckEnabled,
+      };
+    }
 
     if (this.isChecking) {
       return {
         status: "checking",
         currentVersion,
         latestVersion: cachedLatest || undefined,
-        downloadUrl: isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined,
+        downloadUrl: safeDownloadUrl,
+        updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
         autoCheckEnabled,
@@ -64,7 +139,8 @@ class UpdateCheckerHost {
         status: "error",
         currentVersion,
         latestVersion: cachedLatest || undefined,
-        downloadUrl: isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined,
+        downloadUrl: safeDownloadUrl,
+        updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
         error: this.lastManualError,
@@ -78,9 +154,12 @@ class UpdateCheckerHost {
         status: hasUpdate ? "update-available" : "up-to-date",
         currentVersion,
         latestVersion: cachedLatest,
-        downloadUrl: isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined,
+        downloadUrl: safeDownloadUrl,
+        updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest),
         checkedAt,
+        installError: hasUpdate ? this.lastInstallError : undefined,
+        activeStreamWarning: hasUpdate ? this.activeStreamWarning : undefined,
         autoCheckEnabled,
       };
     }
@@ -167,6 +246,12 @@ class UpdateCheckerHost {
 
     this.lastManualError = undefined;
     if (params.manual) {
+      this.lastInstallError = undefined;
+      this.activeStreamWarning = false;
+      if (this.installPhase === "installed") {
+        this.installPhase = "idle";
+        this.installProgress = undefined;
+      }
       this.isChecking = true;
       this.emit(this.getState(params.currentVersion));
     }
@@ -204,6 +289,7 @@ class UpdateCheckerHost {
         setPref("lastUpdateCheckAt", String(now));
         setPref("cachedLatestVersion", parsed.latestVersion);
         setPref("cachedUpdateUrl", parsed.downloadUrl ?? "");
+        setPref("cachedUpdateHash", parsed.updateHash ?? "");
         this.lastManualError = undefined;
       } catch (err) {
         logger.debug(`Prism update check skipped/failed (${params.manual ? "manual" : "auto"}): ${String(err)}`);
@@ -222,6 +308,101 @@ class UpdateCheckerHost {
     })();
 
     return this.inFlightPromise;
+  }
+
+  /**
+   * Downloads, SHA-512 verifies, and installs the latest Prism `.xpi` directly via Zotero's
+   * native `AddonManager`. Prompts first if an AI chat stream is currently active unless
+   * `force: true` is passed.
+   */
+  public async installUpdate(params: {
+    currentVersion: string;
+    fetchImpl: FetchLike;
+    hasActiveStreams?: boolean;
+    force?: boolean;
+    addonManager?: GeckoAddonManager | null;
+  }): Promise<UpdateCheckState> {
+    if (this.installInFlightPromise) {
+      return this.installInFlightPromise;
+    }
+
+    if (params.hasActiveStreams && !params.force) {
+      this.activeStreamWarning = true;
+      this.lastInstallError = undefined;
+      const warned = this.getState(params.currentVersion);
+      this.emit(warned);
+      return warned;
+    }
+
+    this.activeStreamWarning = false;
+    this.lastInstallError = undefined;
+
+    this.installInFlightPromise = (async () => {
+      try {
+        let state = this.getState(params.currentVersion);
+        const needsRefresh =
+          state.status !== "update-available" ||
+          !state.downloadUrl ||
+          !isSafeXpiDownloadUrl(state.downloadUrl) ||
+          !state.updateHash ||
+          !isValidSha512Hash(state.updateHash);
+
+        if (needsRefresh) {
+          state = await this.checkNow({
+            currentVersion: params.currentVersion,
+            fetchImpl: params.fetchImpl,
+          });
+        }
+
+        if (state.status !== "update-available" || !state.latestVersion) {
+          return state;
+        }
+
+        const addonManager =
+          params.addonManager !== undefined ? params.addonManager : loadGeckoAddonManager();
+        if (!addonManager) {
+          throw new Error("Zotero AddonManager is unavailable in this environment.");
+        }
+
+        this.installPhase = "downloading";
+        this.installProgress = 0;
+        this.emit(this.getState(params.currentVersion));
+
+        const result = await installAddonUpdateWithManager({
+          addonManager,
+          addonId: PLUGIN_ID,
+          currentVersion: params.currentVersion,
+          expectedVersion: state.latestVersion,
+          downloadUrl: state.downloadUrl,
+          updateHash: state.updateHash,
+          onPhase: (phase, progress) => {
+            this.installPhase = phase;
+            this.installProgress = progress;
+            this.emit(this.getState(params.currentVersion));
+          },
+        });
+
+        logger.debug(
+          `Prism in-app update installed v${result.installedVersion ?? state.latestVersion} via ${result.method}.`,
+        );
+        this.installPhase = "installed";
+        this.installProgress = 100;
+        this.lastInstallError = undefined;
+      } catch (err) {
+        logger.debug(`Prism in-app update install failed: ${String(err)}`);
+        this.installPhase = "idle";
+        this.installProgress = undefined;
+        this.lastInstallError = err instanceof Error ? err.message : String(err);
+      } finally {
+        this.installInFlightPromise = null;
+      }
+
+      const next = this.getState(params.currentVersion);
+      this.emit(next);
+      return next;
+    })();
+
+    return this.installInFlightPromise;
   }
 
   /**

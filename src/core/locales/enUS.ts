@@ -1380,15 +1380,28 @@ export const EN_US = {
   "updates.statusUpToDate": "Up to date",
   "updates.statusAvailable": "Update available: v{version}",
   "updates.statusChecking": "Checking…",
+  "updates.statusDownloading": "Downloading…",
+  "updates.statusDownloadingPct": "Downloading… {percent}%",
+  "updates.statusInstalling": "Installing…",
+  "updates.statusInstalled": "Updated to v{version}",
   "updates.statusError": "Check failed",
   "updates.badgeShort": "v{version} available",
   "updates.checkNowBtn": "Check for Updates",
+  "updates.installBtn": "Install v{version}",
+  "updates.installAnywayBtn": "Install Anyway",
   "updates.autoCheckTitle": "Automatic daily update check",
   "updates.autoCheckDesc":
     "Opt-in lightweight check against Prism's official release manifest at most once every 24 hours. Fails silently offline and never blocks startup or chat.",
   "updates.availableTitle": "Prism v{version} is available",
   "updates.availableGuide":
-    "Open Zotero's Add-ons Manager (Tools → Plugins → ⚙ → Check for Updates) to update automatically, or download the .xpi from GitHub Releases.",
+    "Click Install to download, verify (SHA-512), and update Prism directly inside Zotero, or open Zotero Add-ons Manager.",
+  "updates.activeStreamWarning":
+    "An AI response is currently streaming. Installing now will interrupt the active response and reload Prism.",
+  "updates.installFailed":
+    "Automatic install failed ({error}). You can retry or update via Zotero Add-ons Manager.",
+  "updates.installedTitle": "Prism v{version} has been installed",
+  "updates.installedGuide":
+    "Prism will reload automatically. If the updated version does not appear, restart Zotero.",
   "updates.openAddonsBtn": "Open Zotero Add-ons Manager",
   "updates.viewReleaseBtn": "View Release Notes",
   "updates.lastChecked": "Last checked: {time}",
