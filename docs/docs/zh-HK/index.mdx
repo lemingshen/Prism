@@ -3,11 +3,8 @@ pageType: home
 title: Prism — Zotero 本機優先 AI 科研助手
 hero:
   name: Prism
-  text: 深度整合於 Zotero 的本機優先 AI 科研工作台
-  tagline: 專為 Zotero 7–10 打造的原生、零帳號、自備金鑰（BYOK）多模態 AI 助手——支援行內精準引用跳轉、多論文抽取矩陣、LaTeX/Obsidian 學術匯出與嚴格的純本機私隱護欄。
-  image:
-    src: /logo.svg
-    alt: Prism 圖示
+  text: 原生融入 Zotero 的本機優先 AI 科研工作台。
+  tagline: 零帳號、零遙測、自備金鑰或連線本機大模型——提供可點擊跳轉高亮的精準引用、獨立科研抽取矩陣，以及 LaTeX / Obsidian 一鍵學術寫作匯出。
   actions:
     - theme: brand
       text: 快速開始
@@ -15,27 +12,4 @@ hero:
     - theme: alt
       text: 下載最新 .xpi
       link: https://github.com/lemingshen/Prism/releases/latest
-features:
-  - title: 多模型 BYOK 與本機大模型
-    details: 自由連接 OpenAI、Claude、Google Gemini、DeepSeek、OpenRouter 或本機 Ollama / LM Studio，支援按任務模型路由、原生 Prompt Caching 與本機花費統計。
-    icon: 🧠
-  - title: 可溯源的點擊跳轉引用
-    details: 回覆中的每項論點均附帶行內數字引用角標，懸停即可預覽原文摘錄，點擊直達 Zotero PDF、EPUB 或網頁快照中的對應段落並閃爍標示。
-    icon: 🎯
-  - title: 獨立科研抽取矩陣視窗
-    details: 在獨立視窗中批量對比多篇文獻，自訂抽取欄位、點擊頁碼角標回溯原文、保存矩陣歷史，並一鍵匯出 CSV、Excel (.xlsx)、Markdown、Word (.docx) 或 Zotero 筆記。
-    icon: 📊
-  - title: 可自訂右鍵選單與 / 技能
-    details: 在 Zotero 文獻庫右鍵選單一鍵啟動 9 個內建科研工作流並可自由增刪改，配合 20+ 可重複使用的 SKILL.md 斜線指令（/peer-review、/lit-review、/translate 等）。
-    icon: ✨
-  - title: 學術寫作一鍵複製格式
-    details: 直接將回覆複製為可直接編譯的 LaTeX / Overleaf（\cite[p.~4]{key}）、Obsidian / Pandoc（[@key, p. 4]）、關聯 BibTeX（自動辨識 Better BibTeX）或純文字。
-    icon: 📝
-  - title: 預設攔截私隱護欄與安全復原
-    details: API 金鑰僅於作業系統本機加密儲存；為機密標籤或分類攔截一切雲端請求；所有 Zotero 寫入先預覽後核准，並支援一鍵原子復原。
-    icon: 🛡️
 ---
-
-import { HomeShowcase } from "../../components/HomeShowcase";
-
-<HomeShowcase lang="zh-HK" />

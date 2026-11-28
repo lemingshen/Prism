@@ -29,6 +29,7 @@ export default defineConfig({
   icon: "/favicon.svg",
   logo: "/logo.svg",
   logoText: "Prism",
+  themeDir: path.join(__dirname, "theme"),
   globalStyles: path.join(__dirname, "styles", "custom.css"),
   mediumZoom: true,
   sitemap: {

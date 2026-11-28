@@ -51,9 +51,9 @@ export function DocScreenshot({
       <div className="prism-shot-frame">
         <div className="prism-shot-chrome" aria-hidden="true">
           <span className="prism-shot-dots">
-            <span className="prism-shot-dot is-red" />
-            <span className="prism-shot-dot is-yellow" />
-            <span className="prism-shot-dot is-green" />
+            <span className="prism-shot-dot" />
+            <span className="prism-shot-dot" />
+            <span className="prism-shot-dot" />
           </span>
           <span className="prism-shot-chrome-title">{title}</span>
           <span className="prism-shot-chrome-spacer" />
@@ -69,7 +69,7 @@ export function DocScreenshot({
         ) : (
           <div className="prism-shot-placeholder" role="img" aria-label={caption}>
             <div className="prism-shot-ph-icon" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
                 <rect
                   x="3"
                   y="4.5"
@@ -77,13 +77,13 @@ export function DocScreenshot({
                   height="15"
                   rx="2.5"
                   stroke="currentColor"
-                  strokeWidth="1.6"
+                  strokeWidth="1.5"
                 />
-                <circle cx="8.75" cy="9.5" r="1.5" fill="currentColor" />
+                <circle cx="8.75" cy="9.5" r="1.4" fill="currentColor" />
                 <path
                   d="M4.5 17.5L9.2 12.8L12.6 16.2L15.4 13.4L19.5 17.5"
                   stroke="currentColor"
-                  strokeWidth="1.6"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
