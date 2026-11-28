@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-11-28
+
+### Added
+- **Online Documentation Links Across Prism (Locale-Aware):**
+  - Added an always-visible **Documentation ↗** link to the Prism Settings left navigation rail and a **Documentation** button in **General Settings → About & Updates** across all 6 locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+  - Automatically opens the matching language edition of Prism's new 5-language documentation site (`https://lemingshen.github.io/Prism/`), and updated Zotero Add-ons Manager `homepage_url` to point directly to the docs.
+
 ## [1.2.3] - 2026-11-28
 
 ### Changed
