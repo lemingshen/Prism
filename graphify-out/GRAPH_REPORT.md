@@ -1,7 +1,7 @@
 # Graph Report - Prism  (2026-11-28)
 
 ## Corpus Check
-- 207 files · ~465,750 words
+- 207 files · ~465,772 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 13 file(s) not represented in the graph (top: .ftl 6, (none) 4, .example 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `552bba76`
+- Built from commit: `ab4efa59`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -518,16 +518,16 @@ Nodes (16): ACCENT_MAP, CALLIGRAPHIC, DOUBLE_STRUCK, escapeXml(), GREEK_AND_SYMB
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `vitest` connect `libraryActions.ts` to `SidebarHost`, `Research Extraction Matrix & Exports`, `Spend Ledger & Cost Tracking`, `compactConversationWithProvider`, `Web & Academic Discovery Search`, `Global Chat Search & History Index`, `Runtime Package Dependencies`, `ProviderSettings.tsx`, `starterPrompts.ts`, `Academic Citation Export & Shortcuts`, `i18n.ts`, `annotationManager.ts`, `config.ts`, `Sidebar Chat UI & In-Chat Find`, `workflowHardening.test.ts`, `Provider Catalog & Model Store`, `Drag-and-Drop & File Classification`, `redactSecrets`, `client.ts`, `Tree-Structured Chat Branching`, `Provider PDF Upload & pdf2md Adapter`, `computeWorkerClient.ts`, `Task-Based Model Routing & Capabilities`, `paperToolsWorkflow.test.ts`, `TipTap Inline Extras & Entities`, `OA Paper Import & PDF Verification`, `Typora HTML & MathML Serialization`, `Dev Tooling & ESLint Config`, `Research Persona & Translation Language`, `Prompt Caching & Gemini Explicit Cache`, `Zotero DB Helpers & Annotation Undo`, `Composer Caret Keyboard Navigation`, `Hybrid Vector & Lexical Semantic Index`, `Sticky Chat Auto-Scroll State Machine`, `skills.ts`, `activeStream.ts`, `clarification.test.ts`, `Zotero Light & Dark Theme Sync`, `serialization.ts`, `readerAccess.ts`?**
-  _High betweenness centrality (0.095) - this node is a cross-community bridge._
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
 - **What connects `RFC-4180`, `RFC-1918`, `Extraction Matrix Mount Root (#prism-extraction-root)` to the rest of the system?**
   _9 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `SidebarHost` be split into smaller, more focused modules?**
   _Cohesion score 0.05414220482713633 - nodes in this community are weakly interconnected._
 - **Why does `SidebarHost` connect `SidebarHost` to `Research Extraction Matrix & Exports`, `Plugin Startup Hooks & PDF Crop Capture`, `Addon Bootstrap State & Entry`, `activeStream.ts`, `computeWorkerClient.ts`, `chatStore.ts`, `clarification.test.ts`, `.buildSystemPromptSegments`, `pdfCropCapture.ts`, `Provider Catalog & Model Store`, `TipTap Live Markdown Composer`, `Drag-and-Drop & File Classification`?**
-  _High betweenness centrality (0.038) - this node is a cross-community bridge._
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **Should `Research Extraction Matrix & Exports` be split into smaller, more focused modules?**
   _Cohesion score 0.05247079964061096 - nodes in this community are weakly interconnected._
 - **Why does `preact` connect `useI18n` to `Runtime Package Dependencies`, `ProviderSettings.tsx`, `ExtractionApp.tsx`, `HistoryApp.tsx`, `i18n.ts`, `Sidebar Chat UI & In-Chat Find`, `VisualPreviewApp.tsx`, `Message Bubble & Clarification Cards`, `TipTap Live Markdown Composer`, `SVG Icons & Sidebar Action Components`, `redactSecrets`?**
-  _High betweenness centrality (0.032) - this node is a cross-community bridge._
+  _High betweenness centrality (0.022) - this node is a cross-community bridge._
 - **Should `Spend Ledger & Cost Tracking` be split into smaller, more focused modules?**
   _Cohesion score 0.10884353741496598 - nodes in this community are weakly interconnected._

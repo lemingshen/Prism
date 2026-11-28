@@ -1,15 +1,15 @@
 {
   ".github/workflows/ci.yml": {
-    "mtime": 1795601328.2380095,
-    "seen": 1795780889.307494,
-    "ast_hash": "5311de6968c2e71b4e49c01eae5389fb",
-    "semantic_hash": "5311de6968c2e71b4e49c01eae5389fb"
+    "mtime": 1795827616.568375,
+    "seen": 1795827656.895472,
+    "ast_hash": "0e6627e49b55a4f5f43902ca496d80f0",
+    "semantic_hash": ""
   },
   ".github/workflows/release.yml": {
-    "mtime": 1795762611.856095,
-    "seen": 1795780889.307498,
-    "ast_hash": "1c0c416d5571826796477dd9a2808776",
-    "semantic_hash": "1c0c416d5571826796477dd9a2808776"
+    "mtime": 1795827624.4553797,
+    "seen": 1795827656.895477,
+    "ast_hash": "2273a61363ceed676337d60354ea4ef5",
+    "semantic_hash": ""
   },
   "addon/bootstrap.js": {
     "mtime": 1795596801.58369,
@@ -1134,14 +1134,14 @@
     "semantic_hash": "05f9016c9aba30e3cefb7f52b3b87f0d"
   },
   "typings/i10n.d.ts": {
-    "mtime": 1795826571.4612274,
-    "seen": 1795826581.8422232,
+    "mtime": 1795827654.4232774,
+    "seen": 1795827656.895616,
     "ast_hash": "f8a393505e6b6f48d5368dd625072161",
     "semantic_hash": ""
   },
   "typings/prefs.d.ts": {
-    "mtime": 1795826571.463223,
-    "seen": 1795826581.8422241,
+    "mtime": 1795827654.4250429,
+    "seen": 1795827656.895617,
     "ast_hash": "6cedb5543efb3c5a70d5f4edc90fef26",
     "semantic_hash": "6cedb5543efb3c5a70d5f4edc90fef26"
   },
@@ -1284,9 +1284,9 @@
     "semantic_hash": ""
   },
   "package-lock.json": {
-    "mtime": 1795826558.7990274,
-    "seen": 1795826581.8422358,
-    "ast_hash": "82a574611a144c36476ac0aeedcb6d1b",
+    "mtime": 1795827878.113384,
+    "seen": 1795827899.934727,
+    "ast_hash": "911a8cd804adbf3445f9b6a474c5d1cc",
     "semantic_hash": ""
   }
 }
