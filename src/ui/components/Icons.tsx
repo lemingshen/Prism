@@ -145,11 +145,25 @@ export function CheckIcon({ size = 13, class: className }: IconProps): JSX.Eleme
 
 export function RefreshIcon({ size = 13, class: className }: IconProps): JSX.Element {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      class={className}
+      aria-hidden="true"
+    >
       <path
-        d="M12.8 8A4.8 4.8 0 1 1 11.4 4.6M12.8 2.8V5.6H10"
+        d="M13.25 8A5.25 5.25 0 1 1 8 2.75C9.47 2.75 10.88 3.33 11.93 4.35L13.25 5.67"
         stroke="currentColor"
-        stroke-width="1.4"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M13.25 2.75V5.67H10.33"
+        stroke="currentColor"
+        stroke-width="1.5"
         stroke-linecap="round"
         stroke-linejoin="round"
       />

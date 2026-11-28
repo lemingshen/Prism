@@ -3049,7 +3049,7 @@ export function ProviderSettings({
                   )}
                   <button
                     type="button"
-                    class="prism-btn-primary prism-btn-compact"
+                    class="prism-btn-primary prism-btn-inline-icon prism-btn-compact"
                     disabled={effectiveLibraryActions.length >= MAX_LIBRARY_ACTIONS}
                     onClick={openNewLibraryActionModal}
                   >
@@ -3065,7 +3065,7 @@ export function ProviderSettings({
                   <div class="prism-lib-actions-empty-btns">
                     <button
                       type="button"
-                      class="prism-btn-primary prism-btn-compact"
+                      class="prism-btn-primary prism-btn-inline-icon prism-btn-compact"
                       onClick={openNewLibraryActionModal}
                     >
                       <PlusIcon size={12} />
@@ -3973,11 +3973,11 @@ export function ProviderSettings({
               <div class="prism-updates-actions">
                 <button
                   type="button"
-                  class="prism-btn-secondary"
+                  class={`prism-btn-secondary prism-btn-inline-icon${updateState?.status === "checking" ? " is-spinning" : ""}`}
                   disabled={updateState?.status === "checking"}
                   onClick={() => onCheckForUpdates?.()}
                 >
-                  <RefreshIcon size={12} />
+                  <RefreshIcon size={13} />
                   <span>
                     {updateState?.status === "checking"
                       ? tr("updates.statusChecking")

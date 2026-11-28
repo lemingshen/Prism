@@ -363,7 +363,7 @@ export function SpendPrivacySettings({
               ) : (
                 <button
                   type="button"
-                  class="prism-btn-secondary is-danger"
+                  class="prism-btn-secondary prism-btn-inline-icon is-danger"
                   disabled={(spendDashboard?.totalEntries ?? 0) === 0}
                   onClick={() => setConfirmingReset(true)}
                 >

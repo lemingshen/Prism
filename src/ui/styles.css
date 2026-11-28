@@ -299,6 +299,11 @@ select {
 .prism-btn-primary,
 .prism-btn-secondary,
 .prism-btn-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.25;
   border-radius: 6px;
   font-size: calc(12px * var(--prism-ui-scale));
   font-weight: 500;
@@ -12063,8 +12068,12 @@ div[data-type="block-math"].Tiptap-mathematics-render {
 }
 
 .prism-hist-header-actions .is-spinning svg,
-.prism-hist-empty-icon.is-spinning {
+.prism-hist-empty-icon.is-spinning,
+.prism-btn-inline-icon.is-spinning svg,
+.prism-btn-secondary.is-spinning svg,
+.prism-btn-primary.is-spinning svg {
   animation: prism-spin 0.9s linear infinite;
+  transform-origin: center;
 }
 
 @keyframes prism-spin {

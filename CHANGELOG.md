@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-11-28
+
+### Fixed
+- **Icon & Button Alignment Polish:**
+  - Refined `RefreshIcon` with exact concentric circular-arc and arrowhead geometry for crisp rendering at small sizes and smooth, wobble-free rotation while checking for updates.
+  - Added consistent `inline-flex` alignment, `6px` icon-to-label spacing, and spinning progress feedback on **Settings → General → Check for Updates** as well as icon buttons across Settings (`Add custom action`, `Clear history`).
+
 ## [1.2.0] - 2026-11-28
 
 ### Added
