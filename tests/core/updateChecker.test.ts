@@ -7,19 +7,27 @@ import {
   type GeckoAddonInstallListener,
   type GeckoAddonManager,
   getOfficialDocsUrl,
+  getReleaseApiUrl,
   getUpdateManifestUrl,
   installAddonUpdateWithManager,
   isSafeDocsUrl,
   isSafeOfficialExternalUrl,
+  isSafeReleaseApiUrl,
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
+  normalizeReleaseNotesLocaleKey,
   OFFICIAL_BETA_UPDATE_JSON_URL,
   OFFICIAL_DOCS_URL,
   OFFICIAL_RELEASES_URL,
   OFFICIAL_UPDATE_JSON_URL,
+  parseLocalizedReleaseNotesFromBody,
+  parseReleaseNotesEntries,
+  parseReleaseNotesInline,
   parseSemver,
   parseZoteroUpdateManifest,
+  resolveLocalizedReleaseNotes,
+  sanitizeLocalizedReleaseNotes,
   shouldRunAutoUpdateCheck,
   shouldShowStartupUpdateReminder,
   UPDATE_CHECK_INTERVAL_MS,
@@ -364,5 +372,158 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
         updateHash: validHash,
       }),
     ).rejects.toThrow("Download failed (ERROR_INCORRECT_HASH)");
+  });
+
+  it("extracts multilingual prism_changelog entries from update.json and resolves locales with graceful fallbacks", () => {
+    const manifest = {
+      addons: {
+        [PLUGIN_ID]: {
+          updates: [
+            {
+              version: "1.2.11",
+              update_link:
+                "https://github.com/lemingshen/Prism/releases/download/v1.2.11/zotero-prism-1.2.11.xpi",
+              update_hash: `sha512:${"c".repeat(128)}`,
+              prism_changelog: {
+                "en-US": "### Fixed\n- Fixed multi-device sync.",
+                "zh-CN": "### 修复\n- 修复多设备同步问题。",
+                "ja-JP": "### 修正\n- マルチデバイス同期を修正しました。",
+                "ko-KR": "### 수정\n- 멀티 디바이스 동기화 오류를 수정했습니다.",
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    const parsed = parseZoteroUpdateManifest(manifest, "1.2.10");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.releaseNotes).toEqual({
+      en: "### Fixed\n- Fixed multi-device sync.",
+      "zh-CN": "### 修复\n- 修复多设备同步问题。",
+      "ja-JP": "### 修正\n- マルチデバイス同期を修正しました。",
+      "ko-KR": "### 수정\n- 멀티 디바이스 동기화 오류를 수정했습니다.",
+    });
+
+    // Exact & English variant matches
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "en-US")).toEqual({
+      markdown: "### Fixed\n- Fixed multi-device sync.",
+      localeKey: "en",
+      isFallback: false,
+    });
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "en-GB")).toEqual({
+      markdown: "### Fixed\n- Fixed multi-device sync.",
+      localeKey: "en",
+      isFallback: false,
+    });
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "zh-CN")).toEqual({
+      markdown: "### 修复\n- 修复多设备同步问题。",
+      localeKey: "zh-CN",
+      isFallback: false,
+    });
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "ja-JP")?.localeKey).toBe("ja-JP");
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "ko-KR")?.isFallback).toBe(false);
+
+    // Cross-Chinese fallback when zh-HK is absent
+    expect(resolveLocalizedReleaseNotes(parsed.releaseNotes, "zh-HK")).toEqual({
+      markdown: "### 修复\n- 修复多设备同步问题。",
+      localeKey: "zh-CN",
+      isFallback: true,
+    });
+
+    // English fallback when target language is missing
+    const enOnly = sanitizeLocalizedReleaseNotes("### Fixed\n- Fixed bug.");
+    expect(resolveLocalizedReleaseNotes(enOnly, "ko-KR")).toEqual({
+      markdown: "### Fixed\n- Fixed bug.",
+      localeKey: "en",
+      isFallback: true,
+    });
+
+    // Locale key normalization & GitHub Release API URL validation
+    expect(normalizeReleaseNotesLocaleKey("zh_Hant_TW")).toBe("zh-HK");
+    expect(normalizeReleaseNotesLocaleKey("en-GB")).toBe("en");
+    expect(getReleaseApiUrl("1.2.11")).toBe(
+      "https://api.github.com/repos/lemingshen/Prism/releases/tags/v1.2.11",
+    );
+    expect(
+      isSafeReleaseApiUrl("https://api.github.com/repos/lemingshen/Prism/releases/tags/v1.2.11"),
+    ).toBe(true);
+    expect(
+      isSafeReleaseApiUrl("https://api.github.com/repos/other/Prism/releases/tags/v1.2.11"),
+    ).toBe(false);
+    expect(isSafeReleaseApiUrl("http://api.github.com/repos/lemingshen/Prism/releases/tags/v1.2.11")).toBe(
+      false,
+    );
+  });
+
+  it("parses multilingual GitHub release bodies, structured Keep-a-Changelog sections, and inline formatting", () => {
+    const body = [
+      "### Fixed",
+      "- **Sync Bug:** Fixed `updateSyncStates` signature.",
+      "",
+      "<!-- prism-i18n:zh-CN -->",
+      "### 修复",
+      "- **同步修复：** 修复 `updateSyncStates` 调用参数。",
+      "<!-- /prism-i18n -->",
+      "<!-- prism-i18n:zh-HK -->",
+      "### 修復",
+      "- **同步修復：** 修復 `updateSyncStates` 呼叫參數。",
+      "<!-- /prism-i18n -->",
+    ].join("\n");
+
+    const localized = parseLocalizedReleaseNotesFromBody(body);
+    expect(localized).toEqual({
+      en: "### Fixed\n- **Sync Bug:** Fixed `updateSyncStates` signature.",
+      "zh-CN": "### 修复\n- **同步修复：** 修复 `updateSyncStates` 调用参数。",
+      "zh-HK": "### 修復\n- **同步修復：** 修復 `updateSyncStates` 呼叫參數。",
+    });
+
+    // Nested Keep-a-Changelog group header should flatten cleanly to concrete sub-bullets
+    const keepAChangelog = [
+      "## [1.2.11] - 2026-11-28",
+      "### Added",
+      "- **Welcome Tour:** Added interactive onboarding guide.",
+      "### Fixed",
+      "- **Multi-Device Sync:**",
+      "  - Fixed Windows to macOS attachment upload flag.",
+      "  - Fixed on-demand download trigger.",
+      "### 改进",
+      "- 优化更新弹窗展示。",
+    ].join("\n");
+
+    const sections = parseReleaseNotesEntries(keepAChangelog);
+    expect(sections).toEqual([
+      {
+        kind: "added",
+        heading: "Added",
+        items: ["**Welcome Tour:** Added interactive onboarding guide."],
+      },
+      {
+        kind: "fixed",
+        heading: "Fixed",
+        items: [
+          "Fixed Windows to macOS attachment upload flag.",
+          "Fixed on-demand download trigger.",
+        ],
+      },
+      {
+        kind: "changed",
+        heading: "改进",
+        items: ["优化更新弹窗展示。"],
+      },
+    ]);
+
+    // Inline bold, code, and safe Markdown link flattening
+    expect(
+      parseReleaseNotesInline("Fixed **sync** in `chatStore.ts` ([docs](https://example.com))."),
+    ).toEqual([
+      { type: "text", text: "Fixed " },
+      { type: "strong", text: "sync" },
+      { type: "text", text: " in " },
+      { type: "code", text: "chatStore.ts" },
+      { type: "text", text: " (docs)." },
+    ]);
   });
 });

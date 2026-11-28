@@ -10,19 +10,23 @@
 
 import { PLUGIN_ID } from "../core/config";
 import type { FetchLike } from "../core/providers/client";
-import type { UpdateCheckState } from "../core/types";
+import type { LocalizedReleaseNotes, UpdateCheckState } from "../core/types";
 import {
   compareSemver,
   deriveReleasePageUrl,
   type GeckoAddonManager,
+  getReleaseApiUrl,
   getUpdateManifestUrl,
   installAddonUpdateWithManager,
   isSafeOfficialExternalUrl,
+  isSafeReleaseApiUrl,
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
   OFFICIAL_RELEASES_URL,
+  parseLocalizedReleaseNotesFromBody,
   parseZoteroUpdateManifest,
+  sanitizeLocalizedReleaseNotes,
   shouldRunAutoUpdateCheck,
   shouldShowStartupUpdateReminder,
 } from "../core/updateChecker";
@@ -30,6 +34,7 @@ import { getPref, setPref } from "../utils/prefs";
 import { logger } from "./logger";
 
 const UPDATE_FETCH_TIMEOUT_MS = 8_000;
+const RELEASE_NOTES_FALLBACK_TIMEOUT_MS = 5_000;
 
 function loadGeckoAddonManager(): GeckoAddonManager | null {
   try {
@@ -92,6 +97,63 @@ class UpdateCheckerHost {
     return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
   }
 
+  private getCachedReleaseNotes(expectedVersion: string): LocalizedReleaseNotes | undefined {
+    const target = expectedVersion.trim();
+    if (!target) return undefined;
+    const raw = String(getPref<string>("cachedUpdateNotes", "") ?? "").trim();
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        if (typeof rec.version === "string" && "notes" in rec) {
+          if (rec.version.trim() !== target) return undefined;
+          return sanitizeLocalizedReleaseNotes(rec.notes);
+        }
+        return sanitizeLocalizedReleaseNotes(rec);
+      }
+    } catch {
+      // Ignore malformed cached changelog JSON
+    }
+    return undefined;
+  }
+
+  private async fetchFallbackReleaseNotes(
+    version: string,
+    fetchImpl: FetchLike,
+  ): Promise<LocalizedReleaseNotes | undefined> {
+    const apiUrl = getReleaseApiUrl(version);
+    if (!apiUrl || !isSafeReleaseApiUrl(apiUrl)) return undefined;
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId =
+      controller !== null
+        ? setTimeout(() => {
+            try {
+              controller.abort();
+            } catch {
+              // Ignore abort failure
+            }
+          }, RELEASE_NOTES_FALLBACK_TIMEOUT_MS)
+        : null;
+
+    try {
+      const res = await fetchImpl(apiUrl, {
+        method: "GET",
+        headers: { Accept: "application/vnd.github+json" },
+        signal: controller?.signal,
+      });
+      if (!res.ok) return undefined;
+      const json = (await res.json()) as { body?: unknown } | null;
+      return parseLocalizedReleaseNotesFromBody(json?.body);
+    } catch (err) {
+      logger.debug(`Prism release notes fallback fetch skipped: ${String(err)}`);
+      return undefined;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    }
+  }
+
   public getState(currentVersion: string): UpdateCheckState {
     const autoCheckEnabled = this.isAutoCheckEnabled();
     const checkedAt = this.getLastCheckedAt() || undefined;
@@ -101,6 +163,7 @@ class UpdateCheckerHost {
     const cachedHash = String(getPref<string>("cachedUpdateHash", "") ?? "").trim();
     const safeDownloadUrl = isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined;
     const safeUpdateHash = isValidSha512Hash(cachedHash) ? cachedHash : undefined;
+    const cachedNotes = cachedLatest ? this.getCachedReleaseNotes(cachedLatest) : undefined;
 
     if (this.installPhase === "downloading" || this.installPhase === "installing") {
       return {
@@ -110,6 +173,7 @@ class UpdateCheckerHost {
         downloadUrl: safeDownloadUrl,
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        releaseNotes: cachedNotes,
         checkedAt,
         skippedVersion,
         installProgress: this.installProgress,
@@ -125,6 +189,7 @@ class UpdateCheckerHost {
         downloadUrl: safeDownloadUrl,
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        releaseNotes: cachedNotes,
         checkedAt,
         skippedVersion,
         installProgress: 100,
@@ -140,6 +205,7 @@ class UpdateCheckerHost {
         downloadUrl: safeDownloadUrl,
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        releaseNotes: cachedNotes,
         checkedAt,
         skippedVersion,
         autoCheckEnabled,
@@ -154,6 +220,7 @@ class UpdateCheckerHost {
         downloadUrl: safeDownloadUrl,
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
+        releaseNotes: cachedNotes,
         checkedAt,
         skippedVersion,
         error: this.lastManualError,
@@ -170,6 +237,7 @@ class UpdateCheckerHost {
         downloadUrl: safeDownloadUrl,
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest),
+        releaseNotes: hasUpdate ? cachedNotes : undefined,
         checkedAt,
         skippedVersion,
         installError: hasUpdate ? this.lastInstallError : undefined,
@@ -359,11 +427,25 @@ class UpdateCheckerHost {
           throw new Error(parsed.error);
         }
 
+        let releaseNotes = parsed.releaseNotes;
+        if (parsed.hasUpdate && !releaseNotes) {
+          releaseNotes = await this.fetchFallbackReleaseNotes(
+            parsed.latestVersion,
+            params.fetchImpl,
+          );
+        }
+
         const now = Date.now();
         setPref("lastUpdateCheckAt", String(now));
         setPref("cachedLatestVersion", parsed.latestVersion);
         setPref("cachedUpdateUrl", parsed.downloadUrl ?? "");
         setPref("cachedUpdateHash", parsed.updateHash ?? "");
+        setPref(
+          "cachedUpdateNotes",
+          releaseNotes
+            ? JSON.stringify({ version: parsed.latestVersion, notes: releaseNotes })
+            : "",
+        );
         this.lastManualError = undefined;
       } catch (err) {
         logger.debug(`Prism update check skipped/failed (${params.manual ? "manual" : "auto"}): ${String(err)}`);

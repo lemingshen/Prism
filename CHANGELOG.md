@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-28
+
+### Added
+- **New-User Optical Welcome Animation & Interactive 7-Step Plugin Tour:**
+  - Added an offline animated optical-prism welcome overlay (`WelcomeTourOverlay`) that launches automatically for first-time users (when no AI provider is configured yet and the tour has not been completed), showcasing Prism's core research capabilities with staggered entrance animations and full `prefers-reduced-motion` support.
+  - Added a 7-step live SVG `<mask>` spotlight interactive tour guiding users across the sidebar header, active paper context bar, smart composer (`@` mentions & `/` skills), model/effort selector, research tools (Extraction Matrix, Reading Notes), History & Export toolbar, and Settings, with keyboard navigation (`←`/`→`/`Esc`), Light & Dark themes, all 6 UI locales, and on-demand replay buttons in both the sidebar welcome card and **General Settings → About & Updates**.
+- **Multilingual In-App Update Changelogs:**
+  - When a new version of Prism is detected, both the **Startup Update Reminder** popup window and **General Settings → About & Updates** now display a structured, color-coded **What's New** changelog (`Added`, `Fixed`, `Changed`) automatically localized to the user's active UI language (`en-US`/`en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`) with graceful fallback and cached offline viewing.
+  - Updated `scripts/build.mjs` and `.github/workflows/release.yml` to embed 5-language release notes from `changelogs/localized.json` directly into `update.json` and `update-beta.json` alongside a fail-silent GitHub Release API fallback.
+
+### Fixed
+- **Windows ↔ macOS Zotero File Sync for Chat History:**
+  - Fixed a real-world Zotero File Sync bug where `Zotero.Sync.Storage.Local.updateSyncStates` was called with 3 arguments instead of Zotero's 2-argument `(items, syncState)` signature, causing a silent `TypeError` that left `prism-chat-history.json` marked `IN_SYNC` in SQLite and prevented Windows uploads from syncing to macOS.
+  - Fixed on-demand attachment downloads to invoke `Zotero.Sync.Runner.downloadFile(attachment)` when Zotero is in *"Download files as needed"* mode (`to_download` / `force_download`), wrote directly to the exact registered attachment path with an mtime bump, and added automatic self-healing for stale `IN_SYNC` attachments on store load.
+  - Isolated mid-stream assistant drafts as device-local (`localOnly: true`) and flushed synced storage immediately (`immediate: true`) upon stream completion, cancellation, or error so another device never receives a half-streamed empty message.
+
 ## [1.2.10] - 2026-11-28
 
 ### Fixed

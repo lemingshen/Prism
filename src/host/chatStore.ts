@@ -72,6 +72,7 @@ interface GlobalIoUtils {
   getChildren?: (path: string) => Promise<string[]>;
   makeDirectory: (path: string, options?: { ignoreExisting?: boolean; createAncestors?: boolean }) => Promise<void>;
   remove: (path: string, options?: { ignoreAbsent?: boolean; recursive?: boolean }) => Promise<void>;
+  setModificationTime?: (path: string, modTime?: number) => Promise<number>;
 }
 
 interface GlobalPathUtils {
@@ -401,6 +402,32 @@ export class ChatStoreManager {
     return stem || null;
   }
 
+  private isAttachmentPendingDownload(att: Zotero.Item): boolean {
+    const state = (att as Zotero.Item & { attachmentSyncState?: number | string })
+      .attachmentSyncState;
+    if (state === "to_download" || state === "force_download") {
+      return true;
+    }
+    const storageLocal =
+      typeof Zotero !== "undefined"
+        ? (
+            Zotero as unknown as {
+              Sync?: {
+                Storage?: {
+                  Local?: {
+                    SYNC_STATE_TO_DOWNLOAD?: number;
+                    SYNC_STATE_FORCE_DOWNLOAD?: number;
+                  };
+                };
+              };
+            }
+          ).Sync?.Storage?.Local
+        : undefined;
+    const toDownload = storageLocal?.SYNC_STATE_TO_DOWNLOAD ?? 1;
+    const forceDownload = storageLocal?.SYNC_STATE_FORCE_DOWNLOAD ?? 4;
+    return state === toDownload || state === forceDownload;
+  }
+
   private async ensureAttachmentFileDownloaded(
     att: Zotero.Item,
     expectedFilename?: string,
@@ -421,8 +448,8 @@ export class ChatStoreManager {
       try {
         const storageDir = Zotero.Attachments.getStorageDirectory(att);
         const candidates = [
-          expectedFilename,
           String(att.attachmentFilename ?? "").trim(),
+          expectedFilename,
         ].filter((c): c is string => Boolean(c));
         for (const name of candidates) {
           const p = pathUtils.join(storageDir.path, name);
@@ -437,16 +464,21 @@ export class ChatStoreManager {
     };
 
     const existing = await resolveExistingPath();
-    if (existing) {
+    const needsFreshDownload = this.isAttachmentPendingDownload(att);
+    if (existing && !needsFreshDownload) {
       return existing;
     }
 
-    // Trigger on-demand download from Zotero File Sync / WebDAV when Zotero is configured
-    // to "Download files as needed" (so synced chat JSON and images appear on second devices).
+    // Trigger on-demand download from Zotero File Sync / WebDAV:
+    // - Primary real Zotero 7–10 API: `Zotero.Sync.Runner.downloadFile(item)` (replaces stale local files too!)
+    // - Fallback shims for custom/test runtimes: `Zotero.Sync.Storage.Local.downloadFile` / `syncFile`
     try {
-      const storageLocal = (
+      const syncNs = (
         Zotero as unknown as {
           Sync?: {
+            Runner?: {
+              downloadFile?: (item: Zotero.Item) => Promise<unknown>;
+            };
             Storage?: {
               Local?: {
                 downloadFile?: (target: number | Zotero.Item) => Promise<unknown>;
@@ -455,25 +487,26 @@ export class ChatStoreManager {
             };
           };
         }
-      ).Sync?.Storage?.Local;
+      ).Sync;
 
-      if (typeof storageLocal?.downloadFile === "function") {
-        await storageLocal.downloadFile(att.id).catch(async () => {
-          await storageLocal.downloadFile?.(att).catch(() => {});
+      if (typeof syncNs?.Runner?.downloadFile === "function") {
+        await syncNs.Runner.downloadFile(att).catch(() => {});
+      } else if (typeof syncNs?.Storage?.Local?.downloadFile === "function") {
+        await syncNs.Storage.Local.downloadFile(att.id).catch(async () => {
+          await syncNs.Storage?.Local?.downloadFile?.(att).catch(() => {});
         });
+      } else if (typeof syncNs?.Storage?.Local?.syncFile === "function") {
+        await syncNs.Storage.Local.syncFile(att).catch(() => {});
       }
+
       const afterDownload = await resolveExistingPath();
       if (afterDownload) {
         return afterDownload;
       }
-      if (typeof storageLocal?.syncFile === "function") {
-        await storageLocal.syncFile(att).catch(() => {});
-        return await resolveExistingPath();
-      }
     } catch {
       // Offline or file not uploaded yet
     }
-    return null;
+    return existing;
   }
 
   private async eraseZoteroItemCleanly(item: Zotero.Item): Promise<boolean> {
@@ -589,6 +622,7 @@ export class ChatStoreManager {
     try {
       const mutableAtt = att as Zotero.Item & {
         attachmentSyncState?: number | string;
+        _attachmentSyncState?: number;
         updateSynced?: (synced: boolean, skipDB?: boolean) => Promise<void>;
       };
       const storageLocal = (
@@ -597,11 +631,10 @@ export class ChatStoreManager {
             Storage?: {
               Local?: {
                 SYNC_STATE_TO_UPLOAD?: number;
-                checkForUpdatedFiles?: (libraryID: number, itemIDs: number[]) => Promise<boolean>;
+                checkForUpdatedFiles?: (libraryID: number, itemIDs?: number[]) => Promise<boolean>;
                 updateSyncStates?: (
-                  libraryID: number,
-                  itemIDs: number[],
-                  state: number,
+                  items: Zotero.Item[],
+                  syncState: number | string,
                 ) => Promise<void>;
               };
             };
@@ -610,6 +643,9 @@ export class ChatStoreManager {
       ).Sync?.Storage?.Local;
 
       const uploadState = storageLocal?.SYNC_STATE_TO_UPLOAD ?? 0;
+
+      // 1. Commit any pending tags / metadata changes FIRST (`saveTx` also marks `items.synced = 0`,
+      //    bumps `dateModified`, and updates `itemAttachments.syncState` whenever changed in memory).
       if (forceUpload) {
         try {
           mutableAtt.attachmentSyncState = "to_upload";
@@ -621,20 +657,80 @@ export class ChatStoreManager {
           }
         }
       }
-
-      let markedDirty = false;
-      if (storageLocal?.checkForUpdatedFiles) {
-        markedDirty = Boolean(await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]));
-      }
-      if ((!markedDirty || forceUpload) && typeof storageLocal?.updateSyncStates === "function") {
-        await storageLocal.updateSyncStates(att.libraryID, [att.id], uploadState);
-      }
       await att.saveTx({ skipDateModifiedUpdate: false });
+
+      // 2. Unconditionally write `itemAttachments.syncState = SYNC_STATE_TO_UPLOAD (0)` to SQLite
+      //    AND synchronize `_attachmentSyncState` in Zotero's `_objectCache` using Zotero's real
+      //    2-argument signature `updateSyncStates(items, syncState)` (storageLocal.js).
+      //    Never rely on `checkForUpdatedFiles` after mutating `_attachmentSyncState` in memory,
+      //    because `Zotero.Items.getAsync` returns the cached item and skips DB update when memory
+      //    already reads `0` while SQLite still holds `2` (`SYNC_STATE_IN_SYNC`).
+      if (forceUpload) {
+        if (typeof storageLocal?.updateSyncStates === "function") {
+          await storageLocal.updateSyncStates([att], uploadState);
+        } else {
+          const zDb = (
+            Zotero as unknown as {
+              DB?: { queryAsync?: (sql: string, params?: unknown) => Promise<unknown> };
+            }
+          ).DB;
+          if (typeof zDb?.queryAsync === "function") {
+            await zDb.queryAsync("UPDATE itemAttachments SET syncState=? WHERE itemID=?", [
+              uploadState,
+              att.id,
+            ]);
+          }
+          mutableAtt._attachmentSyncState = uploadState;
+        }
+      } else if (typeof storageLocal?.checkForUpdatedFiles === "function") {
+        await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]);
+      }
+
+      // 3. Ensure Zotero Data Sync also sees the attachment as unsynced
       if (typeof mutableAtt.updateSynced === "function") {
         await mutableAtt.updateSynced(false).catch(() => {});
       }
     } catch (err) {
       logger.debug(`Non-fatal sync-state refresh warning: ${formatZoteroError(err)}`);
+    }
+  }
+
+  /**
+   * Self-heals any existing Prism chat attachment whose on-disk JSON was updated previously while
+   * SQLite remained `SYNC_STATE_IN_SYNC (2)` or missed the `_ai_chat_store` tag.
+   */
+  private async healStaleInSyncAttachment(att: Zotero.Item): Promise<void> {
+    if (typeof Zotero === "undefined") return;
+    try {
+      const storageLocal = (
+        Zotero as unknown as {
+          Sync?: {
+            Storage?: {
+              Local?: {
+                SYNC_STATE_IN_SYNC?: number;
+                checkForUpdatedFiles?: (libraryID: number, itemIDs?: number[]) => Promise<boolean>;
+              };
+            };
+          };
+        }
+      ).Sync?.Storage?.Local;
+      const inSync = storageLocal?.SYNC_STATE_IN_SYNC ?? 2;
+      const state = (att as Zotero.Item & { attachmentSyncState?: number | string })
+        .attachmentSyncState;
+      const missingTag = !att.hasTag?.(PRISM_CHAT_STORE_TAG);
+      if (missingTag) {
+        att.addTag(PRISM_CHAT_STORE_TAG);
+        await this.markAttachmentDirtyForSync(att, true);
+        return;
+      }
+      if (
+        (state === inSync || state === "in_sync") &&
+        typeof storageLocal?.checkForUpdatedFiles === "function"
+      ) {
+        await storageLocal.checkForUpdatedFiles(att.libraryID, [att.id]);
+      }
+    } catch {
+      // Non-fatal background self-heal
     }
   }
 
@@ -919,6 +1015,7 @@ export class ChatStoreManager {
       try {
         const filePath = await this.ensureAttachmentFileDownloaded(att, PRISM_CHAT_FILENAME);
         if (!filePath) continue;
+        void this.healStaleInSyncAttachment(att);
         const raw = await io.readUTF8(filePath);
         const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
         if (!parsed) continue;
@@ -1255,6 +1352,7 @@ export class ChatStoreManager {
     immediate = false,
     onStatus?: (status: ChatSyncStatus) => void,
     libraryID?: number,
+    options?: { localOnly?: boolean },
   ): void {
     const existing = this.pendingFlushes.get(store.paperItemKey);
     const mergedIncoming = existing
@@ -1270,6 +1368,17 @@ export class ChatStoreManager {
     }
     if (hasStoreMeaningfulContent(cleanStore)) {
       void chatSearchIndexManager.indexStore(cleanStore, libraryID);
+    }
+
+    // When `localOnly` is set (e.g. initial empty assistant placeholder before streaming finishes),
+    // keep the draft strictly in the device-local cache so Zotero auto-sync never uploads a
+    // half-empty turn mid-stream. The completed turn flushes immediately when streaming finishes.
+    if (options?.localOnly) {
+      if (existing?.timer) {
+        clearTimeout(existing.timer);
+      }
+      this.pendingFlushes.delete(storeKey);
+      return;
     }
 
     if (existing?.timer) {
@@ -1495,8 +1604,24 @@ export class ChatStoreManager {
     } else {
       const storageDir = Zotero.Attachments.getStorageDirectory(att);
       await io.makeDirectory(storageDir.path, { ignoreExisting: true, createAncestors: true });
-      const targetPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
+      // Always overwrite the exact file registered on `att` (`item.getFilePath()`), even if a
+      // prior Zotero conflict renamed it (e.g. `prism-chat-history (1).json`), so Zotero's file
+      // sync hash & mtime checks always inspect the file we just updated.
+      const registeredPath = (await att.getFilePathAsync?.().catch(() => "")) || "";
+      const fallbackName = String(att.attachmentFilename ?? "").trim() || PRISM_CHAT_FILENAME;
+      const targetPath = registeredPath || pathUtils.join(storageDir.path, fallbackName);
       await io.writeUTF8(targetPath, jsonText);
+      // Guard against Zotero's 1-second `checkFileModTime` tolerance on rapid back-to-back saves
+      const syncedMtime = (att as Zotero.Item & { attachmentSyncedModificationTime?: number })
+        .attachmentSyncedModificationTime;
+      if (
+        typeof syncedMtime === "number" &&
+        Number.isFinite(syncedMtime) &&
+        Math.floor(Date.now() / 1000) <= Math.floor(syncedMtime / 1000) &&
+        typeof io.setModificationTime === "function"
+      ) {
+        await io.setModificationTime(targetPath, syncedMtime + 1500).catch(() => {});
+      }
     }
 
     // Persist & self-heal all multimodal media referenced by this store as first-class synced Zotero attachments

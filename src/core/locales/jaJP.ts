@@ -1322,6 +1322,11 @@ export const JA_JP: Record<I18nKey, string> = {
   "updates.promptSkipBtn": "このバージョンをスキップ",
   "updates.promptAutoCheckLabel": "Zotero 起動時にアップデートを自動確認する",
   "updates.promptCloseBtn": "閉じる",
+  "updates.changelogTitle": "v{version} の変更内容",
+  "updates.changelogAdded": "追加",
+  "updates.changelogFixed": "修正",
+  "updates.changelogChanged": "変更",
+  "updates.changelogFallbackHint": "英語ノート",
 
   // User Feedback Module
   "feedback.sectionTitle": "開発者へフィードバックを送信",
@@ -1528,4 +1533,49 @@ export const JA_JP: Record<I18nKey, string> = {
   "settings.libraryActionsEnabledDesc":
     "Zotero の「Prism アクション」サブメニューにこの項目を表示します。",
   "settings.libraryActionsSaveNewBtn": "アクションを追加",
+  "tour.welcomeBadge": "Prism へようこそ",
+  "tour.welcomeBadgeVersion": "Prism へようこそ · v{{version}}",
+  "tour.welcomeTitle": "ローカル優先の AI 研究パートナー",
+  "tour.welcomeSubtitle":
+    "論文の精読から横断比較まで、クラウド仲介なしで Zotero ライブラリに直接根ざした研究体験を提供します。",
+  "tour.highlight1Title": "根拠付きインライン引用",
+  "tour.highlight1Desc": "番号バッジをクリックすると PDF の該当箇所へ直接ジャンプして強調表示します。",
+  "tour.highlight2Title": "マルチモーダル & エージェント機能",
+  "tour.highlight2Desc": "図表の解析、/スキル・MCP 実行、複数論文の抽出マトリクス作成に対応。",
+  "tour.highlight3Title": "プライバシー保護と自動同期",
+  "tour.highlight3Desc": "OS 暗号化によるローカル鍵管理、プライバシー保護、Zotero 標準同期に対応。",
+  "tour.startTourBtn": "インタラクティブツアーを開始",
+  "tour.connectProviderBtn": "AI プロバイダーを接続",
+  "tour.skipBtn": "あとで見る",
+  "tour.replayBtn": "クイックツアー",
+  "tour.replaySettingsBtn": "ウェルカム演出 & プラグインツアー",
+  "tour.stepCounter": "ステップ {{current}} / {{total}}",
+  "tour.progressLabel": "プラグインツアーのステップ",
+  "tour.prevBtn": "戻る",
+  "tour.nextBtn": "次へ",
+  "tour.finishBtn": "ツアーを完了",
+  "tour.hintToggleSidebar": "いつでもサイドバーを開閉",
+  "tour.hintMention": "論文・コレクション参照",
+  "tour.hintSlash": "スキル・MCP ツール",
+  "tour.step.brand.title": "Prism へようこそ",
+  "tour.step.brand.desc":
+    "Prism は Zotero のライブラリやリーダー横に自然に統合されます。{{shortcut}} でいつでも開閉できます。",
+  "tour.step.context.title": "ライブ閲覧コンテキストとペルソナ",
+  "tour.step.context.desc":
+    "開いている PDF・EPUB・Web スナップショットと現在のページ、有効な研究ペルソナを自動で追跡します。",
+  "tour.step.composer.title": "質問、@参照、/スキル呼び出し",
+  "tour.step.composer.desc":
+    "@ で論文・コレクション・タグをコンテキストに追加、/ でスキルや MCP を起動でき、図表や PDF の貼り付けにも対応します。",
+  "tour.step.models.title": "モデル切替と推論レベル",
+  "tour.step.models.desc":
+    "OpenAI・Claude・Gemini・DeepSeek・OpenRouter やローカル Ollama を自在に切り替え、思考レベルも調整できます。",
+  "tour.step.tools.title": "抽出マトリクスと注釈検索",
+  "tour.step.tools.desc":
+    "研究抽出マトリクスで複数論文を表形式で比較したり、ライブラリ全体のハイライトや注釈を即座に検索できます。",
+  "tour.step.history.title": "分岐履歴・マルチデバイス同期・出力",
+  "tour.step.history.desc":
+    "デバイス間で同期される分岐チャット履歴を検索・切り替えし、Markdown・Word・LaTeX・Obsidian・BibTeX へ出力できます。",
+  "tour.step.settings.title": "プロバイダー・スキル・プライバシー保護",
+  "tour.step.settings.desc":
+    "設定画面で API キーや Ollama を接続し、スキル・MCP・プライバシーガードを構成できます。このツアーもいつでも再生可能です。",
 };

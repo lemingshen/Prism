@@ -526,6 +526,8 @@ export class SidebarHost {
     nodeId?: string;
   } | null = null;
 
+  private pendingLaunchTourMode: "welcome" | "tour" | null = null;
+
   private readonly disposers: Array<() => void> = [];
 
   constructor(win: Window) {
@@ -578,6 +580,7 @@ export class SidebarHost {
       observePref("privacyGuard", () => this.broadcastProviders()),
       observePref("agentApprovalPolicy", () => this.broadcastProviders()),
       observePref("autoCheckUpdates", () => this.broadcastProviders()),
+      observePref("hasCompletedTour", () => this.broadcastProviders()),
       observePref("toggleShortcut", () => {
         this.refreshSidenavTooltips();
         this.broadcastProviders();
@@ -2356,6 +2359,36 @@ export class SidebarHost {
           this.broadcastProviders();
           break;
         }
+        case "ui:setTourCompleted": {
+          setPref("hasCompletedTour", Boolean(data.completed));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:requestLaunchTour": {
+          const mode: "welcome" | "tour" = data.mode === "tour" ? "tour" : "welcome";
+          try {
+            this.win.focus();
+          } catch {
+            // Non-fatal focus restriction
+          }
+          this.tryMountSlots();
+          const targetSlot = this.getCurrentSlot();
+          if (targetSlot) {
+            this.activateSlot(targetSlot);
+            if (targetSlot.uiReady) {
+              this.postToSlot(targetSlot, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:launchPluginTour",
+                mode,
+              });
+            } else {
+              this.pendingLaunchTourMode = mode;
+            }
+          } else {
+            this.pendingLaunchTourMode = mode;
+          }
+          break;
+        }
         case "ui:getSpendDashboard": {
           void usageLedgerManager.getDashboardSnapshot().then((dashboard) => {
             this.postToWindow(replyWin, {
@@ -3299,6 +3332,7 @@ export class SidebarHost {
               }
             },
             ctx.libraryID,
+            { localOnly: Boolean(data.localOnly) },
           );
           this.scheduleHistoryWindowRefresh();
           break;
@@ -4741,7 +4775,7 @@ export class SidebarHost {
                 materialized.store,
                 storageMode,
                 materialized.pendingMedia,
-                materialized.pendingMedia.length > 0,
+                true,
                 undefined,
                 directStreamRun.libraryID,
               );
@@ -6299,7 +6333,7 @@ export class SidebarHost {
               materialized.store,
               storageMode,
               materialized.pendingMedia,
-              materialized.pendingMedia.length > 0,
+              true,
               undefined,
               streamRun.libraryID,
             );
@@ -6343,7 +6377,7 @@ export class SidebarHost {
               materialized.store,
               storageMode,
               materialized.pendingMedia,
-              materialized.pendingMedia.length > 0,
+              true,
               undefined,
               streamRun.libraryID,
             );
@@ -7820,6 +7854,7 @@ export class SidebarHost {
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
       spendDashboard: usageLedgerManager.getSnapshotSync(),
       updateState: updateCheckerHost.getState(Zotero.Prism?.data.info?.version ?? "1.0.0"),
+      hasCompletedTour: getPref<boolean>("hasCompletedTour", false),
       toggleShortcut: this.getToggleShortcut(),
     };
     for (const slot of this.slots.values()) {
@@ -8322,6 +8357,7 @@ export class SidebarHost {
       spendDashboard: usageLedgerManager.getSnapshotSync(),
       updateState: updateCheckerHost.getState(currentVersion),
       feedbackMeta,
+      hasCompletedTour: getPref<boolean>("hasCompletedTour", false),
       toggleShortcut: this.getToggleShortcut(),
       providers: providerStore.listSummaries(),
       activeProviderId: providerStore.getActiveProviderId(),
@@ -8485,6 +8521,15 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runLibraryAction",
         ...actionPayload,
+      });
+    }
+    if (this.pendingLaunchTourMode) {
+      const mode = this.pendingLaunchTourMode;
+      this.pendingLaunchTourMode = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:launchPluginTour",
+        mode,
       });
     }
     if (this.pendingChatNavigation) {
@@ -9052,7 +9097,7 @@ export class SidebarHost {
       }
 
       const url = `chrome://${PLUGIN_REF}/content/update-prompt.html?slot=update-prompt&token=${encodeURIComponent(this.bridgeToken)}`;
-      const features = "chrome,centerscreen,resizable,dialog=no,width=496,height=372";
+      const features = "chrome,centerscreen,resizable,dialog=no,width=532,height=520";
       const opened =
         typeof this.win.openDialog === "function"
           ? this.win.openDialog(url, "prism-update-prompt-window", features, this.win)

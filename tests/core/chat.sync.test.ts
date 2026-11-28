@@ -128,6 +128,10 @@ interface MockZoteroItem {
   attachmentContentType?: string;
   attachmentFilename?: string;
   attachmentSyncState?: string | number;
+  _attachmentSyncState?: number;
+  attachmentSyncedModificationTime?: number;
+  dbSyncState: number;
+  dbTags: Set<string>;
   syncUploadMarked: boolean;
   updateSyncedCalledWith: boolean[];
   fields: Record<string, string>;
@@ -190,7 +194,27 @@ class MockZoteroEnv {
       attachmentLinkMode: opts.attachmentLinkMode,
       attachmentContentType: opts.attachmentContentType,
       attachmentFilename: opts.attachmentFilename,
-      attachmentSyncState: undefined,
+      _attachmentSyncState: 0,
+      dbSyncState: 0,
+      dbTags: new Set(opts.tags ?? []),
+      get attachmentSyncState(): number {
+        return this._attachmentSyncState ?? 0;
+      },
+      set attachmentSyncState(val: string | number) {
+        const map: Record<string, number> = {
+          to_upload: 0,
+          to_download: 1,
+          in_sync: 2,
+          force_upload: 3,
+          force_download: 4,
+          in_conflict: 5,
+        };
+        const numeric = typeof val === "string" ? map[val.toLowerCase()] : val;
+        if (typeof numeric !== "number") {
+          throw new Error(`Invalid sync state '${String(val)}'`);
+        }
+        this._attachmentSyncState = numeric;
+      },
       syncUploadMarked: false,
       updateSyncedCalledWith: [],
       fields: opts.title ? { title: opts.title } : {},
@@ -267,7 +291,9 @@ class MockZoteroEnv {
       },
       async saveTx() {
         items.set(this.id, this);
-        if (this.attachmentSyncState === "to_upload") {
+        this.dbTags = new Set(this.tags);
+        this.dbSyncState = this._attachmentSyncState ?? 0;
+        if (this.dbSyncState === 0 || this.dbSyncState === 3) {
           this.syncUploadMarked = true;
         }
         return this.id;
@@ -401,38 +427,120 @@ class MockZoteroEnv {
         },
       },
       Sync: {
+        Runner: {
+          downloadFile: async (item: MockZoteroItem) => {
+            if (!item || typeof item !== "object" || typeof item.id !== "number") {
+              throw new TypeError("Zotero.Sync.Runner.downloadFile requires a Zotero.Item");
+            }
+            env.downloadCalls.push(item.id);
+            if (!env.allowRemoteDownload) {
+              throw new Error("Offline: cannot download remote file");
+            }
+            if (!item.attachmentFilename) return false;
+            const remoteBytes = env.remoteStorage.get(item.key);
+            if (!remoteBytes) return false;
+            const destPath = env.fs.join(
+              env.dataDir,
+              "storage",
+              item.key,
+              item.attachmentFilename,
+            );
+            await env.fs.write(destPath, remoteBytes);
+            item._attachmentSyncState = 2;
+            item.dbSyncState = 2;
+            return true;
+          },
+        },
         Storage: {
           Local: {
             SYNC_STATE_TO_UPLOAD: 0,
-            checkForUpdatedFiles: async () => {
+            SYNC_STATE_TO_DOWNLOAD: 1,
+            SYNC_STATE_IN_SYNC: 2,
+            SYNC_STATE_FORCE_UPLOAD: 3,
+            SYNC_STATE_FORCE_DOWNLOAD: 4,
+            checkForUpdatedFiles: async (_libraryID: number, itemIDs?: number[]) => {
               env.checkForUpdatedFilesCalls += 1;
-            },
-            updateSyncStates: async () => {
-              env.updateSyncStatesCalls += 1;
-            },
-            downloadFile: async (idOrItem: number | MockZoteroItem) => {
-              const id = typeof idOrItem === "number" ? idOrItem : idOrItem.id;
-              env.downloadCalls.push(id);
-              if (!env.allowRemoteDownload) {
-                throw new Error("Offline: cannot download remote file");
+              let changed = false;
+              const ids = itemIDs ?? Array.from(env.items.keys());
+              for (const id of ids) {
+                const item = env.items.get(id);
+                if (!item || !item.isAttachment() || !item.attachmentFilename) continue;
+                // Mirrors real Zotero storageLocal.js:349 + dataObjects.js:_objectCache behavior!
+                if (item.attachmentSyncState === 0) {
+                  continue;
+                }
+                const p = env.fs.join(env.dataDir, "storage", item.key, item.attachmentFilename);
+                if (!(await env.fs.exists(p))) continue;
+                const diskBytes = await env.fs.read(p);
+                const remoteBytes = env.remoteStorage.get(item.key);
+                const diff =
+                  !remoteBytes ||
+                  diskBytes.byteLength !== remoteBytes.byteLength ||
+                  diskBytes.some((b, idx) => b !== remoteBytes[idx]);
+                if (diff) {
+                  item._attachmentSyncState = 0;
+                  item.dbSyncState = 0;
+                  item.syncUploadMarked = true;
+                  changed = true;
+                }
               }
-              const item = env.items.get(id);
-              if (!item || !item.attachmentFilename) return false;
-              const remoteBytes = env.remoteStorage.get(item.key);
-              if (!remoteBytes) return false;
-              const destPath = env.fs.join(
-                env.dataDir,
-                "storage",
-                item.key,
-                item.attachmentFilename,
-              );
-              await env.fs.write(destPath, remoteBytes);
-              return true;
+              return changed;
+            },
+            // Enforces Zotero's REAL 2-argument signature `updateSyncStates(items, syncState)` (storageLocal.js:521)!
+            updateSyncStates: async (items: MockZoteroItem[], syncState: number | string) => {
+              if (!Array.isArray(items)) {
+                throw new TypeError("updateSyncStates expects an array of Zotero.Item objects");
+              }
+              env.updateSyncStatesCalls += 1;
+              const stateMap: Record<string, number> = {
+                to_upload: 0,
+                to_download: 1,
+                in_sync: 2,
+                force_upload: 3,
+                force_download: 4,
+              };
+              const numState =
+                typeof syncState === "string" ? stateMap[syncState.toLowerCase()] : syncState;
+              if (typeof numState !== "number") {
+                throw new TypeError(`Invalid syncState: ${String(syncState)}`);
+              }
+              for (const item of items) {
+                if (!item || typeof item.id !== "number") {
+                  throw new TypeError("updateSyncStates item missing numeric .id");
+                }
+                item._attachmentSyncState = numState;
+                item.dbSyncState = numState;
+                if (numState === 0 || numState === 3) {
+                  item.syncUploadMarked = true;
+                }
+              }
             },
           },
         },
       },
     };
+  }
+
+  /** Simulates Zotero's real `getFilesToUpload` (SQLite `syncState IN (0, 3)`) pushing dirty files to cloud & marking them `SYNC_STATE_IN_SYNC (2)`. */
+  public async simulateZoteroUploadSync(): Promise<string[]> {
+    const uploadedKeys: string[] = [];
+    for (const item of this.items.values()) {
+      if (
+        !item.deleted &&
+        item.isAttachment() &&
+        item.attachmentFilename &&
+        (item.dbSyncState === 0 || item.dbSyncState === 3)
+      ) {
+        const p = this.fs.join(this.dataDir, "storage", item.key, item.attachmentFilename);
+        if (await this.fs.exists(p)) {
+          this.remoteStorage.set(item.key, await this.fs.read(p));
+          item._attachmentSyncState = 2;
+          item.dbSyncState = 2;
+          uploadedKeys.push(item.key);
+        }
+      }
+    }
+    return uploadedKeys;
   }
 
   /** Simulates pushing all local storage attachment files to remote Zotero/WebDAV cloud, then wiping local storage on a fresh Device B. */
@@ -526,11 +634,12 @@ describe("Multi-device chat history sync & attachment lifecycle (ChatStoreManage
 
     expect(jsonAtt).toBeDefined();
     expect(jsonAtt!.attachmentFilename).toBe(PRISM_CHAT_FILENAME);
+    expect(jsonAtt!.dbTags.has(PRISM_CHAT_STORE_TAG)).toBe(true);
+    expect(jsonAtt!.dbSyncState).toBe(0);
     expect(jsonAtt!.syncUploadMarked).toBe(true);
     expect(jsonAtt!.updateSyncedCalledWith).toContain(false);
-    expect(imgAtt?.hasTag(PRISM_CHAT_MEDIA_TAG)).toBe(true);
-    expect(pdfAtt?.hasTag(PRISM_CHAT_MEDIA_TAG)).toBe(true);
-    expect(env.checkForUpdatedFilesCalls).toBeGreaterThan(0);
+    expect(imgAtt?.dbTags.has(PRISM_CHAT_MEDIA_TAG)).toBe(true);
+    expect(pdfAtt?.dbTags.has(PRISM_CHAT_MEDIA_TAG)).toBe(true);
     expect(env.updateSyncStatesCalls).toBeGreaterThan(0);
 
     // Simulate Device B in Zotero "Download files as needed" mode (no local files until downloadFile runs!)
@@ -979,5 +1088,194 @@ describe("Multi-device chat history sync & attachment lifecycle (ChatStoreManage
       PRISM_CHAT_FILENAME,
       `${PRISM_CHAT_MEDIA_PREFIX}imgMode.png`,
     ]);
+  });
+
+  it("uploads in-place updated chat JSON after prior sync (Windows -> Mac regression) and replaces stale local file when marked to_download / force_download", async () => {
+    const paper = env.createItem({
+      itemType: "journalArticle",
+      key: "R6H8NIMU",
+      title: "VLASH: Real-Time VLAs",
+    });
+
+    // 1. Initial turn synced to cloud (Device A uploads v1, Zotero marks dbSyncState = 2 IN_SYNC)
+    let sess = createEmptySession("paper", "Run /summarize", 1_000, "sess-vlash");
+    sess = appendNode(sess, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      text: "Run /summarize",
+      now: 1_001,
+    }).session;
+    sess = appendNode(sess, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      text: "",
+      model: "claude-opus-5-5",
+      now: 1_002,
+    }).session;
+
+    const v1Store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: paper.key,
+      updatedAt: 1_002,
+      activeSessionId: "sess-vlash",
+      sessions: { "sess-vlash": sess },
+    };
+
+    chatStoreManager.scheduleSave(v1Store, "attachment", [], true, undefined, 1);
+    await chatStoreManager.flushAll();
+
+    const jsonAtt = paper
+      .getAttachments()
+      .map((id) => env.items.get(id)!)
+      .find((a) => a.attachmentFilename === PRISM_CHAT_FILENAME)!;
+    expect(jsonAtt).toBeDefined();
+    expect(jsonAtt.dbTags.has(PRISM_CHAT_STORE_TAG)).toBe(true);
+    expect(jsonAtt.dbSyncState).toBe(0);
+
+    // Zotero auto-sync uploads v1 -> SQLite dbSyncState becomes 2 (SYNC_STATE_IN_SYNC)
+    const firstUpload = await env.simulateZoteroUploadSync();
+    expect(firstUpload).toEqual([jsonAtt.key]);
+    expect(jsonAtt.dbSyncState).toBe(2);
+    const v1BytesOnMacDisk = new Uint8Array(env.remoteStorage.get(jsonAtt.key)!);
+
+    // 2. Streaming finishes on Windows: overwrites prism-chat-history.json in place with completed summary!
+    const completedSess = {
+      ...sess,
+      updatedAt: 91_000,
+      nodes: {
+        ...sess.nodes,
+        a1: {
+          ...sess.nodes["a1"]!,
+          parts: [{ type: "markdown" as const, text: "# VLASH Summary\n\nFull completed analysis." }],
+          updatedAt: 91_000,
+        },
+      },
+    };
+    const v2Store: PaperChatStore = {
+      ...v1Store,
+      updatedAt: 91_000,
+      sessions: { "sess-vlash": completedSess },
+    };
+
+    chatStoreManager.scheduleSave(v2Store, "attachment", [], true, undefined, 1);
+    await chatStoreManager.flushAll();
+
+    // Critical regression check: SQLite syncState MUST be 0 (SYNC_STATE_TO_UPLOAD), NOT stuck at 2!
+    expect(jsonAtt.dbSyncState).toBe(0);
+    expect(jsonAtt.attachmentSyncState).toBe(0);
+
+    // Manual Zotero Sync on Windows uploads v2 cleanly to cloud!
+    const secondUpload = await env.simulateZoteroUploadSync();
+    expect(secondUpload).toEqual([jsonAtt.key]);
+    const cloudJson = JSON.parse(new TextDecoder().decode(env.remoteStorage.get(jsonAtt.key)!));
+    expect(cloudJson.updatedAt).toBe(91_000);
+
+    // 3. On MacBook (on-demand mode): old v1 file is STILL sitting on disk, while Data Sync flagged
+    //    attachmentSyncState = 4 (SYNC_STATE_FORCE_DOWNLOAD). Loading MUST call Zotero.Sync.Runner.downloadFile
+    //    and replace the stale v1 file with v2!
+    env.profileDir = "/profile-macbook";
+    const macDiskPath = env.fs.join(env.dataDir, "storage", jsonAtt.key, PRISM_CHAT_FILENAME);
+    await env.fs.write(macDiskPath, v1BytesOnMacDisk);
+    jsonAtt._attachmentSyncState = 4; // SYNC_STATE_FORCE_DOWNLOAD
+    jsonAtt.dbSyncState = 4;
+    env.downloadCalls = [];
+
+    const loadedMac = await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1);
+    expect(env.downloadCalls).toContain(jsonAtt.id);
+    expect(loadedMac.store.updatedAt).toBe(91_000);
+    expect(loadedMac.store.sessions["sess-vlash"]?.nodes["a1"]?.parts[0]).toEqual({
+      type: "markdown",
+      text: "# VLASH Summary\n\nFull completed analysis.",
+    });
+
+    // 4. Self-heal check: if a previously poisoned attachment has newer bytes on disk while
+    //    dbSyncState is stuck at 2 (IN_SYNC), loading it auto-heals dbSyncState back to 0!
+    await env.fs.write(macDiskPath, new TextEncoder().encode(JSON.stringify({ ...v2Store, updatedAt: 99_999 })));
+    jsonAtt._attachmentSyncState = 2;
+    jsonAtt.dbSyncState = 2;
+    await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1);
+    // Flush microtask for background self-heal
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(jsonAtt.dbSyncState).toBe(0);
+  });
+
+  it("keeps mid-stream drafts localOnly so Zotero never syncs empty assistant placeholders, then flushes completed turn + cached user images atomically", async () => {
+    const paper = env.createItem({ itemType: "journalArticle", key: "PAPER_STREAM", title: "Stream Paper" });
+    let sess = createEmptySession("paper", "Figure Question", 1_000, "s-stream");
+    sess = appendNode(sess, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Explain this figure" },
+        { type: "media_ref", assetId: "userCrop1", mimeType: "image/png" },
+      ],
+      now: 1_001,
+    }).session;
+    sess = appendNode(sess, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      text: "",
+      model: "claude-opus-5-5",
+      now: 1_002,
+    }).session;
+
+    const draftStore: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: paper.key,
+      updatedAt: 1_002,
+      activeSessionId: "s-stream",
+      sessions: { "s-stream": sess },
+    };
+
+    // Start streaming: localOnly = true -> NO Zotero attachment created yet!
+    chatStoreManager.scheduleSave(
+      draftStore,
+      "attachment",
+      [{ assetId: "userCrop1", mimeType: "image/png", dataBase64: btoa("USER_CROP") }],
+      false,
+      undefined,
+      1,
+      { localOnly: true },
+    );
+    await chatStoreManager.flushAll();
+    expect(paper.getAttachments()).toHaveLength(0);
+
+    // Tab-switch / background stream completion can still load the draft + image from local cache!
+    const midStreamLoad = await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1);
+    expect(midStreamLoad.store.sessions["s-stream"]?.nodes["u1"]).toBeDefined();
+    expect(midStreamLoad.mediaDataUrls["userCrop1"]).toBe(`data:image/png;base64,${btoa("USER_CROP")}`);
+
+    // Stream completes -> immediate flush creates BOTH completed JSON AND user's image as synced Zotero attachments!
+    const doneStore: PaperChatStore = {
+      ...draftStore,
+      updatedAt: 5_000,
+      sessions: {
+        "s-stream": {
+          ...sess,
+          updatedAt: 5_000,
+          nodes: {
+            ...sess.nodes,
+            a1: {
+              ...sess.nodes["a1"]!,
+              parts: [{ type: "markdown", text: "Completed figure explanation." }],
+              updatedAt: 5_000,
+            },
+          },
+        },
+      },
+    };
+    chatStoreManager.scheduleSave(doneStore, "attachment", [], true, undefined, 1);
+    await chatStoreManager.flushAll();
+
+    const attNames = paper
+      .getAttachments()
+      .map((id) => env.items.get(id)!.attachmentFilename)
+      .sort();
+    expect(attNames).toEqual([PRISM_CHAT_FILENAME, `${PRISM_CHAT_MEDIA_PREFIX}userCrop1.png`]);
   });
 });

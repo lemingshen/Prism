@@ -1321,6 +1321,11 @@ export const KO_KR: Record<I18nKey, string> = {
   "updates.promptSkipBtn": "이 버전 건너뛰기",
   "updates.promptAutoCheckLabel": "Zotero 시작 시 자동으로 업데이트 확인",
   "updates.promptCloseBtn": "닫기",
+  "updates.changelogTitle": "v{version} 변경 사항",
+  "updates.changelogAdded": "추가",
+  "updates.changelogFixed": "수정",
+  "updates.changelogChanged": "변경",
+  "updates.changelogFallbackHint": "영문 안내",
 
   // User Feedback Module
   "feedback.sectionTitle": "개발자에게 피드백 보내기",
@@ -1527,4 +1532,49 @@ export const KO_KR: Record<I18nKey, string> = {
   "settings.libraryActionsEnabledDesc":
     'Zotero의 "Prism 작업" 우클릭 하위 메뉴에 이 항목을 포함합니다.',
   "settings.libraryActionsSaveNewBtn": "작업 추가",
+  "tour.welcomeBadge": "Prism에 오신 것을 환영합니다",
+  "tour.welcomeBadgeVersion": "Prism에 오신 것을 환영합니다 · v{{version}}",
+  "tour.welcomeTitle": "로컬 우선 AI 연구 파트너",
+  "tour.welcomeSubtitle":
+    "클라우드 중개 없이 Zotero 라이브러리 안에서 깊이 있는 논문 읽기와 교차 분석을 수행하세요.",
+  "tour.highlight1Title": "근거 기반 인라인 인용",
+  "tour.highlight1Desc": "번호 배지를 클릭하면 PDF의 정확한 원문 위치로 바로 이동해 강조 표시합니다.",
+  "tour.highlight2Title": "멀티모달 및 에이전트 도구",
+  "tour.highlight2Desc": "그림 분석, /스킬 및 MCP 실행, 다중 논문 추출 매트릭스 생성을 지원합니다.",
+  "tour.highlight3Title": "프라이버시 보호 및 기기 간 동기화",
+  "tour.highlight3Desc": "로컬 OS 암호화 키 저장, 프라이버시 가드레일, 네이티브 Zotero 동기화를 제공합니다.",
+  "tour.startTourBtn": "대화형 둘러보기 시작",
+  "tour.connectProviderBtn": "AI 공급자 연결",
+  "tour.skipBtn": "나중에 보기",
+  "tour.replayBtn": "빠른 둘러보기",
+  "tour.replaySettingsBtn": "환영 애니메이션 및 플러그인 투어",
+  "tour.stepCounter": "{{current}} / {{total}}단계",
+  "tour.progressLabel": "플러그인 투어 단계",
+  "tour.prevBtn": "이전",
+  "tour.nextBtn": "다음",
+  "tour.finishBtn": "둘러보기 완료",
+  "tour.hintToggleSidebar": "언제든 사이드바 열기/닫기",
+  "tour.hintMention": "논문 및 컬렉션 참조",
+  "tour.hintSlash": "스킬 및 MCP 도구",
+  "tour.step.brand.title": "Prism에 오신 것을 환영합니다",
+  "tour.step.brand.desc":
+    "Prism은 Zotero 라이브러리와 리더 옆에 자연스럽게 통합됩니다. 언제든 {{shortcut}} 키로 사이드바를 열거나 숨길 수 있습니다.",
+  "tour.step.context.title": "실시간 읽기 컨텍스트 및 페르소나",
+  "tour.step.context.desc":
+    "현재 열려 있는 PDF, EPUB, 웹 스냅샷과 페이지 번호, 활성 연구 페르소나를 자동으로 추적합니다.",
+  "tour.step.composer.title": "질문, @멘션 및 /스킬 실행",
+  "tour.step.composer.desc":
+    "@로 논문·컬렉션·태그를 컨텍스트에 추가하고, /로 내장 스킬이나 MCP 서버를 실행하며, 그림과 PDF를 바로 붙여넣을 수 있습니다.",
+  "tour.step.models.title": "모델 전환 및 추론 강도",
+  "tour.step.models.desc":
+    "OpenAI, Claude, Gemini, DeepSeek, OpenRouter 또는 로컬 Ollama 모델을 자유롭게 전환하고 사고 강도를 조절하세요.",
+  "tour.step.tools.title": "추출 매트릭스 및 주석 검색",
+  "tour.step.tools.desc":
+    "연구 추출 매트릭스로 여러 논문을 표로 비교하거나 라이브러리 전체의 하이라이트와 주석을 즉시 검색하세요.",
+  "tour.step.history.title": "분기 대화 기록, 동기화 및 내보내기",
+  "tour.step.history.desc":
+    "여러 기기에서 동기화되는 분기 채팅 기록을 전환·검색하고 Markdown, Word, LaTeX, Obsidian, BibTeX로 내보내세요.",
+  "tour.step.settings.title": "공급자, 스킬 및 프라이버시 가드",
+  "tour.step.settings.desc":
+    "설정에서 API 키나 로컬 Ollama를 연결하고 스킬·MCP·프라이버시 가드레일을 구성하거나 언제든 이 투어를 다시 실행할 수 있습니다.",
 };

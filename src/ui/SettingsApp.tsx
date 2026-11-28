@@ -1549,6 +1549,9 @@ export function SettingsApp(): JSX.Element {
             onOpenExternalUrl={(url) =>
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openExternalUrl", url })
             }
+            onReplayTour={() =>
+              postToHost({ channel: BRIDGE_CHANNEL, type: "ui:requestLaunchTour", mode: "welcome" })
+            }
           />
           )}
         </div>

@@ -70,6 +70,7 @@ import {
   TASK_ROLE_ORDER,
 } from "../../core/providers/routing";
 import { getOfficialDocsUrl, OFFICIAL_RELEASES_URL } from "../../core/updateChecker";
+import { ReleaseChangelogBox } from "./ReleaseChangelogBox";
 import type {
   AgentApprovalCategory,
   AgentApprovalOperation,
@@ -218,6 +219,7 @@ interface ProviderSettingsProps {
   onSetAutoCheckUpdates?: (enabled: boolean) => void;
   onOpenAddonsManager?: () => void;
   onOpenExternalUrl?: (url: string) => void;
+  onReplayTour?: () => void;
 }
 
 const SHORTCUT_PRESETS = ["Accel+J", "Accel+Shift+P", "Accel+Shift+A", "Alt+P"];
@@ -521,6 +523,7 @@ export function ProviderSettings({
   onSetAutoCheckUpdates,
   onOpenAddonsManager,
   onOpenExternalUrl,
+  onReplayTour,
 }: ProviderSettingsProps): JSX.Element {
   const tr = createTranslator(locale);
   const [recordingShortcut, setRecordingShortcut] = useState(false);
@@ -4022,6 +4025,16 @@ export function ProviderSettings({
                   <BookIcon size={13} />
                   <span>{tr("updates.docsBtn")}</span>
                 </button>
+                {onReplayTour && (
+                  <button
+                    type="button"
+                    class="prism-btn-secondary prism-btn-inline-icon"
+                    onClick={onReplayTour}
+                  >
+                    <SparklesIcon size={13} />
+                    <span>{tr("tour.replaySettingsBtn")}</span>
+                  </button>
+                )}
                 {updateState?.checkedAt && (
                   <span class="prism-field-hint">
                     {tr("updates.lastChecked", {
@@ -4049,6 +4062,14 @@ export function ProviderSettings({
                           ? tr("updates.activeStreamWarning")
                           : tr("updates.availableGuide")}
                       </div>
+                      {updateState.releaseNotes && (
+                        <ReleaseChangelogBox
+                          releaseNotes={updateState.releaseNotes}
+                          version={updateState.latestVersion}
+                          locale={locale}
+                          compact
+                        />
+                      )}
                       {(updateState.status === "downloading" ||
                         updateState.status === "installing") && (
                         <div class="prism-update-progress-track" aria-hidden="true">

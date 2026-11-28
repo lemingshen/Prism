@@ -10,6 +10,7 @@
  */
 
 import { PLUGIN_ID } from "./config";
+import type { LocalizedReleaseNotes, ReleaseNotesLocaleKey } from "./types";
 
 export const OFFICIAL_REPO_OWNER = "lemingshen";
 export const OFFICIAL_REPO_NAME = "Prism";
@@ -18,6 +19,19 @@ export const OFFICIAL_DOCS_URL = `https://${OFFICIAL_REPO_OWNER}.github.io/${OFF
 export const OFFICIAL_RELEASES_URL = `${OFFICIAL_HOMEPAGE_URL}/releases`;
 export const OFFICIAL_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update.json`;
 export const OFFICIAL_BETA_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update-beta.json`;
+export const OFFICIAL_GITHUB_API_RELEASE_TAG_PREFIX = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases/tags/v`;
+
+export const RELEASE_NOTES_LOCALE_KEYS: readonly ReleaseNotesLocaleKey[] = [
+  "en",
+  "zh-CN",
+  "zh-HK",
+  "ja-JP",
+  "ko-KR",
+];
+
+const MAX_RELEASE_NOTES_CHARS_PER_LOCALE = 4_000;
+const MAX_RELEASE_NOTES_ITEMS_PER_SECTION = 12;
+const MAX_RELEASE_NOTES_SECTIONS = 8;
 
 /** Opt-in automatic update checks run at most once per 24 hours (FR-15.3). */
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -200,6 +214,369 @@ export function deriveReleasePageUrl(version?: string | null): string {
 }
 
 /**
+ * Derives the official GitHub REST API URL for a tagged Prism release.
+ */
+export function getReleaseApiUrl(version?: string | null): string | null {
+  const clean = typeof version === "string" ? version.trim().replace(/^v/i, "") : "";
+  if (!clean || !parseSemver(clean)) return null;
+  return `${OFFICIAL_GITHUB_API_RELEASE_TAG_PREFIX}${encodeURIComponent(clean)}`;
+}
+
+/**
+ * Validates that a URL points strictly over HTTPS to the official Prism GitHub Releases API.
+ */
+export function isSafeReleaseApiUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "https:") return false;
+    if (u.hostname.toLowerCase() !== "api.github.com") return false;
+    const expectedPrefix = `/repos/${OFFICIAL_REPO_OWNER.toLowerCase()}/${OFFICIAL_REPO_NAME.toLowerCase()}/releases/tags/v`;
+    return u.pathname.toLowerCase().startsWith(expectedPrefix);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalizes any Prism / BCP-47 locale tag to one of Prism's 5 release-note locale keys.
+ */
+export function normalizeReleaseNotesLocaleKey(raw?: string | null): ReleaseNotesLocaleKey | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/_/g, "-");
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (
+    lower === "zh-hk" ||
+    lower === "zh-tw" ||
+    lower === "zh-mo" ||
+    lower === "zh-hant" ||
+    lower.startsWith("zh-hant-")
+  ) {
+    return "zh-HK";
+  }
+  if (
+    lower === "zh" ||
+    lower === "zh-cn" ||
+    lower === "zh-sg" ||
+    lower === "zh-hans" ||
+    lower.startsWith("zh-hans-")
+  ) {
+    return "zh-CN";
+  }
+  if (lower === "ja" || lower.startsWith("ja-")) return "ja-JP";
+  if (lower === "ko" || lower.startsWith("ko-")) return "ko-KR";
+  return null;
+}
+
+function clampReleaseNoteText(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  if (normalized.length <= MAX_RELEASE_NOTES_CHARS_PER_LOCALE) {
+    return normalized;
+  }
+  return `${normalized.slice(0, MAX_RELEASE_NOTES_CHARS_PER_LOCALE - 1).trimEnd()}…`;
+}
+
+/**
+ * Sanitizes a raw `prism_changelog` / `release_notes` manifest field into a validated
+ * `LocalizedReleaseNotes` map. Accepts either a localized object (`{ en, "zh-CN", ... }`)
+ * or a plain Markdown string (mapped to `"en"`).
+ */
+export function sanitizeLocalizedReleaseNotes(raw: unknown): LocalizedReleaseNotes | undefined {
+  if (typeof raw === "string") {
+    const text = clampReleaseNoteText(raw);
+    return text ? { en: text } : undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return undefined;
+  }
+
+  const out: LocalizedReleaseNotes = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== "string") continue;
+    const normalizedKey = normalizeReleaseNotesLocaleKey(key);
+    if (!normalizedKey) continue;
+    const text = clampReleaseNoteText(value);
+    if (!text) continue;
+    if (!out[normalizedKey]) {
+      out[normalizedKey] = text;
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Parses release notes from a GitHub Release Markdown `body`.
+ *
+ * Supports optional localized comment blocks:
+ * ```markdown
+ * <!-- prism-i18n:zh-CN -->
+ * ### 修复
+ * - ...
+ * <!-- /prism-i18n -->
+ * ```
+ * Any remaining text outside localized blocks is preserved as the `"en"` entry.
+ */
+export function parseLocalizedReleaseNotesFromBody(
+  rawBody: unknown,
+): LocalizedReleaseNotes | undefined {
+  if (typeof rawBody !== "string" || !rawBody.trim()) return undefined;
+  const normalized = rawBody.replace(/\r\n?/g, "\n");
+  const out: LocalizedReleaseNotes = {};
+
+  const blockRe =
+    /<!--\s*prism-i18n:([A-Za-z0-9_-]+)\s*-->([\s\S]*?)<!--\s*\/prism-i18n\s*-->/gi;
+  let match: RegExpExecArray | null;
+  let hasBlocks = false;
+  while ((match = blockRe.exec(normalized)) !== null) {
+    hasBlocks = true;
+    const key = normalizeReleaseNotesLocaleKey(match[1]);
+    const content = clampReleaseNoteText(match[2] ?? "");
+    if (key && content && !out[key]) {
+      out[key] = content;
+    }
+  }
+
+  const strippedEnglish = hasBlocks ? normalized.replace(blockRe, "").trim() : normalized.trim();
+  const englishText = clampReleaseNoteText(strippedEnglish);
+  if (englishText && !out.en) {
+    out.en = englishText;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export interface ResolvedReleaseNotes {
+  markdown: string;
+  localeKey: ReleaseNotesLocaleKey;
+  isFallback: boolean;
+}
+
+/**
+ * Resolves the best-matching localized changelog entry for the user's active UI locale.
+ *
+ * Resolution order:
+ * 1. Exact normalized locale match (`en-US` / `en-GB` -> `en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`)
+ * 2. Cross-Chinese fallback (`zh-HK` <-> `zh-CN`) before falling back to English
+ * 3. English (`en`)
+ * 4. First available non-empty locale
+ */
+export function resolveLocalizedReleaseNotes(
+  notes: LocalizedReleaseNotes | undefined,
+  locale?: string | null,
+): ResolvedReleaseNotes | null {
+  if (!notes) return null;
+
+  const preferred = normalizeReleaseNotesLocaleKey(locale) ?? "en";
+  const direct = notes[preferred]?.trim();
+  if (direct) {
+    return { markdown: direct, localeKey: preferred, isFallback: false };
+  }
+
+  if (preferred === "zh-HK" && notes["zh-CN"]?.trim()) {
+    return { markdown: notes["zh-CN"].trim(), localeKey: "zh-CN", isFallback: true };
+  }
+  if (preferred === "zh-CN" && notes["zh-HK"]?.trim()) {
+    return { markdown: notes["zh-HK"].trim(), localeKey: "zh-HK", isFallback: true };
+  }
+
+  if (notes.en?.trim()) {
+    return {
+      markdown: notes.en.trim(),
+      localeKey: "en",
+      isFallback: preferred !== "en",
+    };
+  }
+
+  for (const key of RELEASE_NOTES_LOCALE_KEYS) {
+    const val = notes[key]?.trim();
+    if (val) {
+      return { markdown: val, localeKey: key, isFallback: key !== preferred };
+    }
+  }
+
+  return null;
+}
+
+export type ReleaseNotesSectionKind = "added" | "fixed" | "changed" | "other";
+
+export interface ReleaseNotesSection {
+  kind: ReleaseNotesSectionKind;
+  heading?: string;
+  items: string[];
+}
+
+export type ReleaseNotesInlineSpan =
+  | { type: "text"; text: string }
+  | { type: "strong"; text: string }
+  | { type: "code"; text: string };
+
+function classifyReleaseNotesHeading(heading: string): ReleaseNotesSectionKind {
+  const clean = heading
+    .replace(/[*_`#:：]/g, "")
+    .trim()
+    .toLowerCase();
+  if (
+    /^(added|new|new\s+features?|features?|highlights?|新增|新功能|功能新增|追加|新機能|추가|새\s*기능)/i.test(
+      clean,
+    )
+  ) {
+    return "added";
+  }
+  if (
+    /^(fixed|fix(?:es)?|bug\s*fix(?:es)?|security|修复|修復|问题修复|問題修復|修正|バグ修正|不具合修正|수정|버그\s*수정|오류\s*수정)/i.test(
+      clean,
+    )
+  ) {
+    return "fixed";
+  }
+  if (
+    /^(changed|changes|improved|improvements?|updated|enhancements?|performance|deprecated|removed|改进|变更|优化|變更|改進|最佳化|変更|改善|변경|개선)/i.test(
+      clean,
+    )
+  ) {
+    return "changed";
+  }
+  return "other";
+}
+
+function isStandaloneVersionHeading(heading: string): boolean {
+  const clean = heading.trim();
+  return (
+    /^\[?v?\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\]?(?:\s*[-–—]\s*\d{4}-\d{2}-\d{2})?$/i.test(
+      clean,
+    ) || /^prism\s+v?\d+\.\d+/i.test(clean)
+  );
+}
+
+function isBoldGroupLeadOnly(text: string): boolean {
+  return /^\*\*[^*]+\*\*\s*[:：]?$/.test(text.trim()) || /^[^:：]{2,80}[:：]$/.test(text.trim());
+}
+
+/**
+ * Parses Keep-a-Changelog / GitHub Release Markdown into structured sections & bullet items
+ * suitable for pure-JSX rendering inside Gecko `chrome://` surfaces (zero `innerHTML`).
+ */
+export function parseReleaseNotesEntries(markdown: string): ReleaseNotesSection[] {
+  if (typeof markdown !== "string" || !markdown.trim()) return [];
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+
+  const sections: ReleaseNotesSection[] = [];
+  let current: ReleaseNotesSection | null = null;
+
+  const ensureSection = (kind: ReleaseNotesSectionKind = "other", heading?: string) => {
+    if (!current) {
+      current = { kind, heading, items: [] };
+      sections.push(current);
+    }
+    return current;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i] ?? "";
+    const trimmed = rawLine.trim();
+    if (!trimmed || /^<!--[\s\S]*-->$/.test(trimmed) || /^---+$/.test(trimmed)) {
+      continue;
+    }
+
+    // Markdown headings: #, ##, ###, ####
+    const headingMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+    if (headingMatch) {
+      const headingText = headingMatch[1]!.replace(/\s+#+$/, "").trim();
+      if (!headingText || isStandaloneVersionHeading(headingText)) {
+        continue;
+      }
+      if (sections.length >= MAX_RELEASE_NOTES_SECTIONS) break;
+      current = {
+        kind: classifyReleaseNotesHeading(headingText),
+        heading: headingText,
+        items: [],
+      };
+      sections.push(current);
+      continue;
+    }
+
+    // Bullet lines: -, *, •, or numbered list 1.
+    const bulletMatch = rawLine.match(/^(\s*)(?:[-*•]|\d+\.)\s+(.+)$/);
+    if (bulletMatch) {
+      const indent = bulletMatch[1]!.length;
+      const itemText = bulletMatch[2]!.trim();
+      if (!itemText) continue;
+
+      // Look ahead: if a top-level bullet is strictly a bold group title ending with `:`
+      // followed by indented sub-bullets (standard Keep-a-Changelog nested format),
+      // skip emitting the bare group header so the concrete sub-bullets render cleanly.
+      if (indent < 2 && isBoldGroupLeadOnly(itemText)) {
+        let nextIdx = i + 1;
+        while (nextIdx < lines.length && !(lines[nextIdx] ?? "").trim()) {
+          nextIdx += 1;
+        }
+        const nextLine = lines[nextIdx] ?? "";
+        if (/^\s{2,}(?:[-*•]|\d+\.)\s+/.test(nextLine)) {
+          continue;
+        }
+      }
+
+      const sec = ensureSection("other");
+      if (sec.items.length < MAX_RELEASE_NOTES_ITEMS_PER_SECTION) {
+        sec.items.push(itemText);
+      }
+      continue;
+    }
+
+    // Indented continuation of previous bullet
+    if (/^\s{2,}/.test(rawLine) && current && current.items.length > 0) {
+      const lastIdx = current.items.length - 1;
+      current.items[lastIdx] = `${current.items[lastIdx]} ${trimmed}`;
+      continue;
+    }
+
+    // Plain prose paragraph line
+    const sec = ensureSection("other");
+    if (sec.items.length < MAX_RELEASE_NOTES_ITEMS_PER_SECTION) {
+      sec.items.push(trimmed);
+    }
+  }
+
+  return sections.filter((s) => s.items.length > 0);
+}
+
+/**
+ * Splits a single changelog bullet into plain text, `**strong**`, and `` `code` `` spans
+ * while flattening `[label](url)` links to safe plain labels.
+ */
+export function parseReleaseNotesInline(rawText: string): ReleaseNotesInlineSpan[] {
+  if (!rawText) return [];
+  // Flatten Markdown links [label](url) to just label so changelog never renders untrusted hrefs
+  const text = rawText.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  const spans: ReleaseNotesInlineSpan[] = [];
+  const tokenRe = /(\*\*([^*]+)\*\*|`([^`]+)`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      spans.push({ type: "text", text: text.slice(lastIndex, match.index) });
+    }
+    if (match[2] !== undefined) {
+      spans.push({ type: "strong", text: match[2] });
+    } else if (match[3] !== undefined) {
+      spans.push({ type: "code", text: match[3] });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    spans.push({ type: "text", text: text.slice(lastIndex) });
+  }
+  return spans;
+}
+
+/**
  * Enforces opt-in and at-most-once-per-24-hours throttling for automatic update checks (FR-15.3).
  */
 export function shouldRunAutoUpdateCheck(options: {
@@ -265,6 +642,7 @@ export interface ParsedUpdateManifestResult {
   downloadUrl?: string;
   releasePageUrl: string;
   updateHash?: string;
+  releaseNotes?: LocalizedReleaseNotes;
 }
 
 /**
@@ -296,6 +674,7 @@ export function parseZoteroUpdateManifest(
     version: string;
     downloadUrl?: string;
     updateHash?: string;
+    releaseNotes?: LocalizedReleaseNotes;
   } | null = null;
 
   for (const item of updates) {
@@ -307,10 +686,12 @@ export function parseZoteroUpdateManifest(
     if (!best || compareSemver(ver, best.version) > 0) {
       const rawLink = typeof rec.update_link === "string" ? rec.update_link.trim() : "";
       const rawHash = typeof rec.update_hash === "string" ? rec.update_hash.trim() : "";
+      const rawNotes = rec.prism_changelog ?? rec.release_notes;
       best = {
         version: ver,
         downloadUrl: isSafeReleaseUrl(rawLink) ? rawLink : undefined,
         updateHash: rawHash.startsWith("sha512:") ? rawHash : undefined,
+        releaseNotes: sanitizeLocalizedReleaseNotes(rawNotes),
       };
     }
   }
@@ -327,6 +708,7 @@ export function parseZoteroUpdateManifest(
     downloadUrl: best.downloadUrl,
     releasePageUrl: deriveReleasePageUrl(best.version),
     updateHash: best.updateHash,
+    releaseNotes: best.releaseNotes,
   };
 }
 

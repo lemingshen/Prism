@@ -22,6 +22,7 @@ import {
   PrismIcon,
   RefreshIcon,
 } from "./components/Icons";
+import { ReleaseChangelogBox } from "./components/ReleaseChangelogBox";
 import { I18nProvider } from "./i18nContext";
 
 interface WindowWithArgs extends Window {
@@ -233,6 +234,14 @@ export function UpdatePromptApp(): JSX.Element {
                 ? tr("updates.promptBody", { version: latestVersion })
                 : tr("updates.availableGuide")}
             </p>
+          )}
+
+          {updateState?.releaseNotes && (
+            <ReleaseChangelogBox
+              releaseNotes={updateState.releaseNotes}
+              version={latestVersion || undefined}
+              locale={resolvedLocale}
+            />
           )}
 
           {updateState?.activeStreamWarning && !isInstalled && (

@@ -132,7 +132,13 @@ jobs:
             if (!entry.update_link || !entry.update_link.endsWith(`.xpi`)) {
               throw new Error(`Invalid update_link in ${updatePath}: ${entry.update_link}`);
             }
-            console.log(`Verified ${xpiPath} (${xpiBytes.length} bytes) & ${updatePath} (${actualHash})`);
+            const changelogLocales =
+              entry.prism_changelog && typeof entry.prism_changelog === "object"
+                ? Object.keys(entry.prism_changelog).join(", ")
+                : "none";
+            console.log(
+              `Verified ${xpiPath} (${xpiBytes.length} bytes) & ${updatePath} (${actualHash}; changelog locales: ${changelogLocales})`,
+            );
           '
 
       - name: Extract release notes from CHANGELOG.md

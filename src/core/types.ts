@@ -385,6 +385,10 @@ export interface PrivacyBlockedEvent {
   };
 }
 
+export type ReleaseNotesLocaleKey = "en" | "zh-CN" | "zh-HK" | "ja-JP" | "ko-KR";
+
+export type LocalizedReleaseNotes = Partial<Record<ReleaseNotesLocaleKey, string>>;
+
 export interface UpdateCheckState {
   status:
     | "idle"
@@ -400,6 +404,7 @@ export interface UpdateCheckState {
   downloadUrl?: string;
   updateHash?: string;
   releasePageUrl: string;
+  releaseNotes?: LocalizedReleaseNotes;
   checkedAt?: number;
   skippedVersion?: string;
   error?: string;
@@ -1700,6 +1705,7 @@ export type HostToUiMessage =
       spendDashboard?: SpendDashboardSnapshot;
       updateState?: UpdateCheckState;
       feedbackMeta?: FeedbackMetaSnapshot;
+      hasCompletedTour?: boolean;
       toggleShortcut?: string;
       providers: ProviderProfileSummary[];
       activeProviderId: string | null;
@@ -1739,6 +1745,7 @@ export type HostToUiMessage =
       spendDashboard?: SpendDashboardSnapshot;
       updateState?: UpdateCheckState;
       feedbackMeta?: FeedbackMetaSnapshot;
+      hasCompletedTour?: boolean;
       toggleShortcut?: string;
     }
   | {
@@ -2080,6 +2087,11 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:launchPluginTour";
+      mode?: "welcome" | "tour";
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:privacyBlocked";
       blocked: PrivacyBlockedEvent;
     }
@@ -2353,6 +2365,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
         /** Optional newly generated/pasted binary media blobs to persist as synced Zotero media attachments */
         pendingMedia?: PendingMediaBlob[];
         immediate?: boolean;
+        /** When true, writes ONLY to the device-local profile cache (never uploads an in-progress streaming placeholder to Zotero Sync). */
+        localOnly?: boolean;
       }
     | {
         type: "ui:deleteChatHistory";
@@ -2446,5 +2460,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:openUrl"; url: string }
     | { type: "ui:openMailto"; url: string }
     | { type: "ui:submitFeedback"; input: FeedbackSubmitInput }
+    | { type: "ui:setTourCompleted"; completed: boolean }
+    | { type: "ui:requestLaunchTour"; mode?: "welcome" | "tour" }
     | { type: "ui:copyText"; text: string }
   );

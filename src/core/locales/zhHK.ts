@@ -1312,6 +1312,11 @@ export const ZH_HK: Record<I18nKey, string> = {
   "updates.promptSkipBtn": "略過此版本",
   "updates.promptAutoCheckLabel": "啟動 Zotero 時自動檢查更新",
   "updates.promptCloseBtn": "關閉",
+  "updates.changelogTitle": "v{version} 更新內容",
+  "updates.changelogAdded": "新增",
+  "updates.changelogFixed": "修復",
+  "updates.changelogChanged": "變更",
+  "updates.changelogFallbackHint": "英文說明",
 
   // User Feedback Module
   "feedback.sectionTitle": "向開發者傳送意見回饋",
@@ -1505,4 +1510,49 @@ export const ZH_HK: Record<I18nKey, string> = {
   "settings.libraryActionsEnabledTitle": "於右鍵選單中顯示",
   "settings.libraryActionsEnabledDesc": "將此操作項目顯示於 Zotero「Prism 快捷操作」右鍵子選單中。",
   "settings.libraryActionsSaveNewBtn": "新增操作",
+  "tour.welcomeBadge": "歡迎使用 Prism",
+  "tour.welcomeBadgeVersion": "歡迎使用 Prism · v{{version}}",
+  "tour.welcomeTitle": "你的本機優先 AI 科研夥伴",
+  "tour.welcomeSubtitle":
+    "深度精讀論文、跨文獻綜合分析，全程扎根你的 Zotero 文獻庫，零雲端中轉。",
+  "tour.highlight1Title": "可溯源行內引用",
+  "tour.highlight1Desc": "點擊任意編號角標，直接跳轉並置中高亮 PDF 原文段落。",
+  "tour.highlight2Title": "多模態與科研智能體",
+  "tour.highlight2Desc": "解析論文圖表、呼叫 /技能 與 MCP 工具，一鍵建立抽取對比矩陣。",
+  "tour.highlight3Title": "私隱安全與跨裝置同步",
+  "tour.highlight3Desc": "金鑰僅於本機系統加密儲存，配備私隱護欄與原生 Zotero 同步。",
+  "tour.startTourBtn": "開始互動導覽",
+  "tour.connectProviderBtn": "連接 AI 服務商",
+  "tour.skipBtn": "暫時略過",
+  "tour.replayBtn": "功能導覽",
+  "tour.replaySettingsBtn": "歡迎動畫與外掛導覽",
+  "tour.stepCounter": "第 {{current}} / {{total}} 步",
+  "tour.progressLabel": "外掛導覽步驟",
+  "tour.prevBtn": "上一步",
+  "tour.nextBtn": "下一步",
+  "tour.finishBtn": "完成導覽",
+  "tour.hintToggleSidebar": "隨時開啟或收合側邊欄",
+  "tour.hintMention": "引用論文與分類",
+  "tour.hintSlash": "呼叫技能與 MCP",
+  "tour.step.brand.title": "歡迎來到 Prism",
+  "tour.step.brand.desc":
+    "Prism 原生融入 Zotero 文獻庫與閱讀器側邊欄。隨時按下 {{shortcut}} 即可快速呼出或隱藏。",
+  "tour.step.context.title": "即時閱讀脈絡與科研人設",
+  "tour.step.context.desc":
+    "自動感應目前開啟的 PDF、EPUB 或網頁快照及頁碼，並即時顯示啟用中的科研人設與回覆語言。",
+  "tour.step.composer.title": "提問、@文獻 與 /技能",
+  "tour.step.composer.desc":
+    "輸入 @ 將任意論文、分類或標籤加入脈絡，輸入 / 呼叫內建技能或 MCP 工具，亦可直接貼上或拖入圖表與 PDF。",
+  "tour.step.models.title": "模型切換與推理深度",
+  "tour.step.models.desc":
+    "隨時在 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本機 Ollama 之間切換，並按需調整思考深度。",
+  "tour.step.tools.title": "抽取對比矩陣與標註檢索",
+  "tour.step.tools.desc":
+    "開啟研究抽取矩陣橫向對比多篇論文，或一鍵搜尋整個文獻庫的高亮與標註筆記。",
+  "tour.step.history.title": "分支對話歷史、同步與學術匯出",
+  "tour.step.history.desc":
+    "切換或搜尋跨裝置同步的樹狀對話歷史，支援一鍵匯出為 Markdown、Word、LaTeX、Obsidian 或 BibTeX。",
+  "tour.step.settings.title": "服務商、技能與私隱護欄",
+  "tour.step.settings.desc":
+    "於設定中連接 API 金鑰或本機 Ollama、管理技能與 MCP 伺服器、設定私隱護欄，亦可隨時重播本導覽。",
 };

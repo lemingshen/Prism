@@ -87,7 +87,7 @@ export function ScopeHeader({
   };
 
   return (
-    <div class="prism-context-strip">
+    <div class="prism-context-strip" data-tour-id="context-bar">
       <div class="prism-active-target">
         {hasPaper ? (
           <div class="prism-target-compact">

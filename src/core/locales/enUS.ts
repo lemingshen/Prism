@@ -1416,6 +1416,11 @@ export const EN_US = {
   "updates.promptSkipBtn": "Skip This Version",
   "updates.promptAutoCheckLabel": "Automatically check for updates when Zotero starts",
   "updates.promptCloseBtn": "Close",
+  "updates.changelogTitle": "What's new in v{version}",
+  "updates.changelogAdded": "Added",
+  "updates.changelogFixed": "Fixed",
+  "updates.changelogChanged": "Changed",
+  "updates.changelogFallbackHint": "English",
 
   // User Feedback Module
   "feedback.sectionTitle": "Send Feedback to Developer",
@@ -1624,6 +1629,51 @@ export const EN_US = {
   "settings.libraryActionsEnabledDesc":
     'Include this item inside Zotero\'s "Prism Actions" context submenu.',
   "settings.libraryActionsSaveNewBtn": "Add action",
+  "tour.welcomeBadge": "Welcome to Prism",
+  "tour.welcomeBadgeVersion": "Welcome to Prism · v{{version}}",
+  "tour.welcomeTitle": "Your local-first AI research partner",
+  "tour.welcomeSubtitle":
+    "Read deeply, synthesize across papers, and stay grounded in your Zotero library — with zero cloud middlemen.",
+  "tour.highlight1Title": "Grounded inline citations",
+  "tour.highlight1Desc": "Click any numbered badge to jump straight to the exact PDF passage.",
+  "tour.highlight2Title": "Multimodal & agentic tools",
+  "tour.highlight2Desc": "Inspect figures, run /skills & MCPs, and build extraction matrices.",
+  "tour.highlight3Title": "Private & synced everywhere",
+  "tour.highlight3Desc": "Local OS-encrypted keys, privacy guardrails, and native Zotero sync.",
+  "tour.startTourBtn": "Start Interactive Tour",
+  "tour.connectProviderBtn": "Connect AI Provider",
+  "tour.skipBtn": "Skip for now",
+  "tour.replayBtn": "Quick tour",
+  "tour.replaySettingsBtn": "Welcome & Plugin Tour",
+  "tour.stepCounter": "Step {{current}} of {{total}}",
+  "tour.progressLabel": "Plugin tour steps",
+  "tour.prevBtn": "Back",
+  "tour.nextBtn": "Next",
+  "tour.finishBtn": "Finish Tour",
+  "tour.hintToggleSidebar": "Toggle Prism anytime",
+  "tour.hintMention": "Papers & collections",
+  "tour.hintSlash": "Skills & MCP tools",
+  "tour.step.brand.title": "Welcome to Prism",
+  "tour.step.brand.desc":
+    "Prism lives natively beside your Zotero Library and Reader. Press {{shortcut}} anytime to open or hide the sidebar.",
+  "tour.step.context.title": "Live reading context & persona",
+  "tour.step.context.desc":
+    "Prism automatically tracks your active PDF, EPUB, or Web Snapshot—including the current page and your active Research Persona.",
+  "tour.step.composer.title": "Ask, @mention, & /invoke skills",
+  "tour.step.composer.desc":
+    "Type @ to pull any paper, collection, or tag into context, type / to run built-in Skills or MCP servers, or drag & paste figures and PDFs.",
+  "tour.step.models.title": "Models & reasoning effort",
+  "tour.step.models.desc":
+    "Switch seamlessly between OpenAI, Claude, Gemini, DeepSeek, OpenRouter, or local Ollama models and adjust thinking effort per turn.",
+  "tour.step.tools.title": "Extraction Matrix & Annotation Search",
+  "tour.step.tools.desc":
+    "Open the Research Extraction Matrix to compare multiple papers in a structured table, or search highlights and notes across your library.",
+  "tour.step.history.title": "Branching history, sync & export",
+  "tour.step.history.desc":
+    "Switch or search synced multi-device chat sessions, explore branching edits, and export to Markdown, Word, LaTeX, Obsidian, or BibTeX.",
+  "tour.step.settings.title": "Providers, Skills & Privacy Guard",
+  "tour.step.settings.desc":
+    "Open Settings to connect API keys or local Ollama, customize Skills and MCP servers, configure Privacy Guardrails, or replay this tour anytime.",
 } as const;
 
 export type I18nKey = keyof typeof EN_US;

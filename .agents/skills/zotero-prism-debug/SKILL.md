@@ -2,9 +2,10 @@
 name: zotero-prism-debug
 description: >-
   Diagnoses live Zotero Prism plugin bugs (missing UI elements, citation rendering,
-  streaming, PDF jump/highlight, feedback HTTP endpoints, and build/hot-reload mismatches)
-  using dev sandbox logs, built bundles, esbuild smoke tests, and HTTP probes. Use when a
-  feature passes unit tests but misbehaves inside Zotero (`npm run dev` or installed `.xpi`).
+  streaming, PDF jump/highlight, feedback HTTP endpoints, build/hot-reload mismatches,
+  and dev sandbox state resets) using dev sandbox logs, built bundles, esbuild smoke tests,
+  and HTTP probes. Use when a feature passes unit tests but misbehaves inside Zotero
+  (`npm run dev` or installed `.xpi`), or when resetting dev Prism data for clean first-run testing.
 ---
 
 # Debugging Prism Inside Live Zotero
@@ -67,7 +68,36 @@ curl -sS -i -L "$PRISM_FEEDBACK_ENDPOINT" \
 
 - Expected healthy response: `HTTP/2 302` followed by `HTTP/2 200` with `{"ok":false,"error":"Empty feedback message."}`.
 
-## 6. Final Verification
+## 6. Reset Dev Sandbox Prism State (Clean First-Run / Tour Testing)
+When asked to wipe dev Prism data (e.g., to test the welcome animation, plugin tour, or empty provider onboarding via `npm run dev`):
+
+1. **Confirm no dev Zotero process is using `.scaffold/profile`** (`ps aux | grep -i zotero`) — never modify `~/Library/Application Support/Zotero/Profiles/*` (personal profile) and keep `.scaffold/data/zotero.sqlite` + test PDFs intact.
+2. Clear only Prism's dev state inside `.scaffold/`:
+   - Strip all `user_pref("extensions.zotero.prism.*", ...)` lines from `.scaffold/profile/prefs.js`.
+   - Delete `.scaffold/profile/prism-cache/` and `.scaffold/profile/startupCache/`.
+   - Remove `chrome://prism*` login entries from `.scaffold/profile/logins.json` and `.scaffold/profile/logins-backup.json`.
+   - Delete `.scaffold/data/storage/*/prism-chat-history.json`.
+
+```bash
+python3 -c '
+import json, pathlib, re, shutil
+p = pathlib.Path(".scaffold/profile/prefs.js")
+if p.exists():
+    p.write_text("".join(l for l in p.read_text("utf-8").splitlines(keepends=True) if not re.match(r"^\s*user_pref\(\"extensions\.zotero\.prism\.", l)), "utf-8")
+for d in [".scaffold/profile/prism-cache", ".scaffold/profile/startupCache"]:
+    shutil.rmtree(d, ignore_errors=True)
+for f in ["logins.json", "logins-backup.json"]:
+    lp = pathlib.Path(".scaffold/profile") / f
+    if lp.exists():
+        data = json.loads(lp.read_text("utf-8"))
+        data["logins"] = [x for x in data.get("logins", []) if not str(x.get("origin") or x.get("hostname") or "").startswith("chrome://prism")]
+        lp.write_text(json.dumps(data, separators=(",", ":")), "utf-8")
+for jf in pathlib.Path(".scaffold/data/storage").rglob("prism-chat-history.json"):
+    jf.unlink()
+'
+```
+
+## 7. Final Verification
 After applying a fix, always run:
 
 ```bash

@@ -1311,6 +1311,11 @@ export const ZH_CN: Record<I18nKey, string> = {
   "updates.promptSkipBtn": "跳过此版本",
   "updates.promptAutoCheckLabel": "启动 Zotero 时自动检查更新",
   "updates.promptCloseBtn": "关闭",
+  "updates.changelogTitle": "v{version} 更新内容",
+  "updates.changelogAdded": "新增",
+  "updates.changelogFixed": "修复",
+  "updates.changelogChanged": "改进",
+  "updates.changelogFallbackHint": "英文说明",
 
   // User Feedback Module
   "feedback.sectionTitle": "向开发者发送反馈",
@@ -1504,4 +1509,49 @@ export const ZH_CN: Record<I18nKey, string> = {
   "settings.libraryActionsEnabledTitle": "在右键菜单中显示",
   "settings.libraryActionsEnabledDesc": "将该操作项显示在 Zotero「Prism 快捷操作」右键子菜单中。",
   "settings.libraryActionsSaveNewBtn": "添加操作",
+  "tour.welcomeBadge": "欢迎使用 Prism",
+  "tour.welcomeBadgeVersion": "欢迎使用 Prism · v{{version}}",
+  "tour.welcomeTitle": "你的本地优先 AI 科研助手",
+  "tour.welcomeSubtitle":
+    "深度精读论文、跨文献综合分析，全程扎根你的 Zotero 文献库，无第三方云端中转。",
+  "tour.highlight1Title": "可溯源行内引用",
+  "tour.highlight1Desc": "点击任意编号角标，直接跳转并居中高亮 PDF 原文段落。",
+  "tour.highlight2Title": "多模态与科研智能体",
+  "tour.highlight2Desc": "解析论文图表、调用 /技能 与 MCP 工具，一键构建抽取对比矩阵。",
+  "tour.highlight3Title": "隐私安全与跨设备同步",
+  "tour.highlight3Desc": "密钥仅本地系统加密存储，配备隐私护栏与原生 Zotero 同步。",
+  "tour.startTourBtn": "开始互动导览",
+  "tour.connectProviderBtn": "连接 AI 服务商",
+  "tour.skipBtn": "暂时跳过",
+  "tour.replayBtn": "功能导览",
+  "tour.replaySettingsBtn": "欢迎动画与插件导览",
+  "tour.stepCounter": "第 {{current}} / {{total}} 步",
+  "tour.progressLabel": "插件导览步骤",
+  "tour.prevBtn": "上一步",
+  "tour.nextBtn": "下一步",
+  "tour.finishBtn": "完成导览",
+  "tour.hintToggleSidebar": "随时打开或收起侧边栏",
+  "tour.hintMention": "引用论文与分类",
+  "tour.hintSlash": "调用技能与 MCP",
+  "tour.step.brand.title": "欢迎来到 Prism",
+  "tour.step.brand.desc":
+    "Prism 原生融入 Zotero 文献库与阅读器侧边栏。随时按下 {{shortcut}} 即可快速呼出或隐藏。",
+  "tour.step.context.title": "实时阅读上下文与科研人设",
+  "tour.step.context.desc":
+    "自动感知当前打开的 PDF、EPUB 或网页快照及所在页码，并实时显示当前启用的科研人设与回复语言。",
+  "tour.step.composer.title": "提问、@文献 与 /技能",
+  "tour.step.composer.desc":
+    "输入 @ 将任意论文、分类或标签加入上下文，输入 / 调用内置技能或 MCP 工具，也支持直接粘贴或拖入图表与 PDF。",
+  "tour.step.models.title": "模型切换与推理深度",
+  "tour.step.models.desc":
+    "随时在 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本地 Ollama 之间切换，并按需调节思考深度。",
+  "tour.step.tools.title": "抽取对比矩阵与批注检索",
+  "tour.step.tools.desc":
+    "打开研究抽取矩阵横向对比多篇论文，或一键全文检索文献库中的高亮与批注。",
+  "tour.step.history.title": "分支对话历史、同步与学术导出",
+  "tour.step.history.desc":
+    "切换或检索跨设备同步的树状对话历史，支持一键导出为 Markdown、Word、LaTeX、Obsidian 或 BibTeX。",
+  "tour.step.settings.title": "模型服务、技能与隐私护栏",
+  "tour.step.settings.desc":
+    "在设置中配置 API 密钥或本地 Ollama、管理技能与 MCP 服务器、设置隐私护栏，也可随时重播本导览。",
 };

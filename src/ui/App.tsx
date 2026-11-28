@@ -90,6 +90,7 @@ import {
   resolveActivePersonaForContext,
   summarizeActivePersonaTooltip,
 } from "../core/persona";
+import { shouldAutoLaunchWelcome, type TourOverlayPhase } from "../core/onboardingTour";
 import {
   getDefaultSynthesisStarters,
   resolveEffectivePaperStarters,
@@ -200,6 +201,7 @@ import {
   type DropZoteroPayload,
 } from "./components/MarkdownComposer";
 import { MessageBubble } from "./components/MessageBubble";
+import { WelcomeTourOverlay } from "./components/WelcomeTourOverlay";
 import { I18nProvider } from "./i18nContext";
 
 const EMPTY_CONTEXT: ReadingContextSnapshot = {
@@ -282,6 +284,9 @@ function parseDataUrlToImagePart(
 }
 
 export function App(): JSX.Element {
+  const [appVersion, setAppVersion] = useState<string>("");
+  const [tourPhase, setTourPhase] = useState<TourOverlayPhase>("closed");
+  const autoWelcomeCheckedRef = useRef<boolean>(false);
   const [platform, setPlatform] = useState<"mac" | "win" | "linux">("mac");
   const [toggleShortcut, setToggleShortcut] = useState<string>(DEFAULT_TOGGLE_SHORTCUT);
   const [storageMode, setStorageMode] = useState<StorageMode>("attachment");
@@ -593,6 +598,7 @@ export function App(): JSX.Element {
         provider?: string;
         model?: string;
       }> = [],
+      options?: { localOnly?: boolean },
     ) => {
       const {
         store: storeToSave,
@@ -612,7 +618,8 @@ export function App(): JSX.Element {
         type: "ui:saveChatStore",
         store: storeToSave,
         pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
-        immediate: immediate || pendingMedia.length > 0,
+        immediate: options?.localOnly ? false : immediate || pendingMedia.length > 0,
+        localOnly: options?.localOnly,
       });
     },
     [],
@@ -947,7 +954,20 @@ export function App(): JSX.Element {
       switch (data.type) {
         case "host:init": {
           applyThemeSnapshot(data.theme);
+          setAppVersion(data.version || "");
           setPlatform(data.platform);
+          if (
+            !autoWelcomeCheckedRef.current &&
+            shouldAutoLaunchWelcome({
+              hasCompletedTour: Boolean(data.hasCompletedTour),
+              providerCount: data.providers.length,
+            })
+          ) {
+            autoWelcomeCheckedRef.current = true;
+            setTourPhase("welcome");
+          } else {
+            autoWelcomeCheckedRef.current = true;
+          }
           setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
           setStorageMode(data.storageMode);
           setFontSize(clampFontSize(data.fontSize));
@@ -1043,6 +1063,16 @@ export function App(): JSX.Element {
         }
         case "host:spendDashboardUpdated": {
           setSpendDashboard(data.dashboard);
+          break;
+        }
+        case "host:launchPluginTour": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowProviderMenu(false);
+          setShowEffortMenu(false);
+          setTourPhase(data.mode === "tour" ? "tour" : "welcome");
           break;
         }
         case "host:privacyBlocked": {
@@ -1275,13 +1305,13 @@ export function App(): JSX.Element {
               mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newDataUrls };
               setMediaDataUrls((prevUrls) => ({ ...prevUrls, ...newDataUrls }));
             }
-            // Debounced sync write on turn completion (immediate when new media blobs exist)
+            // Flush immediately on turn completion so manual Zotero Sync uploads the completed response right away
             postToHost({
               channel: BRIDGE_CHANNEL,
               type: "ui:saveChatStore",
               store: materializedStore,
               pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
-              immediate: pendingMedia.length > 0,
+              immediate: true,
             });
             return materializedStore;
           });
@@ -2725,13 +2755,11 @@ export function App(): JSX.Element {
 
       setCompactError(null);
       setPrivacyBlocked(null);
-      // Persist the pending user + assistant nodes (and any attached user images/PDFs) ONCE immediately
-      // so host background stream completion & multi-device sync receive a single clean write.
-      persistStore(
-        storeAfterInsert,
-        Boolean(extraPendingMedia && extraPendingMedia.length > 0),
-        extraPendingMedia ?? [],
-      );
+      // Persist the pending user + assistant nodes (and any attached user images/PDFs) ONLY to
+      // the device-local profile cache while streaming is in progress so Zotero auto-sync never
+      // uploads an empty assistant placeholder mid-stream. When streaming finishes, `host:streamDone`
+      // immediately flushes the completed turn (and self-heals all cached user media) to Zotero Sync.
+      persistStore(storeAfterInsert, false, extraPendingMedia ?? [], { localOnly: true });
 
       const requestId = createUuid();
       activeStreamTargetRef.current = {
@@ -4488,7 +4516,7 @@ export function App(): JSX.Element {
     <I18nProvider locale={resolvedLocale}>
     <div class="prism-app">
       <header class="prism-topbar">
-        <div class="prism-topbar-left">
+        <div class="prism-topbar-left" data-tour-id="brand">
           <span class="prism-brand-mark">
             <PrismIcon size={16} />
           </span>
@@ -4509,127 +4537,132 @@ export function App(): JSX.Element {
           >
             <PlusIcon size={15} />
           </button>
-          <button
-            type="button"
-            class="prism-icon-btn"
-            title={tr("sidebar.extractionMatrix")}
-            onClick={openExtractionWindow}
-          >
-            <TableIcon size={14} />
-          </button>
-          <button
-            ref={annotationsBtnRef}
-            type="button"
-            class={`prism-icon-btn ${showAnnotations ? "is-active" : ""}`}
-            title={tr("sidebar.searchAnnotations")}
-            aria-expanded={showAnnotations}
-            aria-haspopup="true"
-            onClick={() => {
-              setShowExportMenu(false);
-              setShowHistory(false);
-              setShowChatSearch(false);
-              setShowAnnotations((v) => !v);
-            }}
-          >
-            <HighlighterIcon size={14} />
-          </button>
-          <button
-            ref={historyBtnRef}
-            type="button"
-            class={`prism-icon-btn ${showHistory || showChatSearch ? "is-active" : ""}`}
-            title={tr("sidebar.chatSessions")}
-            aria-expanded={showHistory}
-            aria-haspopup="true"
-            onClick={() => {
-              setShowExportMenu(false);
-              setShowChatSearch(false);
-              setShowAnnotations(false);
-              setShowHistory((v) => !v);
-            }}
-          >
-            <HistoryIcon size={15} />
-          </button>
-          <div ref={exportWrapRef} class="prism-export-wrap">
+          <span class="prism-tour-btn-group" data-tour-id="toolbar-tools">
             <button
               type="button"
-              class={`prism-icon-btn ${showExportMenu ? "is-active" : ""}`}
-              title={tr("sidebar.exportSession")}
-              disabled={!activeSession || activePath.length === 0}
+              class="prism-icon-btn"
+              title={tr("sidebar.extractionMatrix")}
+              onClick={openExtractionWindow}
+            >
+              <TableIcon size={14} />
+            </button>
+            <button
+              ref={annotationsBtnRef}
+              type="button"
+              class={`prism-icon-btn ${showAnnotations ? "is-active" : ""}`}
+              title={tr("sidebar.searchAnnotations")}
+              aria-expanded={showAnnotations}
+              aria-haspopup="true"
               onClick={() => {
+                setShowExportMenu(false);
                 setShowHistory(false);
                 setShowChatSearch(false);
-                setShowAnnotations(false);
-                setShowExportMenu((v) => !v);
+                setShowAnnotations((v) => !v);
               }}
             >
-              <DownloadIcon size={14} />
+              <HighlighterIcon size={14} />
             </button>
-            {showExportMenu && (
-              <div class="prism-export-popover" role="menu">
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleExport("markdown-file", "active-branch")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.activeBranchMd")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.activeBranchDesc")}</span>
-                </button>
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={handleExportSessionDocx}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.reviewDocx")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.reviewDocxDesc")}</span>
-                </button>
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleExport("markdown-file", "full-session")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.fullTreeMd")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.fullTreeDesc")}</span>
-                </button>
-                <div class="prism-popover-sep" />
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleCopyBranchAcademicFormat("latex")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.copyLatex")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.copyLatexDesc")}</span>
-                </button>
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleCopyBranchAcademicFormat("obsidian")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.copyObsidian")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.copyObsidianDesc")}</span>
-                </button>
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleCopyBranchAcademicFormat("bibtex")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.copyBibtex")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.copyBibtexDesc")}</span>
-                </button>
-                <div class="prism-popover-sep" />
-                <button
-                  type="button"
-                  class="prism-popover-option"
-                  onClick={() => handleExport("zotero-note", "active-branch")}
-                >
-                  <span class="prism-popover-opt-name">{tr("export.saveZoteroNote")}</span>
-                  <span class="prism-popover-opt-model">{tr("export.saveZoteroNoteDesc")}</span>
-                </button>
-              </div>
-            )}
-          </div>
+          </span>
+          <span class="prism-tour-btn-group" data-tour-id="toolbar-history-export">
+            <button
+              ref={historyBtnRef}
+              type="button"
+              class={`prism-icon-btn ${showHistory || showChatSearch ? "is-active" : ""}`}
+              title={tr("sidebar.chatSessions")}
+              aria-expanded={showHistory}
+              aria-haspopup="true"
+              onClick={() => {
+                setShowExportMenu(false);
+                setShowChatSearch(false);
+                setShowAnnotations(false);
+                setShowHistory((v) => !v);
+              }}
+            >
+              <HistoryIcon size={15} />
+            </button>
+            <div ref={exportWrapRef} class="prism-export-wrap">
+              <button
+                type="button"
+                class={`prism-icon-btn ${showExportMenu ? "is-active" : ""}`}
+                title={tr("sidebar.exportSession")}
+                disabled={!activeSession || activePath.length === 0}
+                onClick={() => {
+                  setShowHistory(false);
+                  setShowChatSearch(false);
+                  setShowAnnotations(false);
+                  setShowExportMenu((v) => !v);
+                }}
+              >
+                <DownloadIcon size={14} />
+              </button>
+              {showExportMenu && (
+                <div class="prism-export-popover" role="menu">
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleExport("markdown-file", "active-branch")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.activeBranchMd")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.activeBranchDesc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={handleExportSessionDocx}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.reviewDocx")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.reviewDocxDesc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleExport("markdown-file", "full-session")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.fullTreeMd")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.fullTreeDesc")}</span>
+                  </button>
+                  <div class="prism-popover-sep" />
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleCopyBranchAcademicFormat("latex")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.copyLatex")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.copyLatexDesc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleCopyBranchAcademicFormat("obsidian")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.copyObsidian")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.copyObsidianDesc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleCopyBranchAcademicFormat("bibtex")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.copyBibtex")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.copyBibtexDesc")}</span>
+                  </button>
+                  <div class="prism-popover-sep" />
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    onClick={() => handleExport("zotero-note", "active-branch")}
+                  >
+                    <span class="prism-popover-opt-name">{tr("export.saveZoteroNote")}</span>
+                    <span class="prism-popover-opt-model">{tr("export.saveZoteroNoteDesc")}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </span>
           <button
             type="button"
             class="prism-icon-btn"
+            data-tour-id="toolbar-settings"
             title={tr("sidebar.openSettings")}
             onClick={() => openSettingsWindow()}
           >
@@ -5015,13 +5048,22 @@ export function App(): JSX.Element {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  class="prism-btn-primary"
-                  onClick={() => openSettingsWindow({ initialTab: "providers" })}
-                >
-                  {tr("onboarding.openSettingsBtn")}
-                </button>
+                <div class="prism-onboarding-actions-row">
+                  <button
+                    type="button"
+                    class="prism-btn-primary"
+                    onClick={() => openSettingsWindow({ initialTab: "providers" })}
+                  >
+                    {tr("onboarding.openSettingsBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-link-btn prism-onboarding-tour-link"
+                    onClick={() => setTourPhase("welcome")}
+                  >
+                    {tr("tour.replayBtn")}
+                  </button>
+                </div>
               </div>
             ) : (
               <>
@@ -5077,6 +5119,16 @@ export function App(): JSX.Element {
                       onClick={() => openSettingsWindow({ initialTab: "general" })}
                     >
                       {tr("welcome.customizeStarters")}
+                    </button>
+                    <span class="prism-welcome-row-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      class="prism-link-btn"
+                      onClick={() => setTourPhase("tour")}
+                    >
+                      {tr("tour.replayBtn")}
                     </button>
                   </div>
                 )}
@@ -5422,7 +5474,10 @@ export function App(): JSX.Element {
           </section>
         )}
 
-        <div class={`prism-composer-box ${isSidebarDragOver ? "is-drag-over" : ""}`}>
+        <div
+          class={`prism-composer-box ${isSidebarDragOver ? "is-drag-over" : ""}`}
+          data-tour-id="composer"
+        >
           {isSidebarDragOver && (
             <div class="prism-composer-drop-overlay" aria-hidden="true">
               {tr("sidebar.dropOverlay")}
@@ -5512,7 +5567,7 @@ export function App(): JSX.Element {
           />
 
           <div class="prism-composer-bar">
-            <div class="prism-composer-left">
+            <div class="prism-composer-left" data-tour-id="model-controls">
               <div class="prism-provider-picker-wrap">
                 <button
                   type="button"
@@ -5960,6 +6015,24 @@ export function App(): JSX.Element {
             itemKey: context.itemKey,
           })
         }
+      />
+
+      <WelcomeTourOverlay
+        phase={tourPhase}
+        version={appVersion || undefined}
+        platform={platform}
+        toggleShortcut={toggleShortcut}
+        hasProvider={providers.length > 0}
+        onStartTour={() => setTourPhase("tour")}
+        onComplete={() => {
+          setTourPhase("closed");
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:setTourCompleted",
+            completed: true,
+          });
+        }}
+        onOpenSettings={(opts) => openSettingsWindow(opts)}
       />
     </div>
     </I18nProvider>

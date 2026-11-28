@@ -309,36 +309,53 @@ class ChatSearchIndexManager {
     };
 
     const existing = await checkLocalPath();
-    if (existing) return existing;
-
-    // Support Zotero "Download files as needed" sync mode by requesting an on-demand download
-    try {
-      const storageLocal = (
-        Zotero as unknown as {
-          Sync?: {
-            Storage?: {
-              Local?: {
-                downloadFile?: (itemOrId: unknown) => Promise<unknown>;
-                syncFile?: (itemOrId: unknown) => Promise<unknown>;
-              };
+    const syncState = (item as Zotero.Item & { attachmentSyncState?: number | string })
+      .attachmentSyncState;
+    const syncNs = (
+      Zotero as unknown as {
+        Sync?: {
+          Runner?: {
+            downloadFile?: (item: Zotero.Item) => Promise<unknown>;
+          };
+          Storage?: {
+            Local?: {
+              SYNC_STATE_TO_DOWNLOAD?: number;
+              SYNC_STATE_FORCE_DOWNLOAD?: number;
+              downloadFile?: (itemOrId: unknown) => Promise<unknown>;
+              syncFile?: (itemOrId: unknown) => Promise<unknown>;
             };
           };
-        }
-      ).Sync?.Storage?.Local;
-      if (storageLocal?.downloadFile) {
+        };
+      }
+    ).Sync;
+    const toDownload = syncNs?.Storage?.Local?.SYNC_STATE_TO_DOWNLOAD ?? 1;
+    const forceDownload = syncNs?.Storage?.Local?.SYNC_STATE_FORCE_DOWNLOAD ?? 4;
+    const needsFreshDownload =
+      syncState === "to_download" ||
+      syncState === "force_download" ||
+      syncState === toDownload ||
+      syncState === forceDownload;
+
+    if (existing && !needsFreshDownload) return existing;
+
+    // Support Zotero "Download files as needed" sync mode AND stale-file refresh via real API
+    try {
+      if (typeof syncNs?.Runner?.downloadFile === "function") {
+        await syncNs.Runner.downloadFile(item).catch(() => {});
+      } else if (typeof syncNs?.Storage?.Local?.downloadFile === "function") {
         try {
-          await storageLocal.downloadFile(item.id);
+          await syncNs.Storage.Local.downloadFile(item.id);
         } catch {
-          await storageLocal.downloadFile(item).catch(() => {});
+          await syncNs.Storage.Local.downloadFile(item).catch(() => {});
         }
-      } else if (storageLocal?.syncFile) {
-        await storageLocal.syncFile(item).catch(() => {});
+      } else if (typeof syncNs?.Storage?.Local?.syncFile === "function") {
+        await syncNs.Storage.Local.syncFile(item).catch(() => {});
       }
     } catch {
       // Offline or sync unavailable
     }
 
-    return checkLocalPath();
+    return (await checkLocalPath()) ?? existing;
   }
 
   private async removeStaleLocalCachedMedia(
