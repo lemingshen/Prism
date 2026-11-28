@@ -1,13 +1,13 @@
 ---
 title: Multi-Paper Synthesis, Extraction Matrix & Writing
-description: Master all 9 customizable Library Prism Actions, the standalone Research Extraction Matrix studio, LaTeX/Obsidian/BibTeX copy formats, Better BibTeX, and /translate.
+description: Master all 9 customizable Library Prism Actions, the standalone Research Extraction Matrix studio & Large View, LaTeX/Obsidian/BibTeX copy formats, Better BibTeX, and /translate.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
 # Multi-Paper Synthesis, Extraction Matrix & Writing
 
-Beyond single-paper deep reading, Prism streamlines systematic literature reviews, structured multi-paper extraction, library organization, and manuscript drafting.
+Beyond single-paper deep reading, Prism accelerates systematic literature reviews, structured multi-paper extraction, library organization, and manuscript drafting.
 
 ---
 
@@ -27,13 +27,13 @@ Right-click **one or multiple papers** in your Zotero Library and open **`Prism 
 | 8 | **Create a research table** | **Extraction Matrix** | 1+ items | Opens the standalone Research Extraction Matrix pre-loaded with the selected item(s) |
 | 9 | **Compare selected papers** | `/compare` | **2+ items** | Side-by-side multi-paper comparison table & synthesis in the sidebar |
 
-At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** to the active conversation), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**.
+At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**.
 
 ### Customizing Your Own Library Actions
 Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **24 custom actions**:
 
-- **Action Kind:** Choose **`Prompt / Skill`** or **`Research Extraction Matrix`**.
-- **Selection Scope:** Show on **`Any`**, **`Single item only`**, or **`2+ items only`**.
+- **Action Kind:** Choose **`Run prompt in Prism Chat`** or **`Open Research Extraction Matrix`**.
+- **Selection Scope:** Show on **`Any selection (1 or more papers)`**, **`Single paper only`**, or **`Multiple papers (2+)`**.
 - **Bind to a `/` Skill:** Link directly to any built-in or custom `SKILL.md` command.
 - **Dynamic Placeholders:** Use `{{title}}`, `{{authors}}`, `{{year}}`, and `{{count}}` inside your custom prompt template (up to `1,200` chars).
 - **Dispatch Behavior:** Choose **`Send immediately on click`** or **`Draft only`** (populates the composer so you can tweak the prompt first).
@@ -54,24 +54,33 @@ Open **Prism Settings → General Settings → Library Right-Click Actions** to 
 Open the **Research Extraction Matrix** from the sidebar header **Table icon** or via **`Prism Actions ▸ Create a research table`** to build publication-grade comparison tables across up to **35 papers per matrix**:
 
 ### Step-by-Step Workflow
-1. **Pick Your Papers:** Filter by **All Library**, **Selected in Zotero**, **Active Paper**, or any hierarchical **Collection** (including nested subcollections). Search by title, author, year, venue, or tag, and use **`+ Zotero selection`** or **`Select visible`**.
+1. **Pick Your Papers (Resizable Paper Picker):**
+   - Resize the left picker panel (`240px – 460px`) or toggle **`Focus` / `Sidebar`** to collapse it while reviewing results.
+   - Browse up to `1,500` library items via **`All`** vs **`Selected (N)`** sub-tabs, filter by **All Library**, **Selected in Zotero**, **Active Paper**, or any hierarchical **Collection** (including nested subcollections), search by title/author/year/venue/tag, and inspect per-paper **`PDF` / `Metadata` / `Active` / `Zotero Selected`** status badges.
+   - Use **`+ Zotero selection`**, **`Select visible`**, or **`Refresh`** to stay synced with Zotero.
 2. **Choose or Customize Columns (`1 – 12` columns):** Start from one of **3 built-in academic presets** or customize columns in a centered modal (custom name + extraction criteria prompt in any language, reorderable up/down):
    - **ML & AI *(default)*:** `Dataset` · `Model Architecture` · `Baseline` · `Key Metric` · `Limitations`
    - **Empirical / Clinical:** `Research Question` · `Study Design & Sample` · `Intervention / Method` · `Primary Findings` · `Limitations`
    - **Literature Survey:** `Core Contribution` · `Methodology` · `Evidence / Scope` · `Key Takeaways` · `Open Gaps`
-3. **Select Model & Extract:** Leave on **`Auto`** (uses your **Fast / Cheap** route, falling back to Active Chat) or pick any configured model. Click **Extract**. If any single paper hits a transient error, click per-row **`Retry`** without re-running the whole table.
-4. **Inspect Citations & Jump to PDF:** Every cell stores a concise value, page reference, and verbatim quote. Click any cell to open the **Evidence Detail** inspector and click **`Jump to p. N in Zotero`** to verify the source passage in Zotero Reader.
-5. **View Controls & Large View:** Switch between **`Table`** and **`Side-by-Side`** (transposed) views, toggle inline **`Quotes`** / **`Full text`** / **`Compact` vs `Comfortable`** density, resize columns (`Reset widths`), or pop out **`Large View`** (`⌘=` / `⌘-` / `⌘0` zooms `85%–130%`).
+3. **Select Model & Run (`Compare (N)`):** Leave on **`Auto`** (uses your **Fast / Cheap** route, falling back to Active Chat) or pick any configured model, then click **`Compare (N)`** *(shows `Extract` when 0 papers are selected)*.
+   - **Smart Page Selection:** Reads standard papers cover-to-cover (up to `22` pages / `68k` chars on `>= 96k`-context models); for book-length monographs/theses, automatically prioritizes Pages 1–2, Conclusion/Limitations, and column-matched pages while deprioritizing pure References/Bibliography pages.
+   - **Run Controls:** Click **`Stop (completed/total)`** to cancel mid-batch, **`Re-extract`** to re-run the whole table with another model, **`New`** to start a fresh canvas (keeping the current table in History), or click per-row **`Retry`** on **any** row (completed or failed) to re-extract just that paper with the currently chosen model.
+4. **Filter, Inspect Evidence & Jump to PDF:**
+   - Use **`Filter cells & papers…`** for live multi-token search across extracted cells, paper metadata, and verbatim quotes (`X of Y papers`).
+   - Hover any cell for quick **`Copy`** (copies value + `(p. N)`), or click any cell (or **`Details`** on truncated cells) to open the docked right-hand **Evidence Detail** drawer with the full extracted value, verbatim quote, column criteria, **`Copy`**, clickable paper title to open in Zotero, and **`Jump to p. N in Zotero`**.
+5. **View Controls & Pop-Out `Large View` (`Matrix Viewer`):**
+   - Switch between **`Table`** and **`Side-by-Side`** (transposed) views, toggle inline **`Quotes`** / **`Full text`** / **`Compact` vs `Comfortable`** density, and drag column dividers (**`Reset widths`**).
+   - Pop out **`Large View`** (from the toolbar or any History card) for full-screen reading with a saved-matrix switcher dropdown, **`A−` / `100%` / `A+`** zoom buttons (`85%–130%`, also `⌘=` / `⌘-` / `⌘0`), and an **`Open Studio`** return button.
 6. **Saved History & Reuse:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, and click **`Reuse Setup`** to reload a matrix's papers and column schema when you want to add new papers and re-extract.
 
 ### Five Offline Export Formats (Zero External Services)
 | Export Format | Best For | Special Capabilities |
 | --- | --- | --- |
-| **Excel (`.xlsx`)** | Spreadsheets & data analysis | Native OOXML `.xlsx` generated 100% offline |
-| **Word (`.docx`)** | Manuscript drafts & co-author review | Native OOXML `.docx` with **clickable `zotero://` links** |
+| **Excel (`.xlsx`)** | Spreadsheets & data analysis | Native 2-sheet OOXML workbook generated 100% offline: **`Extraction Matrix`** (`Paper, Authors, Year, Venue, DOI` + custom columns with `[p. N]`) and **`Cell Citations`** (`Paper, Column, Extracted Value, Page, Supporting Quote, Zotero Link` with clickable `zotero://` links) |
+| **Word (`.docx`)** | Manuscript drafts & co-author review | Native OOXML `.docx` with clickable `zotero://` links and an automatically appended numbered **`References`** section with supporting quotes |
 | **CSV (`.csv`)** | Python / R / Pandas pipelines | RFC-4180 compliant with UTF-8 BOM for clean Excel CJK opening |
 | **Markdown (`.md`)** | Obsidian, Notion, GitHub | Clean GFM comparison table |
-| **Zotero Note** | Keeping synthesis inside Zotero | Standalone Zotero note with **clickable `zotero://` links** |
+| **Zotero Note** | Keeping synthesis inside Zotero | Standalone Zotero note with clickable `zotero://` links |
 
 <DocScreenshot
   name="extraction-matrix"
@@ -86,7 +95,7 @@ Open the **Research Extraction Matrix** from the sidebar header **Table icon** o
 ## 3. Publication-Ready Copy & Export Formats
 
 Prism offers academic export actions in two places:
-- **Per-Message `⋯` Menu:** `Copy` (Markdown), `Copy plain text`, **`Copy for writing ▸`** (`LaTeX / Overleaf`, `Obsidian / Pandoc`, `Cited BibTeX (.bib)`), **`Save as Note ▸`** (`Child Note` / `Standalone Note`), and **`Export ▸`** (`Word .docx` / `Markdown .md`).
+- **Per-Message `⋯` Menu:** `Copy` (Markdown), `Copy plain text`, **`Copy for writing ▸`** (`LaTeX / Overleaf`, `Obsidian / Pandoc`, `Cited BibTeX`), **`Save as Note ▸`** (`Child Note` / `Standalone Note` — embeds generated or attached images and automatically saves as a Standalone Note when no paper is active), and **`Export ▸`** (`Word (.docx)…` / `Markdown (.md)…`).
 - **Sidebar Header Export Menu:** `Export Active Branch (.md)`, `Export Literature Review (.docx)`, `Export Full Tree (.md)`, `Copy for LaTeX / Overleaf`, `Copy for Obsidian / Pandoc`, `Copy Cited BibTeX (.bib)`, and `Save as Zotero Note`.
 
 ### What Each Academic Format Produces
@@ -117,5 +126,6 @@ Open **Prism Settings → General Settings → Research Persona & Response Langu
 
 - **Preferred Response Language** controls your regular reading and discussion replies (e.g., `Auto — match my prompt` or `English`).
 - **Target Translation Language (`/translate`)** is **completely independent** (`Auto`, `English`, `简体中文`, `繁體中文`, `日本語`, `한국어`, `Deutsch`, `Français`, `Español`, or any custom language up to `80` chars).
+- **Smart Auto-Direction & Bilingual Mode:** When **Target Translation Language** is set to `Auto`, it follows your Preferred Response Language; if both are `Auto`, `/translate` automatically translates English → Simplified Chinese and non-English → English. Ask for a **"bilingual side-by-side"** translation to get a two-column aligned table, and Prism appends a concise **Key Terms** glossary while preserving equations and symbols.
 
-It applies exclusively to **`/translate`** in chat and Zotero Reader's **`Translate with Prism`** selection popup—so you can discuss papers in English while translating tricky passages into Chinese, Japanese, or Korean without losing LaTeX equations, symbols, or technical terminology.
+It applies exclusively to **`/translate`** in chat and Zotero Reader's **`Translate with Prism`** selection popup—never changing your regular discussion language.
