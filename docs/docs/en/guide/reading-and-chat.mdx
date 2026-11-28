@@ -1,74 +1,147 @@
 ---
-title: Reading, Citations & Chat
-description: Master paper/collection/library scopes, click-to-jump citations, multimodal Crop-to-Chat, and queued streaming.
+title: Reading, Citations, Multimodal & Tree Chats
+description: Master chat scopes, @ mentions, the Annotation Search drawer, click-to-jump citations, Crop-to-Chat, offline diagrams, Queue mode, branching trees, and compaction.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Reading, Citations & Chat
+# Reading, Citations, Multimodal & Tree Chats
 
-Prism lives alongside your Zotero Library and Reader so you never have to copy-paste PDFs into an external browser tab.
+Prism is designed to stay right beside your Zotero Library and Reader so you can read, verify, compare, and branch conversations without copy-pasting PDFs into external tabs.
 
-## Chat Scopes & `@` Mentions
+---
 
-Switch scope directly at the top of the Prism sidebar:
+## 1. Chat Scopes & Context Bar
 
-- **Paper Scope:** Focused deep reading of the currently open PDF, EPUB, or Web Snapshot (with full page-level grounding).
-- **Collection Scope:** Synthesize ideas across the active Zotero collection.
-- **Library Scope:** Search and reason across your entire Zotero library using Prism's local hybrid index.
+At the top of the Prism sidebar, the **Context Bar** shows what is currently attached to your conversation and lets you switch among **4 scopes**:
 
-Type **`@`** inside the composer to attach explicit references at any time:
+| Scope | When to Use | Where Chats Are Stored |
+| --- | --- | --- |
+| **Single Paper** *(default)* | Deep reading of the currently open PDF, EPUB, or Web Snapshot (or selected Library item) | Directly on that Zotero paper item (you can also toggle the active paper on/off in the Context Bar) |
+| **Multi-Paper (`Synthesis`)** | Automatically activates whenever **2+ papers** are attached via `@` mentions, Library multi-select, or **Add to Prism Chat** | Paper item or synced `[Prism AI Research Workspace]` |
+| **Collection** | Synthesizing or querying across a specific Zotero collection (and nested subcollections) | Synced `[Prism AI Research Workspace]` item |
+| **Library / Workspace** | Open-ended library-wide search, discovery, and cross-project questions | Synced `[Prism AI Research Workspace]` item |
 
-- `@Paper` — Pin additional papers into the current conversation.
-- `@Collection` — Pull in papers from a specific collection.
-- `@Tag` — Reference items matching a Zotero tag.
-- `@Note` / `@Snapshot` — Include specific Zotero notes or web snapshots.
+---
 
-Attached `@` mentions and invoked `/` skills appear as clean chips on your sent messages and are preserved when you **Edit & Regenerate**.
+## 2. Explicit References with `@` Mentions
 
-## Grounded Click-to-Jump Citations
+Type **`@`** inside the composer (at line start or after whitespace—never inside email addresses) to pull exact items from Zotero into your prompt.
 
-When Prism references a paper, it embeds compact numbered badges (`1`, `2`, …) directly inside the response prose:
+Use the **5 filter tabs** in the `@` picker (**`All`**, **`Papers`**, **`Notes`**, **`Collections`**, **`Tags`**) and navigate with **`↑` / `↓`** + **`Enter`** or **`Tab`**:
 
-- **Hover any badge** to open an anchored preview card showing the author-year, page number, and verbatim quote.
-- **Click any badge** to jump straight to that exact page in Zotero's PDF, EPUB, or Web Snapshot reader with a **multi-pulse flashing highlight** on the passage.
+- **`@Paper`** — Pins another paper (metadata + primary PDF) into the turn for instant comparison.
+- **`@PDF` / `@Snapshot`** — Attaches standalone/supplementary PDFs, HTML web snapshots, or stored image files.
+- **`@Note`** — Includes child or standalone Zotero notes (great with `/edit-note`, `/check-citations`, or `/review-note`).
+- **`@Collection`** — Pulls in a Zotero collection (showing its full hierarchical path and including subcollections).
+- **`@Tag`** — References all papers carrying a specific user tag (up to `250` user tags; internal `_ai_*` tags are hidden).
+
+Every attached `@` mention and invoked `/` skill renders as a compact chip on your sent user bubble and is **preserved and editable** if you later **Edit & Regenerate** that message.
+
+---
+
+## 3. Paper Annotation Search Drawer & Drag-and-Drop
+
+While `@` mentions focus on library items, notes, collections, and tags, Prism provides a dedicated **Annotation Search Drawer** (click the **highlighter icon** in the sidebar header) for working with Zotero PDF highlights and comments:
+
+- **Rich Filters:** Filter annotations by text, **8 Zotero colors**, type (**Highlight**, **Underline**, **Image**, **Note**), comment text, tag, author, collection, date range, or **Only in current paper**.
+- **Actions on Every Match:** **Jump to PDF**, **Add to Chat**, or **drag directly** into the Prism composer.
+
+### Everything You Can Drag, Drop, or Paste Into the Composer
+- **Zotero items & collections** straight from the Library pane.
+- **Zotero PDF annotations** (including saved area/image crops with comments).
+- **Images** (screenshots, plots, clipboard pastes): auto-resized to max **`1600px`**, up to **`4 MB`**.
+- **External PDFs:** up to **`25 MB`**.
+- **Text, code, and scientific data files** (`.py`, `.r`, `.tex`, `.csv`, `.json`, `.fasta`, `.vcf`, `.slurm`, or any UTF-8 text file): up to **`2 MB`**.
+
+---
+
+## 4. Grounded Click-to-Jump Citations
+
+Whenever Prism cites a paper in its response, it embeds compact numbered badges (**`1`**, **`2`**, …) directly inline inside the prose:
+
+- **Hover or focus any badge** to open an anchored preview card displaying:
+  - **Author-Year** (or paper title) and **Section / Page number**.
+  - The **verbatim quote** supporting that claim.
+  - A clickable **`Jump to p. N`** footer button.
+- **Click any badge** to jump straight to that exact page in Zotero's **PDF, EPUB, or Web Snapshot** reader (across both **Personal and Group libraries**) with an animated **multi-pulse flashing highlight** centered on the quoted passage.
 
 <DocScreenshot
   name="citations-hover-jump"
   title="Grounded Inline Citations & Flashing PDF Jump"
-  caption="Hover an inline badge for the verbatim quote, or click to jump straight to the highlighted passage in Zotero."
-  hint="Capture a Prism response with numbered green citation badges, a hover quote card, and the corresponding highlighted PDF passage."
+  caption="Hover an inline badge for the verbatim quote, or click to jump straight to the flashing highlighted passage in Zotero."
+  hint="Record hovering an inline citation badge and clicking it to jump and flash-highlight the exact passage in Zotero."
+  allowVideo
 />
 
-## Multimodal Reader Tools
+---
 
-- **Text Selection Popup:** Highlight text in Zotero's PDF, EPUB, or Web Snapshot reader and click **Ask Prism** or **Translate with Prism** right from the selection menu.
-- **Crop-to-Chat:** Click the crop icon in Prism's composer to capture figures, tables, plots, or complex equations directly from the open paper and send them to your Vision model.
-- **Drag & Drop:** Drag Zotero items or PDF annotations straight into the Prism composer.
+## 5. Reader Selection Popups & Crop-to-Chat
+
+You can send passages and figures straight from Zotero's built-in Reader without switching focus:
+
+- **Text Selection & Highlight Popup:** Select any passage (or click an existing highlight) and click:
+  - **`Ask Prism`** *(also draggable via its `⋮⋮` handle directly into the composer)*
+  - **`Translate with Prism`** *(opens the sidebar and immediately runs `/translate` using your independent Target Translation Language)*
+- **Area / Image Selection Popup (Crop-to-Chat):** Draw an area annotation over a chart, table, diagram, or complex equation and click:
+  - **`Ask Prism`** *(attaches the cropped image to the composer)*
+  - **`Explain figure/table`** *(attaches the PNG crop and triggers `/explain` with your Vision route)*
+- **Reader Right-Click Context Menus:**
+  - Right-click the page for **`Ask Prism`** or **`Explain figure/table (capture page)`**.
+  - Right-click up to **5 selected annotations** in the left Reader sidebar for **`Add Annotation to Prism Chat`** or **`Translate with Prism`**.
 
 <DocScreenshot
   name="reader-crop-and-popup"
   title="Multimodal Reader Integration"
-  caption="Select passages to Ask or Translate, or crop figures and equations directly into your chat."
+  caption="Select passages to Ask or Translate, or crop figures, tables, and equations directly into Vision chat."
   hint="Capture the Zotero reader selection popup or a cropped figure attached inside Prism's composer."
+  allowVideo
 />
 
-## Streaming Modes: Queued vs. Send Now
+---
 
-When you think of a follow-up question while Prism is still streaming an answer, choose how submissions behave from the composer split button (or **General Settings**):
+## 6. Rich Markdown Composer & Offline Visual Rendering
 
-- **Queued Mode (Default):** Follow-up prompts collect in an interactive **Queue Tray** above the composer. You can reorder, edit, pause/resume, cancel, or force **Send now** on any queued item.
-- **Send Now Mode:** Cleanly aborts the active stream and dispatches your new prompt immediately.
+Prism's composer and message renderer work **100% offline** with zero CDN scripts:
+
+- **Live Math & Code in Composer:** Press **`⌘⇧M` / `Ctrl+Shift+M`** to insert inline KaTeX math (`$...$`), type `$$` + `Enter` for display math, or paste Markdown tables (`Tab` / `Shift+Tab` moves across cells).
+- **Rich Output Rendering:**
+  - Offline **KaTeX** equations, **highlight.js** syntax-highlighted code blocks with 1-click **Copy**, and Markdown tables with **Copy table**.
+  - **Interactive Offline Visual Cards:** Renders **10 Mermaid diagram families** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `mindmap`, `pie`, `timeline`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`), **Graphviz DOT**, sanitized **inline SVG**, **JSON charts** (Chart.js / Vega-Lite / bar / line / area / pie / scatter), **CSV/TSV tables**, and ASCII box diagrams.
+  - **Standalone Zoom Preview Window:** Click any rendered diagram or generated image to zoom (`20%–600%`), pan, switch Auto/Light/Dark backdrop, **Copy**, **Save** (`.png`/`.svg`), or **Save to Zotero Note**.
+
+---
+
+## 7. Queued vs. Send Now Streaming
+
+When you have a follow-up question while Prism is still streaming an answer, control what happens via the send-button split menu (or **Settings → General Settings → Send While Streaming**):
+
+- **Queued Mode *(Default)*:** Follow-up prompts collect in an interactive **Queue Tray** above the composer and auto-send in FIFO order when the active reply completes. Inside the Queue Tray, you can **Move up**, **Edit in composer** (restoring text, mentions, skills, and images), **Send now**, **Remove**, or **Clear**. If a stream stops due to an error or Privacy Guardrail block, the queue pauses safely until you click **Send next**.
+- **Send Now Mode:** Cleanly aborts the active response and sends your new message immediately.
+- **One-Off Override:** Press **`⌘⇧↵` / `Ctrl+Shift+Enter`** anytime to force **Send Now** without changing your default setting.
 
 <DocScreenshot
   name="queue-tray-streaming"
   title="Queued Streaming Mode & Queue Tray"
   caption="Queue follow-up thoughts while Prism streams—reorder, edit, pause, or send immediately anytime."
   hint="Capture the Prism composer during streaming with the Queue Tray showing queued follow-up messages."
+  allowVideo
 />
 
-## Tree Conversations, Compaction & Global Search
+---
 
-- **Branching Tree History:** Edit any earlier user message or regenerate an assistant reply without losing prior branches; switch between sibling branches with the branch pager.
-- **Auto-Compaction:** Long reading sessions automatically summarize older turns while preserving Zotero item keys, multi-paper identities, and tool outcomes.
-- **Search All Chats:** Open the global chat search drawer to find past discussions across every paper and workspace conversation locally.
+## 8. Tree Branching, Auto-Compaction, Navigation & Search
+
+### Non-Destructive Branching Tree History
+- **Edit & Regenerate:** Click **Edit** on any previous user message (preserving `@` mentions, `/` skills, quotes, and images) or **Retry** on any assistant reply. Prism never erases your earlier path—it creates a sibling branch.
+- **Switch Branches:** Use the **`< 1 / 2 >`** pager on any branched message to compare different prompts, models, or reasoning depths. Prism remembers the active leaf inside each branch.
+
+### Automatic & Manual Context Compaction
+- Long reading sessions automatically compact once context usage reaches **`82%`** of the active model's window (toggle **Auto-Compact Context** in **Settings → General Settings**), or trigger compaction manually from the Context Bar token meter (**`Compact Context Now`**).
+- Prism uses **OpenAI Native `/responses/compact`** or **Claude Native compaction** (`>= 45,000` tokens) when available, and otherwise generates a structured client-side checkpoint via your **Fast / Cheap** route—preserving Zotero item keys, multi-paper identities, and tool outcomes. Each compaction appears as a collapsible **`Context compacted (~X → ~Y tok)`** card.
+
+### Turn Navigator, In-Chat Find & Global Chat Search
+- **Turn Navigator Rail:** Once a conversation has **2+ user turns**, a slim minimap rail appears on the right edge—hover to see all turns in outline and click to jump directly to any turn.
+- **In-Chat Find (`⌘F` / `Ctrl+F`):** Highlights up to `2,000` matches in the active conversation and automatically expands collapsed thinking (`<details>`) blocks when a match is inside.
+- **Global Cross-Paper Search (`⌘⇧F` / `Ctrl+Shift+F`) & All History Window:** Search across every paper and workspace conversation locally, filter by **`All` / `Pinned` / `Papers` / `Workspace`** (including alternate branches), and click any hit to jump straight to that session and message.
+- **Clarifying Question Cards:** When a request is ambiguous, Prism may pause to show an interactive **Clarifying Question Card** (`1–6` single- or multi-select questions plus an optional custom `Other` field) without consuming your tool-step budget.

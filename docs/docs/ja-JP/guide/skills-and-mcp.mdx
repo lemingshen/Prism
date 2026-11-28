@@ -1,64 +1,176 @@
 ---
-title: スキル・エージェントツール・MCP 連携
-description: 再利用可能な / スキル、Undo 対応の安全な Zotero 書き込みツール、キー不要の学術検索、双方向 MCP を解説します。
+title: スキル・エージェントツール・学術検索・MCP
+description: 内蔵 23 種の / スキル一覧、ポータブルな SKILL.md 作成、プレビュー・承認・元に戻す付き Zotero ツール全 25 種、キー不要の学術検索、双方向 MCP 設定を解説します。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# スキル・エージェントツール・MCP 連携
+# スキル・エージェントツール・学術検索・MCP
 
-Prism は受動的な Q&A にとどまらず、再利用可能な研究ワークフローの実行、オープン学術検索、安全なライブラリ整理、さらに **Model Context Protocol（MCP）** による外部ツール連携まで備えています。
+Prism は Zotero の中で完結する本格的なリサーチエージェントです。再利用可能な `/` ワークフローの実行、API キー不要のオープン学術データベース検索、取り消し可能な Zotero ライブラリ編集の安全な提案、そして双方向の **Model Context Protocol（MCP）** 連携を備えています。
 
-## 組み込み `/` スキルとカスタム `SKILL.md`
+---
 
-入力欄で **`/`** を入力すると定型ワークフローを呼び出せます：
+## 1. 全 23 種の内蔵 `/` スキル完全カタログ
 
-| スキル | 用途 |
-| --- | --- |
-| `/peer-review` | 査読者視点で手法・主張・ベースラインの妥当性を厳密評価 |
-| `/lit-review` | 複数論文を引用付きで一貫した文献レビューに統合 |
-| `/translate` | 数式と専門用語を保持した高精度な学術翻訳 |
-| `/polish` | 科学的な意味を損なわず自然な学術英語・文章へ推敲 |
-| `/explain` | 難解な定理・証明・実験図表を直感的にかみ砕いて解説 |
-| `/tidy-up` | メタデータ不足を点検し、タグ付け・整理案を安全に提示 |
-| `/relate` | 現在の論文とライブラリ内既存研究のつながりを発掘 |
+Prism の入力欄で **`/`** を入力すると、すべてのスキルを一覧表示して実行できます（`↑` / `↓` と `Enter` または `Tab` で選択）。内蔵 23 スキルは **Prism 設定 → リサーチスキル** で内容を確認したり、個別に有効 / 無効を切り替えたりできます。
 
-**Prism 設定 → スキル** から 20 種以上の組み込みスキルを確認したり、独自スキルの作成やポータブルな **`SKILL.md`** ファイルのインポート／エクスポートができます。
+### 精読（8 スキル）
+| コマンド | 名称 | 主な機能 |
+| --- | --- | --- |
+| `/summarize` | 論文を要約 | 研究課題・仮説・手法・定量結果・限界・引用ポイントを根拠付きで構造化要約 |
+| `/compare` | 論文を比較 | 添付した 2 本以上の論文について比較表と合意点・矛盾点・未解決課題を統合分析 |
+| `/explain` | 文章・数式・図表を解説 | 難解な本文、LaTeX 数式、図表を直感的に解説（グラフや図には `view_paper_pages` を使用） |
+| `/peer-review` | 査読＆批判的監査 | NeurIPS / Nature 基準の厳格な査読視点で前提・ベースライン・アブレーション・再現性を検証 |
+| `/checklist` | 精読チェックリスト速読 | 4 観点（課題・手法/データ・主要結果・留意点）を高速把握し、4–8 件のネイティブ PDF ハイライトを提案 |
+| `/relate` | 自分の研究との関連分析 | リサーチペルソナと既存 Zotero ライブラリを照合し、合致点や対立点を整理 |
+| `/translate` | 学術パッセージを翻訳 | 数式や専門用語を保持しつつ、独立設定された「翻訳先の言語」へ忠実に学術翻訳 |
+| `/polish` | 学術英文の校正・翻訳推敲 | 科学的主張を弱めたり歪めたりせず、原稿ドラフトを洗練・翻訳推敲 |
 
-## 安全な Zotero 書き込み（プレビュー → 承認 → 実行 ＋ Undo）
+### 注釈（3 スキル）
+| コマンド | 名称 | 主な機能 |
+| --- | --- | --- |
+| `/annotate-guide` | 色分け PDF 学習ガイド | 重複のない 5 色ネイティブ PDF ハイライトを 8–20 件提案（`yellow` 課題、`blue` 手法、`green` 結果、`red` 限界、`purple` 定義） |
+| `/annotate` | 目的別 PDF 注釈 | 指定した観点に一致する箇所を抽出し、コメント・タグ付きのハイライトや下線を提案 |
+| `/find-annotations` | ハイライト検索＆統合 | 論文・コレクション・ライブラリ全体からハイライト・下線・画像切り抜き・コメントを検索し統合 |
 
-Prism は組み込みツールでライブラリ整理を支援します：
+### 執筆（6 スキル）
+| コマンド | 名称 | 主な機能 |
+| --- | --- | --- |
+| `/lit-review` | 文献レビュー統合執筆 | テーマ別に合意点・対立点・研究ギャップをクリック可能な引用付きで統合執筆 |
+| `/extract-table` | 比較テーブル抽出 | 各セルにページ引用を備えた根拠リンク付き Markdown 比較マトリクスをチャット内に作成 |
+| `/create-note` | 引用付き Zotero ノート作成 | 引用や LaTeX 数式を含む構造化された子ノートまたは独立 Zotero ノートを作成提案 |
+| `/edit-note` | ノートの推敲・構成改善 | 文体と引用を保ちながら、既存 Zotero ノートへの局所的な差分修正を提案 |
+| `/check-citations` | ノート引用の監査と強化 | Zotero ノート内の主張をライブラリ PDF と照合し、より強固な出典への差分修正を提案 |
+| `/review-note` | ノートへの査読フィードバック | **読み取り専用** で根拠不足の主張・論理の飛躍・不足している反論を建設的に指摘 |
 
-- **PDF ハイライト・注釈** の作成
-- **Zotero ノート** の新規作成・部分編集
-- Crossref 照合による **書誌メタデータ** 更新
-- **タグ** 付与と **コレクション** 整理
-- DOI / arXiv ID からの **オープンアクセス論文インポート**
+### 整理（4 スキル）
+| コマンド | 名称 | 主な機能 |
+| --- | --- | --- |
+| `/auto-tag` | 論文の自動タグ付け | タグの乱立を防ぐため既存の Zotero タグ語彙を優先しつつ、一貫した 2–5 個のタグを提案 |
+| `/tag-methodology` | 研究手法タグ分類 | 定義済みの手法タグ分類体系（またはカスタム上書きリスト）に厳密に従って分類 |
+| `/sort-collections` | コレクション自動分類 | 既存の Zotero コレクションから最適な分類先を根拠付きで推薦し、割り当てを提案 |
+| `/tidy-up` | メタデータ・タグ監査と整備 | 欠損 DOI・掲載誌・要旨・雑多なタグ・未分類項目を監査（`Extra` 内の Better BibTeX `Citation Key:` / `tex.*` 行は保護） |
 
-すべての変更はインラインの **承認カード** で差分を確認してから実行でき、適用後も **1 クリックでアトミックに元へ戻せます（Undo）**。**一般設定 → エージェントツール承認ポリシー** でツール種別ごとに **承認を求める** / **自動実行** を個別に設定可能です。
+### 調査＆高速パス（2 スキル）
+| コマンド | 名称 | 主な機能 |
+| --- | --- | --- |
+| `/discover` | 関連研究をオンライン探索 | オープン学術データベースから関連・基礎論文を検索し、Zotero 重複を除外のうえ 1 クリック OA インポートを提案 |
+| `/quick` | 高速直接回答（ツールなし） | `disableTools: true` によりライブラリ・Web ツール呼び出しをすべて省略して最速で直接回答 |
+
+---
+
+## 2. カスタム `SKILL.md` の作成・インポート・バックアップ
+
+**Prism 設定 → リサーチスキル** から、独自ワークフローの新規作成、`.md` ファイルの読み込み（**`SKILL.md をインポート`**）、スキルの書き出し、内蔵スキルの有効 / 無効切替、さらに同期可能な Zotero 独立ノートを使った **`ノートにバックアップ` / `復元`** が行えます。
+
+### ポータブルな `SKILL.md` 形式
+```markdown
+---
+name: Grant Significance Check
+trigger: grant-check
+description: Evaluate how this paper supports a grant aim and stage a summary note.
+category: write
+allowed-tools: [read_paper_pages, search_library_papers, create_note]
+disable-tools: false
+enabled: true
+---
+
+Analyze the active paper specifically for NIH/NSF grant writing:
+1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
+2. Identify methodological gaps our proposal addresses.
+3. Offer to create a child Zotero note summarizing these talking points.
+```
+
+対応するフロントマターフィールド：`name`（または `title`）、`trigger`（または `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（`[a, b]`、複数行 YAML `- a`、またはカンマ区切り）、`disable-tools`（真偽値。`tools: []` 指定でもツール無効化）、`enabled`（真偽値）。
+
+---
+
+## 3. 内蔵 Zotero エージェントツール（`プレビュー → 承認 → 適用` ＋ 元に戻す）
+
+Prism は **25 種類の内蔵ツール** をモデルに提供しており、読み取り専用ツール・確認質問・厳格に保護されたライブラリ変更ツールが明確に分離されています：
+
+### 読み取りツール（計 18 種 — 既定：`自動実行`）
+- **ライブラリ読み取り（`read_library`、14 ツール）:** `get_active_paper_metadata`、`read_paper_pages`（1 回最大 `8` ページ）、`view_paper_pages`（ビジョン用に最大 `4` ページを JPEG 描画）、`search_library_papers`、`get_paper_notes`、`get_paper_annotations`、`search_annotations`、`search_library_metadata`、`search_library_fulltext`、`semantic_search_library`、`list_library_taxonomy`、`inspect_library_metadata_issues`、`read_note_content`、`load_skill`。
+- **Web・メディア検索（`web_lookup`、4 ツール）:** `fetch_web_url`（公開 `http` / `https` のみ。localhost やプライベート IP は遮断）、`web_search`、`search_academic_papers`、`generate_image` *（画像生成ルートを設定すると自動利用可能）*。
+- **ユーザー確認（1 ツール）:** `ask_user_questions`（インタラクティブな確認事項カード）。
+
+### 書き込みツール（計 7 種 — 既定：`承認が必要`）
+| ツール | 機能 | 安全プレビューと「元に戻す」挙動 |
+| --- | --- | --- |
+| `propose_pdf_annotations` | コメント・タグ付きのネイティブ PDF ハイライトおよび下線を **Zotero の 8 色** で作成 | **完全一致** 対 **ページ先頭** バッジと **`プレビュー`** PDF ジャンプボタンを表示。一括 **元に戻す** で作成注釈を削除 |
+| `update_metadata` | 書誌フィールド・著者/作成者・`itemType` を更新（Crossref 検証対応） | 項目ごとの `変更前 → 変更後` 差分を表示。**元に戻す** で全フィールドと著者を復元 |
+| `manage_tags` | アイテムへのタグ追加（`+`）または削除（`−`） | アイテム別のチェックボックス付きタグ差分を表示。**元に戻す** で元のタグ構成を完全復元 |
+| `assign_collections` | キー・名称・階層パス `'親 / 子'` でコレクションを追加 / 削除（未存在コレクションの作成も可） | 対象パスを正確にプレビュー。**元に戻す** で所属を復元し、新規作成した空コレクションも削除 |
+| `create_note` | `zotero://` リンク付きの Markdown 変換済み子ノートまたは独立 Zotero ノートを作成 | レンダリング済み全文プレビューを表示。**元に戻す** で作成ノートを削除 |
+| `edit_note` | 既存の Zotero ノートに対し、局所的な検索置換パッチを適用 | 統合差分と複数一致セレクター（`一致 #1`、`#2`、`すべて置換`）を表示。**元に戻す** で元の HTML を復元 |
+| `propose_import_paper` | DOI / arXiv ID から発見した論文を取り込み、OA PDF（`<= 80 MB`）を検証・添付してコレクションへ分類 | 適用後に **`論文を開く`** / **`Zotero で開く`** を表示。**元に戻す** でインポート済み項目を削除 |
+
+### 権限と最大ステップ数の管理
+- すべての書き込みはアトミックな `Zotero.DB.executeTransaction` 内で実行され、逆操作スナップショットを保存するため、承認カード上でそのまま **`元に戻す`**（さらには **`再適用`**）をクリックできます。
+- **Prism 設定 → 一般設定 → エージェント操作の承認設定** で、2 種の読み取り操作と 7 種の書き込み操作について、カテゴリ単位または個別に **承認が必要** / **自動実行** を設定できます。
+- **一般設定** で **最大ツール実行ステップ数**（`1 – 15`、既定 **`6`**）を調整できます。承認待ちや確認質問で一時停止してもステップ予算は消費されません。
 
 <DocScreenshot
   name="skills-and-approval-card"
   title="スラッシュスキルとインライン承認カード"
-  caption="/ スキルを呼び出し、すべての Zotero 変更をインラインでプレビュー・承認・Undo できます。"
-  hint="スクリーンショット枠：「/」スキルメニューまたは承認・Undo ボタン付きインライン承認カード。"
+  caption="再利用可能な / スキルを実行し、Zotero へのすべての変更を項目別チェックボックス・承認・1 クリック元に戻す付きでインライン確認できます。"
+  hint="/ スキルの起動、または Zotero の注釈・タグ・メタデータ変更の承認カードと元に戻す操作のスクリーンショット / 動画。"
+  allowVideo
 />
 
-## キー不要の無料学術・Web 検索
+---
 
-LLM 本体に検索機能がなくても、Prism 内蔵の無料マルチエンジン検索が利用できます：
+## 4. 無料・API キー不要の学術＆Web 検索（BYOK にも対応）
 
-- **学術データベース：** OpenAlex、arXiv、Crossref、Semantic Scholar、PubMed
-- **一般知識：** Wikipedia、DuckDuckGo
+**Prism 設定 → MCP と Web 検索 → Web 検索と直接 URL 取得** でオンライン検索を構成できます：
 
-**設定 → MCP & Web** からご自身の **Tavily**、**Brave Search**、セルフホスト **SearXNG** を接続することも可能です。
+- **内蔵 7 種の無料・キー不要エンジン（すべて既定でオン、個別に切替可能）:**
+  - **学術（5 種）:** **OpenAlex**、**arXiv**、**Crossref**、**Semantic Scholar**、**PubMed (NCBI)**。
+  - **Web（2 種）:** **DuckDuckGo**（HTML＋インスタントアンサーフォールバック）、**Wikipedia**（日本語・CJK クエリに応じて英語 / 中国語を自動選択）。
+- **任意の専用検索バックエンド:** **`無料マルチエンジン検索（自動）`** から **SearXNG（セルフホスト）**（キー不要・カスタム JSON URL）、**Tavily**、**Brave Search**、**Serper**、または **無効** へ切り替えられます。BYOK / SearXNG バックエンドが利用できない場合は自動で無料エンジンへフォールバックし、API キーは Zotero ログインマネージャーに OS 暗号化保存されます。
+- **最大検索件数:** **`1` 〜 `12`** の範囲で設定可能（既定 **`6`**）。
 
-## 双方向 MCP（Model Context Protocol）
+---
 
-**設定 → MCP & Web** では双方向の MCP に対応しています：
+## 5. 双方向 Model Context Protocol（MCP）
 
-### 1. 内蔵ローカル MCP サーバー（外部エージェントから Zotero を利用）
-ローカルループバック（`127.0.0.1`）専用の HTTP MCP サーバーを有効にすると、**Claude Code**、**Cursor**、**Antigravity** などから Zotero ライブラリ検索・PDF 全文読解・注釈参照・安全な更新提案が行えます（Origin CSRF 検証＋Bearer トークン保護付き）。
+Prism は **Prism 設定 → MCP と Web 検索** にて **MCP（`2025-03-26`）** を双方向でサポートしています。
 
-### 2. 外部 MCP クライアント（Prism に外部ツールを追加）
-**stdio** または **Streamable HTTP** 経由で外部 MCP サーバー（Obsidian、Python サンドボックス、研究室 DB など）を接続でき、サーバーごとに読み取り／書き込みの承認ポリシーを独立設定できます。
+### A. 内蔵ローカル MCP サーバー（インバウンド：Claude Code・Cursor・Codex 等の外部エージェントを Zotero へ接続）
+
+Prism は外部の Node / Python サイドカーを一切必要とせず、Zotero 内蔵の HTTP サーバー内に軽量な HTTP MCP サーバーを **`http://127.0.0.1:23119/prism/mcp`** で直接ホストします（Zotero の設定 HTTP ポートへ自動追従）。
+
+**セキュリティモデル:** 厳格な **ループバック専用**（`127.0.0.1`、`::1`、`localhost`）かつ CSRF 対策のループバック `Origin` 検証を実施（ループバック以外のリクエストはすべて HTTP `403` で拒否、Bearer トークン不要）。
+
+**4 つの権限モード** から選択できます：
+
+| モード | 公開ツール | 動作 |
+| --- | --- | --- |
+| **`無効`** *（既定）* | なし | エンドポイント停止 |
+| **`読み取り専用`** | **11 ツール**（`get_active_paper_metadata`、`search_library_metadata`、`search_library_fulltext`、`semantic_search_library`、`get_paper_annotations`、`search_annotations`、`read_paper_pages`、`get_paper_notes`、`read_note_content`、`list_library_taxonomy`、`inspect_library_metadata_issues`） | 安全なライブラリ読み取りとセマンティック検索のみ許可 |
+| **`追記許可（+ ノート作成）`** | **12 ツール**（読み取り専用 ＋ `create_note`） | 外部エージェントが確認プロンプトなしで新規 Zotero ノートを保存可能 |
+| **`承認確認あり`** | **16 ツール**（追記許可 ＋ `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | ライブラリを変更するすべての書き込み時にネイティブ Zotero 確認ダイアログを表示 |
+
+#### クライアント設定スニペット（Claude Code / Cursor / Codex / Antigravity）
+**設定 → MCP と Web 検索** からそのままコピーして、外部クライアントの MCP 設定へ貼り付けられます：
+
+```json
+{
+  "mcpServers": {
+    "zotero-prism": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:23119/prism/mcp"
+    }
+  }
+}
+```
+
+### B. 外部 MCP クライアント（外部ツールを Prism 内へ接続）
+
+**設定 → MCP と Web 検索 → 外部 MCP サーバー → MCP サーバーを追加** から、Obsidian ボールト、Python サンドボックス、研究室データベース、機関 API などを Prism へ接続できます：
+
+- **Streamable HTTP / SSE トランスポート:** サーバー URL、任意の **Bearer トークン**（Zotero ログインマネージャーに OS 暗号化保存）、任意のカスタム HTTP ヘッダー（`Header: Value`）を設定。`Mcp-Session-Id` を自動追跡し、期限切れセッションも自動復旧します（タイムアウト `20s`）。
+- **ローカル Stdio（デスクトップ子プロセス）トランスポート:** Gecko の `Subprocess.sys.mjs` 経由でローカル MCP バイナリを直接起動し、**実行コマンド**・**引数**・**`KEY=VALUE` 環境変数** を指定できます（タイムアウト `20s`）。
+- **同期と呼び出し:** **`テストしてツール同期`** をクリックしてツールを検出し、再起動をまたいでキャッシュします（`mcp_<server>_<tool>` 形式で修飾）。有効化したサーバーは入力欄の `/` メニューに **`/<server>`** として表示されます。
+- **サーバーごとの安全ポリシー:** 各外部サーバーに対し、**`毎回確認する`** *（既定：すべてのツール実行前に確認）*、**`読み取り専用ツールは自動承認`** *（読み取りは自動実行、書き込みのみ確認）*、**`書き込みツールは自動承認`**、または **`信頼済み`** *（そのサーバーの全ツールを自動実行）* を個別に設定できます。

@@ -1,72 +1,140 @@
 ---
-title: Providers, Models & Cost Control
-description: Connect cloud or local LLMs, route tasks to specialized models, enable prompt caching, and track spend locally.
+title: Providers, Models, Routing & Spend Control
+description: Configure cloud APIs and local LLMs, master 5-slot Task-Based Model Routing, reasoning effort, automatic PDF delivery, prompt caching, and local spend tracking.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Providers, Models & Cost Control
+# Providers, Models, Routing & Spend Control
 
-Prism follows a strict **Bring Your Own Key (BYOK)** architecture. You pay your model provider directly—or run completely free local models—with zero markup or intermediary servers.
+Prism follows a strict **Bring Your Own Key (BYOK)** architecture. Requests travel directly from Zotero on your computer to your chosen cloud API or local inference server—with zero middleman servers and zero markup.
 
-## Supported Providers
+---
 
-Open **Prism Settings → API Providers** to add one or more provider profiles:
+## 1. Supported Provider Families
 
-| Family | Examples | Notes |
-| --- | --- | --- |
-| **OpenAI** | Official OpenAI API (`gpt-5*`, `o3*`, etc.) | Supports reasoning effort, vision, prompt caching, and native tools |
-| **Claude** | Official Anthropic API (`claude-sonnet-*`, `claude-opus-*`, `claude-haiku-*`) | Supports adaptive/extended thinking, PDF delivery, and `cache_control` breakpoints |
-| **Google Gemini** | Gemini API (`gemini-2.5-*`, `gemini-3.*`) | Supports native PDF multimodal input, implicit & explicit PDF context caching |
-| **Others / Local** | DeepSeek, OpenRouter, custom OpenAI/Claude gateways, **Ollama**, **LM Studio**, **vLLM** | No API key required for local loopback servers (`127.0.0.1` / `localhost`) |
+Open **Prism Settings → API Providers → Add Provider** and choose one of four families:
 
-:::tip Live-Fetched Model Lists
-Prism never hardcodes stale model lists. After saving your key or local base URL, Prism fetches the live models available to your account and sorts them by release recency. Use **+ Add model** to pin any additional model ID.
+| Family | Wire Protocol & Base URL | Native Server Tools *(when enabled)* | Key Highlights |
+| --- | --- | --- | --- |
+| **OpenAI** | Official Responses API (`https://api.openai.com/v1`, `store: false`) | `web_search`, `code_interpreter`, `image_generation` | Native PDF upload (`<= 48 MB`), reasoning effort, `prompt_cache_key`, native `/responses/compact` |
+| **Claude** | Official Anthropic Messages API (`https://api.anthropic.com/v1`) | `web_search` (max 5), `web_fetch` (max 5), `code_execution` | Native PDF upload (`<= 32 MB`, `<= 100` pages), adaptive/extended thinking, 4-breakpoint `cache_control`, native compaction |
+| **Google Gemini** | Official Gemini API (`https://generativelanguage.googleapis.com/v1beta`) | `google_search`, `url_context`, `code_execution` | Native PDF upload (`<= 50 MB`), thinking level/budget, implicit + explicit PDF context caching |
+| **Others / Local** | User-selectable **OpenAI-style (`/chat/completions`)** or **Claude-style (`/messages`)** | Depends on gateway | DeepSeek, OpenRouter, institutional proxies, **Ollama**, **LM Studio**, **vLLM**, custom headers, manual capability overrides |
+
+### Quick-Fill Templates Under `Others`
+
+When adding an **Others** provider, click a built-in template to pre-fill the protocol, Base URL, and key requirement:
+
+| Template | Wire Style | Default Base URL | API Key Required? |
+| --- | --- | --- | --- |
+| **DeepSeek** | OpenAI-style | `https://api.deepseek.com/v1` | Yes |
+| **OpenRouter** | OpenAI-style | `https://openrouter.ai/api/v1` | Yes |
+| **Ollama (Local)** | OpenAI-style | `http://localhost:11434/v1` | **No** |
+| **LM Studio (Local)** | OpenAI-style | `http://localhost:1234/v1` | **No** |
+| **Claude-Style Proxy** | Claude-style | `https://api.anthropic.com/v1` | Yes |
+
+For **vLLM** or self-hosted OpenAI-compatible servers, choose **Others → OpenAI-style**, enter your endpoint (for example `http://localhost:8000/v1`), uncheck **API key required** if unauthenticated, and click **Fetch Models**.
+
+### Custom Capability & Header Overrides (`Others`)
+For gateways or local models whose capabilities aren't advertised via `/models`, expand **Advanced / Capabilities** in the provider editor to configure:
+- **Custom HTTP Headers** (`Header: Value`, one per line—secret headers are automatically scrubbed from backups).
+- **Prompt Token Cap / Context Window** (`2,048 – 20,000,000` tokens).
+- **Capability toggles:** Tool Calling, Vision Input, Image Output, Embedding Model, and custom Reasoning Effort levels.
+
+---
+
+## 2. Live-Fetched Models & Reasoning Effort
+
+:::tip Fetched-Only Model Lists
+Prism never ships stale hardcoded model dropdowns. After saving a provider, click **Fetch Models** to query `/models` live. Prism sorts available models by release recency, displays the **5 most recent non-embedding models** cleanly by default, and lets you pin up to **50 additional model IDs** via inline **`+ Add model`** (ideal for OpenRouter slugs, fine-tunes, or specific Ollama tags).
 :::
 
-## OS-Encrypted Local Key Storage
+### Reasoning Effort / Thinking Selector
+In the Prism sidebar footer, adjust **Reasoning Effort** per provider (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` depending on model support):
 
-All API keys and MCP authentication tokens are encrypted and stored strictly locally in Zotero's **Login Manager** (`Services.logins`). Keys are **never synced** via Zotero Sync and **never included** in exported settings backups.
+- **OpenAI:** Maps directly to `reasoning.effort` across `o1` / `o3` / `o4` and `GPT-5+` reasoning models.
+- **Claude:** Uses **Adaptive Thinking** (`output_config.effort`, auto-scaling `max_tokens` up to `64k`) on Claude 4.6/5+ models, and calibrated thinking token budgets (`1,024 – 32,768` tokens) on Claude 3.7 / 4.
+- **Google Gemini:** Uses `thinkingLevel` with `includeThoughts: true` on Gemini 3/4+, and `thinkingBudget` (`0 – 24,576` tokens) on Gemini 2.5.
+- **DeepSeek / OpenRouter / Custom:** Uses native reasoning parameters or your custom overrides.
 
-## Task-Based Model Routing
+---
 
-Under **Prism Settings → Model Routing**, you can assign specialized models to different roles:
+## 3. OS-Encrypted Local Key Storage
 
-- **Chat (Primary):** Deep analysis, peer review, and synthesis.
-- **Fast / Cheap:** History compaction, quick metadata tasks, and lightweight extraction.
-- **Vision:** Inspecting cropped figures, equations, charts, and scanned PDF pages.
-- **Embeddings:** Powering Prism's device-local Semantic Index (Tier 1 & Tier 2).
+All provider API keys, external MCP bearer tokens, and BYOK search keys are encrypted on disk using Zotero's built-in **Login Manager** (`Services.logins`). Credentials are **strictly device-local**: they are never synced via Zotero Sync / WebDAV and never written into exported Settings JSON backups.
 
-When **Auto Task Routing** is enabled, Prism automatically picks your Vision model for image-heavy prompts and keeps tool-calling or MCP turns on a tool-capable model.
+---
+
+## 4. Five-Slot Task-Based Model Routing
+
+Under **Prism Settings → Model Routing**, you can assign specialized `Provider :: Model` pairs to **5 task slots** (each defaults to **Follow Active Chat**):
+
+| Task Slot | Used For | Recommended Pick |
+| --- | --- | --- |
+| **1. Chat / Reasoning** | Deep reading, peer review, literature synthesis, and multi-step Zotero tool workflows | Your strongest reasoning model (e.g., Claude Sonnet/Opus, GPT-5, Gemini Pro, or top local model) |
+| **2. Fast / Cheap** | Context compaction, `/translate`, quick glossary/citation formatting, and default Research Extraction Matrix runs | Fast low-cost model (e.g., Haiku, GPT-5-mini, Gemini Flash, DeepSeek Chat, or local 8B–14B) |
+| **3. Vision / Multimodal** | Cropped PDF figures, equations, charts, scanned pages (`view_paper_pages`), and attached images | Strong vision model (Gemini, Claude, GPT-4o/5, or local vision model) |
+| **4. Image Generation** | Scientific schematics and illustrations (automatically registers the `generate_image` tool in chat) | OpenAI or Gemini image-generation model |
+| **5. Embedding** | Building and querying Prism's device-local **Semantic Index** (Tier 1 & Tier 2) | Local Ollama (`nomic-embed-text` / `bge-m3`) or OpenAI / Google embedding model |
+
+### How Auto Task Routing Works
+When **Auto Task Routing** is enabled *(default: on)*:
+1. If you accidentally leave an embedding-only or image-only model selected in the sidebar, chat turns safely route to your **Chat / Reasoning** slot.
+2. Prompts with attached images or visual figure/chart/diagram questions automatically upgrade to your **Vision** slot.
+3. Lightweight turns (`/translate`, or concise `<= 340`-character glossary, proofread, or citation-format requests) route to your **Fast / Cheap** slot whenever the prompt fits comfortably (`<= 85%` of its context window).
+4. **Privacy-Safe Long-Context Upgrade:** If a prompt exceeds `90%` of the active model's context window, Prism can upgrade to a larger-window configured model **strictly within the same local or cloud boundary**—a local prompt is never silently routed to a cloud provider.
 
 <DocScreenshot
   name="providers-and-routing"
   title="Settings — API Providers & Model Routing"
-  caption="Manage cloud and local LLM profiles and assign dedicated models per task role."
+  caption="Manage cloud and local LLM profiles and assign dedicated models across all five task routing slots."
   hint="Capture Prism Settings → API Providers or Model Routing showing configured providers and task slots."
 />
 
-## Prompt Caching & Local Spend Dashboard
+---
 
-### Provider-Native Prompt Caching
-Reading a 30-page paper across 15 follow-up questions can be expensive without caching. Prism automatically enables provider-native prompt caching (configurable in Settings):
+## 5. Automatic PDF Delivery Modes
 
-- **Anthropic Claude:** Ephemeral `cache_control` breakpoints across system instructions, tools, attached PDFs, and rolling conversation prefixes.
-- **OpenAI:** Deterministic prefix layout paired with an opaque, secret-free `prompt_cache_key`.
-- **Google Gemini:** Implicit cache-hit tracking (`cachedContentTokenCount`) plus opt-in explicit `cachedContents` caching for large PDFs.
+You don't need to toggle PDF formats manually—Prism picks the highest-fidelity delivery strategy supported by the active provider:
 
-### Spend Transparency
-Open **Settings → Spend & Privacy** to monitor:
+1. **Native PDF Upload (Official Claude, OpenAI, Gemini):**
+   - Uploads the original PDF once via the provider's Files API and reuses the file handle across turns:
+     - **Claude:** up to **`32 MB`** and **`100` pages** (cached `23h`; inline fallback `<= 24 MB`).
+     - **OpenAI:** up to **`48 MB`** (cached `23h`; inline fallback `<= 24 MB`).
+     - **Gemini:** up to **`50 MB`** via resumable upload (cached `44h`; inline fallback `<= 18 MB`).
+   - Preserves multi-column layout, figures, equations, and tables directly while skipping slow local pre-extraction.
+2. **Structured Markdown / Text Fallback (`Others`, Local LLMs, Oversized PDFs):**
+   - Converts the PDF locally to structured Markdown (`<= 45 MB`), falling back gracefully to Zotero's live PDF.js text layer, Web Snapshot DOM, Zotero full-text cache (`.zotero-ft-cache`), and bibliographic metadata.
+3. **On-Demand Vision Page Rendering (`view_paper_pages` & Crop-to-Chat):**
+   - For scanned PDFs or tiny visual details, the agent can call `view_paper_pages` to render up to **4 pages per call** as high-resolution JPEG (`1400px`), or you can crop any figure manually with **Crop-to-Chat**.
 
-- **Today / Last 7 Days / This Month** estimated spend and token counts.
-- **Prompt-cache savings** and per-model cost breakdowns.
-- **Monthly Soft Spend Alert:** Set an optional USD threshold to show a gentle, dismissible notice when approached.
+---
 
-The spend ledger stays strictly on your device and **never records prompt or paper text**.
+## 6. Provider-Native Prompt Caching
+
+Asking 15 follow-up questions about a 30-page PDF can multiply input costs without caching. Keep **Enable Prompt Caching** on *(default: on)* in **Settings → General Settings** to unlock automatic cache discounts:
+
+- **Anthropic Claude:** Places up to **4 ephemeral `cache_control` breakpoints** across tools, static system instructions, attached PDF documents, and the rolling conversation prefix (~**90% off** cache reads; `1.25×` write).
+- **OpenAI:** Keeps the system/paper prefix deterministic and attaches an opaque, secret-free `prompt_cache_key` hash on the Responses API (~**75%–90% off** cache reads depending on model generation).
+- **Google Gemini:** Tracks automatic implicit cache hits (`cachedContentTokenCount`) on all models, **plus** creates an explicit **`cachedContents`** cache (`30 min` TTL, auto-refreshed when `< 10 min` remain) on **Gemini 2.5 & 3.x** whenever a PDF exceeds **`32,768` estimated tokens** (~**90% off** reads).
+- **DeepSeek:** Automatically accounts for DeepSeek's **90% off** prefix cache hits in spend estimates.
+
+---
+
+## 7. Local Usage & Spend Dashboard
+
+Open **Prism Settings → Spend & Privacy** to track API consumption transparently:
+
+- **3 Time Windows:** **Today** (since local midnight), **Last 7 Days**, and **This Month**.
+- **Metrics:** Estimated USD Spend, **Prompt-Cache Savings** (USD + cached tokens), Total Tokens (`input · output`), Request Count, and a **Per-Provider / Model** breakdown table across `chat`, `compaction`, `extraction`, and `embedding` operations.
+- **Monthly Soft Spend Alert:** Enter any USD amount (for example `20`) to display a gentle, dismissible warning banner in the sidebar once your estimated monthly spend reaches that threshold (`0` disables the alert).
+- **Per-Message Cost Pill:** Toggle **Show Token & Cost Estimates** under **General Settings** to show or hide per-reply token and cost metadata in the sidebar.
+- **Zero-Content Local Ledger:** Usage stats are stored solely on your machine in `<ZoteroProfile>/prism-cache/usage-ledger.v1.json` (capped at `5,000` numeric entries; never synced; **zero prompt text, paper titles, or keys recorded**). Click **Reset Local Usage Stats** anytime to clear it.
 
 <DocScreenshot
   name="spend-dashboard"
   title="Settings — Usage & Estimated Spend Dashboard"
-  caption="Monitor estimated API spend, prompt-cache savings, and per-model breakdowns locally on your device."
-  hint="Capture Prism Settings → Spend & Privacy showing the Spend Dashboard metrics and chart/breakdown."
+  caption="Monitor estimated API spend, prompt-cache savings, and per-model breakdowns strictly on your local machine."
+  hint="Capture Prism Settings → Spend & Privacy showing the Spend Dashboard metrics and per-model breakdown."
 />

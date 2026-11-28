@@ -1,64 +1,176 @@
 ---
-title: 技能、代理工具與 MCP 整合
-description: 使用可重用斜線技能、附帶復原保護的 Zotero 代理寫入工具、免金鑰學術搜尋與雙向 MCP 協議。
+title: 研究技能、代理工具、學術搜尋與 MCP
+description: 完整查閱全部 23 項內建 / 技能、編寫可攜式 SKILL.md 工作流程、以「預覽→批准→寫入+復原」掌控 25 項 Zotero 工具、免金鑰搜尋及雙向 MCP 設定。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# 技能、代理工具與 MCP 整合
+# 研究技能、代理工具、學術搜尋與 MCP
 
-Prism 不止於問答，更能執行可重複使用的科研工作流、檢索開放學術資料庫、安全整理 Zotero 文獻庫，並透過 **Model Context Protocol（MCP）** 與外部生態接軌。
+Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的 `/` 工作流程、免 API 金鑰搜尋開放學術資料庫、提出可安全復原的 Zotero 文獻庫修改建議，並支援雙向 **Model Context Protocol（MCP）**。
 
-## 內建 `/` 技能與自訂 `SKILL.md`
+---
 
-在輸入框鍵入 **`/`** 即可觸發結構化科研技能：
+## 1. 全部 23 項內建 `/` 技能完整目錄
 
-| 技能指令 | 用途說明 |
-| --- | --- |
-| `/peer-review` | 審稿人視角深入檢視研究方法、論證缺口與實驗基準 |
-| `/lit-review` | 整合多篇文獻撰寫結構清晰、附帶引用的文獻綜述 |
-| `/translate` | 忠實學術翻譯，完整保留公式與專業術語 |
-| `/polish` | 學術潤飾改寫，提升行文流暢度同時保留原意 |
-| `/explain` | 淺白拆解複雜定理、證明過程與實驗圖表 |
-| `/tidy-up` | 檢查缺失中繼資料、建議標籤並安全歸檔文獻 |
-| `/relate` | 發掘目前論文與文獻庫中既有研究的深層關聯 |
+在 Prism 輸入框輸入 **`/`** 即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認）。全部 23 項內建技能均可在 **Prism 設定 → 研究技能** 檢視或逐項開關。
 
-前往 **Prism 設定 → 技能（Skills）** 可檢視全部 20+ 內建技能、建立自訂技能，或匯入／匯出標準 **`SKILL.md`** 檔案。
+### 精讀理解（8 項技能）
+| 指令 | 技能名稱 | 功能說明 |
+| --- | --- | --- |
+| `/summarize` | 總結論文（Summarize Paper） | 附頁碼引用的結構化概覽（研究問題、假設、方法、量化結果、局限性與引用建議） |
+| `/compare` | 對比多篇論文（Compare Papers） | 針對 2 篇或以上附加文獻產出橫向對比表，並歸納共識、分歧與研究空白 |
+| `/explain` | 解釋段落、公式或圖表（Explain Passage, Equation, or Figure） | 深入淺出拆解晦澀原文、LaTeX 公式或圖表（視覺圖表會自動呼叫 `view_paper_pages`） |
+| `/peer-review` | 同行評審與嚴謹稽核（Peer Review & Critical Audit） | NeurIPS / Nature 等級的審稿人視角，嚴格檢視假設、基線對照、消融實驗與可重現性 |
+| `/checklist` | 閱讀核查表速覽（Reading Checklist Skim） | 迅速鎖定 4 大核心要素（研究問題、方法／數據、主結果、限制）並建議建立 4–8 處原生 PDF 重點標記 |
+| `/relate` | 關聯至我的研究（Relate Paper to My Research） | 結合你的研究人設與現有 Zotero 文獻庫，分析本文與自身研究方向的契合與衝突 |
+| `/translate` | 學術段落翻譯（Translate Academic Passage） | 按獨立設定的翻譯目標語言進行忠實學術翻譯，完整保留公式與專業術語 |
+| `/polish` | 學術潤飾與編修（Translate & Polish Academic Prose） | 潤飾或翻譯論文手稿文字，同時絕不削弱或曲解原有科學論斷 |
 
-## 安全的 Zotero 寫入工具（預覽 → 核准 → 執行 + 復原）
+### 批註標記（3 項技能）
+| 指令 | 技能名稱 | 功能說明 |
+| --- | --- | --- |
+| `/annotate-guide` | 五色 PDF 精讀導讀標註（Color-Coded PDF Study Guide） | 建立 8–20 處互不重疊的 5 色原生 PDF 重點標記（`yellow` 研究問題、`blue` 方法、`green` 結果、`red` 局限、`purple` 核心定義） |
+| `/annotate` | 目標式 PDF 標註（Targeted PDF Annotations） | 依你的自訂準則定位原文段落，建議建立附帶批註與標籤的重點標記或底線 |
+| `/find-annotations` | 搜尋與綜合批註（Search & Synthesize Highlights） | 跨單篇文獻、分類資料夾或整個文獻庫檢索並綜合已儲存的重點標記、底線、區域截圖與批註 |
 
-Prism 內建完整的 Zotero 輔助寫入工具：
+### 學術寫作（6 項技能）
+| 指令 | 技能名稱 | 功能說明 |
+| --- | --- | --- |
+| `/lit-review` | 文獻綜述撰寫（Literature Review Synthesis） | 按主題脈絡撰寫文獻綜述，整合共識、爭議與研究空白並附可點擊內文引用 |
+| `/extract-table` | 擷取對比表格（Extract Comparison Table） | 直接在對話中建構每格附帶頁碼引用的證據連結 Markdown 對比矩陣 |
+| `/create-note` | 建立附引用 Zotero 筆記（Create Cited Zotero Note） | 起草並建議建立附頁碼引用與 LaTeX 公式的結構化子筆記或獨立 Zotero 筆記 |
+| `/edit-note` | 編輯筆記以提升清晰度與結構（Edit Note for Clarity & Structure） | 以差異對比（Diff）方式對現有 Zotero 筆記提出精準修訂，保留原筆調與既有引用 |
+| `/check-citations` | 稽核並強化筆記引用（Audit & Strengthen Note Citations） | 對照文獻庫內的 PDF 全文核查 Zotero 筆記中的論述，並以 Diff 形式建議補入更強的文獻依據 |
+| `/review-note` | 審閱筆記並提供意見（Review & Give Feedback on Note） | **唯讀模式**建設性評審，指出缺乏佐證的論點、邏輯缺口與遺漏的反方論據 |
 
-- 建立 **PDF 螢光標示與標註**
-- 新增或精準修改 **Zotero 筆記**
-- 對照 Crossref 更新文獻 **中繼資料**
-- 指派 **標籤** 與整理 **分類**
-- 依 DOI / arXiv ID 一鍵匯入 **開放取用（OA）論文**
+### 整理歸類（4 項技能）
+| 指令 | 技能名稱 | 功能說明 |
+| --- | --- | --- |
+| `/auto-tag` | 自動標籤（Auto-Tag Papers） | 建議 2–5 個風格一致的標籤，優先沿用現有 Zotero 標籤詞表以避免標籤膨脹 |
+| `/tag-methodology` | 按研究方法分類標籤（Tag by Methodology） | 嚴格按照封閉式方法學標籤分類體系（或你的自訂覆寫清單）為論文標記方法標籤 |
+| `/sort-collections` | 歸入分類資料夾（Sort Papers into Collections） | 推薦最適合的現有 Zotero 分類資料夾、附上分類理由並建立歸檔建議 |
+| `/tidy-up` | 稽核與清理中繼資料／標籤（Audit & Clean Metadata/Tags） | 檢查缺失 DOI、期刊會議、摘要、雜亂標籤及未分類項目（明確保留 `Extra` 中的 Better BibTeX `Citation Key:`／`tex.*` 行） |
 
-每次寫入前均會以行內 **核准卡片** 呈現詳細變更差異，經確認後才執行；提交後亦可**一鍵原子復原**。於 **一般設定 → 代理工具核准策略** 中可逐項選擇 **詢問核准** 或 **自動執行**。
+### 研究探索與極速直答（2 項技能）
+| 指令 | 技能名稱 | 功能說明 |
+| --- | --- | --- |
+| `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
+| `/quick` | 無工具極速直答（Quick Direct Answer (No Tools)） | 啟用 `disableTools: true` 跳過全部文獻庫及聯網工具迴圈，以最快速度直接回應 |
+
+---
+
+## 2. 編寫、匯入與備份自訂 `SKILL.md` 檔案
+
+前往 **Prism 設定 → 研究技能** 即可建立自訂工作流程、匯入 `.md` 檔案（**匯入 SKILL.md**）、匯出技能、開關內建技能，或透過已同步的獨立 Zotero 筆記執行 **備份至筆記 / 還原**。
+
+### 可攜式 `SKILL.md` 格式
+```markdown
+---
+name: 基金申請價值評估
+trigger: grant-check
+description: 評估此論文如何支撐基金研究目標，並建議建立摘要筆記。
+category: write
+allowed-tools: [read_paper_pages, search_library_papers, create_note]
+disable-tools: false
+enabled: true
+---
+
+請針對 NIH／NSF 基金申請書寫作角度分析目前論文：
+1. 擷取 2–3 項適合寫入 Specific Aims 開篇段落的量化數據（附頁碼引用）。
+2. 指出我們的申請書所針對的方法學缺口。
+3. 建議建立一篇子 Zotero 筆記，整理上述核心論點。
+```
+
+支援的 Frontmatter 欄位包括：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（支援 `[a, b]`、多行 YAML `- a` 或逗號分隔）、`disable-tools`（布林值；設為 `tools: []` 亦可停用工具）以及 `enabled`（布林值）。
+
+---
+
+## 3. 內建 Zotero 代理工具（`預覽 → 批准 → 寫入` + 一鍵復原）
+
+Prism 為模型配備了 **25 項內建工具**，清晰劃分為唯讀查詢工具、互動澄清提問，以及受嚴格審批防護的文獻庫寫入操作：
+
+### 讀取工具（共 18 項 — 預設：`自動執行`）
+- **文獻庫讀取（`read_library`，14 項工具）：** `get_active_paper_metadata`、`read_paper_pages`（每次最多讀取 `8` 頁）、`view_paper_pages`（算繪最多 `4` 頁 PDF 為 JPEG 供視覺模型檢視）、`search_library_papers`、`get_paper_notes`、`get_paper_annotations`、`search_annotations`、`search_library_metadata`、`search_library_fulltext`、`semantic_search_library`、`list_library_taxonomy`、`inspect_library_metadata_issues`、`read_note_content` 及 `load_skill`。
+- **網上與媒體查詢（`web_lookup`，4 項工具）：** `fetch_web_url`（僅限公開 `http`／`https`，封鎖 localhost 與內網 IP）、`web_search`、`search_academic_papers` 及 `generate_image` *（只要設定了圖像生成路由即自動開放）*。
+- **互動澄清提問（1 項工具）：** `ask_user_questions`（彈出互動式澄清提問卡片）。
+
+### 寫入工具（共 7 項 — 預設：`需核准`）
+| 工具名稱 | 能力說明 | 安全預覽與復原機制 |
+| --- | --- | --- |
+| `propose_pdf_annotations` | 在 PDF 建立支援 **8 種 Zotero 顏色**、附批註與標籤的原生重點標記及底線 | 顯示**精準定位（Exact）**或**頁頂定位（Page anchor）**徽章與 **`預覽`** PDF 跳轉按鈕；原子級復原會完整移除已建立的標註 |
+| `update_metadata` | 更新書目欄位、作者／創作者或 `itemType`（支援 Crossref 核驗） | 逐欄展示 `修改前 → 修改後` 差異；復原會完整恢復所有原有欄位與作者資料 |
+| `manage_tags` | 為項目新增（`+`）或移除（`−`）標籤 | 按文獻項目顯示附核取方塊的標籤差異；復原會精確還原先前標籤 |
+| `assign_collections` | 按鍵值、名稱或層級路徑 `'Parent / Child'` 增刪分類（可選自動建立缺失分類） | 預覽精確目標分類路徑；復原會還原所屬分類並移除新建的空分類 |
+| `create_note` | 建立支援 Markdown 算繪與 `zotero://` 連結的子筆記或獨立 Zotero 筆記 | 顯示完整算繪預覽；復原會刪除該新建筆記 |
+| `edit_note` | 對現有 Zotero 筆記執行精準搜尋取代修補 | 顯示統一差異（Unified diff）及多處相符選擇器（`相符項目 #1`、`#2` 或 `全部取代`）；復原會還原原始 HTML |
+| `propose_import_paper` | 按 DOI／arXiv ID 匯入發掘的論文，驗證並附加開放取用 PDF（`<= 80 MB`）及歸入分類 | 寫入後提供 **`開啟文獻`**／**`在 Zotero 中開啟`** 快捷按鈕；復原會移除已匯入項目 |
+
+### 權限控制與執行步數上限
+- 每項寫入操作皆在原子級 `Zotero.DB.executeTransaction` 交易內執行，並自動保存反向快照，讓你可以直接在審批卡片上點擊 **`復原`**（甚至 **`重新套用`**）。
+- 前往 **Prism 設定 → 一般設定 → 代理操作權限**，可按「讀取／寫入」大類，或針對全部 2 項讀取操作與 7 項寫入操作逐項設定為 **需核准** 或 **自動執行**。
+- 可於 **一般設定** 調整 **單輪最大工具執行步數**（`1 – 15` 步，預設 **`6` 步**）。暫停等待人工核准或澄清提問絕不會消耗工具步數額度。
 
 <DocScreenshot
   name="skills-and-approval-card"
-  title="斜線技能選單與行內核准卡片"
-  caption="觸發可重用 / 技能，並在行內核准卡片中先預覽再執行或一鍵復原 Zotero 變更。"
-  hint="截圖佔位：輸入框中的「/」技能選單或對話內的行內核准卡片（含核准與復原按鈕）。"
+  title="斜線研究技能與內文審批卡片"
+  caption="呼叫可重用的 / 技能，並在對話內逐項勾選預覽、批准及一鍵原子級復原每項 Zotero 變更。"
+  hint="擷取或錄製觸發 / 技能，或在對話內批准及復原建議的 Zotero 標註／標籤／中繼資料修改。"
+  allowVideo
 />
 
-## 免費免金鑰學術與網路搜尋
+---
 
-即使模型本身不具聯網功能，Prism 仍內建零金鑰多引擎搜尋層：
+## 4. 免費免金鑰學術與網頁搜尋（及選用 BYOK）
 
-- **學術索引：** OpenAlex、arXiv、Crossref、Semantic Scholar、PubMed
-- **一般知識：** Wikipedia、DuckDuckGo
+前往 **Prism 設定 → MCP 與聯網 → 聯網搜尋與直接網址擷取** 設定線上探索能力：
 
-亦可於 **設定 → MCP 與網路** 自行接入 **Tavily**、**Brave Search** 或自架 **SearXNG**。
+- **7 大內建免金鑰引擎（預設全部開啟，可個別開關）：**
+  - **學術（5 個）：** **OpenAlex**、**arXiv**、**Crossref**、**Semantic Scholar**、**PubMed (NCBI)**。
+  - **網頁（2 個）：** **DuckDuckGo**（HTML + Instant Answer 後備）、**Wikipedia**（遇中日韓查詢時自動選用中文或英文維基）。
+- **選用專屬搜尋後端：** 可由 **`免費多引擎搜尋（自動）`** 切換為 **自架 SearXNG**（免金鑰、自訂 JSON 端點網址）、**Tavily**、**Brave Search**、**Serper** 或 **停用**。所有 BYOK／SearXNG 後端發生故障時都會自動回退至免費引擎，且 API 金鑰皆透過 Zotero 密碼管理員在本機加密儲存。
+- **最大搜尋結果數：** 可於 **`1` 至 `12`** 之間調整（預設 **`6`**）。
 
-## 雙向 MCP（Model Context Protocol）
+---
 
-於 **設定 → MCP 與網路** 支援雙向 MCP 整合：
+## 5. 雙向 Model Context Protocol（MCP）
 
-### 1. 內建本機 MCP 伺服器（向外部代理開放 Zotero）
-啟用僅監聽本機回環（`127.0.0.1`）的 HTTP MCP 伺服器，讓 **Claude Code**、**Cursor**、**Antigravity** 等外部工具安全搜尋 Zotero 文獻庫、讀取 PDF 全文、檢視標註並提議更新（內建 Origin CSRF 防護與 Bearer Token 驗證）。
+Prism 在 **Prism 設定 → MCP 與聯網** 下完整實作了雙向 **MCP（`2025-03-26`）** 協定。
 
-### 2. 外部 MCP 客戶端（為 Prism 擴充工具）
-透過 **stdio** 或 **Streamable HTTP** 連接外部 MCP 伺服器（如 Obsidian 筆記庫、Python 沙盒、實驗室資料庫等），每台伺服器皆設有獨立的讀取與寫入核准開關。
+### A. 內建本機 MCP 伺服器（入站：讓 Claude Code、Cursor、Codex 與外部代理存取 Zotero）
+
+Prism 直接在 Zotero 內建 HTTP 伺服器中嵌入輕量級 HTTP MCP 端點 **`http://127.0.0.1:23119/prism/mcp`**（自動跟隨 Zotero 設定的 HTTP 連接埠）——完全無需額外啟動 Node 或 Python 附加程式。
+
+**安全模型：** 嚴格限定**本機回環連線**（`127.0.0.1`、`::1`、`localhost`）並設有防 CSRF 回環 `Origin` 驗證（所有非本機回環請求一律回傳 HTTP `403` 拒絕；本機存取無需 Bearer 權杖）。
+
+提供 **4 種權限模式**：
+
+| 模式 | 開放工具 | 運作行為 |
+| --- | --- | --- |
+| **`停用（Disabled）`** *（預設）* | 無 | 關閉本機 MCP 端點 |
+| **`唯讀模式（Read-Only）`** | **11 項工具**（`get_active_paper_metadata`、`search_library_metadata`、`search_library_fulltext`、`semantic_search_library`、`get_paper_annotations`、`search_annotations`、`read_paper_pages`、`get_paper_notes`、`read_note_content`、`list_library_taxonomy`、`inspect_library_metadata_issues`） | 僅開放安全的文獻庫讀取與語義搜尋 |
+| **`新增模式（Additive）`** | **12 項工具**（唯讀工具 + `create_note`） | 容許外部代理毋須彈窗確認即可建立新的 Zotero 筆記 |
+| **`需要確認（Ask for Approval）`** | **16 項工具**（新增模式 + `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | 每次修改文獻庫前都會彈出原生 Zotero 確認對話方塊 |
+
+#### 用戶端設定片段（Claude Code / Cursor / Codex / Antigravity）
+你可直接從 **設定 → MCP 與聯網** 複製以下 JSON 至你的用戶端 MCP 設定檔：
+
+```json
+{
+  "mcpServers": {
+    "zotero-prism": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:23119/prism/mcp"
+    }
+  }
+}
+```
+
+### B. 外部 MCP 用戶端（將外部工具接入 Prism）
+
+前往 **設定 → MCP 與聯網 → 外部 MCP 伺服器 → 新增 MCP 伺服器**，即可讓 Prism 存取 Obsidian 筆記庫、Python 沙盒、實驗室資料庫或機構內部 API：
+
+- **Streamable HTTP / SSE 傳輸：** 輸入伺服器端點網址、選填 **Bearer 權杖**（於 Zotero 密碼管理員加密儲存）及選填自訂 HTTP 標頭（`Header: Value`）。系統會自動追蹤 `Mcp-Session-Id` 並於工作階段過期時自動重連恢復（逾時 `20s`）。
+- **本機 Stdio 桌面子程序傳輸：** 透過 Gecko 的 `Subprocess.sys.mjs` 直接啟動本機 MCP 執行檔，支援設定 **執行指令**、**參數** 與 **`KEY=VALUE` 環境變數**（逾時 `20s`）。
+- **同步與呼叫：** 點擊 **`測試並同步工具`** 即可探索工具並跨重啟快取（命名格式為 `mcp_<server>_<tool>`）。已啟用的伺服器亦會以 **`/<server>`** 形式出現在輸入框的 `/` 選單中。
+- **按伺服器獨立安全策略：** 可為每部外部伺服器分別設定 **`每次呼叫前詢問（Ask）`** *（預設 — 每次工具呼叫前均需確認）*、**`自動批准唯讀工具（Auto-read）`** *（唯讀自動執行，寫入仍須確認）*、**`自動批准寫入工具（Auto-write）`** 或 **`完全信任（Trusted）`** *（直接自動執行該伺服器的全部工具）*。

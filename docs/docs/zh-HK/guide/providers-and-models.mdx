@@ -1,72 +1,140 @@
 ---
-title: 供應商、模型路由與成本控制
-description: 連接雲端與本機大模型、按任務路由專用模型、啟用 Prompt Caching 並於本機追蹤花費。
+title: 服務商、模型、路由與費用管控
+description: 設定雲端 API 與本機大模型、掌握五槽任務模型路由、思考深度、自動 PDF 傳輸、提示詞快取與本機費用統計。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# 供應商、模型路由與成本控制
+# 服務商、模型、路由與費用管控
 
-Prism 採用徹底的 **BYOK（自備金鑰）** 架構：直接連接你所選的模型供應商或本機推理伺服器，零額外加價、無任何中轉代理。
+Prism 嚴格遵循 **自備金鑰（Bring Your Own Key，BYOK）** 架構。所有請求皆由你電腦上的 Zotero 直接傳送至你指定的雲端 API 或本機推理伺服器——零中轉伺服器、零額外加價。
 
-## 支援的模型供應商
+---
 
-開啟 **Prism 設定 → API 供應商** 即可新增一個或多個模型設定：
+## 1. 支援的模型服務商系列
 
-| 類別 | 代表供應商 | 說明 |
-| --- | --- | --- |
-| **OpenAI** | 官方 OpenAI API（`gpt-5*`、`o3*` 等） | 支援推理強度調整、視覺辨識、Prompt Caching 與原生工具 |
-| **Claude** | 官方 Anthropic API（`claude-sonnet-*`、`claude-opus-*`、`claude-haiku-*`） | 支援自適應／延伸思考、原生 PDF 傳送與 `cache_control` 快取斷點 |
-| **Google Gemini** | Gemini API（`gemini-2.5-*`、`gemini-3.*`） | 支援原生 PDF 多模態解析、隱式與顯式長文件上下文快取 |
-| **其他 / 本機模型** | DeepSeek、OpenRouter、自訂 OpenAI/Claude 相容閘道、**Ollama**、**LM Studio**、**vLLM** | 本機回環位址（`127.0.0.1` / `localhost`）無需填寫 API 金鑰 |
+前往 **Prism 設定 → API 服務商 → 新增服務商設定檔**，選擇四大系列之一：
 
-:::tip 即時載入模型列表
-Prism 絕不硬編碼過時模型清單。儲存金鑰或本機網址後，Prism 會即時查詢你帳號可用的模型並按發布時間排序；亦可使用 **+ 新增模型** 手動釘選特定模型 ID。
+| 系列 | 協定與基礎網址（Base URL） | 官方內建伺服器工具 *（啟用時）* | 核心亮點 |
+| --- | --- | --- | --- |
+| **OpenAI** | 官方 Responses API（`https://api.openai.com/v1`，`store: false`） | `web_search`、`code_interpreter`、`image_generation` | 原生 PDF 上傳（`<= 48 MB`）、思考深度調節、`prompt_cache_key`、原生 `/responses/compact` |
+| **Claude** | 官方 Anthropic Messages API（`https://api.anthropic.com/v1`） | `web_search`（最多 5 次）、`web_fetch`（最多 5 次）、`code_execution` | 原生 PDF 上傳（`<= 32 MB`、`<= 100` 頁）、自適應／延伸思考、4 斷點 `cache_control`、原生壓縮 |
+| **Google Gemini** | 官方 Gemini API（`https://generativelanguage.googleapis.com/v1beta`） | `google_search`、`url_context`、`code_execution` | 原生 PDF 上傳（`<= 50 MB`）、思考等級／預算、隱式 + 顯式 PDF 上下文快取 |
+| **其他 / 本機** | 可自選 **OpenAI 風格（`/chat/completions`）** 或 **Claude 風格（`/messages`）** | 視閘道支援情況而定 | 支援 DeepSeek、OpenRouter、機構代理、**Ollama**、**LM Studio**、**vLLM**、自訂 HTTP 標頭與手動能力覆寫 |
+
+### 「其他」系列快速填入範本
+
+新增**其他**系列服務商時，點擊內建範本即可一鍵預填 API 協定、基礎網址及金鑰需求：
+
+| 範本 | 協定風格 | 預設基礎網址（Base URL） | 是否需要 API 金鑰？ |
+| --- | --- | --- | --- |
+| **DeepSeek** | OpenAI 風格 | `https://api.deepseek.com/v1` | 需要 |
+| **OpenRouter** | OpenAI 風格 | `https://openrouter.ai/api/v1` | 需要 |
+| **Ollama（本機）** | OpenAI 風格 | `http://localhost:11434/v1` | **不需要** |
+| **LM Studio（本機）** | OpenAI 風格 | `http://localhost:1234/v1` | **不需要** |
+| **Claude 風格代理** | Claude 風格 | `https://api.anthropic.com/v1` | 需要 |
+
+若要連接 **vLLM** 或自架的 OpenAI 相容伺服器，請選擇 **其他 → OpenAI 風格**，輸入你的端點位址（例如 `http://localhost:8000/v1`），如毋須驗證則勾選 **無需 API 金鑰**，再點擊 **取得模型清單**。
+
+### 自訂能力與標頭覆寫（「其他」系列）
+部分代理閘道或本機模型不會透過 `/models` 宣告其能力；你可以展開服務商編輯頁中的 **進階選項** 進行詳細設定：
+- **自訂 HTTP 標頭**（`Header: Value`，每行一條——所有機密標頭都會在匯出設定備份時自動剔除）。
+- **提示詞 Token 上限／模型上下文視窗**（`2,048 – 20,000,000` tokens）。
+- **模型能力開關：** 工具呼叫、視覺輸入、圖像輸出、向量嵌入模型，以及自訂思考深度選項。
+
+---
+
+## 2. 即時擷取模型清單與思考深度
+
+:::tip 僅顯示即時擷取的模型清單
+Prism 絕不內建過時的寫死模型下拉選單。儲存服務商後點擊 **取得模型清單**，Prism 會即時查詢 `/models` 端點、按發佈時間排序，預設簡潔顯示 **最新 5 個非嵌入模型**，同時容許你透過行內的 **`+ 新增更多模型`** 釘選最多 **50 個額外模型 ID**（特別適合 OpenRouter 模型代號、微調模型或指定 Ollama 標籤）。
 :::
 
-## 系統級本機加密金鑰儲存
+### 思考深度／推理強度選擇器
+你可在 Prism 側邊欄底部按服務商獨立調整 **思考深度**（視模型支援情況提供 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）：
 
-所有 API 金鑰與 MCP 認證權杖皆加密存放於本機 Zotero **登入管理員**（`Services.logins`）：**絕不經由 Zotero 同步**，亦**不會寫入匯出的設定備份檔**。
+- **OpenAI：** 直接對應 `o1` / `o3` / `o4` 及 `GPT-5+` 推理模型的 `reasoning.effort`。
+- **Claude：** 在 Claude 4.6/5+ 模型上採用**自適應思考**（`output_config.effort`，並自動將 `max_tokens` 擴展至最高 `64k`）；在 Claude 3.7 / 4 上則套用已校準的思考 Token 預算（`1,024 – 32,768` tokens）。
+- **Google Gemini：** 在 Gemini 3/4+ 上使用 `thinkingLevel` 並開啟 `includeThoughts: true`；在 Gemini 2.5 上使用 `thinkingBudget`（`0 – 24,576` tokens）。
+- **DeepSeek / OpenRouter / 自訂端點：** 採用原生推理參數或你所設定的自訂覆寫規則。
 
-## 按任務模型路由
+---
 
-於 **Prism 設定 → 模型路由** 中，可為不同科研任務指派專屬模型：
+## 3. 作業系統級加密本機金鑰儲存
 
-- **主對話模型（Chat）：** 深度精讀、同行評審與多文綜述。
-- **快速／低成本模型（Fast）：** 對話壓縮、中繼資料檢查與輕量抽取。
-- **視覺模型（Vision）：** 分析框選圖表、複雜公式與掃描 PDF 頁面。
-- **向量嵌入模型（Embeddings）：** 驅動本機語意索引（Tier 1 與 Tier 2）。
+所有服務商 API 金鑰、外部 MCP Bearer 權杖及 BYOK 聯網搜尋金鑰，皆透過 Zotero 內建的**密碼管理員**（`Services.logins`）在磁碟上加密儲存。所有憑證均**嚴格限於本機裝置**：絕不經 Zotero Sync／WebDAV 同步，亦絕不寫入匯出的設定 JSON 備份。
 
-啟用 **自動任務路由** 後，Prism 會在包含圖片輸入時自動切換至視覺模型，並確保工具呼叫與 MCP 回合使用支援工具呼叫的模型。
+---
+
+## 4. 五槽任務型模型路由
+
+在 **Prism 設定 → 模型路由** 中，你可以為 **5 個任務角色槽位**分別指派專屬的 `服務商 :: 模型` 組合（各槽位預設均為 **自動（跟隨目前對話模型）**）：
+
+| 任務槽位 | 適用場景 | 建議配搭 |
+| --- | --- | --- |
+| **1. 對話 / 推理** | 深度精讀、同行評審、跨文獻綜合分析與多步驟 Zotero 工具流程 | 推理能力最強的主力模型（例如 Claude Sonnet/Opus、GPT-5、Gemini Pro 或頂級本機模型） |
+| **2. 快速 / 輕量** | 上下文壓縮、`/translate`、快速術語／引用格式整理及研究擷取矩陣預設執行 | 低成本高速度模型（例如 Haiku、GPT-5-mini、Gemini Flash、DeepSeek Chat 或本機 8B–14B 模型） |
+| **3. 視覺 / 多模態** | PDF 框選圖表、公式、統計圖、掃描頁檢視（`view_paper_pages`）及附加圖片 | 視覺理解能力強的模型（Gemini、Claude、GPT-4o/5 或本機多模態模型） |
+| **4. 圖像生成** | 科研示意圖與視覺插圖（設定後會自動於對話中註冊 `generate_image` 工具） | OpenAI 或 Gemini 圖像生成模型 |
+| **5. 向量嵌入** | 建立及檢索 Prism 的本機**語義索引**（Tier 1 與 Tier 2） | 本機 Ollama（`nomic-embed-text` / `bge-m3`）或 OpenAI／Google 向量嵌入模型 |
+
+### 自動智能路由運作機制
+當開啟 **對話中自動智能選擇模型** *（預設開啟）* 時：
+1. 若你在側邊欄不慎選中了純向量嵌入或純圖像生成模型，對話請求會安全轉派至你的 **對話 / 推理** 槽位。
+2. 附帶圖片或涉及圖表／曲線／示意圖解析的提問，會自動升級至 **視覺 / 多模態** 槽位。
+3. 輕量級請求（`/translate`，或 `<= 340` 字元以內的術語釋義、潤飾與引用格式化）只要能充裕容納於上下文視窗內（`<= 85%`），即會路由至 **快速 / 輕量** 槽位。
+4. **私隱安全的長上下文自動升級：** 若提問超出目前模型上下文視窗的 `90%`，Prism 可升級至另一個已設定的大視窗模型，但**嚴格限定於相同的本機或雲端邊界之內**——本機提問絕不會被靜默轉送至雲端服務商。
 
 <DocScreenshot
   name="providers-and-routing"
-  title="設定 — API 供應商與模型路由"
-  caption="統一管理雲端與本機模型設定，並按對話、快速、視覺、嵌入角色靈活路由。"
-  hint="截圖佔位：Prism 設定 → API 供應商或模型路由介面。"
+  title="設定 — API 服務商與模型路由"
+  caption="集中管理雲端與本機大模型設定檔，並為全部五個任務路由槽位指派專屬模型。"
+  hint="擷取「Prism 設定 → API 服務商」或「模型路由」畫面，展示已設定的服務商與五個任務槽位。"
 />
 
-## Prompt Caching 與本機花費儀表板
+---
 
-### 供應商原生 Prompt Caching
-反覆追問一篇 30 頁長文時，啟用快取可大幅節省 Token 支出：
+## 5. 自動 PDF 傳輸模式
 
-- **Anthropic Claude：** 自動於系統指令、工具定義、附帶 PDF 與對話前綴加入 `cache_control` 斷點。
-- **OpenAI：** 採用確定性前綴排版並附帶無敏感資訊的 `prompt_cache_key`。
-- **Google Gemini：** 自動統計隱式快取命中（`cachedContentTokenCount`），並支援為大型 PDF 啟用顯式 `cachedContents` 快取。
+你無需手動切換 PDF 讀取格式——Prism 會自動選用目前服務商所支援的最高保真度傳輸策略：
 
-### 本機花費透明度
-開啟 **Prism 設定 → 花費與私隱** 即可檢視：
+1. **原生 PDF 上傳（官方 Claude、OpenAI、Gemini）：**
+   - 透過服務商的 Files API 一次性上傳原始 PDF，並於後續多輪對話中重複使用同一檔案控制代碼：
+     - **Claude：** 最高支援 **`32 MB`** 及 **`100` 頁**（快取 `23h`；行內後備 `<= 24 MB`）。
+     - **OpenAI：** 最高支援 **`48 MB`**（快取 `23h`；行內後備 `<= 24 MB`）。
+     - **Gemini：** 透過可續傳上傳最高支援 **`50 MB`**（快取 `44h`；行內後備 `<= 18 MB`）。
+   - 完整保留雙欄排版、圖表、數學公式與表格結構，同時免除耗時的本機文字預擷取。
+2. **結構化 Markdown／純文字後備（「其他」系列、本機大模型、超大 PDF）：**
+   - 在本機將 PDF 轉換為結構化 Markdown（`<= 45 MB`），並按需優雅回退至 Zotero 即時 PDF.js 文字層、網頁快照 DOM、Zotero 全文快取（`.zotero-ft-cache`）與書目中繼資料。
+3. **按需視覺頁面算繪（`view_paper_pages` 與框選圖表發問）：**
+   - 面對掃描版 PDF 或細微圖表細節時，代理可呼叫 `view_paper_pages` 每次將最多 **4 頁**算繪為高解析度 JPEG（`1400px`），你亦可直接使用**框選圖表發問（Crop-to-Chat）**手動截取任何圖表。
 
-- **今日 / 近 7 天 / 本月** 預估 API 花費與 Token 用量。
-- **Prompt 快取節省金額**與各模型消耗明細。
-- **每月軟預算提醒：** 可設定美元門檻，接近時顯示溫和且可關閉的提示。
+---
 
-花費帳本僅留存於本機，**絕不記錄任何提問內容或論文正文**。
+## 6. 服務商原生提示詞快取
+
+若針對一份 30 頁的 PDF 連續追問 15 次，未啟用快取會令輸入費用倍增。請在 **設定 → 一般設定** 保持開啟 **啟用提示詞快取** *（預設開啟）*，以自動享有快取折扣：
+
+- **Anthropic Claude：** 在工具定義、靜態系統指令、已附加 PDF 文件及滾動對話前綴共佈置最多 **4 個臨時 `cache_control` 斷點**（快取讀取約享 **90% 折扣**；寫入為 `1.25×`）。
+- **OpenAI：** 維持系統與文獻前綴的確定性，並於 Responses API 附加不含機密的不透明雜湊 `prompt_cache_key`（視模型世代，快取讀取約享 **75%–90% 折扣**）。
+- **Google Gemini：** 自動追蹤所有模型的隱式快取命中（`cachedContentTokenCount`），**並**在 **Gemini 2.5 與 3.x** 上當 PDF 估算超過 **`32,768` tokens** 時自動建立顯式 **`cachedContents`** 快取（有效期 `30 分鐘`，剩餘 `< 10 分鐘` 時自動續期；快取讀取約享 **90% 折扣**）。
+- **DeepSeek：** 費用估算會自動計入 DeepSeek 前綴快取命中的 **90% 折扣**。
+
+---
+
+## 7. 本機用量與費用估算面板
+
+開啟 **Prism 設定 → 用量與私隱**，透明掌握各項 API 消耗：
+
+- **3 個時間維度：** **今天**（自本機午夜起）、**最近 7 天** 與 **本月**。
+- **核心指標：** 估算美元費用、**快取節省**（節省美元金額 + 快取命中 Token 數）、總 Token 數（`輸入 · 輸出`）、請求次數，以及涵蓋 `chat`、`compaction`、`extraction` 與 `embedding` 四類操作的 **按服務商及模型明細**表格。
+- **月度費用軟提醒：** 輸入任意美元金額（例如 `20`），當本月估算費用達到此門檻時，側邊欄會顯示溫和且可手動關閉的提醒橫幅（設為 `0` 即停用提醒）。
+- **單則訊息費用膠囊：** 可於 **一般設定** 切換 **顯示 Token 用量與估算費用**，決定是否在側邊欄每則回覆下方顯示 Token 與估算費用。
+- **零內容純本機帳本：** 用量數據僅儲存於你電腦的 `<ZoteroProfile>/prism-cache/usage-ledger.v1.json`（最多保留 `5,000` 筆數值紀錄；絕不跨裝置同步；**絕不記錄任何提示詞、論文標題或金鑰**）。隨時可點擊 **重設本機用量統計** 清除。
 
 <DocScreenshot
   name="spend-dashboard"
-  title="設定 — 用量與預估花費儀表板"
-  caption="於本機清晰掌握預估花費、Prompt 快取節省額與各模型使用佔比。"
-  hint="截圖佔位：Prism 設定 → 花費與私隱中的用量與花費儀表板。"
+  title="設定 — 本機用量與費用估算面板"
+  caption="完全在本機監控估算 API 費用、提示詞快取節省及各模型消耗明細。"
+  hint="擷取「Prism 設定 → 用量與私隱」畫面，展示本機用量估算指標及按模型明細表格。"
 />

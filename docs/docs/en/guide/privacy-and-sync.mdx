@@ -1,51 +1,96 @@
 ---
-title: Privacy, Sync & Customization
-description: Protect confidential papers with the fail-closed Local-Only Privacy Guardrail, configure Zotero chat sync, and personalize Prism.
+title: Semantic Index, Privacy Guardrail, Sync & Customization
+description: Build Prism's Tier 1 and Tier 2 local semantic search index, enforce the fail-closed Privacy Guardrail, choose chat sync modes, personalize Research Persona, and back up settings safely.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Privacy, Sync & Customization
+# Semantic Index, Privacy Guardrail, Sync & Customization
 
-Prism is engineered from the ground up for researchers handling unpublished manuscripts, grant proposals, peer-review drafts, and sensitive datasets.
+Prism is engineered for researchers managing multi-thousand-paper libraries alongside unpublished manuscripts, grant drafts, and confidential peer reviews.
 
-## Local-Only Privacy Guardrail (Fail-Closed)
+---
 
-Open **Settings → Spend & Privacy → Local-Only Privacy Guardrail** to designate protected **Zotero tags** (e.g., `confidential`, `unpublished`, `private`, `grant`) and **collections** (automatically covering all nested subcollections).
+## 1. Device-Local Semantic Index (Tier 1 & Tier 2 Hybrid Search)
 
-When any paper in context matches a protected tag or collection, Prism enforces a **fail-closed block** before any data can leave your computer:
+Open **Prism Settings → Semantic Index** to give Prism fast, conceptual library-wide recall—stored strictly on your local disk at `<ZoteroProfile>/prism-cache/semantic-index.v1.json` (never uploaded to WebDAV or third-party clouds).
 
-- Blocks cloud LLM chat requests, follow-ups, and history compaction.
-- Blocks cloud extraction matrix runs, vision crops, and cloud embeddings.
-- Blocks external Crossref lookups and remote HTTP MCP tool calls on protected items.
-- Offers a **one-click banner** to switch to a local loopback model (**Ollama**, **LM Studio**, or **vLLM**) so you can keep working privately.
+### Prerequisite: Configure an Embedding Model
+Assign an embedding model under **Prism Settings → Model Routing → Embedding** (for example, local Ollama **`nomic-embed-text`** or **`bge-m3`** for 100% offline indexing, or an OpenAI / Google embedding model).
+
+### Two Indexing Tiers
+
+| Tier | What It Indexes | How to Build | Best For |
+| --- | --- | --- | --- |
+| **Tier 1 (Fast Library Discovery)** | Title, authors, year, venue, up to `16` tags, abstract (`<= 1,400` chars), up to `6` child notes, and up to `14` PDF annotations (`<= 3,200` chars/item) | Click **`Build / Update Tier 1 Index`** (incremental via FNV-1a hashes) or **`Full Rebuild`**; auto-updates in the background as you edit Zotero (`2.5s` debounce) | Finding related papers across your entire library in milliseconds |
+| **Tier 2 (Deep Full-Text PDFs)** | Overlapping page-indexed PDF chunks (~`1,000` chars with `160`-char overlap, up to `80` chunks/paper) | On-demand via **`Index Current PDF`** or **`Index Collection`**, or enable **`Automatically index PDF body (Tier 2) in the background when opened`** *(off by default)* | Locating specific methods, equations, or experiments buried deep inside PDF bodies |
+
+### Hybrid Ranking & Graceful Offline Degradation
+Queries combine **dense cosine similarity (`0.72`)** and **BM25-style lexical matching (`0.28`)** via Reciprocal Rank Fusion (`k=40`), capping at `2` chunks per paper to preserve cross-paper diversity. If chunks already exist locally while your embedding API is offline, Prism degrades gracefully to **lexical-only** ranking over your indexed chunks. You can **`Cancel`** an in-progress run or click **`Clear Local Vector Index`** anytime.
+
+---
+
+## 2. Local-Only Privacy Guardrail (Fail-Closed)
+
+Open **Prism Settings → Spend & Privacy → Local-Only Privacy Guardrail** to guarantee that confidential drafts, clinical data, or unpublished manuscripts never leave your machine.
+
+### Configuration
+- Toggle **Enable Local-Only Privacy Guardrail** on.
+- Add up to **40 protected Zotero tags** (quick-add chips: `confidential`, `unpublished`, `private`) and up to **60 protected collections** (**all nested subcollections** are automatically protected too).
+- Keep **Block cloud embeddings for protected items** enabled *(default: on)*.
+
+### Fail-Closed Enforcement & Allowed Local Endpoints
+Whenever any attached paper, collection, mention, or tool lookup touches a protected item—**or if an item's metadata cannot be verified (`metadata_ambiguous`)**—Prism blocks the request **before data leaves your computer**:
+
+- Blocks cloud chat turns, follow-ups, context compaction, Extraction Matrix runs, vision crops, cloud embeddings, external Crossref lookups, and remote HTTP MCP calls.
+- **Strictly allowed endpoints:** Only true local loopback and `.local` hosts (`localhost`, `127.x.x.x`, `::1`, `0.0.0.0`, `*.local`, `*.localhost`—even remote LAN IPs are blocked for fail-closed safety).
+- **One-Click Recovery Banner:** When blocked, Prism displays an inline banner with **`Switch to {localProvider} & Retry`** (showing up to 3 configured local providers), **`Configure Local LLM`**, and **`Privacy Rules`**.
 
 <DocScreenshot
   name="privacy-guardrail"
   title="Settings — Local-Only Privacy Guardrail"
-  caption="Protect sensitive Zotero tags and collections so unpublished work never touches cloud endpoints."
+  caption="Protect sensitive Zotero tags and collections (including nested subcollections) with fail-closed local-only enforcement."
   hint="Capture Prism Settings → Spend & Privacy showing the Local-Only Privacy Guardrail tag/collection selector."
 />
 
-## Chat History Sync Modes
+---
 
-Prism stores your tree-structured chat histories natively inside Zotero—never on a third-party server. Choose your preferred storage mode under **Settings → General Settings → Chat History Sync Mode**:
+## 3. Chat History Sync Modes & What Stays Local
 
-| Mode | Best For | How It Works |
+Choose how Prism persists your branching tree conversations under **Prism Settings → General Settings → Chat History Sync Mode**:
+
+| Mode | How It Stores Conversations | Best For |
 | --- | --- | --- |
-| **Stored Child Attachment** *(Recommended)* | Zotero File Storage & WebDAV users | Stores session JSON & cropped images as hidden child attachments under the paper item—fast and clean for rich media. |
-| **Child Note** | Pure Zotero Data Sync & Group Libraries without file storage quotas | Stores text sessions inside a structured Zotero child note so conversations sync without consuming attachment quota. |
+| **Stored Child Attachment** *(Default & Recommended)* | Saves `prism-chat-history.json` (tag `_ai_chat_store`) and cropped/generated media (`prism-media-*.ext`, tag `_ai_chat_media`) as child attachments under each paper item (or `[Prism AI Research Workspace]` for Collection/Library chats) | Zotero File Storage & WebDAV users—fast, clean, and supports synced cropped figures |
+| **Child Note** | Encodes chat trees inside structured Zotero child note(s) (`data-prism-chat-store="1"`), automatically rolling over large histories across notes | Users relying solely on free **Zotero Data Sync** or Group Libraries without attachment quota |
 
-:::info Device-Local Caches
-Vector embeddings (Semantic Index), global chat search caches, usage/spend ledgers, and encrypted API keys stay strictly inside your local Zotero Profile directory and are never synced.
-:::
+### What Never Syncs (Strictly Device-Local)
+Even with Zotero Sync enabled, the following stay exclusively on your computer inside your Zotero Profile directory:
+- All **API keys**, **MCP bearer tokens**, and **web-search keys** (OS-encrypted in Zotero Login Manager).
+- **Local Semantic Index** (`prism-cache/semantic-index.v1.json`).
+- **Local Usage & Spend Ledger** (`prism-cache/usage-ledger.v1.json`).
+- **Extraction Matrix History** (`prism-cache/extraction-history.v1.json`).
+- **Local chat search caches** (`prism-cache/stores/`, `prism-cache/media/`).
 
-## Personalization & Localization
+---
 
-All personalization options live under **Settings → General Settings**:
+## 4. Research Persona & Quick Starter Prompts
 
-- **6 Display Languages (100% Plugin-Wide):** Switch live between **English (US)**, **English (UK)**, **Simplified Chinese (CN)**, **Traditional Chinese (HK)**, **Japanese (JP)**, and **Korean (KR)** across the Sidebar, Settings, Zotero menus, and Reader popups.
-- **Research Persona:** Define persistent global or **per-collection** system instructions (e.g., *"I am a computational biologist focused on single-cell RNA-seq; prioritize statistical rigor"*).
-- **Starter Prompts:** Customize the quick-launch starter cards shown on empty chats.
-- **Typography & Shortcuts:** Independently scale **UI font size** and **Chat reading font size**, and customize your sidebar toggle shortcut (default `Cmd/Ctrl + J`).
-- **Secret-Free Settings Backup:** Export your providers (excluding keys), task routing, skills, starter prompts, persona, and library actions to a clean JSON file—and import with a conflict-safe preview on another machine.
+### Research Persona (`Settings → General Settings`)
+Tailor how Prism reads and critiques papers in your field:
+- **Global Instructions (`<= 4,000` chars):** Describe your discipline, preferred mathematical notation, evaluation standards, or writing style.
+- **Per-Collection Instructions (`<= 2,500` chars each):** Add project-specific rules for individual Zotero collections (e.g., *"Grant Aim 2: focus on sample size power and clinical endpoints"*). Rules are sorted deterministically so they stay prompt-cache friendly.
+- **One-Click Pause:** Pause your persona anytime from the **`Persona`** pill in the sidebar Context Bar without losing your saved instructions.
+
+### Quick Starter Prompts (`Settings → General Settings`)
+Prism ships with **4 paper starters** and **4 synthesis starters** localized across all 6 UI languages. Customize up to **12 quick starters** (`title <= 80` chars, `prompt <= 600` chars), reorder or delete them, click **`Pin /skill…`** to turn any slash skill into a 1-click starter card, or **`Reset defaults`**.
+
+---
+
+## 5. Secret-Free Settings Backup & Multi-Device Migration
+
+Under **Prism Settings → General Settings → Settings Backup & Restore**, click **Export Settings JSON** to save a portable configuration snapshot (`schemaVersion: 1`, `secretFreeGuarantee: true`):
+
+- **Included:** Provider profiles (name, family, wire style, sanitized Base URL, active model, capability/reasoning overrides, added models), 5-slot Task Routing, per-provider effort levels, all UI/behavior preferences, Research Persona, Starter Prompts, Library `Prism Actions`, Privacy Guardrail rules, Agent Tool Permissions, Inbound/External MCP definitions, custom `SKILL.md` skills, and web search settings.
+- **Guaranteed Excluded / Scrubbed:** All API keys, MCP bearer tokens, web-search keys, sensitive HTTP headers (`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), secret environment variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), chat histories, vector index, spend ledger, and extraction history.
+- **Conflict-Safe Import:** On another computer, click **Import Settings JSON** to review a summary preview (showing which providers will be added/updated and which need API keys re-entered locally). Existing local keys for matching provider IDs are preserved automatically.

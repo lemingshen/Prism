@@ -1,66 +1,176 @@
 ---
-title: Skills, Agent Tools & MCP
-description: Run reusable slash skills, control safe Zotero mutations with Undo, use zero-key academic search, and connect MCP servers.
+title: Skills, Agent Tools, Academic Search & MCP
+description: Reference all 23 built-in / skills, author portable SKILL.md workflows, control all 25 Zotero tools with Preview/Approve/Undo, use zero-key search, and configure bidirectional MCP.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Skills, Agent Tools & MCP
+# Skills, Agent Tools, Academic Search & MCP
 
-Prism goes beyond passive Q&A: it can run reusable research workflows, search open academic databases, safely organize your Zotero library, and connect to external tools via **Model Context Protocol (MCP)**.
+Prism is a full research agent inside Zotero: it runs reusable `/` workflows, searches open academic indexes with zero API keys, proposes safe undoable edits to your Zotero library, and speaks **Model Context Protocol (MCP)** in both directions.
 
-## Built-In `/` Skills & Custom `SKILL.md`
+---
 
-Type **`/`** in the Prism composer to trigger structured workflows:
+## 1. Complete Directory of All 23 Built-In `/` Skills
 
-| Skill | Purpose |
-| --- | --- |
-| `/peer-review` | Rigorous reviewer-style critique of methodology, claims, and missing baselines |
-| `/lit-review` | Synthesize multiple papers into a coherent, cited literature review |
-| `/translate` | Faithful academic translation preserving equations and technical terms |
-| `/polish` | Academic prose editing without altering scientific meaning |
-| `/explain` | Clear, intuitive breakdown of dense theorems, proofs, or figures |
-| `/tidy-up` | Audit metadata, suggest tags, and organize library items safely |
-| `/relate` | Discover conceptual links between the current paper and your library |
+Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`). All 23 built-in skills can be inspected or toggled individually under **Prism Settings → Skills**.
 
-Open **Settings → Skills** to inspect all 20+ built-in skills, create new custom skills, or import/export portable **`SKILL.md`** files (YAML frontmatter + Markdown instructions).
+### Reading (8 Skills)
+| Command | Name | What It Does |
+| --- | --- | --- |
+| `/summarize` | Summarize Paper | Structured, citation-grounded overview (question, hypothesis, method, quantitative results, limitations, how to cite) |
+| `/compare` | Compare Papers | Multi-paper comparative table + agreements, contradictions, and open gaps across 2+ attached papers |
+| `/explain` | Explain Passage, Equation, or Figure | Intuitive breakdown of dense prose, LaTeX equations, or figures (uses `view_paper_pages` for visual charts) |
+| `/peer-review` | Peer Review & Critical Audit | Rigorous NeurIPS/Nature-style referee critique of assumptions, baselines, ablations, and reproducibility |
+| `/checklist` | Reading Checklist Skim | Rapid 4-target skim (question, method/data, headline result, caveat) staging 4–8 native PDF highlights |
+| `/relate` | Relate Paper to My Research | Connects the paper to your Research Persona and existing Zotero library, noting agreements/conflicts |
+| `/translate` | Translate Academic Passage | Faithful academic translation into your independent Target Translation Language preserving math & terminology |
+| `/polish` | Translate & Polish Academic Prose | Polishes or translates draft manuscript text without weakening or distorting scientific claims |
 
-## Safe Zotero Mutations (`Preview → Approve → Commit` + Undo)
+### Annotate (3 Skills)
+| Command | Name | What It Does |
+| --- | --- | --- |
+| `/annotate-guide` | Color-Coded PDF Study Guide | Stages 8–20 non-overlapping 5-color native PDF highlights (`yellow` question, `blue` methods, `green` results, `red` limits, `purple` definitions) |
+| `/annotate` | Targeted PDF Annotations | Locates passages matching your custom criteria and stages highlights or underlines with comments & tags |
+| `/find-annotations` | Search & Synthesize Highlights | Searches and synthesizes saved highlights, underlines, image crops, and comments across a paper, collection, or library |
 
-Prism can help you maintain your library through built-in tools:
+### Write (6 Skills)
+| Command | Name | What It Does |
+| --- | --- | --- |
+| `/lit-review` | Literature Review Synthesis | Thematic literature review synthesizing consensus, conflicts, and gaps with clickable citations |
+| `/extract-table` | Extract Comparison Table | Builds an evidence-linked Markdown comparison matrix in chat with page citations per cell |
+| `/create-note` | Create Cited Zotero Note | Drafts and stages a structured child or standalone Zotero note with citations and LaTeX math |
+| `/edit-note` | Edit Note for Clarity & Structure | Proposes surgical, diff-reviewed revisions to an existing Zotero note preserving voice & citations |
+| `/check-citations` | Audit & Strengthen Note Citations | Audits claims inside a Zotero note against your library PDFs and proposes diff edits with stronger sources |
+| `/review-note` | Review & Give Feedback on Note | **Read-only** constructive critique identifying unsupported claims, gaps, and missing counterarguments |
 
-- Create **PDF highlights & annotations**
-- Create or edit **Zotero Notes**
-- Update bibliographic **metadata** (cross-checked against Crossref)
-- Assign **tags** and organize **collections**
-- Import **Open-Access papers** by DOI / arXiv ID
+### Organize (4 Skills)
+| Command | Name | What It Does |
+| --- | --- | --- |
+| `/auto-tag` | Auto-Tag Papers | Proposes 2–5 consistent tags while prioritizing your existing Zotero tag vocabulary to avoid tag sprawl |
+| `/tag-methodology` | Tag by Methodology | Classifies papers strictly from a closed methodology tag taxonomy (or your custom override list) |
+| `/sort-collections` | Sort Papers into Collections | Recommends best-fitting existing Zotero collections with rationale and stages collection assignments |
+| `/tidy-up` | Audit & Clean Metadata/Tags | Audits missing DOIs, venues, abstracts, messy tags, and unfiled items (preserving Better BibTeX `Citation Key:` / `tex.*` lines in `Extra`) |
 
-Every write action displays an inline **Approval Card** showing the exact diff before anything touches Zotero. After committing, every batch stays **atomically undoable** with one click.
+### Research & Fast Path (2 Skills)
+| Command | Name | What It Does |
+| --- | --- | --- |
+| `/discover` | Discover Related Research Online | Searches open academic databases for related/foundational papers, deduplicates against Zotero, and offers 1-click OA import |
+| `/quick` | Quick Direct Answer (No Tools) | Instant direct reply with `disableTools: true` (skips all library/web tool loops for maximum speed) |
 
-Under **Settings → General Settings → Agent Tool Approval Policy**, you can choose **Ask approval** or **Auto-execute** independently for each mutation type.
+---
+
+## 2. Authoring, Importing & Backing Up Custom `SKILL.md` Files
+
+Open **Prism Settings → Skills** to create custom workflows, import `.md` files (**Import SKILL.md**), export your skills, toggle built-in skills on/off, or **Backup to Note / Restore** via a synced Zotero standalone note.
+
+### Portable `SKILL.md` Format
+```markdown
+---
+name: Grant Significance Check
+trigger: grant-check
+description: Evaluate how this paper supports a grant aim and stage a summary note.
+category: write
+allowed-tools: [read_paper_pages, search_library_papers, create_note]
+disable-tools: false
+enabled: true
+---
+
+Analyze the active paper specifically for NIH/NSF grant writing:
+1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
+2. Identify methodological gaps our proposal addresses.
+3. Offer to create a child Zotero note summarizing these talking points.
+```
+
+Supported frontmatter fields: `name` (or `title`), `trigger` (or `slash` / `command`), `description`, `category` (`reading | annotate | write | organize | research | custom`), `allowed-tools` (`[a, b]`, multiline YAML `- a`, or comma-separated), `disable-tools` (boolean; setting `tools: []` also disables tools), and `enabled` (boolean).
+
+---
+
+## 3. Built-In Zotero Agent Tools (`Preview → Approve → Commit` + Undo)
+
+Prism equips the model with **25 built-in tools** separated cleanly into read-only lookup tools, interactive clarification, and strictly guarded library mutations:
+
+### Read Tools (18 Total — Default: `Auto-run`)
+- **Library Read (`read_library`, 14 tools):** `get_active_paper_metadata`, `read_paper_pages` (up to `8` pages/call), `view_paper_pages` (renders up to `4` PDF pages as JPEG for vision), `search_library_papers`, `get_paper_notes`, `get_paper_annotations`, `search_annotations`, `search_library_metadata`, `search_library_fulltext`, `semantic_search_library`, `list_library_taxonomy`, `inspect_library_metadata_issues`, `read_note_content`, and `load_skill`.
+- **Web & Media Lookup (`web_lookup`, 4 tools):** `fetch_web_url` (public `http`/`https` only; blocks localhost & private IPs), `web_search`, `search_academic_papers`, and `generate_image` *(available automatically whenever an Image Generation route is configured)*.
+- **Human Clarification (1 tool):** `ask_user_questions` (interactive Clarifying Question Card).
+
+### Write Tools (7 Total — Default: `Ask before running`)
+| Tool | Capability | Safety Preview & Undo Behavior |
+| --- | --- | --- |
+| `propose_pdf_annotations` | Creates native PDF highlights & underlines in **8 Zotero colors** with comments & tags | Shows **Exact** vs **Page anchor** match badge + **`Preview`** PDF jump button; atomic Undo erases the created annotations |
+| `update_metadata` | Updates bibliographic fields, authors/creators, or `itemType` (with Crossref verification) | Field-by-field `before → after` diff; Undo restores every prior field & creator |
+| `manage_tags` | Adds (`+`) or removes (`−`) tags across items | Per-item tag diff with checkboxes; Undo restores exact previous tags |
+| `assign_collections` | Adds/removes collections by key, name, or hierarchical `'Parent / Child'` path (optionally creating missing collections) | Previews exact target paths; Undo restores memberships and removes newly created empty collections |
+| `create_note` | Creates a Markdown-rendered child or standalone Zotero note with `zotero://` links | Full rendered preview; Undo deletes the created note |
+| `edit_note` | Applies surgical find-and-replace edits to an existing Zotero note | Unified diff + multi-match selector (`Match #1`, `#2`, or `Replace all`); Undo restores original HTML |
+| `propose_import_paper` | Imports discovered papers by DOI / arXiv ID, verifies & attaches OA PDFs (`<= 80 MB`), and files into collections | Shows **`Open PDF`** / **`Open Paper`** after commit; Undo removes the imported item |
+
+### Controlling Permissions & Step Budget
+- Every write executes inside an atomic `Zotero.DB.executeTransaction` and saves a reverse snapshot so you can click **`Undo`** (and even **`Re-apply`**) inline on the Approval Card.
+- Open **Prism Settings → General Settings → Agent Tool Permissions** to set **Ask before running** or **Auto-run** per category or individually for each of the 2 read operations and 7 write operations.
+- Adjust **Max Tool Steps** (`1 – 15`, default **`6`**) in **General Settings**. Pausing for human approval or clarification never consumes your step budget.
 
 <DocScreenshot
   name="skills-and-approval-card"
   title="Slash Skills & Inline Approval Card"
-  caption="Trigger reusable / skills and preview every Zotero mutation inline with one-click Approve or Undo."
-  hint="Capture either the '/' skill command menu or an inline Approval Card showing a proposed Zotero annotation/tag/metadata edit with Approve & Undo controls."
+  caption="Run reusable / skills and review every Zotero mutation inline with per-item checkboxes, Approve, and one-click atomic Undo."
+  hint="Capture or record triggering a / skill or approving & undoing a proposed Zotero annotation/tag/metadata edit inline."
+  allowVideo
 />
 
-## Free Zero-Key Academic & Web Search
+---
 
-Even if your LLM has no built-in web search—or you don't want to pay for a search API—Prism includes a built-in zero-key multi-engine search layer spanning:
+## 4. Free Zero-Key Academic & Web Search (Plus Optional BYOK)
 
-- **Academic Indexes:** OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed
-- **General Knowledge:** Wikipedia, DuckDuckGo
+Open **Prism Settings → MCP & Web → Web & Academic Search** to configure online discovery:
 
-You can also connect your own **Tavily**, **Brave Search**, or self-hosted **SearXNG** endpoint under **Settings → MCP & Web**.
+- **7 Built-In Zero-Key Engines (all on by default; individually toggleable):**
+  - **Academic (5):** **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed (NCBI)**.
+  - **Web (2):** **DuckDuckGo** (HTML + Instant Answer fallback), **Wikipedia** (auto-selects English or Chinese for CJK queries).
+- **Optional Dedicated Search Backends:** Switch from **`Free Multi-Engine Search (Auto)`** to **Self-Hosted SearXNG** (zero key, custom JSON URL), **Tavily**, **Brave Search**, **Serper**, or **Disabled**. All BYOK/SearXNG backends automatically fall back to the free engines on failure, and API keys stay OS-encrypted in Zotero Login Manager.
+- **Max Search Results:** Configurable from **`1` to `12`** (default **`6`**).
 
-## Model Context Protocol (MCP)
+---
 
-Prism supports MCP in **both directions** under **Settings → MCP & Web**:
+## 5. Bidirectional Model Context Protocol (MCP)
 
-### 1. Built-In Local MCP Server (Expose Zotero to External Agents)
-Enable Prism's loopback HTTP MCP server (`127.0.0.1`) so external AI tools—such as **Claude Code**, **Cursor**, **Antigravity**, or custom scripts—can search your Zotero library, read full PDF text, inspect annotations, and propose library updates safely with origin CSRF checks and bearer token protection.
+Prism implements **MCP (`2025-03-26`)** in both directions under **Prism Settings → MCP & Web**.
 
-### 2. External MCP Client (Give Prism New Tools)
-Connect external MCP servers via **stdio** (local CLI tools) or **Streamable HTTP** to give Prism access to Obsidian vaults, Python sandboxes, lab databases, or custom institutional tools—each with independent Read and Write approval toggles.
+### A. Inbound Local MCP Server (Connect Claude Code, Cursor, Codex & External Agents to Zotero)
+
+Prism embeds a lightweight HTTP MCP server directly inside Zotero's built-in HTTP server at **`http://127.0.0.1:23119/prism/mcp`** (automatically tracking Zotero's configured HTTP port)—no external Node/Python sidecar required.
+
+**Security Model:** Strictly **loopback-only** (`127.0.0.1`, `::1`, `localhost`) with anti-CSRF loopback `Origin` verification (all non-loopback requests are rejected with HTTP `403`; no bearer token needed).
+
+Choose one of **4 Permission Modes**:
+
+| Mode | Exposed Tools | Behavior |
+| --- | --- | --- |
+| **`Disabled`** *(default)* | None | Endpoint off |
+| **`Read-Only`** | **11 tools** (`get_active_paper_metadata`, `search_library_metadata`, `search_library_fulltext`, `semantic_search_library`, `get_paper_annotations`, `search_annotations`, `read_paper_pages`, `get_paper_notes`, `read_note_content`, `list_library_taxonomy`, `inspect_library_metadata_issues`) | Safe library reading & semantic search only |
+| **`Additive`** | **12 tools** (Read-Only + `create_note`) | Lets external agents save new Zotero notes without a confirmation prompt |
+| **`Ask for Approval`** | **16 tools** (Additive + `edit_note`, `manage_tags`, `assign_collections`, `update_metadata`) | Every write triggers a native Zotero confirmation dialog before mutating your library |
+
+#### Client Configuration Snippet (Claude Code / Cursor / Codex / Antigravity)
+Copy this JSON directly from **Settings → MCP & Web** into your client's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "zotero-prism": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:23119/prism/mcp"
+    }
+  }
+}
+```
+
+### B. External MCP Client (Connect External Tools Into Prism)
+
+Give Prism access to Obsidian vaults, Python sandboxes, lab databases, or institutional APIs via **Settings → MCP & Web → External MCP Servers → Add Server**:
+
+- **Streamable HTTP / SSE Transport:** Enter the server URL, optional **Bearer token** (OS-encrypted in Zotero Login Manager), and optional custom HTTP headers (`Header: Value`). Automatically tracks `Mcp-Session-Id` and recovers from expired sessions (`20s` timeout).
+- **Local Stdio Subprocess Transport:** Launch desktop MCP binaries directly via Gecko's `Subprocess.sys.mjs` with **Command**, **Arguments**, and **`KEY=VALUE` Environment Variables** (`20s` timeout).
+- **Sync & Invoke:** Click **`Test & Sync Tools`** to discover and cache tools across restarts (qualified as `mcp_<server>_<tool>`). Enabled servers appear as **`/<server>`** in the composer's `/` menu.
+- **Per-Server Safety Policy:** Set each external server independently to **`Ask`** *(default — confirm every tool call)*, **`Auto-read`** *(auto-run read-only tools, confirm writes)*, **`Auto-write`**, or **`Trusted`** *(auto-run all tools on that server)*.

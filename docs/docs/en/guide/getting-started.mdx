@@ -1,24 +1,28 @@
 ---
-title: Getting Started
-description: Install Prism in Zotero 7–10, complete first-run setup, and enable automatic updates.
+title: Getting Started & Workspace Tour
+description: Install Prism in Zotero 7–10, complete 3-step setup, master all four Prism windows, keyboard shortcuts, typography scaling, and one-click SHA-512 updates.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Getting Started
+# Getting Started & Workspace Tour
 
-Prism embeds directly into Zotero's right-hand sidebar across both the **Library** view and the **PDF / EPUB / Web Snapshot** reader — with zero external accounts, zero proxy servers, and zero telemetry.
+**Prism** (`zotero-prism`) embeds directly into Zotero's right-hand sidebar across both the **Library** view and the **PDF / EPUB / Web Snapshot** reader. Everything runs locally inside Zotero—with **zero accounts**, **zero proxy servers**, and **zero telemetry**.
 
-## Requirements
+## System Requirements
 
-- **Zotero 7.0 – 10.\*** on macOS, Windows, or Linux.
-- At least one AI provider API key (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, OpenRouter, etc.) **or** a local model server (Ollama, LM Studio, vLLM).
+- **Zotero:** Version **`7.0` – `10.*`** on macOS, Windows, or Linux.
+- **AI Backend (at least one):**
+  - A **cloud API key** from OpenAI, Anthropic Claude, Google Gemini, DeepSeek, OpenRouter, or any OpenAI/Claude-compatible gateway; **or**
+  - A **local model server** such as **Ollama**, **LM Studio**, or **vLLM** (no API key or internet required).
+
+---
 
 ## 1. Install the `.xpi` Plugin
 
 1. Download the latest `zotero-prism-<version>.xpi` from [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest).
-2. Open Zotero and go to **Tools → Plugins** (or **Tools → Add-ons**).
-3. Click the gear icon (**⚙**) in the top-right corner and select **Install Plugin From File…**.
+2. Open Zotero and navigate to **Tools → Plugins** (or **Tools → Add-ons**).
+3. Click the gear icon (**⚙**) in the top-right corner and choose **Install Plugin From File…**.
 4. Select the downloaded `.xpi` file and restart Zotero if prompted.
 
 <DocScreenshot
@@ -28,38 +32,116 @@ Prism embeds directly into Zotero's right-hand sidebar across both the **Library
   hint="Capture Zotero Tools → Plugins with the gear menu open highlighting 'Install Plugin From File…'."
 />
 
-## 2. First-Run Setup
+---
 
-Open the Prism sidebar from the right-hand pane icon or press **`Cmd + J`** (macOS) / **`Ctrl + J`** (Windows & Linux).
+## 2. Open Prism & Complete First-Run Setup
 
-On your first launch, Prism shows a guided **3-step onboarding card**:
+You can toggle the Prism sidebar at any time from:
 
-1. **Choose your language** (English US/UK, Simplified Chinese, Traditional Chinese, Japanese, or Korean).
-2. **Add an AI provider** (cloud API key or local Ollama/LM Studio endpoint) and fetch available models.
-3. **Start chatting** with the currently open paper or your selected library items.
+- The **Prism icon** on Zotero's main toolbar.
+- **`Tools → Toggle Prism AI Sidebar`** in Zotero's menu bar.
+- The keyboard shortcut **`⌘J`** (macOS) / **`Ctrl+J`** (Windows & Linux).
+
+The sidebar defaults to **`380px`** wide and can be dragged smoothly between **`320px` and `680px`**.
+
+On first launch, Prism displays a **3-Step Quick Setup** card:
+
+1. **Pick your model family:** Click **OpenAI**, **Claude**, **Google Gemini**, or **Others / Ollama** to jump straight into **Prism Settings → API Providers** with the right wire format pre-selected.
+2. **Paste your API key (or local Base URL):** Keys are encrypted locally in Zotero's **Login Manager** (`Services.logins`) and never synced or exported.
+3. **Click `Test Connection` & `Fetch Models`:** Prism loads the live models available to your account and sorts them by release recency. Close Settings (**Done**) and start reading.
 
 <DocScreenshot
   name="onboarding-setup"
   title="Prism 3-Step First-Run Onboarding"
-  caption="Follow the guided setup card in the Prism sidebar to connect your first model in under two minutes."
+  caption="Follow the guided setup card in the Prism sidebar to connect your first cloud or local model in under two minutes."
   hint="Capture the Prism right-hand sidebar showing the 3-step onboarding card."
 />
 
-## 3. Automatic Updates
+---
 
-Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification. You can update in two automatic ways:
+## 3. Tour of Prism's Windows & Views
+
+Prism is organized into one embedded sidebar plus four focused native windows so heavy workflows never feel cramped:
+
+| Surface | How to Open | What It Does |
+| --- | --- | --- |
+| **Prism Sidebar** | Toolbar icon or **`⌘J` / `Ctrl+J`** | Daily reading, `@` mentions, `/` skills, inline click-to-jump citations, Crop-to-Chat, Approval Cards, and Queue Tray. |
+| **Prism Settings** | Gear icon in sidebar or **Zotero Preferences → Prism** | Configure API Providers, Model Routing, Semantic Index, MCP & Web Search, Skills, Spend & Privacy, General Settings, and Feedback. Press **`⌘K` / `Ctrl+K`** inside Settings to search any option instantly. |
+| **All Chat History** | History window button in sidebar | Browse, filter (`All` / `Pinned` / `Papers` / `Workspace`), search, rename, pin, or delete chats across your entire library. |
+| **Research Extraction Matrix** | Table icon in sidebar or **`Prism Actions ▸ Create a research table`** | Compare up to **35 papers** across **1–12 custom columns** with citation-backed cells, **Large View** pop-out, saved history, and offline `CSV`/`XLSX`/`MD`/`DOCX`/Note exports. |
+| **Visual Zoom Preview** | Click any rendered diagram, chart, or generated image | Inspect visuals at **`20%–600%`** zoom with drag-to-pan, Auto/Light/Dark backdrop toggle, Copy, Save (`.png`/`.svg`), and Save to Zotero Note. |
+
+---
+
+## 4. Language, Typography & Custom Shortcut
+
+Open **Prism Settings → General Settings** (also reachable via the **Documentation** link in the left rail):
+
+- **6 Bundled Offline UI Languages:** Choose **`Auto — follow Zotero`** or switch live without restarting between **English (US)**, **English (UK)**, **简体中文**, **繁體中文**, **日本語**, and **한국어**. Changes immediately update the sidebar, all Prism windows, Zotero menus, and Reader popups.
+- **Independent Typography Scaling:**
+  - **Chat Font Size (`11px – 20px`, default `13px`):** Adjusts message prose and composer readability.
+  - **Plugin UI Font Size (`11px – 20px`, default `13px`):** Proportionally scales all chrome (`85% – 154%`) across the sidebar, tabs, buttons, drawers, and standalone windows.
+- **Custom Sidebar Shortcut:** Pick from presets (**`Accel+J`**, **`Accel+Shift+P`**, **`Accel+Shift+A`**, **`Alt+P`**) or click **`Record custom…`** to bind your preferred key combination.
+
+---
+
+## 5. Complete Keyboard Shortcuts Reference
+
+### Sidebar & Navigation
+
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| Toggle Prism Sidebar *(customizable)* | `⌘J` | `Ctrl+J` |
+| Find in Current Chat *(auto-seeds selection)* | `⌘F` | `Ctrl+F` |
+| Next / Previous In-Chat Match | `Enter` / `⌘G` / `F3` · `⇧Enter` / `⌘⇧G` | `Enter` / `Ctrl+G` / `F3` · `Shift+Enter` / `Ctrl+Shift+G` |
+| Global Cross-Paper Chat Search | `⌘⇧F` | `Ctrl+Shift+F` |
+| Stop Active AI Stream *(when no popup is open)* | `Esc` | `Esc` |
+
+### Markdown Composer
+
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| Send Message *(or add to Queue if streaming)* | `Enter` or `⌘↵` | `Enter` or `Ctrl+Enter` |
+| Force **Send Now** *(interrupt active stream)* | `⌘⇧↵` | `Ctrl+Shift+Enter` |
+| Insert Newline / Split Block | `⇧Enter` | `Shift+Enter` |
+| Soft Line Break (`<br>`) | `⌥Enter` | `Alt+Enter` |
+| Insert Inline LaTeX Math (`$...$`) | `⌘⇧M` | `Ctrl+Shift+M` |
+| Insert Block LaTeX Math | Type `$$` + `Enter` | Type `$$` + `Enter` |
+| Recall Previous / Next Sent Prompt | `↑` / `↓` *(at start/end)* | `↑` / `↓` *(at start/end)* |
+| Navigate `@` Mention or `/` Skill Menu | `↑` / `↓`, `Enter` or `Tab`, `Esc` | `↑` / `↓`, `Enter` or `Tab`, `Esc` |
+| Move Between Markdown Table Cells | `Tab` / `⇧Tab` | `Tab` / `Shift+Tab` |
+
+### Standalone Windows
+
+| Window | Action | Shortcut |
+| --- | --- | --- |
+| **Prism Settings** | Jump to Settings Search | `⌘K` / `Ctrl+K` (`↑`/`↓` + `Enter` spotlights the matching control) |
+| **All Chat History** | Focus History Search | `⌘F` / `Ctrl+F` |
+| **Extraction Matrix** | Focus Filter / Close Window | `⌘F` / `Ctrl+F` · `⌘W` / `Ctrl+W` |
+| **Extraction Large View** | Zoom In / Out / Reset (`85%–130%`) | `⌘=` / `⌘-` / `⌘0` (`Ctrl` on Win/Linux) |
+| **Visual Zoom Preview** | Zoom In / Out / Fit / 100% / Close | `+` / `-` / `0` / `1` / `Esc` |
+
+---
+
+## 6. Automatic & One-Click Updates
+
+Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification (separate manifests exist for Stable and Beta/Prerelease channels).
 
 ### Option A: One-Click Update Inside Prism Settings
 1. Open **Prism Settings → General Settings → About & Updates**.
-2. Click **Check for Updates** (or toggle on **Automatic daily update check**).
-3. When a new version is available, click **Install vX.Y.Z**. Prism downloads, verifies the SHA-512 hash through Zotero's native `AddonManager`, installs the `.xpi`, and reloads automatically.
+2. Click **Check for Updates**, or opt in to **Automatic daily update check** *(off by default; throttled to once per 24 hours and skipped when Zotero is offline)*.
+3. When a newer version appears, click **`Install vX.Y.Z`**. Prism downloads the official GitHub `.xpi`, verifies its `sha512` digest through Zotero's `AddonManager`, installs the update, and reloads automatically.
+
+:::warning Active Stream Safety Guard
+If an AI response is still streaming when you click **Install**, Prism pauses and asks you to either wait for the reply to finish or confirm **Install Anyway** so you never lose work mid-generation.
+:::
 
 ### Option B: Zotero Background Auto-Updates
-Ensure **Tools → Plugins → ⚙ → Update Plugins Automatically** is enabled in Zotero. Zotero will periodically check and install new Prism releases automatically in the background.
+Make sure **Tools → Plugins → ⚙ → Update Plugins Automatically** is enabled in Zotero. You can also jump directly to **View Release Notes**, **Documentation**, or **Open Zotero Add-ons Manager** from the **About & Updates** card.
 
 <DocScreenshot
   name="in-app-update"
   title="General Settings — About & Updates"
-  caption="Check for updates and install verified Prism releases in one click directly inside General Settings."
+  caption="Check for updates, read release notes, or install SHA-512 verified Prism upgrades in one click inside General Settings."
   hint="Capture Prism Settings → General Settings scrolled to the About & Updates card."
 />
