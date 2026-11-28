@@ -6,6 +6,7 @@
 import {
   formatBibTeXCollection,
   formatMarkdownWithAcademicCitations,
+  resolveCitekeyFromAnchor,
   resolveCitekeysForItems,
   type AcademicCreator,
   type AcademicItemMetadata,
@@ -16,6 +17,11 @@ interface BetterBibTeXCompat {
   KeyManager?: {
     get?: (itemID: number) => { citationKey?: string; citekey?: string } | null | undefined;
   };
+}
+
+interface ItemLookupRequest {
+  key: string;
+  libraryID?: number;
 }
 
 function readBetterBibTeXKey(item: Zotero.Item): string | undefined {
@@ -68,21 +74,103 @@ function readCreators(item: Zotero.Item): AcademicCreator[] {
   }
 }
 
-async function resolveAcademicItemMetadata(
-  itemKeys: string[],
-  libraryID?: number,
-): Promise<AcademicItemMetadata[]> {
-  if (typeof Zotero === "undefined") return [];
-  const targetLib = libraryID ?? Zotero.Libraries.userLibraryID;
-  const uniqueKeys = Array.from(new Set(itemKeys.map((k) => k.trim()).filter(Boolean)));
-  const items: AcademicItemMetadata[] = [];
+function collectCandidateLibraryIDs(preferredLibID?: number, fallbackLibID?: number): number[] {
+  const libs: number[] = [];
+  const pushUnique = (id?: number) => {
+    if (typeof id === "number" && Number.isFinite(id) && !libs.includes(id)) {
+      libs.push(id);
+    }
+  };
 
-  for (const key of uniqueKeys) {
+  pushUnique(preferredLibID);
+  pushUnique(fallbackLibID);
+  if (typeof Zotero !== "undefined") {
     try {
-      const raw = await Zotero.Items.getByLibraryAndKeyAsync(targetLib, key);
-      if (!raw || raw.deleted) continue;
-      const item = raw.isAttachment?.() && raw.parentItem ? raw.parentItem : raw;
-      if (!item || item.deleted) continue;
+      pushUnique(Zotero.Libraries.userLibraryID);
+    } catch {
+      // ignore
+    }
+    try {
+      const allLibs =
+        (
+          Zotero.Libraries as unknown as {
+            getAll?: () => Array<{ libraryID: number }>;
+          }
+        ).getAll?.() ?? [];
+      for (const lib of allLibs) {
+        pushUnique(lib.libraryID);
+      }
+    } catch {
+      // Fallback to preferred + user library
+    }
+  }
+  return libs;
+}
+
+async function resolveZoteroItemAcrossLibraries(
+  key: string,
+  preferredLibID?: number,
+  fallbackLibID?: number,
+): Promise<Zotero.Item | null> {
+  if (typeof Zotero === "undefined") return null;
+  const candidateLibs = collectCandidateLibraryIDs(preferredLibID, fallbackLibID);
+  for (const libId of candidateLibs) {
+    try {
+      const raw = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
+      if (raw && !raw.deleted) {
+        const resolved = raw.isAttachment?.() && raw.parentItem ? raw.parentItem : raw;
+        if (resolved && !resolved.deleted) {
+          return resolved;
+        }
+      }
+    } catch {
+      // Try next library
+    }
+  }
+  return null;
+}
+
+async function resolveAcademicItemMetadata(
+  requests: ItemLookupRequest[],
+  defaultLibraryID?: number,
+): Promise<{
+  items: AcademicItemMetadata[];
+  /** Maps any requested key (including attachment keys) -> canonical parent `item.key` */
+  aliasToCanonicalKey: Record<string, string>;
+}> {
+  if (typeof Zotero === "undefined") {
+    return { items: [], aliasToCanonicalKey: {} };
+  }
+
+  const seenReqKeys = new Set<string>();
+  const dedupedReqs: ItemLookupRequest[] = [];
+  for (const req of requests) {
+    const cleanKey = req.key.trim();
+    if (!cleanKey) continue;
+    const sig = `${cleanKey.toLowerCase()}|${req.libraryID ?? ""}`;
+    if (seenReqKeys.has(sig)) continue;
+    seenReqKeys.add(sig);
+    dedupedReqs.push({ key: cleanKey, libraryID: req.libraryID });
+  }
+
+  const items: AcademicItemMetadata[] = [];
+  const seenCanonicalKeys = new Set<string>();
+  const aliasToCanonicalKey: Record<string, string> = {};
+
+  for (const req of dedupedReqs) {
+    try {
+      const item = await resolveZoteroItemAcrossLibraries(
+        req.key,
+        req.libraryID,
+        defaultLibraryID,
+      );
+      if (!item) continue;
+
+      aliasToCanonicalKey[req.key] = item.key;
+      aliasToCanonicalKey[item.key] = item.key;
+
+      if (seenCanonicalKeys.has(item.key)) continue;
+      seenCanonicalKeys.add(item.key);
 
       let itemType = "document";
       try {
@@ -122,7 +210,7 @@ async function resolveAcademicItemMetadata(
     }
   }
 
-  return items;
+  return { items, aliasToCanonicalKey };
 }
 
 export async function buildAcademicCopyPayload(input: {
@@ -133,13 +221,46 @@ export async function buildAcademicCopyPayload(input: {
   libraryID?: number;
 }): Promise<{ ok: boolean; text: string; message: string }> {
   const citations = input.citations ?? [];
-  const allItemKeys = [
-    ...citations.map((c) => c.itemKey),
-    ...(input.fallbackItemKeys ?? []),
-  ].filter(Boolean);
+  const lookupRequests: ItemLookupRequest[] = [];
 
-  const itemMetas = await resolveAcademicItemMetadata(allItemKeys, input.libraryID);
+  for (const cit of citations) {
+    if (cit.itemKey?.trim()) {
+      lookupRequests.push({ key: cit.itemKey.trim(), libraryID: cit.libraryID });
+    }
+    if (cit.attachmentKey?.trim()) {
+      lookupRequests.push({ key: cit.attachmentKey.trim(), libraryID: cit.libraryID });
+    }
+  }
+  for (const fallbackKey of input.fallbackItemKeys ?? []) {
+    if (fallbackKey?.trim()) {
+      lookupRequests.push({ key: fallbackKey.trim(), libraryID: input.libraryID });
+    }
+  }
+
+  const { items: itemMetas, aliasToCanonicalKey } = await resolveAcademicItemMetadata(
+    lookupRequests,
+    input.libraryID,
+  );
   const citekeyMap = resolveCitekeysForItems(itemMetas);
+
+  // Propagate canonical citekeys to every alias (e.g. attachment keys stored on citations)
+  for (const [alias, canonicalKey] of Object.entries(aliasToCanonicalKey)) {
+    const resolvedKey = citekeyMap[canonicalKey];
+    if (resolvedKey && !citekeyMap[alias]) {
+      citekeyMap[alias] = resolvedKey;
+    }
+  }
+
+  // Also link citation `attachmentKey` <-> `itemKey` if one resolved and the other did not
+  for (const cit of citations) {
+    const byItem = cit.itemKey ? citekeyMap[cit.itemKey] : undefined;
+    const byAtt = cit.attachmentKey ? citekeyMap[cit.attachmentKey] : undefined;
+    if (byAtt && cit.itemKey && !byItem) {
+      citekeyMap[cit.itemKey] = byAtt;
+    } else if (byItem && cit.attachmentKey && !byAtt) {
+      citekeyMap[cit.attachmentKey] = byItem;
+    }
+  }
 
   if (input.format === "bibtex") {
     if (itemMetas.length === 0) {
@@ -157,14 +278,37 @@ export async function buildAcademicCopyPayload(input: {
     };
   }
 
-  const fallbackItemKey =
-    input.fallbackItemKeys?.[0] ?? (itemMetas.length === 1 ? itemMetas[0]!.itemKey : undefined);
+  // Last-resort deterministic fallback from citation metadata if a cited item was deleted/unindexed
+  const usedKeysLower = new Set(Object.values(citekeyMap).map((k) => k.toLowerCase()));
+  for (const cit of citations) {
+    if (!cit.itemKey || citekeyMap[cit.itemKey]) continue;
+    const base = resolveCitekeyFromAnchor(cit);
+    let candidate = base;
+    let suffixIdx = 1;
+    while (usedKeysLower.has(candidate.toLowerCase())) {
+      candidate =
+        suffixIdx <= 25
+          ? `${base}${String.fromCharCode(97 + suffixIdx)}`
+          : `${base}_${suffixIdx + 1}`;
+      suffixIdx += 1;
+    }
+    usedKeysLower.add(candidate.toLowerCase());
+    citekeyMap[cit.itemKey] = candidate;
+  }
+
+  const rawFallbackKey = input.fallbackItemKeys?.find((k) => Boolean(k?.trim()));
+  const canonicalFallbackKey = rawFallbackKey
+    ? (aliasToCanonicalKey[rawFallbackKey] ?? rawFallbackKey)
+    : itemMetas.length === 1
+      ? itemMetas[0]!.itemKey
+      : undefined;
+
   const formatted = formatMarkdownWithAcademicCitations(
     input.markdown,
     citations,
     citekeyMap,
     input.format,
-    { fallbackItemKey },
+    { fallbackItemKey: canonicalFallbackKey },
   );
 
   const label = input.format === "latex" ? "LaTeX / Overleaf" : "Obsidian / Pandoc";
@@ -175,6 +319,6 @@ export async function buildAcademicCopyPayload(input: {
   return {
     ok: true,
     text: formatted.text,
-    message: `Copied for ${label}${suffix}.`,
+    message: `Copied as ${label}${suffix}.`,
   };
 }

@@ -20,8 +20,14 @@ import type {
   CitationAnchor,
   ExtractionCell,
   ExtractionColumn,
+  ExtractionHistorySummary,
+  ExtractionPaperItem,
+  ExtractionRow,
   ExtractionTableState,
 } from "./types";
+
+export const MAX_EXTRACTION_PAPERS = 35;
+export const MAX_EXTRACTION_HISTORY = 50;
 
 export const DEFAULT_EXTRACTION_COLUMNS: ExtractionColumn[] = [
   {
@@ -50,6 +56,492 @@ export const DEFAULT_EXTRACTION_COLUMNS: ExtractionColumn[] = [
     instruction: "Explicit limitations, assumptions, or threats to validity.",
   },
 ];
+
+export type ExtractionColumnPresetId = "ml" | "empirical" | "survey";
+
+export const EXTRACTION_COLUMN_PRESETS: Record<ExtractionColumnPresetId, ExtractionColumn[]> = {
+  ml: DEFAULT_EXTRACTION_COLUMNS.map((c) => ({ ...c })),
+  empirical: [
+    {
+      id: "research_question",
+      name: "Research Question",
+      instruction: "Primary hypothesis, objective, or research question investigated.",
+    },
+    {
+      id: "study_design",
+      name: "Study Design & Sample",
+      instruction: "Experimental design, sample size, cohort characteristics, or setting.",
+    },
+    {
+      id: "intervention",
+      name: "Intervention / Method",
+      instruction: "Treatment, experimental condition, protocol, or analytical method.",
+    },
+    {
+      id: "findings",
+      name: "Primary Findings",
+      instruction: "Key statistical results, effect sizes, or empirical outcomes.",
+    },
+    {
+      id: "limitations",
+      name: "Limitations",
+      instruction: "Threats to validity, biases, sample limits, or caveats reported.",
+    },
+  ],
+  survey: [
+    {
+      id: "contribution",
+      name: "Core Contribution",
+      instruction: "Main thesis, novel contribution, or proposed framework.",
+    },
+    {
+      id: "methodology",
+      name: "Methodology",
+      instruction: "Research approach, analytical framework, or evaluation methodology.",
+    },
+    {
+      id: "evidence",
+      name: "Evidence / Scope",
+      instruction: "Datasets, case studies, corpus, or empirical evidence analyzed.",
+    },
+    {
+      id: "key_takeaways",
+      name: "Key Takeaways",
+      instruction: "Major conclusions, comparative insights, or practical implications.",
+    },
+    {
+      id: "open_gaps",
+      name: "Open Gaps",
+      instruction: "Unresolved challenges, future directions, or noted weaknesses.",
+    },
+  ],
+};
+
+/**
+ * Filters library papers in the multi-paper picker by scope (all / Zotero selection /
+ * active paper / hierarchical collection), selected-only toggle, and multi-token search query.
+ */
+export function filterExtractionPapers(
+  papers: readonly ExtractionPaperItem[],
+  options: {
+    scopeId?: string;
+    query?: string;
+    selectedOnly?: boolean;
+    selectedKeys?: ReadonlySet<string> | readonly string[];
+  },
+): ExtractionPaperItem[] {
+  const selectedSet =
+    options.selectedKeys instanceof Set
+      ? options.selectedKeys
+      : new Set(options.selectedKeys ?? []);
+  const scopeId = (options.scopeId ?? "all").trim() || "all";
+  const tokens = (options.query ?? "")
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return papers.filter((paper) => {
+    if (options.selectedOnly && !selectedSet.has(paper.itemKey)) {
+      return false;
+    }
+
+    if (scopeId === "selected") {
+      if (!paper.isZoteroSelected) return false;
+    } else if (scopeId === "active") {
+      if (!paper.isActivePaper) return false;
+    } else if (scopeId.startsWith("col:")) {
+      const colKey = scopeId.slice(4);
+      if (colKey && !paper.collectionKeys.includes(colKey)) {
+        return false;
+      }
+    }
+
+    if (tokens.length === 0) {
+      return true;
+    }
+
+    const haystack = [
+      paper.title,
+      paper.authorsSummary,
+      paper.year ?? "",
+      paper.venue ?? "",
+      paper.tags.join(" "),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
+/**
+ * Filters extracted comparison matrix rows across paper metadata and every extracted cell/quote.
+ */
+export function filterExtractionTableRows(
+  rows: readonly ExtractionRow[],
+  columns: readonly ExtractionColumn[],
+  query: string,
+): ExtractionRow[] {
+  const tokens = query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return [...rows];
+  }
+
+  return rows.filter((row) => {
+    const parts = [
+      row.paperTitle,
+      row.authorsSummary,
+      row.year ?? "",
+      row.venue ?? "",
+      row.error ?? "",
+    ];
+    for (const col of columns) {
+      const cell = row.cells[col.id];
+      if (cell) {
+        parts.push(cell.value);
+        if (cell.quoteSnippet) parts.push(cell.quoteSnippet);
+      }
+    }
+    const haystack = parts.join(" ").toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
+/**
+ * Toggles a paper's selection in the comparison basket while respecting the maximum paper cap.
+ */
+export function togglePaperSelection(
+  selectedKeys: readonly string[],
+  itemKey: string,
+  maxCount = MAX_EXTRACTION_PAPERS,
+): { next: string[]; capped: boolean } {
+  if (selectedKeys.includes(itemKey)) {
+    return {
+      next: selectedKeys.filter((k) => k !== itemKey),
+      capped: false,
+    };
+  }
+  if (selectedKeys.length >= maxCount) {
+    return {
+      next: [...selectedKeys],
+      capped: true,
+    };
+  }
+  return {
+    next: [...selectedKeys, itemKey],
+    capped: false,
+  };
+}
+
+/**
+ * Adds all currently visible paper keys to the comparison basket up to `maxCount`.
+ */
+export function selectAllVisiblePapers(
+  selectedKeys: readonly string[],
+  visibleKeys: readonly string[],
+  maxCount = MAX_EXTRACTION_PAPERS,
+): { next: string[]; addedCount: number; capped: boolean } {
+  const seen = new Set(selectedKeys);
+  const next = [...selectedKeys];
+  let addedCount = 0;
+  let capped = false;
+
+  for (const key of visibleKeys) {
+    if (seen.has(key)) continue;
+    if (next.length >= maxCount) {
+      capped = true;
+      break;
+    }
+    seen.add(key);
+    next.push(key);
+    addedCount += 1;
+  }
+
+  return { next, addedCount, capped };
+}
+
+/**
+ * Builds a concise human-readable label for a custom multi-paper comparison table.
+ */
+export function buildCustomSelectionLabel(paperTitles: readonly string[]): string {
+  const clean = paperTitles.map((t) => t.trim()).filter(Boolean);
+  if (clean.length === 0) return "Custom Paper Comparison";
+  const shorten = (s: string, maxLen: number) =>
+    s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}…` : s;
+  if (clean.length === 1) return shorten(clean[0]!, 48);
+  if (clean.length === 2) return `${shorten(clean[0]!, 26)} vs. ${shorten(clean[1]!, 26)}`;
+  return `${clean.length} Selected Papers`;
+}
+
+// ============================================================================
+// Persistent Extraction History Helpers (Pure TypeScript, Zero DOM/Zotero Deps)
+// ============================================================================
+
+export interface ExtractionHistoryStoreData {
+  version: 1;
+  tables: ExtractionTableState[];
+  pinnedIds: string[];
+}
+
+export function createEmptyExtractionHistoryStore(): ExtractionHistoryStoreData {
+  return {
+    version: 1,
+    tables: [],
+    pinnedIds: [],
+  };
+}
+
+/**
+ * Computes a lightweight summary card for an extraction matrix to display in the History list.
+ */
+export function summarizeExtractionTable(
+  table: ExtractionTableState,
+  pinned = false,
+): ExtractionHistorySummary {
+  let citationCount = 0;
+  for (const row of table.rows) {
+    for (const col of table.columns) {
+      if (row.cells[col.id]?.pageNumber) {
+        citationCount += 1;
+      }
+    }
+  }
+  return {
+    id: table.id,
+    title: table.title,
+    sourceLabel: table.sourceLabel,
+    modelLabel: table.modelLabel,
+    paperCount: table.rows.length,
+    completedCount: table.completedCount,
+    columnCount: table.columns.length,
+    columnNames: table.columns.map((c) => c.name).filter(Boolean),
+    citationCount,
+    createdAt: table.createdAt,
+    updatedAt: table.updatedAt,
+    pinned,
+    running: table.running,
+  };
+}
+
+/**
+ * Sorts extraction history summaries with pinned matrices first, then most recently updated.
+ */
+export function sortExtractionHistorySummaries(
+  summaries: readonly ExtractionHistorySummary[],
+): ExtractionHistorySummary[] {
+  return [...summaries].sort((a, b) => {
+    const aPin = a.pinned ? 1 : 0;
+    const bPin = b.pinned ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/**
+ * Safely parses persisted `extraction-history.v1.json`, clearing stale `running: true` flags
+ * left over from an unexpected crash or window close.
+ */
+export function parseExtractionHistoryStore(raw: unknown): ExtractionHistoryStoreData {
+  if (!raw || typeof raw !== "object") {
+    return createEmptyExtractionHistoryStore();
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawTables = Array.isArray(obj.tables) ? obj.tables : [];
+  const rawPinned = Array.isArray(obj.pinnedIds) ? obj.pinnedIds : [];
+
+  const tables: ExtractionTableState[] = [];
+  const seenIds = new Set<string>();
+  for (const entry of rawTables) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id || seenIds.has(id)) continue;
+    const columns = Array.isArray(rec.columns)
+      ? (rec.columns as ExtractionColumn[]).filter(
+          (c) => Boolean(c && typeof c.id === "string" && typeof c.name === "string"),
+        )
+      : [];
+    const rows = Array.isArray(rec.rows)
+      ? (rec.rows as ExtractionRow[]).filter(
+          (r) => Boolean(r && typeof r.itemKey === "string" && typeof r.paperTitle === "string"),
+        )
+      : [];
+    if (columns.length === 0 || rows.length === 0) continue;
+
+    seenIds.add(id);
+    const createdAt =
+      typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt)
+        ? rec.createdAt
+        : Date.now();
+    const updatedAt =
+      typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt)
+        ? rec.updatedAt
+        : createdAt;
+    tables.push({
+      id,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : "Extraction Matrix",
+      sourceLabel:
+        typeof rec.sourceLabel === "string" && rec.sourceLabel.trim()
+          ? rec.sourceLabel.trim()
+          : typeof rec.title === "string"
+            ? rec.title.trim()
+            : "Extraction Matrix",
+      modelLabel:
+        typeof rec.modelLabel === "string" && rec.modelLabel.trim()
+          ? rec.modelLabel.trim()
+          : undefined,
+      columns,
+      rows: rows.map((r) => ({
+        ...r,
+        status: r.status === "extracting" || r.status === "pending" ? "error" : r.status,
+        error:
+          r.status === "extracting" || r.status === "pending"
+            ? r.error || "Interrupted"
+            : r.error,
+        cells: r.cells && typeof r.cells === "object" ? r.cells : {},
+      })),
+      running: false,
+      completedCount:
+        typeof rec.completedCount === "number" && Number.isFinite(rec.completedCount)
+          ? Math.max(0, Math.min(rows.length, rec.completedCount))
+          : rows.filter((r) => r.status === "done").length,
+      totalCount: rows.length,
+      createdAt,
+      updatedAt,
+    });
+    if (tables.length >= MAX_EXTRACTION_HISTORY) break;
+  }
+
+  const validIds = new Set(tables.map((t) => t.id));
+  const pinnedIds = Array.from(
+    new Set(
+      rawPinned
+        .filter((id): id is string => typeof id === "string" && validIds.has(id.trim()))
+        .map((id) => id.trim()),
+    ),
+  );
+
+  return {
+    version: 1,
+    tables,
+    pinnedIds,
+  };
+}
+
+/**
+ * Inserts or updates a table in extraction history, preserving pinned entries when pruning
+ * beyond `maxEntries`.
+ */
+export function upsertExtractionHistory(
+  store: ExtractionHistoryStoreData,
+  table: ExtractionTableState,
+  maxEntries = MAX_EXTRACTION_HISTORY,
+): ExtractionHistoryStoreData {
+  if (!table.id || table.rows.length === 0) {
+    return store;
+  }
+  const cloned: ExtractionTableState = {
+    ...table,
+    columns: table.columns.map((c) => ({ ...c })),
+    rows: table.rows.map((r) => ({ ...r, cells: { ...r.cells } })),
+  };
+  const withoutExisting = store.tables.filter((t) => t.id !== cloned.id);
+  const combined = [cloned, ...withoutExisting].sort((a, b) => b.updatedAt - a.updatedAt);
+
+  const pinnedSet = new Set(store.pinnedIds);
+  let trimmed = combined;
+  if (combined.length > maxEntries) {
+    const pinned = combined.filter((t) => pinnedSet.has(t.id));
+    const unpinned = combined.filter((t) => !pinnedSet.has(t.id));
+    const unpinnedBudget = Math.max(0, maxEntries - pinned.length);
+    trimmed = [...pinned, ...unpinned.slice(0, unpinnedBudget)].sort(
+      (a, b) => b.updatedAt - a.updatedAt,
+    );
+  }
+
+  const survivingIds = new Set(trimmed.map((t) => t.id));
+  return {
+    version: 1,
+    tables: trimmed,
+    pinnedIds: store.pinnedIds.filter((id) => survivingIds.has(id)),
+  };
+}
+
+export function renameExtractionHistoryEntry(
+  store: ExtractionHistoryStoreData,
+  id: string,
+  rawTitle: string,
+): { store: ExtractionHistoryStoreData; updated?: ExtractionTableState } {
+  const cleanTitle = rawTitle.trim().slice(0, 120);
+  if (!cleanTitle) {
+    return { store };
+  }
+  let updated: ExtractionTableState | undefined;
+  const tables = store.tables.map((t) => {
+    if (t.id !== id) return t;
+    updated = {
+      ...t,
+      title: cleanTitle,
+      sourceLabel: cleanTitle,
+      updatedAt: Date.now(),
+    };
+    return updated;
+  });
+  return {
+    store: { ...store, tables },
+    updated,
+  };
+}
+
+export function togglePinExtractionHistoryEntry(
+  store: ExtractionHistoryStoreData,
+  id: string,
+): ExtractionHistoryStoreData {
+  if (!store.tables.some((t) => t.id === id)) {
+    return store;
+  }
+  const exists = store.pinnedIds.includes(id);
+  return {
+    ...store,
+    pinnedIds: exists ? store.pinnedIds.filter((p) => p !== id) : [...store.pinnedIds, id],
+  };
+}
+
+export function deleteExtractionHistoryEntry(
+  store: ExtractionHistoryStoreData,
+  id: string,
+): ExtractionHistoryStoreData {
+  return {
+    ...store,
+    tables: store.tables.filter((t) => t.id !== id),
+    pinnedIds: store.pinnedIds.filter((p) => p !== id),
+  };
+}
+
+export function filterExtractionHistorySummaries(
+  summaries: readonly ExtractionHistorySummary[],
+  query: string,
+): ExtractionHistorySummary[] {
+  const tokens = query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return [...summaries];
+  }
+  return summaries.filter((item) => {
+    const haystack = [item.title, item.sourceLabel, item.columnNames.join(" ")]
+      .join(" ")
+      .toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
 
 // eslint-disable-next-line no-control-regex
 const XML_ILLEGAL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
@@ -184,8 +676,160 @@ export function buildZipArchive(entries: ZipEntryInput[]): Uint8Array {
 }
 
 // ============================================================================
-// FR-9.1 Extraction Prompt & Structured Per-Cell Citation Parser
+// FR-9.1 Smart Context-Aware Page Selection, Extraction Prompt & JSON Parser
 // ============================================================================
+
+export interface ExtractionPageInput {
+  pageNumber: number;
+  text: string;
+}
+
+const EXTRACTION_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "that",
+  "this",
+  "from",
+  "what",
+  "how",
+  "why",
+  "does",
+  "are",
+  "can",
+  "you",
+  "about",
+  "paper",
+  "papers",
+  "study",
+  "used",
+  "using",
+  "extract",
+  "reported",
+  "primary",
+  "core",
+  "key",
+]);
+
+function tokenizeExtractionQuery(query: string): string[] {
+  return query
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !EXTRACTION_STOP_WORDS.has(w));
+}
+
+function isLikelyReferencesOnlyPage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const lines = trimmed.split(/\n+/);
+  const startsWithRefs = /^(?:#+\s*)?(?:references|bibliography)\b/i.test(trimmed.slice(0, 120));
+  const citationLines = lines.filter((line) =>
+    /^(?:\[\d+\]|\d+\.\s+[A-Z]|.+?\(\d{4}\)|.*(?:arXiv|Proceedings of|IEEE|NeurIPS|ICML|ICLR|CVPR|ACL)\b)/i.test(
+      line.trim(),
+    ),
+  ).length;
+  return startsWithRefs || (lines.length >= 8 && citationLines / lines.length >= 0.65);
+}
+
+/**
+ * Selects pages for structured matrix extraction using the active model's context window:
+ * - Includes ALL pages in order whenever the paper fits cleanly inside the context budget
+ *   (typical 8–22 page arXiv/conference papers are read cover-to-cover so Experiments and
+ *   Limitations are never missed).
+ * - For very long monographs/theses, prioritizes Pages 1–2 (Abstract/Intro), Conclusion &
+ *   Limitations pages, and top column-query-matched pages while deprioritizing pure
+ *   bibliography pages.
+ */
+export function selectExtractionPagesForPaper<T extends ExtractionPageInput>(
+  pages: readonly T[],
+  columnQuery: string,
+  options?: {
+    contextWindowTokens?: number;
+    maxCharsPerPage?: number;
+  },
+): T[] {
+  if (pages.length === 0) return [];
+  const ctx = Math.max(4_096, options?.contextWindowTokens ?? 128_000);
+  const perPageCap = options?.maxCharsPerPage ?? 6_000;
+
+  // Budget ~25–35% of context window for paper text (capped cleanly for speed & cost)
+  const charBudget =
+    ctx >= 96_000 ? 68_000 : ctx >= 48_000 ? 48_000 : ctx >= 24_000 ? 32_000 : 18_000;
+  const maxPages = ctx >= 96_000 ? 22 : ctx >= 48_000 ? 14 : ctx >= 24_000 ? 10 : 6;
+
+  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const totalChars = sorted.reduce((sum, p) => sum + Math.min(p.text.length, perPageCap), 0);
+
+  if (sorted.length <= maxPages && totalChars <= charBudget) {
+    return sorted;
+  }
+
+  const chosen = new Map<number, T>();
+  let usedChars = 0;
+
+  const tryAdd = (page: T | undefined): boolean => {
+    if (!page || chosen.has(page.pageNumber)) return false;
+    const len = Math.min(page.text.length, perPageCap);
+    if (chosen.size > 0 && (chosen.size >= maxPages || usedChars + len > charBudget)) {
+      return false;
+    }
+    chosen.set(page.pageNumber, page);
+    usedChars += len;
+    return true;
+  };
+
+  // 1. Always preserve Front Matter (Pages 1–2: Title, Abstract, Intro)
+  tryAdd(sorted[0]);
+  tryAdd(sorted[1]);
+
+  // 2. Preserve the strongest Conclusion / Limitations page (often near the end of main body)
+  const bodyPages = sorted.filter((p) => !isLikelyReferencesOnlyPage(p.text));
+  const conclusionCandidate = [...bodyPages]
+    .reverse()
+    .find((p) =>
+      /\b(?:limitations?|conclusion|concluding remarks|discussion|threats to validity|future work)\b/i.test(
+        p.text,
+      ),
+    );
+  tryAdd(conclusionCandidate ?? bodyPages[bodyPages.length - 1]);
+
+  // 3. Fill remaining budget with highest column-query-relevant pages (deprioritizing pure references)
+  const queryTerms = tokenizeExtractionQuery(columnQuery);
+  const scored = sorted
+    .filter((p) => !chosen.has(p.pageNumber))
+    .map((p) => {
+      const lower = p.text.toLowerCase();
+      let score = 0;
+      let uniqueHits = 0;
+      for (const term of queryTerms) {
+        if (lower.includes(term)) {
+          uniqueHits += 1;
+          let count = 0;
+          let idx = 0;
+          while (count < 4 && (idx = lower.indexOf(term, idx)) !== -1) {
+            count += 1;
+            idx += term.length;
+          }
+          score += 1 + Math.log1p(count);
+        }
+      }
+      score += uniqueHits * 1.4;
+      if (isLikelyReferencesOnlyPage(p.text)) {
+        score -= 10;
+      }
+      return { page: p, score };
+    })
+    .sort((a, b) => b.score - a.score || a.page.pageNumber - b.page.pageNumber);
+
+  for (const entry of scored) {
+    if (chosen.size >= maxPages) break;
+    tryAdd(entry.page);
+  }
+
+  return Array.from(chosen.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+}
 
 export function buildExtractionPromptForPaper(input: {
   paperTitle: string;
@@ -194,22 +838,33 @@ export function buildExtractionPromptForPaper(input: {
   venue?: string;
   pages: Array<{ pageNumber: number; text: string }>;
   columns: ExtractionColumn[];
+  maxCharsPerPage?: number;
+  strictRetry?: boolean;
 }): { system: string; user: string } {
+  const perPageCap = input.maxCharsPerPage ?? 6000;
   const colSpecs = input.columns
     .map((c) => `- "${c.id}" (${c.name}): ${c.instruction || c.name}`)
     .join("\n");
+  const sampleColId = input.columns[0]?.id || "dataset";
 
   const system = [
     "You are a meticulous systematic-review data extraction assistant.",
-    "Extract concise, factual entries for each requested column strictly from the provided paper excerpts.",
-    "For every cell, include the exact 1-based `pageNumber` and a short verbatim `quoteSnippet` (<= 160 chars) supporting the extracted value.",
-    'If a field is genuinely not reported in the provided excerpts, set `value` to "Not reported".',
-    "Return ONLY valid JSON matching this exact schema (no markdown commentary outside JSON):",
-    '{ "cells": { "<columnId>": { "value": "concise summary", "pageNumber": 1, "quoteSnippet": "exact supporting quote" } } }',
-  ].join("\n");
+    "Extract crisp, scannable, factual entries (<= 45 words per cell: compact phrases or 1–2 short sentences, never long paragraphs) for each requested column strictly from the provided paper excerpts.",
+    "For every reported cell, include the exact 1-based integer `pageNumber` (matching `--- PAGE N ---`) and a short verbatim `quoteSnippet` (<= 160 chars) copied from that page.",
+    'If a field is genuinely not reported anywhere in the provided excerpts, set `value` to "Not reported" and omit `pageNumber` and `quoteSnippet`.',
+    "Keep reasoning brief and return ONLY a single valid JSON object (no prose before or after, no trailing commas).",
+    "Use valid JSON string escaping (double any backslash in math/LaTeX, e.g., \\\\pi_0).",
+    `Required JSON schema (use the exact column IDs listed in the user message):`,
+    `{"cells":{"${sampleColId}":{"value":"concise factual summary","pageNumber":1,"quoteSnippet":"verbatim supporting quote"}}}`,
+    input.strictRetry
+      ? "IMPORTANT: Your previous attempt did not yield valid JSON. Output ONLY the compact raw JSON object starting with `{` and ending with `}` immediately."
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const pageBlocks = input.pages
-    .map((p) => `--- PAGE ${p.pageNumber} ---\n${p.text.slice(0, 6000)}`)
+    .map((p) => `--- PAGE ${p.pageNumber} ---\n${p.text.slice(0, perPageCap)}`)
     .join("\n\n");
 
   const user = [
@@ -218,7 +873,7 @@ export function buildExtractionPromptForPaper(input: {
     input.year ? `Year: ${input.year}` : "",
     input.venue ? `Venue: ${input.venue}` : "",
     "",
-    "Columns to extract:",
+    "Columns to extract (use each quoted ID verbatim as the key inside `cells`):",
     colSpecs,
     "",
     "Paper excerpts:",
@@ -230,63 +885,343 @@ export function buildExtractionPromptForPaper(input: {
   return { system, user };
 }
 
-export function parseExtractionModelResponse(
+function normalizeColumnKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function isNotReportedCellText(raw: string): boolean {
+  const norm = raw.trim().toLowerCase();
+  return (
+    !norm ||
+    norm === "not reported" ||
+    norm === "n/a" ||
+    norm === "na" ||
+    norm === "none reported" ||
+    norm === "not specified" ||
+    norm === "not mentioned" ||
+    norm === "—" ||
+    norm === "-"
+  );
+}
+
+/**
+ * Repairs common LLM JSON formatting glitches inside structured extraction responses:
+ * - Unescaped LaTeX backslashes inside string literals (e.g. `\pi_0`, `\alpha`, `\text{...}`)
+ * - Literal unescaped newlines/tabs inside JSON strings
+ * - Trailing commas before `}` or `]`
+ */
+export function repairExtractionJson(raw: string): string {
+  let out = "";
+  let inString = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\r") {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") {
+      out += "\\n";
+      i += 1;
+      continue;
+    }
+    if (ch === "\t") {
+      out += "\\t";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (next === undefined) {
+        out += "\\\\";
+        i += 1;
+        continue;
+      }
+      // Valid JSON escape sequences: \" \\ \/ \b \f \n \r \t \uXXXX
+      const isSimpleValid =
+        next === '"' ||
+        next === "\\" ||
+        next === "/" ||
+        next === "b" ||
+        next === "f" ||
+        next === "n" ||
+        next === "r" ||
+        next === "t";
+      const isValidUnicode =
+        next === "u" && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 2, i + 6));
+      // Guard against LaTeX macros that start with valid JSON escape letters like `\beta`, `\frac`, `\nabla`, `\rho`, `\tau`, `\text`
+      const nextAfter = raw[i + 2] ?? "";
+      const looksLikeLatexWord =
+        (next === "b" || next === "f" || next === "n" || next === "r" || next === "t") &&
+        /[a-zA-Z]/.test(nextAfter);
+
+      if ((isSimpleValid && !looksLikeLatexWord) || isValidUnicode) {
+        out += ch + next;
+        i += 2;
+      } else {
+        // Double the backslash so LaTeX (`\pi_0`, `\beta`, `\frac`, `\text`) parses cleanly
+        out += "\\\\" + next;
+        i += 2;
+      }
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  // Strip trailing commas before closing braces/brackets
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+function tryParseRootObject(candidate: string): Record<string, unknown> | null {
+  const attempts = [candidate, repairExtractionJson(candidate)];
+  for (const text of attempts) {
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const root = parsed as Record<string, unknown>;
+        if (root.cells && typeof root.cells === "object" && !Array.isArray(root.cells)) {
+          return root.cells as Record<string, unknown>;
+        }
+        return root;
+      }
+    } catch {
+      // Try next strategy
+    }
+  }
+  return null;
+}
+
+/**
+ * Rescues individually completed `"colKey": { ... }` objects from a truncated JSON response
+ * when the model was cut off mid-stream before closing the outer JSON object.
+ */
+function recoverPartialColumnEntries(
+  raw: string,
+  columns: ExtractionColumn[],
+): Record<string, unknown> | null {
+  const repaired = repairExtractionJson(raw);
+  const recovered: Record<string, unknown> = {};
+  let found = 0;
+
+  for (const col of columns) {
+    const candidateKeys = Array.from(
+      new Set([col.id, col.name, col.id.toLowerCase(), col.name.toLowerCase()]),
+    ).filter(Boolean);
+    for (const key of candidateKeys) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const keyRe = new RegExp(`"${escaped}"\\s*:\\s*\\{`, "i");
+      const match = keyRe.exec(repaired);
+      if (!match) continue;
+      const braceStart = match.index + match[0].length - 1;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      let braceEnd = -1;
+      for (let i = braceStart; i < repaired.length; i += 1) {
+        const c = repaired[i]!;
+        if (inStr) {
+          if (esc) {
+            esc = false;
+          } else if (c === "\\") {
+            esc = true;
+          } else if (c === '"') {
+            inStr = false;
+          }
+          continue;
+        }
+        if (c === '"') {
+          inStr = true;
+        } else if (c === "{") {
+          depth += 1;
+        } else if (c === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            braceEnd = i;
+            break;
+          }
+        }
+      }
+      if (braceEnd > braceStart) {
+        const slice = repaired.slice(braceStart, braceEnd + 1);
+        try {
+          const parsedCell = JSON.parse(slice) as unknown;
+          if (parsedCell && typeof parsedCell === "object") {
+            recovered[col.id] = parsedCell;
+            found += 1;
+            break;
+          }
+        } catch {
+          // Skip malformed partial slice
+        }
+      }
+    }
+  }
+
+  return found > 0 ? recovered : null;
+}
+
+export interface ParsedExtractionResponseResult {
+  cells: Record<string, ExtractionCell>;
+  /** True when at least one requested column was successfully parsed from structured JSON */
+  parsedOk: boolean;
+  /** Number of requested columns found in the model's JSON payload */
+  matchedColumns: number;
+  /** True when partial recovery salvaged entries from truncated JSON */
+  recoveredFromPartial: boolean;
+  /** True when the model produced no visible text at all */
+  emptyResponse: boolean;
+}
+
+/**
+ * Resilient structured JSON parser for matrix extraction responses with detailed status so
+ * empty/unparseable responses are never silently misreported as `✓ Done` with all "Not reported".
+ */
+export function parseExtractionModelResponseDetailed(
   rawText: string,
   columns: ExtractionColumn[],
-  meta: { itemKey: string; attachmentKey?: string },
-): Record<string, ExtractionCell> {
+  meta: { itemKey: string; attachmentKey?: string; validPages?: ReadonlySet<number> },
+): ParsedExtractionResponseResult {
   const out: Record<string, ExtractionCell> = {};
-  const trimmed = rawText.trim();
+  // Strip any leaked `<think>...</think>` blocks emitted inline by third-party proxies
+  const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 
-  // Extract JSON object from fenced ```json ... ``` or outermost { ... }
-  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidateJson = fencedMatch?.[1]?.trim() ?? (() => {
-    const first = trimmed.indexOf("{");
-    const last = trimmed.lastIndexOf("}");
-    return first !== -1 && last > first ? trimmed.slice(first, last + 1) : trimmed;
-  })();
-
-  let parsedObj: Record<string, unknown> | null = null;
-  try {
-    const parsed = JSON.parse(candidateJson) as unknown;
-    if (parsed && typeof parsed === "object") {
-      const root = parsed as Record<string, unknown>;
-      parsedObj =
-        root.cells && typeof root.cells === "object"
-          ? (root.cells as Record<string, unknown>)
-          : root;
+  if (!stripped) {
+    for (const col of columns) {
+      out[col.id] = {
+        columnId: col.id,
+        value: "Not reported",
+        itemKey: meta.itemKey,
+        attachmentKey: meta.attachmentKey,
+      };
     }
-  } catch {
-    parsedObj = null;
+    return {
+      cells: out,
+      parsedOk: false,
+      matchedColumns: 0,
+      recoveredFromPartial: false,
+      emptyResponse: true,
+    };
   }
+
+  // Extract JSON candidate from fenced ```json ... ``` or outermost `{ ... }`
+  const fencedMatch = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidateJson =
+    fencedMatch?.[1]?.trim() ??
+    (() => {
+      const first = stripped.indexOf("{");
+      const last = stripped.lastIndexOf("}");
+      return first !== -1 && last > first ? stripped.slice(first, last + 1) : stripped;
+    })();
+
+  let parsedObj = tryParseRootObject(candidateJson);
+  let recoveredFromPartial = false;
+
+  if (!parsedObj && fencedMatch?.[1]) {
+    // Also try outermost `{ ... }` across full response in case a prose fence came first
+    const first = stripped.indexOf("{");
+    const last = stripped.lastIndexOf("}");
+    if (first !== -1 && last > first) {
+      parsedObj = tryParseRootObject(stripped.slice(first, last + 1));
+    }
+  }
+
+  if (!parsedObj) {
+    parsedObj = recoverPartialColumnEntries(stripped, columns);
+    if (parsedObj) {
+      recoveredFromPartial = true;
+    }
+  }
+
+  // Build normalized lookup table so minor casing/slug drift (`Model Architecture` / `model_architecture`) still matches
+  const normalizedEntries = new Map<string, unknown>();
+  if (parsedObj) {
+    for (const [k, v] of Object.entries(parsedObj)) {
+      normalizedEntries.set(k, v);
+      normalizedEntries.set(k.toLowerCase(), v);
+      const norm = normalizeColumnKey(k);
+      if (norm && !normalizedEntries.has(norm)) {
+        normalizedEntries.set(norm, v);
+      }
+    }
+  }
+
+  let matchedColumns = 0;
 
   for (const col of columns) {
     const rawEntry =
       parsedObj?.[col.id] ??
       parsedObj?.[col.name] ??
-      parsedObj?.[col.name.toLowerCase()];
+      normalizedEntries.get(col.id.toLowerCase()) ??
+      normalizedEntries.get(col.name.toLowerCase()) ??
+      normalizedEntries.get(normalizeColumnKey(col.id)) ??
+      normalizedEntries.get(normalizeColumnKey(col.name));
 
     if (typeof rawEntry === "string") {
-      out[col.id] = {
-        columnId: col.id,
-        value: rawEntry.trim() || "Not reported",
-        itemKey: meta.itemKey,
-        attachmentKey: meta.attachmentKey,
-      };
-    } else if (rawEntry && typeof rawEntry === "object") {
-      const obj = rawEntry as Record<string, unknown>;
-      const val = String(obj.value ?? obj.text ?? obj.summary ?? "").trim() || "Not reported";
-      const pageNum = Number(obj.pageNumber ?? obj.page);
-      const quote = typeof obj.quoteSnippet === "string"
-        ? obj.quoteSnippet.trim()
-        : typeof obj.quote === "string"
-          ? obj.quote.trim()
-          : undefined;
+      matchedColumns += 1;
+      const val = rawEntry.trim() || "Not reported";
       out[col.id] = {
         columnId: col.id,
         value: val,
-        pageNumber: Number.isFinite(pageNum) && pageNum > 0 ? Math.round(pageNum) : undefined,
-        quoteSnippet: quote || undefined,
+        itemKey: meta.itemKey,
+        attachmentKey: meta.attachmentKey,
+      };
+    } else if (rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)) {
+      matchedColumns += 1;
+      const obj = rawEntry as Record<string, unknown>;
+      const rawVal = obj.value ?? obj.text ?? obj.summary ?? obj.answer ?? "";
+      const val =
+        (Array.isArray(rawVal)
+          ? rawVal.map((v) => String(v ?? "").trim()).filter(Boolean).join("; ")
+          : String(rawVal ?? "").trim()) || "Not reported";
+      const notReported = isNotReportedCellText(val);
+      const rawPage = obj.pageNumber ?? obj.page ?? obj.page_number;
+      const pageNum = typeof rawPage === "string"
+        ? Number(rawPage.replace(/[^\d]/g, ""))
+        : Number(rawPage);
+      const validPageNum =
+        !notReported && Number.isFinite(pageNum) && pageNum > 0
+          ? Math.round(pageNum)
+          : undefined;
+      const rawQuote =
+        typeof obj.quoteSnippet === "string"
+          ? obj.quoteSnippet
+          : typeof obj.quote === "string"
+            ? obj.quote
+            : typeof obj.quote_snippet === "string"
+              ? obj.quote_snippet
+              : undefined;
+      const cleanQuote =
+        !notReported && rawQuote ? rawQuote.trim().replace(/^["“]+|["”]+$/g, "").trim() : undefined;
+
+      out[col.id] = {
+        columnId: col.id,
+        value: val,
+        pageNumber: validPageNum,
+        quoteSnippet: cleanQuote || undefined,
         itemKey: meta.itemKey,
         attachmentKey: meta.attachmentKey,
       };
@@ -300,7 +1235,21 @@ export function parseExtractionModelResponse(
     }
   }
 
-  return out;
+  return {
+    cells: out,
+    parsedOk: Boolean(parsedObj) && matchedColumns > 0,
+    matchedColumns,
+    recoveredFromPartial,
+    emptyResponse: false,
+  };
+}
+
+export function parseExtractionModelResponse(
+  rawText: string,
+  columns: ExtractionColumn[],
+  meta: { itemKey: string; attachmentKey?: string },
+): Record<string, ExtractionCell> {
+  return parseExtractionModelResponseDetailed(rawText, columns, meta).cells;
 }
 
 // ============================================================================

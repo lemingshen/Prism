@@ -21,3 +21,5 @@ prism-menu-add-to-chat = Prism チャットに追加
 prism-menu-compare-papers = 選択した論文を Prism で比較
 prism-menu-extract-selected = Prism で比較表を抽出
 prism-menu-ask-collection = このコレクションを Prism に質問
+prism-menu-actions-submenu = Prism アクション
+prism-menu-add-custom-action = カスタムアクションを追加…

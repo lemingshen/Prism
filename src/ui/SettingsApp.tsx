@@ -4,6 +4,10 @@ import {
   DEFAULT_AGENT_APPROVAL_POLICY,
   sanitizeAgentApprovalPolicy,
 } from "../core/agentApproval";
+import {
+  DEFAULT_SEND_WHILE_STREAMING_MODE,
+  sanitizeSendWhileStreamingMode,
+} from "../core/chat/messageQueue";
 import { PLUGIN_NAME } from "../core/config";
 import {
   createTranslator,
@@ -12,6 +16,10 @@ import {
   type I18nKey,
   type UiLocalePreference,
 } from "../core/i18n";
+import {
+  DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  sanitizeLibraryActionsConfig,
+} from "../core/libraryActions";
 import { DEFAULT_RESEARCH_PERSONA, resolveTargetResponseLanguage } from "../core/persona";
 import { DEFAULT_PRIVACY_GUARD_CONFIG, isPrivacyGuardActive } from "../core/privacyGuard";
 import { clampFontSize, clampMaxToolSteps, clampUiFontSize } from "../core/providers/catalog";
@@ -35,6 +43,7 @@ import {
   type FeedbackSubmitResult,
   type HostToUiMessage,
   type LibraryCollectionOption,
+  type LibraryContextActionsConfig,
   type ModelsListResult,
   type PrivacyGuardConfig,
   type ProviderCategory,
@@ -42,6 +51,7 @@ import {
   type ProviderSaveInput,
   type ResearchPersonaConfig,
   type SemanticIndexStatus,
+  type SendWhileStreamingMode,
   type SettingsBackupImportPreview,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
@@ -151,6 +161,9 @@ export function SettingsApp(): JSX.Element {
   const [maxToolSteps, setMaxToolSteps] = useState<number>(6);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
+    DEFAULT_SEND_WHILE_STREAMING_MODE,
+  );
   const [enableProviderNativeTools, setEnableProviderNativeTools] = useState<boolean>(true);
   const [enablePromptCaching, setEnablePromptCaching] = useState<boolean>(true);
   const [autoTaskRouting, setAutoTaskRouting] = useState<boolean>(true);
@@ -161,6 +174,10 @@ export function SettingsApp(): JSX.Element {
   const [uiLocale, setUiLocale] = useState<UiLocalePreference>("auto");
   const [zoteroLocale, setZoteroLocale] = useState<string>("en-US");
   const [starterPrompts, setStarterPrompts] = useState<StarterPromptItem[]>([]);
+  const [libraryActions, setLibraryActions] = useState<LibraryContextActionsConfig>(
+    DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  );
+  const [openAddLibraryActionToken, setOpenAddLibraryActionToken] = useState<number>(0);
   const [spendDashboard, setSpendDashboard] = useState<SpendDashboardSnapshot | null>(null);
   const [monthlySpendAlertUsd, setMonthlySpendAlertUsd] = useState<number>(0);
   const [privacyGuard, setPrivacyGuard] = useState<PrivacyGuardConfig>(
@@ -241,6 +258,9 @@ export function SettingsApp(): JSX.Element {
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          if (data.sendWhileStreamingMode !== undefined) {
+            setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
+          }
           setEnableProviderNativeTools(data.enableProviderNativeTools !== false);
           setEnablePromptCaching(data.enablePromptCaching !== false);
           setAutoTaskRouting(data.autoTaskRouting !== false);
@@ -258,6 +278,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.starterPrompts) {
             setStarterPrompts(data.starterPrompts);
+          }
+          if (data.libraryActions) {
+            setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
           }
           if (typeof data.monthlySpendAlertUsd === "number") {
             setMonthlySpendAlertUsd(clampMonthlySpendAlertUsd(data.monthlySpendAlertUsd));
@@ -346,6 +369,9 @@ export function SettingsApp(): JSX.Element {
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
           }
+          if (data.sendWhileStreamingMode !== undefined) {
+            setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
+          }
           if (typeof data.enableProviderNativeTools === "boolean") {
             setEnableProviderNativeTools(data.enableProviderNativeTools);
           }
@@ -369,6 +395,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.starterPrompts) {
             setStarterPrompts(data.starterPrompts);
+          }
+          if (data.libraryActions) {
+            setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
           }
           if (typeof data.monthlySpendAlertUsd === "number") {
             setMonthlySpendAlertUsd(clampMonthlySpendAlertUsd(data.monthlySpendAlertUsd));
@@ -466,12 +495,20 @@ export function SettingsApp(): JSX.Element {
           break;
         }
         case "host:openSettingsPreset": {
+          setSearchQuery("");
           if (data.tab) {
             setActiveTab(data.tab);
           }
           if (data.newProviderCategory) {
             setActiveTab("providers");
             setPendingNewProviderCategory(data.newProviderCategory);
+          }
+          if (data.anchorId) {
+            setPendingSettingAnchor({ anchorId: data.anchorId, token: Date.now() });
+          }
+          if (data.openAddLibraryAction) {
+            setActiveTab("general");
+            setOpenAddLibraryActionToken((n) => n + 1);
           }
           break;
         }
@@ -594,6 +631,16 @@ export function SettingsApp(): JSX.Element {
     });
   };
 
+  const handleChangeSendWhileStreamingMode = (mode: SendWhileStreamingMode) => {
+    const sanitized = sanitizeSendWhileStreamingMode(mode);
+    setSendWhileStreamingMode(sanitized);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setSendWhileStreamingMode",
+      mode: sanitized,
+    });
+  };
+
   const handleChangeEnableProviderNativeTools = (enabled: boolean) => {
     setEnableProviderNativeTools(enabled);
     postToHost({
@@ -636,6 +683,16 @@ export function SettingsApp(): JSX.Element {
       channel: BRIDGE_CHANNEL,
       type: "ui:setStarterPrompts",
       starterPrompts: nextStarters,
+    });
+  };
+
+  const handleChangeLibraryActions = (nextConfig: LibraryContextActionsConfig) => {
+    const sanitized = sanitizeLibraryActionsConfig(nextConfig);
+    setLibraryActions(sanitized);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setLibraryActions",
+      config: sanitized,
     });
   };
 
@@ -1357,6 +1414,7 @@ export function SettingsApp(): JSX.Element {
             maxToolSteps={maxToolSteps}
             showCostEstimates={showCostEstimates}
             autoCompactEnabled={autoCompactEnabled}
+            sendWhileStreamingMode={sendWhileStreamingMode}
             enableProviderNativeTools={enableProviderNativeTools}
             enablePromptCaching={enablePromptCaching}
             autoTaskRouting={autoTaskRouting}
@@ -1366,6 +1424,8 @@ export function SettingsApp(): JSX.Element {
             locale={resolvedLocale}
             uiLocale={uiLocale}
             starterPrompts={starterPrompts}
+            libraryActions={libraryActions}
+            openAddLibraryActionToken={openAddLibraryActionToken}
             availableSkills={ecosystemState?.skills ?? []}
             pendingNewProviderCategory={pendingNewProviderCategory}
             onClearPendingNewProviderCategory={() => setPendingNewProviderCategory(null)}
@@ -1399,12 +1459,14 @@ export function SettingsApp(): JSX.Element {
             onChangeMaxToolSteps={handleChangeMaxToolSteps}
             onChangeShowCostEstimates={handleChangeShowCostEstimates}
             onChangeAutoCompactEnabled={handleChangeAutoCompactEnabled}
+            onChangeSendWhileStreamingMode={handleChangeSendWhileStreamingMode}
             onChangeEnableProviderNativeTools={handleChangeEnableProviderNativeTools}
             onChangeEnablePromptCaching={handleChangeEnablePromptCaching}
             onChangeAgentApprovalPolicy={handleChangeAgentApprovalPolicy}
             onChangeResearchPersona={handleChangeResearchPersona}
             onChangeUiLocale={handleChangeUiLocale}
             onChangeStarterPrompts={handleChangeStarterPrompts}
+            onChangeLibraryActions={handleChangeLibraryActions}
             onExportSettingsBackup={() =>
               postToHost({ channel: BRIDGE_CHANNEL, type: "ui:exportSettingsBackup" })
             }

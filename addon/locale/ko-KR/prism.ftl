@@ -21,3 +21,5 @@ prism-menu-add-to-chat = Prism 채팅에 추가
 prism-menu-compare-papers = 선택한 논문 Prism에서 비교
 prism-menu-extract-selected = Prism에서 비교표 추출
 prism-menu-ask-collection = 이 컬렉션에 대해 Prism에게 질문
+prism-menu-actions-submenu = Prism 작업
+prism-menu-add-custom-action = 사용자 지정 작업 추가…

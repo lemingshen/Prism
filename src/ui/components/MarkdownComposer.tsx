@@ -512,7 +512,7 @@ export interface MarkdownComposerProps {
   onHasContentChange?: (hasContent: boolean) => void;
   /** Lightweight notification on user document edits (zero serialization, e.g. reset prompt recall index). */
   onUserEdit?: () => void;
-  onSubmit: () => void;
+  onSubmit: (options?: { forceSendNow?: boolean }) => void;
   onEscape?: () => void;
   onRecallPrompt?: (direction: "prev" | "next") => boolean;
   onAddImages?: (items: DraftMediaAttachment[]) => void;
@@ -1305,7 +1305,7 @@ export function MarkdownComposer({
                 lastSyncedMdRef.current = md;
                 cur.onChange(md);
               }
-              cur.onSubmit();
+              cur.onSubmit({ forceSendNow: event.shiftKey });
               return true;
             }
             if (lower === "m" && event.shiftKey) {

@@ -15,6 +15,10 @@ import {
   type ActiveStreamState,
 } from "../core/chat/activeStream";
 import {
+  DEFAULT_SEND_WHILE_STREAMING_MODE,
+  sanitizeSendWhileStreamingMode,
+} from "../core/chat/messageQueue";
+import {
   buildLlmHistoryFromPath,
   createEmptySession,
   getPathToNode,
@@ -135,6 +139,12 @@ import {
   buildMcpSlashCommandCandidates,
   extractExplicitSlashInvocations,
 } from "../core/skills";
+import {
+  parseLibraryActionsPref,
+  renderLibraryActionPrompt,
+  sanitizeLibraryActionsConfig,
+  serializeLibraryActionsPref,
+} from "../core/libraryActions";
 import { parseStarterPromptsPref, sanitizeStarterPrompts } from "../core/starterPrompts";
 import {
   BRIDGE_CHANNEL,
@@ -149,8 +159,11 @@ import {
   type ClarificationAnswer,
   type ClarificationRequest,
   type CompactContextRequest,
+  type ExtractionTableState,
   type HostToUiMessage,
   type LibraryCollectionOption,
+  type LibraryContextAction,
+  type LibraryContextActionsConfig,
   type LlmChatMessage,
   type MentionCandidate,
   type NativeServerToolKind,
@@ -160,6 +173,7 @@ import {
   type ReadingContextSnapshot,
   type ReasoningEffort,
   type ResearchPersonaConfig,
+  type SendWhileStreamingMode,
   type SettingsTabId,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
@@ -359,6 +373,10 @@ export class SidebarHost {
   private readonly slots = new Map<SlotKind, PanelSlot>();
   private settingsWin: Window | null = null;
   private historyWin: Window | null = null;
+  private extractionWin: Window | null = null;
+  private extractionViewerWin: Window | null = null;
+  private currentExtractionViewerTableId: string | null = null;
+  private currentExtractionViewerTitle: string | null = null;
   private previewWin: Window | null = null;
   private pendingVisualPreview: VisualPreviewPayload | null = null;
   private historyRefreshTimer: number | null = null;
@@ -445,13 +463,38 @@ export class SidebarHost {
     suggestedPrompt: string;
   } | null = null;
 
-  private pendingOpenExtraction: {
-    preferredSourceId: string;
+  private pendingLibraryAction: {
+    actionId: string;
+    label: string;
+    prompt: string;
+    skillId?: string;
+    sendImmediately: boolean;
+    targetStoreKey: string;
+    mentions: MentionCandidate[];
+    totalSelected: number;
+    cappedAt: number;
+  } | null = null;
+
+  private pendingExtractionPreset: {
+    selectionMode?: "selected" | "active" | "keep";
+    preselectedItemKeys?: string[];
+  } | null = null;
+
+  private pendingExtractionViewerState: {
+    table?: ExtractionTableState;
+    tableId?: string;
+    viewMode?: "rows" | "columns";
+    showInlineQuotes?: boolean;
+    expandAllCells?: boolean;
+    compactDensity?: boolean;
+    filterQuery?: string;
   } | null = null;
 
   private pendingSettingsPreset: {
     tab?: SettingsTabId;
     newProviderCategory?: ProviderCategory;
+    anchorId?: string;
+    openAddLibraryAction?: boolean;
   } | null = null;
 
   private pendingHistoryPreset: {
@@ -488,6 +531,7 @@ export class SidebarHost {
       observePref("maxToolSteps", () => this.broadcastProviders()),
       observePref("showCostEstimates", () => this.broadcastProviders()),
       observePref("autoCompactEnabled", () => this.broadcastProviders()),
+      observePref("sendWhileStreamingMode", () => this.broadcastProviders()),
       observePref("enableProviderNativeTools", () => {
         this.broadcastProviders();
         void this.broadcastEcosystemState();
@@ -499,9 +543,12 @@ export class SidebarHost {
         this.refreshSidenavTooltips();
         this.syncSettingsWindowTitle();
         this.syncHistoryWindowTitle();
+        this.syncExtractionWindowTitle();
+        this.syncExtractionViewerWindowTitle();
         this.broadcastProviders();
       }),
       observePref("starterPrompts", () => this.broadcastProviders()),
+      observePref("libraryActions", () => this.broadcastProviders()),
       observePref("monthlySpendAlertUsd", () => {
         this.broadcastProviders();
         void usageLedgerManager
@@ -675,16 +722,99 @@ export class SidebarHost {
   }
 
   /**
-   * Opens Prism's Research Extraction Drawer pre-populated with the selected library items (FR-12.1).
+   * Opens Prism's standalone Research Extraction Matrix window pre-selected with the
+   * currently selected Zotero library items (FR-12.1).
    */
   public openExtractionForSelectedPapers(): void {
-    this.pendingOpenExtraction = { preferredSourceId: "selected" };
+    this.openExtractionWindow({ selectionMode: "selected" });
+  }
+
+  /**
+   * Executes a customizable Library Right-Click Action (`Prism Actions ▸`) against one or more
+   * selected Zotero items — either launching Research Extraction Matrix or opening Prism Chat
+   * with the resolved prompt, linked skill, and paper context.
+   */
+  public runLibraryAction(action: LibraryContextAction, items: Zotero.Item[]): void {
+    if (!items || items.length === 0) return;
+
+    if (action.kind === "extraction_matrix") {
+      const preselectedItemKeys = items.map((it) => it.key).filter(Boolean);
+      this.openExtractionWindow({
+        selectionMode: "selected",
+        preselectedItemKeys,
+      });
+      return;
+    }
+
+    const MAX_ACTION_PAPERS = 15;
+    const first = items[0]!;
+    const firstTitle = String(first.getField?.("title") ?? "").trim();
+    const rawDate = String(first.getField?.("year") || first.getField?.("date") || "").trim();
+    const firstYear = rawDate.match(/\b(19|20)\d{2}\b/)?.[0] ?? "";
+    const creators = (first.getCreators?.() ?? []) as Array<{
+      lastName?: string;
+      firstName?: string;
+      name?: string;
+    }>;
+    const authorNames = creators
+      .map((c) => (c.lastName || c.name || c.firstName || "").trim())
+      .filter(Boolean);
+    const firstAuthors =
+      authorNames.length > 2
+        ? `${authorNames[0]} et al.`
+        : authorNames.join(" & ");
+
+    const resolvedPrompt = renderLibraryActionPrompt(action.prompt, {
+      title: items.length === 1 ? firstTitle : `${items.length} selected papers`,
+      authors: firstAuthors,
+      year: firstYear,
+      count: items.length,
+    });
+    if (!resolvedPrompt) return;
+
+    const currentCtx = detectReadingContext(this.win);
+    let targetStoreKey: string;
+    let mentions: MentionCandidate[];
+    if (items.length >= 2) {
+      targetStoreKey = WORKSPACE_STORE_KEY;
+      mentions = items
+        .slice(0, MAX_ACTION_PAPERS)
+        .map((it) => buildMentionCandidateFromItem(it))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+    } else {
+      targetStoreKey = first.key;
+      const singleMention = buildMentionCandidateFromItem(first);
+      mentions =
+        singleMention && currentCtx.itemKey !== first.key ? [singleMention] : [];
+    }
+
+    this.pendingLibraryAction = {
+      actionId: action.id,
+      label: action.label,
+      prompt: resolvedPrompt,
+      skillId: action.skillId,
+      sendImmediately: action.sendImmediately !== false,
+      targetStoreKey,
+      mentions,
+      totalSelected: items.length,
+      cappedAt: MAX_ACTION_PAPERS,
+    };
+
+    const shouldFocusInput = action.sendImmediately === false;
     this.tryMountSlots();
     const slot = this.slots.get("library") ?? this.getCurrentSlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
       this.flushPendingAttachments(slot);
+      if (shouldFocusInput) {
+        this.focusSlotInput(slot);
+      }
     }
   }
 
@@ -709,6 +839,26 @@ export class SidebarHost {
       }
     }
     this.historyWin = null;
+    if (this.extractionWin && !this.extractionWin.closed) {
+      try {
+        this.extractionWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.extractionWin = null;
+    this.pendingExtractionPreset = null;
+    if (this.extractionViewerWin && !this.extractionViewerWin.closed) {
+      try {
+        this.extractionViewerWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.extractionViewerWin = null;
+    this.pendingExtractionViewerState = null;
+    this.currentExtractionViewerTableId = null;
+    this.currentExtractionViewerTitle = null;
     if (this.previewWin && !this.previewWin.closed) {
       try {
         this.previewWin.close();
@@ -949,6 +1099,12 @@ export class SidebarHost {
     return Boolean(getPref<boolean>("autoCompactEnabled", true));
   }
 
+  private getSendWhileStreamingMode(): SendWhileStreamingMode {
+    return sanitizeSendWhileStreamingMode(
+      getPref<string>("sendWhileStreamingMode", DEFAULT_SEND_WHILE_STREAMING_MODE),
+    );
+  }
+
   private getEnableProviderNativeTools(): boolean {
     return Boolean(getPref<boolean>("enableProviderNativeTools", true));
   }
@@ -998,6 +1154,44 @@ export class SidebarHost {
       try {
         if (historyWin.document) {
           historyWin.document.title = t(this.getResolvedUiLocale(), "historyPage.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncExtractionWindowTitle(): void {
+    const extractionWin = this.getExtractionWindow();
+    if (extractionWin && !extractionWin.closed) {
+      try {
+        if (extractionWin.document) {
+          extractionWin.document.title = t(this.getResolvedUiLocale(), "extraction.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncExtractionViewerWindowTitle(
+    matrixTitle?: string | null,
+    tableId?: string | null,
+  ): void {
+    if (matrixTitle !== undefined) {
+      this.currentExtractionViewerTitle = matrixTitle?.trim() || null;
+    }
+    if (tableId !== undefined) {
+      this.currentExtractionViewerTableId = tableId ?? null;
+    }
+    const viewerWin = this.getExtractionViewerWindow();
+    if (viewerWin && !viewerWin.closed) {
+      try {
+        if (viewerWin.document) {
+          const baseTitle = t(this.getResolvedUiLocale(), "extraction.viewerWindowTitle");
+          viewerWin.document.title = this.currentExtractionViewerTitle
+            ? `${baseTitle} · ${this.currentExtractionViewerTitle}`
+            : baseTitle;
         }
       } catch {
         // Ignore cross-compartment title sync failures
@@ -1447,6 +1641,125 @@ export class SidebarHost {
     return null;
   }
 
+  private getExtractionWindow(): Window | null {
+    if (this.extractionWin && !this.extractionWin.closed) {
+      return this.extractionWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (candidate && !candidate.closed) {
+            const href = String(candidate.location?.href ?? "");
+            if (
+              href.includes(`chrome://${PLUGIN_REF}/content/extraction.html`) &&
+              !href.includes("slot=extractionViewer")
+            ) {
+              this.extractionWin = candidate;
+              return candidate;
+            }
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
+  private isExtractionWindow(targetWin: Window | null | undefined): boolean {
+    if (!targetWin) {
+      return false;
+    }
+    const extWin = this.getExtractionWindow();
+    return Boolean(extWin && targetWin === extWin);
+  }
+
+  private getExtractionViewerWindow(): Window | null {
+    if (this.extractionViewerWin && !this.extractionViewerWin.closed) {
+      return this.extractionViewerWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (candidate && !candidate.closed) {
+            const href = String(candidate.location?.href ?? "");
+            if (
+              href.includes(`chrome://${PLUGIN_REF}/content/extraction.html`) &&
+              href.includes("slot=extractionViewer")
+            ) {
+              this.extractionViewerWin = candidate;
+              return candidate;
+            }
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
+  private isExtractionViewerWindow(targetWin: Window | null | undefined): boolean {
+    if (!targetWin) {
+      return false;
+    }
+    const viewerWin = this.getExtractionViewerWindow();
+    return Boolean(viewerWin && targetWin === viewerWin);
+  }
+
+  private isAnyExtractionWindow(targetWin: Window | null | undefined): boolean {
+    return this.isExtractionWindow(targetWin) || this.isExtractionViewerWindow(targetWin);
+  }
+
+  private broadcastToExtractionWindows(
+    payload: HostToUiMessage,
+    replyWin?: Window | null,
+  ): void {
+    const targets = new Set<Window>();
+    if (replyWin && !replyWin.closed) {
+      targets.add(replyWin);
+    }
+    const extWin = this.getExtractionWindow();
+    if (extWin && !extWin.closed) {
+      targets.add(extWin);
+    }
+    const viewerWin = this.getExtractionViewerWindow();
+    if (viewerWin && !viewerWin.closed) {
+      targets.add(viewerWin);
+    }
+    for (const target of targets) {
+      this.postToWindow(target, payload);
+    }
+  }
+
   private getPreviewWindow(): Window | null {
     if (this.previewWin && !this.previewWin.closed) {
       return this.previewWin;
@@ -1503,6 +1816,14 @@ export class SidebarHost {
       const replyWin = this.getHistoryWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
     }
+    if (sourceKind === "extraction") {
+      const replyWin = this.getExtractionWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
+    if (sourceKind === "extractionViewer") {
+      const replyWin = this.getExtractionViewerWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
     if (sourceKind === "preview") {
       const replyWin = this.getPreviewWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
@@ -1521,6 +1842,14 @@ export class SidebarHost {
       const historyWin = this.getHistoryWindow();
       if (historyWin && historyWin === source) {
         return { replyWin: historyWin };
+      }
+      const extractionWin = this.getExtractionWindow();
+      if (extractionWin && extractionWin === source) {
+        return { replyWin: extractionWin };
+      }
+      const extractionViewerWin = this.getExtractionViewerWindow();
+      if (extractionViewerWin && extractionViewerWin === source) {
+        return { replyWin: extractionViewerWin };
       }
       const previewWin = this.getPreviewWindow();
       if (previewWin && previewWin === source) {
@@ -1749,6 +2078,10 @@ export class SidebarHost {
             this.sendInitPayloadToWindow(replyWin);
             if (replyWin === this.getHistoryWindow()) {
               void this.sendHistoryOverviewToWindow(replyWin, this.lastHistoryQuery);
+            } else if (this.isExtractionWindow(replyWin)) {
+              void this.sendExtractionCatalogToWindow(replyWin);
+            } else if (this.isExtractionViewerWindow(replyWin)) {
+              void this.sendExtractionViewerStateToWindow(replyWin);
             } else if (replyWin === this.getPreviewWindow() && this.pendingVisualPreview) {
               this.postToWindow(replyWin, {
                 channel: BRIDGE_CHANNEL,
@@ -1766,6 +2099,16 @@ export class SidebarHost {
         case "ui:closeSidebar": {
           if (slot) {
             this.deactivateSlot(slot, true);
+          } else if (this.isExtractionWindow(replyWin)) {
+            const shellWin = this.getExtractionWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
+          } else if (this.isExtractionViewerWindow(replyWin)) {
+            const shellWin = this.getExtractionViewerWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
           } else if (
             (replyWin === this.settingsWin ||
               replyWin === this.historyWin ||
@@ -1790,6 +2133,25 @@ export class SidebarHost {
         case "ui:openHistoryWindow": {
           this.openHistoryWindow({
             filter: data.initialFilter,
+          });
+          break;
+        }
+        case "ui:openExtractionWindow": {
+          this.openExtractionWindow({
+            selectionMode: data.selectionMode,
+            preselectedItemKeys: data.preselectedItemKeys,
+          });
+          break;
+        }
+        case "ui:openExtractionViewerWindow": {
+          this.openExtractionViewerWindow({
+            table: data.table,
+            tableId: data.tableId,
+            viewMode: data.viewMode,
+            showInlineQuotes: data.showInlineQuotes,
+            expandAllCells: data.expandAllCells,
+            compactDensity: data.compactDensity,
+            filterQuery: data.filterQuery,
           });
           break;
         }
@@ -1833,6 +2195,11 @@ export class SidebarHost {
           this.broadcastProviders();
           break;
         }
+        case "ui:setSendWhileStreamingMode": {
+          setPref("sendWhileStreamingMode", sanitizeSendWhileStreamingMode(data.mode));
+          this.broadcastProviders();
+          break;
+        }
         case "ui:setEnableProviderNativeTools": {
           setPref("enableProviderNativeTools", Boolean(data.enabled));
           this.broadcastProviders();
@@ -1864,12 +2231,20 @@ export class SidebarHost {
           this.refreshSidenavTooltips();
           this.syncSettingsWindowTitle();
           this.syncHistoryWindowTitle();
+          this.syncExtractionWindowTitle();
+          this.syncExtractionViewerWindowTitle();
           this.broadcastProviders();
           break;
         }
         case "ui:setStarterPrompts": {
           const sanitized = sanitizeStarterPrompts(data.starterPrompts);
           setPref("starterPrompts", JSON.stringify(sanitized));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setLibraryActions": {
+          const sanitized = sanitizeLibraryActionsConfig(data.config);
+          setPref("libraryActions", serializeLibraryActionsPref(sanitized));
           this.broadcastProviders();
           break;
         }
@@ -2407,6 +2782,125 @@ export class SidebarHost {
           }
           break;
         }
+        case "ui:getExtractionCatalog": {
+          void this.sendExtractionCatalogToWindow(replyWin);
+          break;
+        }
+        case "ui:getExtractionHistory": {
+          void (async () => {
+            const summaries = await extractionManager.listHistorySummaries();
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:extractionHistory",
+              summaries,
+              activeTableId: extractionManager.getLatestTable()?.id ?? null,
+            });
+          })();
+          break;
+        }
+        case "ui:loadExtractionHistory": {
+          void (async () => {
+            const loaded = await extractionManager.getHistoryTable(data.id);
+            const summaries = await extractionManager.listHistorySummaries();
+            if (loaded) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:extractionUpdated",
+                table: loaded,
+              });
+              if (this.isExtractionViewerWindow(replyWin)) {
+                this.syncExtractionViewerWindowTitle(loaded.sourceLabel || loaded.title, loaded.id);
+              }
+            }
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:extractionHistory",
+              summaries,
+              activeTableId: loaded?.id ?? extractionManager.getLatestTable()?.id ?? null,
+            });
+          })();
+          break;
+        }
+        case "ui:renameExtractionHistory": {
+          void (async () => {
+            const res = await extractionManager.renameHistoryTable(data.id, data.title);
+            if (res.ok && res.table) {
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:extractionUpdated",
+                  table: res.table,
+                },
+                replyWin,
+              );
+              if (this.currentExtractionViewerTableId === res.table.id) {
+                this.syncExtractionViewerWindowTitle(
+                  res.table.sourceLabel || res.table.title,
+                  res.table.id,
+                );
+              }
+            }
+            this.broadcastToExtractionWindows(
+              {
+                channel: BRIDGE_CHANNEL,
+                type: "host:extractionHistory",
+                summaries: res.summaries,
+                activeTableId: extractionManager.getLatestTable()?.id ?? null,
+              },
+              replyWin,
+            );
+          })();
+          break;
+        }
+        case "ui:togglePinExtractionHistory": {
+          void (async () => {
+            const summaries = await extractionManager.togglePinHistoryTable(data.id);
+            this.broadcastToExtractionWindows(
+              {
+                channel: BRIDGE_CHANNEL,
+                type: "host:extractionHistory",
+                summaries,
+                activeTableId: extractionManager.getLatestTable()?.id ?? null,
+              },
+              replyWin,
+            );
+          })();
+          break;
+        }
+        case "ui:deleteExtractionHistory": {
+          void (async () => {
+            const res = await extractionManager.deleteHistoryTable(data.id);
+            if (this.currentExtractionViewerTableId === data.id) {
+              this.syncExtractionViewerWindowTitle(null, null);
+            }
+            this.broadcastToExtractionWindows(
+              {
+                channel: BRIDGE_CHANNEL,
+                type: "host:extractionHistory",
+                summaries: res.summaries,
+                activeTableId: extractionManager.getLatestTable()?.id ?? null,
+              },
+              replyWin,
+            );
+          })();
+          break;
+        }
+        case "ui:clearExtractionHistory": {
+          void (async () => {
+            const summaries = await extractionManager.clearHistory();
+            this.syncExtractionViewerWindowTitle(null, null);
+            this.broadcastToExtractionWindows(
+              {
+                channel: BRIDGE_CHANNEL,
+                type: "host:extractionHistory",
+                summaries,
+                activeTableId: extractionManager.getLatestTable()?.id ?? null,
+              },
+              replyWin,
+            );
+          })();
+          break;
+        }
         case "ui:runExtraction": {
           void extractionManager.runBatchExtraction(
             this.win,
@@ -2414,23 +2908,92 @@ export class SidebarHost {
               sourceKind: data.targetKind,
               sourceKey: data.sourceKey,
               sourceLabel: data.sourceLabel,
+              itemKeys: data.itemKeys,
               columns: data.columns,
               providerId: data.providerId,
+              modelRoute: data.modelRoute,
             },
             this.getProviderRuntime(),
             (table) => {
-              this.postToWindow(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:extractionUpdated",
-                table,
-              });
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:extractionUpdated",
+                  table,
+                },
+                replyWin,
+              );
+              if (this.currentExtractionViewerTableId === table.id) {
+                this.syncExtractionViewerWindowTitle(table.sourceLabel || table.title, table.id);
+              }
             },
             (blocked) => {
-              this.postToWindow(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:privacyBlocked",
-                blocked,
-              });
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:privacyBlocked",
+                  blocked,
+                },
+                replyWin,
+              );
+            },
+            (summaries) => {
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:extractionHistory",
+                  summaries,
+                  activeTableId: extractionManager.getLatestTable()?.id ?? null,
+                },
+                replyWin,
+              );
+            },
+          );
+          break;
+        }
+        case "ui:retryExtractionRow": {
+          void extractionManager.retryExtractionRow(
+            this.win,
+            {
+              tableId: data.tableId,
+              itemKey: data.itemKey,
+              providerId: data.providerId,
+              modelRoute: data.modelRoute,
+            },
+            this.getProviderRuntime(),
+            (table) => {
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:extractionUpdated",
+                  table,
+                },
+                replyWin,
+              );
+              if (this.currentExtractionViewerTableId === table.id) {
+                this.syncExtractionViewerWindowTitle(table.sourceLabel || table.title, table.id);
+              }
+            },
+            (blocked) => {
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:privacyBlocked",
+                  blocked,
+                },
+                replyWin,
+              );
+            },
+            (summaries) => {
+              this.broadcastToExtractionWindows(
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:extractionHistory",
+                  summaries,
+                  activeTableId: extractionManager.getLatestTable()?.id ?? null,
+                },
+                replyWin,
+              );
             },
           );
           break;
@@ -2713,10 +3276,24 @@ export class SidebarHost {
           break;
         }
         case "ui:jumpToCitation": {
+          if (this.isAnyExtractionWindow(replyWin)) {
+            try {
+              this.win.focus();
+            } catch {
+              // Ignore window focus failure
+            }
+          }
           void this.jumpToCitation(data.citation);
           break;
         }
         case "ui:openZoteroPaper": {
+          if (this.isAnyExtractionWindow(replyWin)) {
+            try {
+              this.win.focus();
+            } catch {
+              // Ignore window focus failure
+            }
+          }
           void this.handleOpenZoteroPaper(data.itemKey, data.attachmentKey, data.libraryID);
           break;
         }
@@ -6588,6 +7165,7 @@ export class SidebarHost {
       controller.abort();
       this.activeRequests.delete(requestId);
     }
+    this.activeStreams.delete(requestId);
     for (const [clarId, entry] of Array.from(this.pendingClarifications.entries())) {
       if (entry.request.requestId === requestId) {
         this.resolvePendingClarification(clarId, "cancelled", []);
@@ -6686,6 +7264,10 @@ export class SidebarHost {
     return parseStarterPromptsPref(getPref<string>("starterPrompts", "[]"));
   }
 
+  private getLibraryActions(): LibraryContextActionsConfig {
+    return parseLibraryActionsPref(getPref<string>("libraryActions", ""));
+  }
+
   private async handleExportSettingsBackup(replyWin: Window): Promise<void> {
     try {
       const allSkills = await skillsManager.listSkills();
@@ -6703,6 +7285,7 @@ export class SidebarHost {
           maxToolSteps: this.getMaxToolSteps(),
           showCostEstimates: this.getShowCostEstimates(),
           autoCompactEnabled: this.getAutoCompactEnabled(),
+          sendWhileStreamingMode: this.getSendWhileStreamingMode(),
           enableProviderNativeTools: this.getEnableProviderNativeTools(),
           enablePromptCaching: this.getEnablePromptCaching(),
           autoTaskRouting: this.getAutoTaskRouting(),
@@ -6712,6 +7295,7 @@ export class SidebarHost {
         },
         researchPersona: this.getResearchPersona(),
         starterPrompts: this.getStarterPrompts(),
+        libraryActions: this.getLibraryActions(),
         privacyGuard: getPrivacyGuardConfig(),
         agentApprovalPolicy: this.getAgentApprovalPolicy(),
         inboundMcpMode: inboundMcpServer.getStatus().mode,
@@ -6850,6 +7434,12 @@ export class SidebarHost {
       setPref("maxToolSteps", backup.preferences.maxToolSteps);
       setPref("showCostEstimates", backup.preferences.showCostEstimates);
       setPref("autoCompactEnabled", backup.preferences.autoCompactEnabled);
+      if (backup.preferences.sendWhileStreamingMode) {
+        setPref(
+          "sendWhileStreamingMode",
+          sanitizeSendWhileStreamingMode(backup.preferences.sendWhileStreamingMode),
+        );
+      }
       setPref("enableProviderNativeTools", backup.preferences.enableProviderNativeTools);
       setPref("enablePromptCaching", backup.preferences.enablePromptCaching);
       if (typeof backup.preferences.autoTaskRouting === "boolean") {
@@ -6858,6 +7448,9 @@ export class SidebarHost {
       setPref("uiLocale", backup.preferences.uiLocale);
       setPref("researchPersona", JSON.stringify(backup.researchPersona));
       setPref("starterPrompts", JSON.stringify(backup.starterPrompts));
+      if (backup.libraryActions) {
+        setPref("libraryActions", serializeLibraryActionsPref(backup.libraryActions));
+      }
       if (typeof backup.preferences.monthlySpendAlertUsd === "number") {
         usageLedgerManager.setMonthlyAlertUsd(backup.preferences.monthlySpendAlertUsd);
       }
@@ -6952,6 +7545,7 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
       autoTaskRouting: this.getAutoTaskRouting(),
@@ -6960,6 +7554,7 @@ export class SidebarHost {
       uiLocale: this.getUiLocale(),
       zoteroLocale: this.getZoteroLocale(),
       starterPrompts: this.getStarterPrompts(),
+      libraryActions: this.getLibraryActions(),
       monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
       privacyGuard: getPrivacyGuardConfig(),
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
@@ -6979,6 +7574,14 @@ export class SidebarHost {
     const historyWin = this.getHistoryWindow();
     if (historyWin) {
       this.postToWindow(historyWin, payload);
+    }
+    const extractionWin = this.getExtractionWindow();
+    if (extractionWin) {
+      this.postToWindow(extractionWin, payload);
+    }
+    const extractionViewerWin = this.getExtractionViewerWindow();
+    if (extractionViewerWin) {
+      this.postToWindow(extractionViewerWin, payload);
     }
     const previewWin = this.getPreviewWindow();
     if (previewWin) {
@@ -7131,6 +7734,14 @@ export class SidebarHost {
       if (historyWin) {
         this.postToWindow(historyWin, payload);
       }
+      const extractionWin = this.getExtractionWindow();
+      if (extractionWin) {
+        this.postToWindow(extractionWin, payload);
+      }
+      const extractionViewerWin = this.getExtractionViewerWindow();
+      if (extractionViewerWin) {
+        this.postToWindow(extractionViewerWin, payload);
+      }
       const previewWin = this.getPreviewWindow();
       if (previewWin) {
         this.postToWindow(previewWin, payload);
@@ -7185,6 +7796,7 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
       autoTaskRouting: this.getAutoTaskRouting(),
@@ -7193,6 +7805,7 @@ export class SidebarHost {
       uiLocale: this.getUiLocale(),
       zoteroLocale: this.getZoteroLocale(),
       starterPrompts: this.getStarterPrompts(),
+      libraryActions: this.getLibraryActions(),
       monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
       privacyGuard: getPrivacyGuardConfig(),
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
@@ -7244,6 +7857,8 @@ export class SidebarHost {
         type: "host:openSettingsPreset",
         tab: preset.tab,
         newProviderCategory: preset.newProviderCategory,
+        anchorId: preset.anchorId,
+        openAddLibraryAction: preset.openAddLibraryAction,
       });
     }
 
@@ -7260,6 +7875,17 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:openHistoryPreset",
         filter: preset.filter,
+      });
+    }
+
+    if (this.isExtractionWindow(targetWin) && this.pendingExtractionPreset) {
+      const preset = this.pendingExtractionPreset;
+      this.pendingExtractionPreset = null;
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:openExtractionPreset",
+        selectionMode: preset.selectionMode,
+        preselectedItemKeys: preset.preselectedItemKeys,
       });
     }
   }
@@ -7342,14 +7968,13 @@ export class SidebarHost {
         ...comparePayload,
       });
     }
-    if (this.pendingOpenExtraction) {
-      const extPayload = this.pendingOpenExtraction;
-      this.pendingOpenExtraction = null;
+    if (this.pendingLibraryAction) {
+      const actionPayload = this.pendingLibraryAction;
+      this.pendingLibraryAction = null;
       this.postToSlot(slot, {
         channel: BRIDGE_CHANNEL,
-        type: "host:openExtractionDrawer",
-        preferredSourceId: extPayload.preferredSourceId,
-        sources: extractionManager.listSources(this.win),
+        type: "host:runLibraryAction",
+        ...actionPayload,
       });
     }
     if (this.pendingChatNavigation) {
@@ -7531,9 +8156,17 @@ export class SidebarHost {
   public openSettingsWindow(preset?: {
     tab?: SettingsTabId;
     newProviderCategory?: ProviderCategory;
+    anchorId?: string;
+    openAddLibraryAction?: boolean;
   }): void {
     try {
-      if (preset && (preset.tab || preset.newProviderCategory)) {
+      if (
+        preset &&
+        (preset.tab ||
+          preset.newProviderCategory ||
+          preset.anchorId ||
+          preset.openAddLibraryAction)
+      ) {
         this.pendingSettingsPreset = preset;
       }
       const existing = this.getSettingsWindow();
@@ -7628,6 +8261,192 @@ export class SidebarHost {
       }
     } catch (err) {
       logger.error(err, "Failed to open Prism Chat History window");
+    }
+  }
+
+  private async sendExtractionCatalogToWindow(targetWin: Window | null): Promise<void> {
+    if (!targetWin || targetWin.closed) return;
+    try {
+      const [catalog, summaries] = await Promise.all([
+        extractionManager.buildCatalog(this.win),
+        extractionManager.listHistorySummaries(),
+      ]);
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:extractionCatalog",
+        catalog,
+      });
+      const latest = extractionManager.getLatestTable();
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:extractionHistory",
+        summaries,
+        activeTableId: latest?.id ?? null,
+      });
+      if (latest) {
+        this.postToWindow(targetWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:extractionUpdated",
+          table: latest,
+        });
+      }
+    } catch (err) {
+      logger.error(err, "Failed to load Prism Extraction catalog");
+    }
+  }
+
+  public openExtractionWindow(preset?: {
+    selectionMode?: "selected" | "active" | "keep";
+    preselectedItemKeys?: string[];
+  }): void {
+    try {
+      if (preset && (preset.selectionMode || preset.preselectedItemKeys?.length)) {
+        this.pendingExtractionPreset = preset;
+      }
+      const existing = this.getExtractionWindow();
+      if (existing) {
+        existing.focus();
+        this.syncExtractionWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendExtractionCatalogToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/extraction.html?slot=extraction&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(840, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(600, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1260, Math.max(880, availW - 80));
+      const initH = Math.min(820, Math.max(600, availH - 80));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-extraction-window", features, this.win)
+          : this.win.open(url, "prism-extraction-window", features);
+
+      if (opened) {
+        this.extractionWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.extractionWin = opened;
+            this.syncExtractionWindowTitle();
+            this.sendInitPayloadToWindow(opened);
+            void this.sendExtractionCatalogToWindow(opened);
+            opened.addEventListener(
+              "unload",
+              () => {
+                if (this.extractionWin === opened) {
+                  this.extractionWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Research Extraction Matrix window");
+    }
+  }
+
+  private async sendExtractionViewerStateToWindow(targetWin: Window | null): Promise<void> {
+    if (!targetWin || targetWin.closed) return;
+    try {
+      const pending = this.pendingExtractionViewerState;
+      this.pendingExtractionViewerState = null;
+      const summaries = await extractionManager.listHistorySummaries();
+      let table: ExtractionTableState | null = pending?.table ?? null;
+      if (!table && pending?.tableId) {
+        const latest = extractionManager.getLatestTable();
+        if (latest?.id === pending.tableId) {
+          table = latest;
+        } else {
+          table = await extractionManager.getHistoryTable(pending.tableId);
+        }
+      }
+      if (!table) {
+        table = extractionManager.getLatestTable();
+        if (!table && summaries.length > 0 && summaries[0]) {
+          table = await extractionManager.getHistoryTable(summaries[0].id);
+        }
+      }
+      this.syncExtractionViewerWindowTitle(
+        table ? (table.sourceLabel || table.title) : null,
+        table?.id ?? null,
+      );
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:extractionViewerInit",
+        table,
+        summaries,
+        viewMode: pending?.viewMode,
+        showInlineQuotes: pending?.showInlineQuotes,
+        expandAllCells: pending?.expandAllCells,
+        compactDensity: pending?.compactDensity,
+        filterQuery: pending?.filterQuery,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to initialize Prism Matrix Viewer state");
+    }
+  }
+
+  public openExtractionViewerWindow(options?: {
+    table?: ExtractionTableState;
+    tableId?: string;
+    viewMode?: "rows" | "columns";
+    showInlineQuotes?: boolean;
+    expandAllCells?: boolean;
+    compactDensity?: boolean;
+    filterQuery?: string;
+  }): void {
+    try {
+      this.pendingExtractionViewerState = options ?? null;
+      const existing = this.getExtractionViewerWindow();
+      if (existing) {
+        existing.focus();
+        this.syncExtractionViewerWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendExtractionViewerStateToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/extraction.html?slot=extractionViewer&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(960, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(660, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1520, Math.max(960, availW - 72));
+      const initH = Math.min(920, Math.max(660, availH - 72));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-extraction-viewer-window", features, this.win)
+          : this.win.open(url, "prism-extraction-viewer-window", features);
+
+      if (opened) {
+        this.extractionViewerWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.extractionViewerWin = opened;
+            this.syncExtractionViewerWindowTitle();
+            this.sendInitPayloadToWindow(opened);
+            opened.addEventListener(
+              "unload",
+              () => {
+                if (this.extractionViewerWin === opened) {
+                  this.extractionViewerWin = null;
+                  this.currentExtractionViewerTableId = null;
+                  this.currentExtractionViewerTitle = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Matrix Viewer window");
     }
   }
 

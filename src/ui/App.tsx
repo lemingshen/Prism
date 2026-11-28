@@ -16,6 +16,23 @@ import {
   SCROLL_TO_BOTTOM_BUTTON_PX,
 } from "../core/chat/autoScroll";
 import { computeEffectivePaperTokenBudget } from "../core/chat/compaction";
+import {
+  canAutoDrainSessionQueue,
+  clearSessionQueue,
+  clearStoreQueues,
+  DEFAULT_SEND_WHILE_STREAMING_MODE,
+  dequeueNextSessionMessage,
+  enqueueSessionMessage,
+  getSessionQueue,
+  moveQueuedMessageUp,
+  pauseSessionQueue,
+  removeQueuedMessage,
+  resumeSessionQueue,
+  sanitizeSendWhileStreamingMode,
+  summarizeQueuedAttachments,
+  type ChatMessageQueuesMap,
+  type QueuedChatMessage,
+} from "../core/chat/messageQueue";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
 import { extractChatTurnNavItems } from "../core/chat/turnNavigation";
 import {
@@ -109,10 +126,6 @@ import {
   type CitationAnchor,
   type ContentPart,
   type EcosystemStateSnapshot,
-  type ExtractionColumn,
-  type ExtractionExportFormat,
-  type ExtractionSourceOption,
-  type ExtractionTableState,
   type HostToUiMessage,
   type LibraryCollectionOption,
   type MentionCandidate,
@@ -123,6 +136,7 @@ import {
   type ReadingContextSnapshot,
   type ReasoningEffort,
   type ResearchPersonaConfig,
+  type SendWhileStreamingMode,
   type SettingsTabId,
   type SlashCommandCandidate,
   type SpendDashboardSnapshot,
@@ -145,10 +159,10 @@ import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
-import { ExtractionDrawer } from "./components/ExtractionDrawer";
 import {
   ArrowDownIcon,
   CheckIcon,
+  ChevronUpIcon,
   CloseIcon,
   CloudCheckIcon,
   CropIcon,
@@ -158,10 +172,10 @@ import {
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
-  MessageSquareIcon,
   PinIcon,
   PlusIcon,
   PrismIcon,
+  QueueIcon,
   SearchIcon,
   SendIcon,
   SettingsIcon,
@@ -274,6 +288,9 @@ export function App(): JSX.Element {
   const [maxContextTokens, setMaxContextTokens] = useState<number>(0);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
+    DEFAULT_SEND_WHILE_STREAMING_MODE,
+  );
   const [researchPersona, setResearchPersona] = useState<ResearchPersonaConfig>(
     DEFAULT_RESEARCH_PERSONA,
   );
@@ -314,7 +331,12 @@ export function App(): JSX.Element {
 
   const [showProviderMenu, setShowProviderMenu] = useState(false);
   const [showEffortMenu, setShowEffortMenu] = useState(false);
+  const [showSendModeMenu, setShowSendModeMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [messageQueues, setMessageQueues] = useState<ChatMessageQueuesMap>({});
+  const messageQueuesRef = useRef<ChatMessageQueuesMap>(messageQueues);
+  messageQueuesRef.current = messageQueues;
+  const autoDrainInFlightRef = useRef<string | null>(null);
 
   const [context, setContext] = useState<ReadingContextSnapshot>(EMPTY_CONTEXT);
   const [pinnedStoreKey, setPinnedStoreKey] = useState<string | null>(null);
@@ -352,14 +374,19 @@ export function App(): JSX.Element {
     cappedAt: number;
     suggestedPrompt: string;
   } | null>(null);
+  const [pendingLibraryActionLaunch, setPendingLibraryActionLaunch] = useState<{
+    actionId: string;
+    label: string;
+    prompt: string;
+    skillId?: string;
+    sendImmediately: boolean;
+    targetStoreKey: string;
+    mentions: MentionCandidate[];
+    totalSelected: number;
+    cappedAt: number;
+  } | null>(null);
   const [jumpHighlightNodeId, setJumpHighlightNodeId] = useState<string | null>(null);
-  const [preferredExtractionSourceId, setPreferredExtractionSourceId] = useState<string | null>(
-    null,
-  );
   const [showAnnotations, setShowAnnotations] = useState(false);
-  const [showExtraction, setShowExtraction] = useState(false);
-  const [extractionSources, setExtractionSources] = useState<ExtractionSourceOption[]>([]);
-  const [extractionTable, setExtractionTable] = useState<ExtractionTableState | null>(null);
   const [annotationResults, setAnnotationResults] = useState<AnnotationSearchResult[]>([]);
   const [annotationTags, setAnnotationTags] = useState<string[]>([]);
   const [annotationLoading, setAnnotationLoading] = useState(false);
@@ -490,13 +517,12 @@ export function App(): JSX.Element {
     sessionId: string;
   }>({ query: "", caseSensitive: false, sessionId: "" });
   const openInChatFindRef = useRef<() => void>(() => {});
-  const extractionBtnRef = useRef<HTMLButtonElement>(null);
-  const extractionMenuRef = useRef<HTMLDivElement>(null);
   const annotationsBtnRef = useRef<HTMLButtonElement>(null);
   const annotationsMenuRef = useRef<HTMLDivElement>(null);
   const historyBtnRef = useRef<HTMLButtonElement>(null);
   const historyMenuRef = useRef<HTMLElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
+  const sendModeWrapRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = streamingRequestId !== null;
   const isStreamingRef = useRef<boolean>(isStreaming);
@@ -817,6 +843,9 @@ export function App(): JSX.Element {
     const active = activeStreamTargetRef.current;
     if (active) {
       postToHost({ channel: BRIDGE_CHANNEL, type: "ui:abortChat", requestId: active.requestId });
+      setMessageQueues((prev) =>
+        pauseSessionQueue(prev, active.storeKey, active.sessionId, "stopped"),
+      );
       setChatStore((prev) => {
         if (prev.paperItemKey !== active.storeKey) return prev;
         const sess = prev.sessions[active.sessionId];
@@ -828,6 +857,9 @@ export function App(): JSX.Element {
             act.status === "running"
               ? { ...act, status: "error", summary: "Cancelled by user" }
               : act,
+          ),
+          clarifications: n.clarifications?.map((c) =>
+            c.status === "pending" ? { ...c, status: "cancelled" as const } : c,
           ),
         }));
         const nextStore: PaperChatStore = {
@@ -923,6 +955,9 @@ export function App(): JSX.Element {
           setMaxContextTokens(data.maxContextTokens);
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          if (data.sendWhileStreamingMode !== undefined) {
+            setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
+          }
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
           }
@@ -981,6 +1016,9 @@ export function App(): JSX.Element {
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
           }
+          if (data.sendWhileStreamingMode !== undefined) {
+            setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
+          }
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
           }
@@ -1035,6 +1073,9 @@ export function App(): JSX.Element {
             setReasoningActiveNodeId(null);
             setStreamPhaseByNode({});
             setReattachedElapsedByNode({});
+            setMessageQueues((prev) =>
+              pauseSessionQueue(prev, target.storeKey, target.sessionId, "privacy"),
+            );
           }
           setPrivacyBlocked(blocked);
           break;
@@ -1241,6 +1282,11 @@ export function App(): JSX.Element {
             });
             return materializedStore;
           });
+          if (data.aborted) {
+            setMessageQueues((prev) =>
+              pauseSessionQueue(prev, target.storeKey, target.sessionId, "stopped"),
+            );
+          }
           activeStreamTargetRef.current = null;
           setStreamingRequestId(null);
           setReasoningActiveNodeId(null);
@@ -1253,6 +1299,9 @@ export function App(): JSX.Element {
           if (!target || target.requestId !== data.requestId) {
             break;
           }
+          setMessageQueues((prev) =>
+            pauseSessionQueue(prev, target.storeKey, target.sessionId, "error"),
+          );
           setChatStore((prev) => {
             if (prev.paperItemKey !== target.storeKey) return prev;
             const sess = prev.sessions[target.sessionId];
@@ -1532,14 +1581,6 @@ export function App(): JSX.Element {
           setEcosystemState(data.state);
           break;
         }
-        case "host:extractionSources": {
-          setExtractionSources(data.sources);
-          break;
-        }
-        case "host:extractionUpdated": {
-          setExtractionTable(data.table);
-          break;
-        }
         case "host:extractionExportResult": {
           if (data.message !== "Export cancelled.") {
             showTransientNotice(data.ok ? "info" : "err", data.message);
@@ -1557,7 +1598,6 @@ export function App(): JSX.Element {
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
-          setShowExtraction(false);
           setShowExportMenu(false);
           setPinnedStoreKey(WORKSPACE_STORE_KEY);
           setPendingCompareLaunch({
@@ -1568,19 +1608,30 @@ export function App(): JSX.Element {
           });
           break;
         }
-        case "host:openExtractionDrawer": {
+        case "host:runLibraryAction": {
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
           setShowExportMenu(false);
-          if (data.sources) {
-            setExtractionSources(data.sources);
+          setShowSendModeMenu(false);
+          if (data.targetStoreKey === WORKSPACE_STORE_KEY) {
+            setPinnedStoreKey(WORKSPACE_STORE_KEY);
+          } else if (contextItemKeyRef.current !== data.targetStoreKey) {
+            setPinnedStoreKey(data.targetStoreKey);
+          } else {
+            setPinnedStoreKey(null);
           }
-          setPreferredExtractionSourceId(data.preferredSourceId ?? "selected");
-          setShowExtraction(true);
-          if (!data.sources) {
-            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" });
-          }
+          setPendingLibraryActionLaunch({
+            actionId: data.actionId,
+            label: data.label,
+            prompt: data.prompt,
+            skillId: data.skillId,
+            sendImmediately: data.sendImmediately,
+            targetStoreKey: data.targetStoreKey,
+            mentions: data.mentions,
+            totalSelected: data.totalSelected,
+            cappedAt: data.cappedAt,
+          });
           break;
         }
         case "host:globalChatSearchResults": {
@@ -1663,7 +1714,6 @@ export function App(): JSX.Element {
         event.stopPropagation();
         setShowHistory(false);
         setShowAnnotations(false);
-        setShowExtraction(false);
         setShowExportMenu(false);
         setShowChatSearch((v) => !v);
         return;
@@ -1676,10 +1726,10 @@ export function App(): JSX.Element {
         !showHistory &&
         !showChatSearch &&
         !showAnnotations &&
-        !showExtraction &&
         !showExportMenu &&
         !showProviderMenu &&
         !showEffortMenu &&
+        !showSendModeMenu &&
         !pendingDeleteSession &&
         !lightboxImage &&
         !document.querySelector(
@@ -1721,10 +1771,10 @@ export function App(): JSX.Element {
     showHistory,
     showChatSearch,
     showAnnotations,
-    showExtraction,
     showExportMenu,
     showProviderMenu,
     showEffortMenu,
+    showSendModeMenu,
     pendingDeleteSession,
     lightboxImage,
     openInChatFind,
@@ -2384,11 +2434,11 @@ export function App(): JSX.Element {
     }) => {
       setShowProviderMenu(false);
       setShowEffortMenu(false);
+      setShowSendModeMenu(false);
       setShowExportMenu(false);
       setShowHistory(false);
       setShowChatSearch(false);
       setShowAnnotations(false);
-      setShowExtraction(false);
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:openSettings",
@@ -2403,11 +2453,11 @@ export function App(): JSX.Element {
     (initialFilter?: "all" | "paper" | "workspace" | "pinned") => {
       setShowProviderMenu(false);
       setShowEffortMenu(false);
+      setShowSendModeMenu(false);
       setShowExportMenu(false);
       setShowHistory(false);
       setShowChatSearch(false);
       setShowAnnotations(false);
-      setShowExtraction(false);
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:openHistoryWindow",
@@ -2416,6 +2466,20 @@ export function App(): JSX.Element {
     },
     [],
   );
+
+  const openExtractionWindow = useCallback(() => {
+    setShowProviderMenu(false);
+    setShowEffortMenu(false);
+    setShowSendModeMenu(false);
+    setShowExportMenu(false);
+    setShowHistory(false);
+    setShowChatSearch(false);
+    setShowAnnotations(false);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:openExtractionWindow",
+    });
+  }, []);
 
   const openVisualPreviewWindow = useCallback((payload: VisualPreviewPayload) => {
     const hasZoteroHost = Boolean(window.parent && window.parent !== window);
@@ -2438,7 +2502,7 @@ export function App(): JSX.Element {
   }, []);
 
   useEffect(() => {
-    if (!showHistory && !showChatSearch && !showAnnotations && !showExtraction && !showExportMenu) {
+    if (!showHistory && !showChatSearch && !showAnnotations && !showExportMenu && !showSendModeMenu) {
       return;
     }
     const handlePointerDown = (e: MouseEvent) => {
@@ -2468,15 +2532,11 @@ export function App(): JSX.Element {
       ) {
         setShowAnnotations(false);
       }
-      if (
-        showExtraction &&
-        !extractionMenuRef.current?.contains(target) &&
-        !extractionBtnRef.current?.contains(target)
-      ) {
-        setShowExtraction(false);
-      }
       if (showExportMenu && !exportWrapRef.current?.contains(target)) {
         setShowExportMenu(false);
+      }
+      if (showSendModeMenu && !sendModeWrapRef.current?.contains(target)) {
+        setShowSendModeMenu(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -2492,11 +2552,11 @@ export function App(): JSX.Element {
       if (showAnnotations) {
         setShowAnnotations(false);
       }
-      if (showExtraction) {
-        setShowExtraction(false);
-      }
       if (showExportMenu) {
         setShowExportMenu(false);
+      }
+      if (showSendModeMenu) {
+        setShowSendModeMenu(false);
       }
     };
     document.addEventListener("mousedown", handlePointerDown);
@@ -2509,8 +2569,8 @@ export function App(): JSX.Element {
     showHistory,
     showChatSearch,
     showAnnotations,
-    showExtraction,
     showExportMenu,
+    showSendModeMenu,
     pendingDeleteSession,
     renamingSessionId,
   ]);
@@ -2609,6 +2669,11 @@ export function App(): JSX.Element {
 
     stopStreaming();
     abortCompacting();
+    setMessageQueues((prev) =>
+      deleteAll
+        ? clearStoreQueues(prev, chatStore.paperItemKey)
+        : clearSessionQueue(prev, chatStore.paperItemKey, sessionId),
+    );
     const remainingEntries = deleteAll
       ? []
       : Object.entries(chatStore.sessions).filter(([id]) => id !== sessionId);
@@ -2781,24 +2846,60 @@ export function App(): JSX.Element {
     }
   };
 
-  const handleSend = (
+  const activeSessionQueue = useMemo(
+    () => getSessionQueue(messageQueues, chatStore.paperItemKey, activeSession?.id),
+    [messageQueues, chatStore.paperItemKey, activeSession?.id],
+  );
+
+  const handleChangeSendWhileStreamingMode = useCallback((mode: SendWhileStreamingMode) => {
+    const sanitized = sanitizeSendWhileStreamingMode(mode);
+    setSendWhileStreamingMode(sanitized);
+    setShowSendModeMenu(false);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setSendWhileStreamingMode",
+      mode: sanitized,
+    });
+  }, []);
+
+  const clearComposerDraft = useCallback(() => {
+    promptRecallIndexRef.current = -1;
+    setComposerText("");
+    setDraftImages([]);
+    setDraftFiles([]);
+    setAttachedSelections([]);
+    setAttachedMentions([]);
+    setActiveSlashCommands([]);
+  }, [setComposerText]);
+
+  const buildComposerDraftPayload = (
     overrideText?: string,
-    overrideQuotes?: Array<{ text: string; pageNumber?: number }>,
-  ) => {
+    overrideQuotes?: Array<{ text: string; pageNumber?: number; itemKey?: string }>,
+    overrides?: {
+      mentions?: AttachedMentionContext[];
+      slashCommands?: SlashCommandCandidate[];
+      sessionId?: string;
+    },
+  ): QueuedChatMessage | null => {
+    const resolvedSessionId = overrides?.sessionId ?? activeSession?.id;
+    if (!resolvedSessionId) return null;
     const rawText = (overrideText ?? getComposerText()).trim();
-    const imagesToSend = overrideText ? [] : draftImages;
-    const filesToSend = overrideText ? [] : draftFiles;
+    const imagesToSend = overrideText !== undefined ? [] : draftImages;
+    const filesToSend = overrideText !== undefined ? [] : draftFiles;
+    const selectionsSnapshot = overrideText !== undefined ? [] : attachedSelections;
     const quotesSnapshot =
       overrideQuotes ??
-      attachedSelections
+      selectionsSnapshot
         .filter((item) => item.kind === "selection" && item.text)
         .map((item) => ({
           text: item.text ?? "",
           pageNumber: item.pageNumber,
           itemKey: item.key,
         }));
-    const mentionsSnapshot = overrideText ? [] : attachedMentions;
-    const baseSlashCommands: SlashCommandCandidate[] = overrideText ? [] : activeSlashCommands;
+    const mentionsSnapshot =
+      overrides?.mentions ?? (overrideText !== undefined ? [] : attachedMentions);
+    const baseSlashCommands: SlashCommandCandidate[] =
+      overrides?.slashCommands ?? (overrideText !== undefined ? [] : activeSlashCommands);
     const slashMap = new Map<string, AttachedSlashCommand>();
     for (const c of baseSlashCommands) {
       slashMap.set(c.id, {
@@ -2845,23 +2946,16 @@ export function App(): JSX.Element {
     const commandsSnapshot = Array.from(slashMap.values());
 
     if (
-      (!rawText &&
-        imagesToSend.length === 0 &&
-        filesToSend.length === 0 &&
-        quotesSnapshot.length === 0 &&
-        commandsSnapshot.length === 0) ||
-      !activeSession ||
-      isStreaming ||
-      isCompacting
+      !rawText &&
+      imagesToSend.length === 0 &&
+      filesToSend.length === 0 &&
+      quotesSnapshot.length === 0 &&
+      commandsSnapshot.length === 0
     ) {
-      return;
-    }
-    if (!activeProvider) {
-      openSettingsWindow();
-      return;
+      return null;
     }
 
-    const text =
+    const displayText =
       rawText ||
       (filesToSend.length > 0
         ? `Attached external file${filesToSend.length === 1 ? "" : "s"}: ${filesToSend.map((f) => `\`${f.name}\``).join(", ")}`
@@ -2871,134 +2965,371 @@ export function App(): JSX.Element {
             ? `Run ${commandsSnapshot.map((c) => c.trigger).join(" ")}`
             : "");
 
-    const userParts: ContentPart[] = [];
-    if (text) {
-      const fileLabelSuffix =
-        rawText && filesToSend.length > 0
-          ? `\n\n*Attached file${filesToSend.length === 1 ? "" : "s"}: ${filesToSend.map((f) => `\`${f.name}\``).join(", ")}*`
-          : "";
-      userParts.push({ type: "markdown", text: `${text}${fileLabelSuffix}` });
-    }
-    const newMediaDataUrls: Record<string, string> = {};
-    const pendingUserMedia: Array<{
-      assetId: string;
-      mimeType: string;
-      dataBase64: string;
-      caption?: string;
-    }> = [];
-    for (const img of imagesToSend) {
-      userParts.push({
-        type: "media_ref",
-        assetId: img.id,
-        mimeType: img.mimeType,
-        caption: img.name,
-        byteSize: img.byteSize,
-      });
-      if (img.pdfCropRef) {
+    return {
+      id: createUuid(),
+      storeKey: storeRef.current.paperItemKey,
+      sessionId: resolvedSessionId,
+      rawText,
+      displayText,
+      quotes: quotesSnapshot,
+      selections: selectionsSnapshot,
+      mentions: mentionsSnapshot,
+      slashCommands: baseSlashCommands,
+      attachedCommands: commandsSnapshot,
+      images: imagesToSend,
+      files: filesToSend,
+      createdAt: Date.now(),
+    };
+  };
+
+  const commitAndDispatchQueuedMessage = useCallback(
+    (item: QueuedChatMessage, options?: { abortActiveStream?: boolean }): boolean => {
+      if (!activeProvider) {
+        openSettingsWindow();
+        return false;
+      }
+
+      let baseStore = storeRef.current;
+      if (options?.abortActiveStream) {
+        const active = activeStreamTargetRef.current;
+        if (active) {
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:abortChat", requestId: active.requestId });
+          if (baseStore.paperItemKey === active.storeKey) {
+            const activeSess = baseStore.sessions[active.sessionId];
+            if (activeSess) {
+              const abortNow = Date.now();
+              const nextActiveSess = updateNode(activeSess, active.assistantNodeId, (n) => ({
+                ...n,
+                updatedAt: abortNow,
+                toolActivities: n.toolActivities?.map((act) =>
+                  act.status === "running"
+                    ? { ...act, status: "error", summary: "Cancelled by user" }
+                    : act,
+                ),
+                clarifications: n.clarifications?.map((c) =>
+                  c.status === "pending" ? { ...c, status: "cancelled" as const } : c,
+                ),
+              }));
+              baseStore = {
+                ...baseStore,
+                updatedAt: abortNow,
+                sessions: { ...baseStore.sessions, [active.sessionId]: nextActiveSess },
+              };
+            }
+          }
+          activeStreamTargetRef.current = null;
+        }
+        setStreamingRequestId(null);
+        setReasoningActiveNodeId(null);
+        setStreamPhaseByNode({});
+        setReattachedElapsedByNode({});
+      }
+
+      const targetSession =
+        baseStore.sessions[item.sessionId] ??
+        (baseStore.activeSessionId ? baseStore.sessions[baseStore.activeSessionId] : undefined);
+      if (!targetSession) {
+        return false;
+      }
+
+      const userParts: ContentPart[] = [];
+      if (item.displayText) {
+        const fileLabelSuffix =
+          item.rawText && item.files.length > 0
+            ? `\n\n*Attached file${item.files.length === 1 ? "" : "s"}: ${item.files.map((f) => `\`${f.name}\``).join(", ")}*`
+            : "";
+        userParts.push({ type: "markdown", text: `${item.displayText}${fileLabelSuffix}` });
+      }
+      const newMediaDataUrls: Record<string, string> = {};
+      const pendingUserMedia: Array<{
+        assetId: string;
+        mimeType: string;
+        dataBase64: string;
+        caption?: string;
+      }> = [];
+      for (const img of item.images) {
         userParts.push({
-          type: "pdf_crop_ref",
-          attachmentKey: img.pdfCropRef.attachmentKey,
-          pageIndex: img.pdfCropRef.pageIndex,
-          rect: img.pdfCropRef.rect,
+          type: "media_ref",
+          assetId: img.id,
+          mimeType: img.mimeType,
+          caption: img.name,
+          byteSize: img.byteSize,
+        });
+        if (img.pdfCropRef) {
+          userParts.push({
+            type: "pdf_crop_ref",
+            attachmentKey: img.pdfCropRef.attachmentKey,
+            pageIndex: img.pdfCropRef.pageIndex,
+            rect: img.pdfCropRef.rect,
+            caption: img.name,
+          });
+        }
+        newMediaDataUrls[img.id] = img.dataUrl;
+        pendingUserMedia.push({
+          assetId: img.id,
+          mimeType: img.mimeType,
+          dataBase64: img.dataBase64,
           caption: img.name,
         });
       }
-      newMediaDataUrls[img.id] = img.dataUrl;
-      pendingUserMedia.push({
-        assetId: img.id,
-        mimeType: img.mimeType,
-        dataBase64: img.dataBase64,
-        caption: img.name,
-      });
-    }
-    for (const extFile of filesToSend) {
-      const fileAssetId = extFile.id?.trim() || `file-${createUuid().slice(0, 12)}`;
-      if (extFile.kind === "pdf" && extFile.dataBase64) {
-        userParts.push({
-          type: "file_ref",
-          assetId: fileAssetId,
-          name: extFile.name,
-          mimeType: extFile.mimeType || "application/pdf",
-          kind: "pdf",
-          byteSize: extFile.byteSize,
-        });
-        newMediaDataUrls[fileAssetId] = `data:application/pdf;base64,${extFile.dataBase64}`;
-        pendingUserMedia.push({
-          assetId: fileAssetId,
-          mimeType: extFile.mimeType || "application/pdf",
-          dataBase64: extFile.dataBase64,
-          caption: extFile.name,
-        });
-      } else if (extFile.kind === "text") {
-        userParts.push({
-          type: "file_ref",
-          assetId: fileAssetId,
-          name: extFile.name,
-          mimeType: extFile.mimeType || "text/plain",
-          kind: "text",
-          byteSize: extFile.byteSize,
-          textContent: (extFile.textContent ?? "").slice(0, 32_000),
-        });
+      for (const extFile of item.files) {
+        const fileAssetId = extFile.id?.trim() || `file-${createUuid().slice(0, 12)}`;
+        if (extFile.kind === "pdf" && extFile.dataBase64) {
+          userParts.push({
+            type: "file_ref",
+            assetId: fileAssetId,
+            name: extFile.name,
+            mimeType: extFile.mimeType || "application/pdf",
+            kind: "pdf",
+            byteSize: extFile.byteSize,
+          });
+          newMediaDataUrls[fileAssetId] = `data:application/pdf;base64,${extFile.dataBase64}`;
+          pendingUserMedia.push({
+            assetId: fileAssetId,
+            mimeType: extFile.mimeType || "application/pdf",
+            dataBase64: extFile.dataBase64,
+            caption: extFile.name,
+          });
+        } else if (extFile.kind === "text") {
+          userParts.push({
+            type: "file_ref",
+            assetId: fileAssetId,
+            name: extFile.name,
+            mimeType: extFile.mimeType || "text/plain",
+            kind: "text",
+            byteSize: extFile.byteSize,
+            textContent: (extFile.textContent ?? "").slice(0, 32_000),
+          });
+        }
       }
+
+      const sessionPath = getActivePath(targetSession);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const { session: sessWithUser, node: userNode } = appendNode(targetSession, {
+        parentId,
+        role: "user",
+        parts: userParts,
+        attachedQuotes: item.quotes.length > 0 ? item.quotes : undefined,
+        attachedMentions: item.mentions.length > 0 ? item.mentions : undefined,
+        attachedCommands: item.attachedCommands.length > 0 ? item.attachedCommands : undefined,
+        now,
+      });
+      const promptPath = getPathToNode(sessWithUser, userNode.id);
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        text: "",
+        model: activeProvider.model,
+        reasoningEffort: activeReasoningEffort,
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...baseStore,
+        updatedAt: now + 1,
+        activeSessionId: sessWithAssistant.id,
+        sessions: {
+          ...baseStore.sessions,
+          [sessWithAssistant.id]: sessWithAssistant,
+        },
+      };
+
+      if (pendingUserMedia.length > 0) {
+        mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newMediaDataUrls };
+        setMediaDataUrls((prev) => ({ ...prev, ...newMediaDataUrls }));
+        persistStore(nextStore, false, pendingUserMedia);
+      }
+
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      engageAutoFollow(false);
+      dispatchStreamForAssistantNode(
+        nextStore,
+        sessWithAssistant.id,
+        assistantNode.id,
+        promptPath,
+        item.quotes,
+        pendingUserMedia.length > 0 ? newMediaDataUrls : undefined,
+        item.mentions,
+        item.attachedCommands,
+        item.files,
+      );
+      return true;
+    },
+    [
+      activeProvider,
+      activeReasoningEffort,
+      dispatchStreamForAssistantNode,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+    ],
+  );
+
+  const handleSend = (
+    overrideText?: string,
+    overrideQuotes?: Array<{ text: string; pageNumber?: number; itemKey?: string }>,
+    sendOptions?: {
+      forceMode?: SendWhileStreamingMode;
+      forceSendNow?: boolean;
+      overrideMentions?: AttachedMentionContext[];
+      overrideSlashCommands?: SlashCommandCandidate[];
+      overrideSessionId?: string;
+    },
+  ) => {
+    if ((!activeSession && !sendOptions?.overrideSessionId) || isCompacting) {
+      return;
+    }
+    const payload = buildComposerDraftPayload(overrideText, overrideQuotes, {
+      mentions: sendOptions?.overrideMentions,
+      slashCommands: sendOptions?.overrideSlashCommands,
+      sessionId: sendOptions?.overrideSessionId,
+    });
+    if (!payload) {
+      return;
+    }
+    if (!activeProvider) {
+      openSettingsWindow();
+      return;
     }
 
-    const parentId = activePath[activePath.length - 1]?.id ?? null;
-    const now = Date.now();
-    const { session: sessWithUser, node: userNode } = appendNode(activeSession, {
-      parentId,
-      role: "user",
-      parts: userParts,
-      attachedQuotes: quotesSnapshot.length > 0 ? quotesSnapshot : undefined,
-      attachedMentions: mentionsSnapshot.length > 0 ? mentionsSnapshot : undefined,
-      attachedCommands: commandsSnapshot.length > 0 ? commandsSnapshot : undefined,
-      now,
-    });
-    const promptPath = getPathToNode(sessWithUser, userNode.id);
+    const isFromComposer = overrideText === undefined;
 
-    const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
-      parentId: userNode.id,
-      role: "assistant",
-      text: "",
-      model: activeProvider.model,
-      reasoningEffort: activeReasoningEffort,
-      now: now + 1,
-    });
+    if (isStreamingRef.current) {
+      const effectiveMode: SendWhileStreamingMode = sendOptions?.forceSendNow
+        ? "send_now"
+        : (sendOptions?.forceMode ?? sendWhileStreamingMode);
+      if (effectiveMode === "queue") {
+        setMessageQueues((prev) => {
+          const next = enqueueSessionMessage(prev, payload, { clearPause: true });
+          messageQueuesRef.current = next;
+          return next;
+        });
+        if (isFromComposer) {
+          clearComposerDraft();
+          setTimeout(() => composerFocusRef.current?.focus(), 0);
+        }
+        return;
+      }
 
-    const nextStore: PaperChatStore = {
-      ...chatStore,
-      updatedAt: now + 1,
-      activeSessionId: sessWithAssistant.id,
-      sessions: {
-        ...chatStore.sessions,
-        [sessWithAssistant.id]: sessWithAssistant,
-      },
-    };
-
-    if (pendingUserMedia.length > 0) {
-      mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newMediaDataUrls };
-      setMediaDataUrls((prev) => ({ ...prev, ...newMediaDataUrls }));
-      persistStore(nextStore, false, pendingUserMedia);
+      // Send now mode: interrupt active stream cleanly and immediately dispatch this turn
+      setMessageQueues((prev) => {
+        const next = resumeSessionQueue(prev, payload.storeKey, payload.sessionId);
+        messageQueuesRef.current = next;
+        return next;
+      });
+      if (isFromComposer) {
+        clearComposerDraft();
+      }
+      commitAndDispatchQueuedMessage(payload, { abortActiveStream: true });
+      return;
     }
 
-    setChatStore(nextStore);
-    promptRecallIndexRef.current = -1;
-    setComposerText("");
-    setDraftImages([]);
-    setDraftFiles([]);
-    setAttachedSelections([]);
-    setAttachedMentions([]);
-    setActiveSlashCommands([]);
-    dispatchStreamForAssistantNode(
-      nextStore,
-      sessWithAssistant.id,
-      assistantNode.id,
-      promptPath,
-      quotesSnapshot,
-      pendingUserMedia.length > 0 ? newMediaDataUrls : undefined,
-      mentionsSnapshot,
-      commandsSnapshot,
-      filesToSend,
+    if (isFromComposer) {
+      clearComposerDraft();
+    }
+    commitAndDispatchQueuedMessage(payload, { abortActiveStream: false });
+  };
+
+  const handleSendQueuedItemNow = (itemId: string) => {
+    if (!activeSession || isCompacting) return;
+    if (!activeProvider) {
+      openSettingsWindow();
+      return;
+    }
+    const storeKey = chatStore.paperItemKey;
+    const { removed, nextQueues } = removeQueuedMessage(
+      messageQueuesRef.current,
+      storeKey,
+      activeSession.id,
+      itemId,
     );
+    if (!removed) return;
+    const resumedQueues = resumeSessionQueue(nextQueues, storeKey, activeSession.id);
+    messageQueuesRef.current = resumedQueues;
+    setMessageQueues(resumedQueues);
+    commitAndDispatchQueuedMessage(removed, {
+      abortActiveStream: Boolean(activeStreamTargetRef.current),
+    });
+  };
+
+  const handleResumeNextQueued = () => {
+    if (!activeSession || isCompacting) return;
+    if (!activeProvider) {
+      openSettingsWindow();
+      return;
+    }
+    const storeKey = chatStore.paperItemKey;
+    const { item, nextQueues } = dequeueNextSessionMessage(
+      messageQueuesRef.current,
+      storeKey,
+      activeSession.id,
+    );
+    if (!item) return;
+    messageQueuesRef.current = nextQueues;
+    setMessageQueues(nextQueues);
+    commitAndDispatchQueuedMessage(item, {
+      abortActiveStream: Boolean(activeStreamTargetRef.current),
+    });
+  };
+
+  const handleEditQueuedItem = (itemId: string) => {
+    if (!activeSession) return;
+    const storeKey = chatStore.paperItemKey;
+    const { removed, nextQueues } = removeQueuedMessage(
+      messageQueuesRef.current,
+      storeKey,
+      activeSession.id,
+      itemId,
+    );
+    if (!removed) return;
+    let updatedQueues = nextQueues;
+    const existingDraft = buildComposerDraftPayload();
+    if (existingDraft) {
+      updatedQueues = enqueueSessionMessage(updatedQueues, existingDraft, { clearPause: false });
+      showTransientNotice("info", tr("queue.noticeDraftPreserved"));
+    }
+    messageQueuesRef.current = updatedQueues;
+    setMessageQueues(updatedQueues);
+    promptRecallIndexRef.current = -1;
+    setComposerText(removed.rawText || removed.displayText, { focusEnd: true });
+    setDraftImages(removed.images);
+    setDraftFiles(removed.files);
+    setAttachedSelections(removed.selections);
+    setAttachedMentions(removed.mentions);
+    setActiveSlashCommands(removed.slashCommands);
+  };
+
+  const handleMoveQueuedItemUp = (itemId: string) => {
+    if (!activeSession) return;
+    const storeKey = chatStore.paperItemKey;
+    setMessageQueues((prev) => {
+      const next = moveQueuedMessageUp(prev, storeKey, activeSession.id, itemId);
+      messageQueuesRef.current = next;
+      return next;
+    });
+  };
+
+  const handleRemoveQueuedItem = (itemId: string) => {
+    if (!activeSession) return;
+    const storeKey = chatStore.paperItemKey;
+    setMessageQueues((prev) => {
+      const { nextQueues } = removeQueuedMessage(prev, storeKey, activeSession.id, itemId);
+      messageQueuesRef.current = nextQueues;
+      return nextQueues;
+    });
+  };
+
+  const handleClearSessionQueue = () => {
+    if (!activeSession) return;
+    const storeKey = chatStore.paperItemKey;
+    setMessageQueues((prev) => {
+      const next = clearSessionQueue(prev, storeKey, activeSession.id);
+      messageQueuesRef.current = next;
+      return next;
+    });
   };
 
   const handleSendRef = useRef(handleSend);
@@ -3015,26 +3346,32 @@ export function App(): JSX.Element {
       openSettingsWindow();
       return;
     }
-    if (isStreaming || isCompacting) {
+    if (isCompacting) {
       fillComposerIfEmpty(prompt);
       showTransientNotice("info", tr("sidebar.noticeTranslatePending"));
       return;
     }
     const quoteText = (selection.text ?? selection.detail ?? "").trim();
+    setAttachedSelections((prev) => prev.filter((item) => item.id !== selection.id));
+    const wasStreaming = isStreamingRef.current;
     handleSendRef.current(
       prompt,
       quoteText ? [{ text: quoteText, pageNumber: selection.pageNumber }] : [],
     );
+    if (wasStreaming && sendWhileStreamingMode === "queue") {
+      showTransientNotice("info", tr("queue.noticeAutoQueued"));
+    }
   }, [
     pendingAutoSelectionSend,
     storeReady,
     activeSession,
     activeProvider,
-    isStreaming,
     isCompacting,
+    sendWhileStreamingMode,
     fillComposerIfEmpty,
     openSettingsWindow,
     showTransientNotice,
+    tr,
   ]);
 
   const collectionNameByKey = useMemo(() => {
@@ -3138,6 +3475,109 @@ export function App(): JSX.Element {
     tr,
   ]);
 
+  // Execute queued Library Right-Click Action ("Prism Actions ▸") once the target paper/workspace store loads
+  useEffect(() => {
+    if (
+      !pendingLibraryActionLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingLibraryActionLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingLibraryActionLaunch;
+    setPendingLibraryActionLaunch(null);
+
+    const linkedSkillCmd = launch.skillId
+      ? ecosystemState?.slashCommands?.find(
+          (c) => c.kind === "skill" && c.skillId === launch.skillId,
+        )
+      : undefined;
+    const linkedCommands = linkedSkillCmd ? [linkedSkillCmd] : [];
+
+    let targetSessionId = activeSession.id;
+    if (launch.targetStoreKey === WORKSPACE_STORE_KEY) {
+      const now = Date.now();
+      const sessionTitle =
+        launch.mentions.length >= 2
+          ? `${launch.label} (${launch.mentions.length})`
+          : launch.label;
+      const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+      const nextSess = shouldCreateFresh
+        ? createEmptySession("library", sessionTitle, now)
+        : { ...activeSession, title: sessionTitle, updatedAt: now };
+      const nextStore: PaperChatStore = {
+        ...chatStore,
+        updatedAt: now,
+        activeSessionId: nextSess.id,
+        sessions: {
+          ...chatStore.sessions,
+          [nextSess.id]: nextSess,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      targetSessionId = nextSess.id;
+    }
+
+    if (launch.totalSelected > launch.cappedAt) {
+      showTransientNotice(
+        "info",
+        tr("sidebar.noticeCompareCapped", {
+          capped: launch.cappedAt,
+          total: launch.totalSelected,
+        }),
+      );
+    }
+
+    if (!activeProvider) {
+      if (launch.mentions.length > 0) {
+        setAttachedMentions(launch.mentions);
+      }
+      if (linkedCommands.length > 0) {
+        setActiveSlashCommands(linkedCommands);
+      }
+      setComposerText(launch.prompt);
+      openSettingsWindow();
+      return;
+    }
+
+    if (launch.sendImmediately && !isCompacting) {
+      const wasStreaming = isStreamingRef.current;
+      handleSendRef.current(launch.prompt, [], {
+        overrideMentions: launch.mentions,
+        overrideSlashCommands: linkedCommands,
+        overrideSessionId: targetSessionId,
+      });
+      if (wasStreaming && sendWhileStreamingMode === "queue") {
+        showTransientNotice("info", tr("queue.noticeAutoQueued"));
+      }
+      return;
+    }
+
+    if (launch.mentions.length > 0) {
+      setAttachedMentions(launch.mentions);
+    }
+    if (linkedCommands.length > 0) {
+      setActiveSlashCommands(linkedCommands);
+    }
+    setComposerText(launch.prompt, { focusEnd: true });
+    setTimeout(() => composerFocusRef.current?.focus(), 60);
+  }, [
+    pendingLibraryActionLaunch,
+    storeReady,
+    chatStore,
+    activeSession,
+    activeProvider,
+    ecosystemState,
+    isCompacting,
+    sendWhileStreamingMode,
+    openSettingsWindow,
+    setComposerText,
+    showTransientNotice,
+    tr,
+  ]);
+
   // Execute queued global chat search jump once the target store finishes loading (FR-12.4)
   useEffect(() => {
     if (
@@ -3183,7 +3623,14 @@ export function App(): JSX.Element {
 
   const handleCopyAcademicFormat = useCallback(
     (payload: { format: AcademicCopyFormat; markdown: string; citations?: CitationAnchor[] }) => {
-      const fallbackItemKeys = context.itemKey ? [context.itemKey] : [];
+      const fallbackItemKeys = Array.from(
+        new Set(
+          [
+            targetStoreKey !== WORKSPACE_STORE_KEY ? targetStoreKey : undefined,
+            context.itemKey ?? undefined,
+          ].filter((k): k is string => Boolean(k)),
+        ),
+      );
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:copyAcademicFormat",
@@ -3193,7 +3640,7 @@ export function App(): JSX.Element {
         fallbackItemKeys,
       });
     },
-    [context.itemKey],
+    [context.itemKey, targetStoreKey],
   );
 
   const handleCopyBranchAcademicFormat = useCallback(
@@ -3215,7 +3662,14 @@ export function App(): JSX.Element {
           }
         }
       }
-      const fallbackItemKeys = context.itemKey ? [context.itemKey] : [];
+      const fallbackItemKeys = Array.from(
+        new Set(
+          [
+            targetStoreKey !== WORKSPACE_STORE_KEY ? targetStoreKey : undefined,
+            context.itemKey ?? undefined,
+          ].filter((k): k is string => Boolean(k)),
+        ),
+      );
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:copyAcademicFormat",
@@ -3225,7 +3679,7 @@ export function App(): JSX.Element {
         fallbackItemKeys,
       });
     },
-    [activePath, activeSession, context.itemKey, context.title],
+    [activePath, activeSession, context.itemKey, context.title, targetStoreKey],
   );
 
   const handleSearchAllChats = useCallback(
@@ -3568,6 +4022,68 @@ export function App(): JSX.Element {
     isStreaming,
   ]);
 
+  // Auto-dispatch the next queued user message once the active reply (and any auto-compaction) finishes cleanly
+  useEffect(() => {
+    const headId = activeSessionQueue.items[0]?.id ?? null;
+    if (headId !== autoDrainInFlightRef.current) {
+      autoDrainInFlightRef.current = null;
+    }
+    const lastNode = activePath[activePath.length - 1];
+    const shouldDeferForAutoCompact = Boolean(
+      autoCompactEnabled &&
+        canCompact &&
+        lastNode &&
+        lastNode.role === "assistant" &&
+        !lastNode.error &&
+        lastAutoCompactLeafRef.current !== lastNode.id &&
+        shouldAutoCompactBranch(activePath, autoCompactContextTokens, effectiveMaxContext),
+    );
+    if (
+      !canAutoDrainSessionQueue({
+        queueState: activeSessionQueue,
+        isStreaming,
+        isCompacting,
+        storeReady,
+        hasActiveProvider: Boolean(activeProvider),
+        hasActiveSession: Boolean(activeSession),
+        shouldDeferForAutoCompact,
+      })
+    ) {
+      return;
+    }
+    if (!activeSession || !headId || autoDrainInFlightRef.current === headId) {
+      return;
+    }
+    autoDrainInFlightRef.current = headId;
+    const storeKey = chatStore.paperItemKey;
+    const { item, nextQueues } = dequeueNextSessionMessage(
+      messageQueuesRef.current,
+      storeKey,
+      activeSession.id,
+    );
+    if (!item) {
+      autoDrainInFlightRef.current = null;
+      return;
+    }
+    messageQueuesRef.current = nextQueues;
+    setMessageQueues(nextQueues);
+    commitAndDispatchQueuedMessage(item, { abortActiveStream: false });
+  }, [
+    activePath,
+    activeProvider,
+    activeSession,
+    activeSessionQueue,
+    autoCompactContextTokens,
+    autoCompactEnabled,
+    canCompact,
+    chatStore.paperItemKey,
+    commitAndDispatchQueuedMessage,
+    effectiveMaxContext,
+    isCompacting,
+    isStreaming,
+    storeReady,
+  ]);
+
   const handleDropTextContext = useCallback(
     (payload: { text: string; pageNumber?: number; paperTitle?: string }) => {
       const text = payload.text.trim();
@@ -3730,6 +4246,7 @@ export function App(): JSX.Element {
           targetKind: ext.sourceKind,
           sourceKey: ext.sourceKey,
           sourceLabel: ext.sourceLabel,
+          itemKeys: ext.itemKeys,
           columns: ext.columns,
           providerId: localProvider.id,
         });
@@ -3790,38 +4307,6 @@ export function App(): JSX.Element {
       citations: allCitations,
     });
   };
-
-  const handleRunExtraction = useCallback(
-    (req: {
-      sourceKind: "collection" | "selected" | "active";
-      sourceKey?: string;
-      sourceLabel?: string;
-      columns: ExtractionColumn[];
-    }) => {
-      postToHost({
-        channel: BRIDGE_CHANNEL,
-        type: "ui:runExtraction",
-        targetKind: req.sourceKind,
-        sourceKey: req.sourceKey,
-        sourceLabel: req.sourceLabel,
-        columns: req.columns,
-        providerId: activeProvider?.id,
-      });
-    },
-    [activeProvider?.id],
-  );
-
-  const handleExportExtraction = useCallback(
-    (table: ExtractionTableState, format: ExtractionExportFormat) => {
-      postToHost({
-        channel: BRIDGE_CHANNEL,
-        type: "ui:exportExtractionTable",
-        table,
-        format,
-      });
-    },
-    [],
-  );
 
   const handleCopy = useCallback((text: string) => {
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text });
@@ -3914,9 +4399,21 @@ export function App(): JSX.Element {
 
   const placeholder = !activeProvider
     ? tr("onboarding.openSettingsBtn")
-    : context.title
-      ? tr("composer.placeholderPaper")
-      : tr("composer.placeholderDefault");
+    : isStreaming
+      ? sendWhileStreamingMode === "send_now"
+        ? tr("composer.placeholderStreamingSendNow")
+        : tr("composer.placeholderStreamingQueue")
+      : context.title
+        ? tr("composer.placeholderPaper")
+        : tr("composer.placeholderDefault");
+
+  const hasDraftPayload =
+    hasInputText ||
+    draftImages.length > 0 ||
+    draftFiles.length > 0 ||
+    attachedSelections.length > 0 ||
+    activeSlashCommands.length > 0;
+  const canSubmitDraft = hasDraftPayload && Boolean(activeProvider) && !isCompacting;
 
   const activeProviderReady = Boolean(
     activeProvider && (activeProvider.hasApiKey || activeProvider.apiKeyRequired === false),
@@ -3993,25 +4490,10 @@ export function App(): JSX.Element {
             <PlusIcon size={15} />
           </button>
           <button
-            ref={extractionBtnRef}
             type="button"
-            class={`prism-icon-btn ${showExtraction ? "is-active" : ""}`}
+            class="prism-icon-btn"
             title={tr("sidebar.extractionMatrix")}
-            aria-expanded={showExtraction}
-            aria-haspopup="true"
-            onClick={() => {
-              setShowExportMenu(false);
-              setShowHistory(false);
-              setShowChatSearch(false);
-              setShowAnnotations(false);
-              setShowExtraction((prev) => {
-                const next = !prev;
-                if (next) {
-                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" });
-                }
-                return next;
-              });
-            }}
+            onClick={openExtractionWindow}
           >
             <TableIcon size={14} />
           </button>
@@ -4026,7 +4508,6 @@ export function App(): JSX.Element {
               setShowExportMenu(false);
               setShowHistory(false);
               setShowChatSearch(false);
-              setShowExtraction(false);
               setShowAnnotations((v) => !v);
             }}
           >
@@ -4043,7 +4524,6 @@ export function App(): JSX.Element {
               setShowExportMenu(false);
               setShowChatSearch(false);
               setShowAnnotations(false);
-              setShowExtraction(false);
               setShowHistory((v) => !v);
             }}
           >
@@ -4059,7 +4539,6 @@ export function App(): JSX.Element {
                 setShowHistory(false);
                 setShowChatSearch(false);
                 setShowAnnotations(false);
-                setShowExtraction(false);
                 setShowExportMenu((v) => !v);
               }}
             >
@@ -4128,14 +4607,6 @@ export function App(): JSX.Element {
               </div>
             )}
           </div>
-          <button
-            type="button"
-            class="prism-icon-btn"
-            title={tr("sidebar.sendFeedback")}
-            onClick={() => openSettingsWindow({ initialTab: "feedback" })}
-          >
-            <MessageSquareIcon size={15} />
-          </button>
           <button
             type="button"
             class="prism-icon-btn"
@@ -4329,29 +4800,6 @@ export function App(): JSX.Element {
               onSelectResult={handleSelectChatSearchResult}
               onOpenHistoryPage={() => openHistoryWindow()}
               onClose={() => setShowChatSearch(false)}
-            />
-          </div>
-        )}
-        {showExtraction && (
-          <div ref={extractionMenuRef} class="prism-topbar-dropdown-host">
-            <ExtractionDrawer
-              sources={extractionSources}
-              preferredSourceId={preferredExtractionSourceId}
-              table={extractionTable}
-              hasActiveProvider={Boolean(activeProvider)}
-              onRefreshSources={() =>
-                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getExtractionSources" })
-              }
-              onRunExtraction={handleRunExtraction}
-              onCancelExtraction={() =>
-                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelExtraction" })
-              }
-              onExportTable={handleExportExtraction}
-              onSaveTableAsNote={(payload) => handleSaveReplyAsNote(payload)}
-              onJumpToCitation={(citation) =>
-                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation })
-              }
-              onClose={() => setShowExtraction(false)}
             />
           </div>
         )}
@@ -4799,6 +5247,148 @@ export function App(): JSX.Element {
           onRemove={handleRemoveContextItem}
         />
 
+        {activeSessionQueue.items.length > 0 && (
+          <section
+            class={`prism-queue-tray ${activeSessionQueue.pausedReason ? "is-paused" : ""}`}
+            aria-label={tr("queue.trayAria")}
+          >
+            <div class="prism-queue-head">
+              <div class="prism-queue-head-left">
+                <QueueIcon size={12} class="prism-queue-head-icon" />
+                <span class="prism-queue-count-label">
+                  {tr("queue.headerCount", { count: activeSessionQueue.items.length })}
+                </span>
+                <span
+                  class={`prism-queue-status-pill ${activeSessionQueue.pausedReason ? "is-paused" : "is-live"}`}
+                >
+                  {activeSessionQueue.pausedReason === "stopped"
+                    ? tr("queue.statusPausedStopped")
+                    : activeSessionQueue.pausedReason === "error"
+                      ? tr("queue.statusPausedError")
+                      : activeSessionQueue.pausedReason === "privacy"
+                        ? tr("queue.statusPausedPrivacy")
+                        : tr("queue.statusWaiting")}
+                </span>
+              </div>
+              <div class="prism-queue-head-actions">
+                {activeSessionQueue.pausedReason && !isStreaming && (
+                  <button
+                    type="button"
+                    class="prism-queue-resume-btn"
+                    disabled={!activeProvider || isCompacting}
+                    title={tr("queue.sendNextTooltip")}
+                    onClick={handleResumeNextQueued}
+                  >
+                    <SendIcon size={11} />
+                    <span>{tr("queue.sendNext")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class="prism-queue-clear-btn"
+                  title={tr("queue.clearTooltip")}
+                  onClick={handleClearSessionQueue}
+                >
+                  {tr("common.clear")}
+                </button>
+              </div>
+            </div>
+
+            <div class="prism-queue-list" role="list">
+              {activeSessionQueue.items.map((item, idx) => {
+                const summary = summarizeQueuedAttachments(item);
+                const previewText = (item.rawText || item.displayText).replace(/\s+/g, " ").trim();
+                return (
+                  <div key={item.id} class="prism-queue-item" role="listitem">
+                    <span class="prism-queue-index" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                    <div class="prism-queue-item-body">
+                      <span class="prism-queue-item-text" title={item.rawText || item.displayText}>
+                        {previewText || tr("queue.attachmentsOnlyFallback")}
+                      </span>
+                      {summary.totalCount > 0 && (
+                        <span class="prism-queue-item-meta">
+                          {summary.commandsCount > 0 && (
+                            <span class="prism-queue-meta-chip">
+                              {item.attachedCommands.map((c) => c.trigger).slice(0, 2).join(" ")}
+                            </span>
+                          )}
+                          {summary.mentionsCount > 0 && (
+                            <span class="prism-queue-meta-chip">
+                              @{summary.mentionsCount}
+                            </span>
+                          )}
+                          {summary.quotesCount > 0 && (
+                            <span class="prism-queue-meta-chip">
+                              {tr("queue.metaQuotes", { count: summary.quotesCount })}
+                            </span>
+                          )}
+                          {summary.imagesCount > 0 && (
+                            <span class="prism-queue-meta-chip">
+                              {tr("queue.metaImages", { count: summary.imagesCount })}
+                            </span>
+                          )}
+                          {summary.filesCount > 0 && (
+                            <span class="prism-queue-meta-chip">
+                              {tr("queue.metaFiles", { count: summary.filesCount })}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+                    <div class="prism-queue-item-actions">
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          class="prism-queue-icon-btn"
+                          title={tr("queue.moveUp")}
+                          aria-label={tr("queue.moveUp")}
+                          onClick={() => handleMoveQueuedItemUp(item.id)}
+                        >
+                          <ChevronUpIcon size={11} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="prism-queue-send-now-btn"
+                        disabled={!activeProvider || isCompacting}
+                        title={
+                          isStreaming
+                            ? tr("queue.sendNowInterruptTooltip")
+                            : tr("queue.sendNowIdleTooltip")
+                        }
+                        onClick={() => handleSendQueuedItemNow(item.id)}
+                      >
+                        <ZapIcon size={10} />
+                        <span class="prism-queue-send-now-label">{tr("sendMode.sendNowShort")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-queue-icon-btn"
+                        title={tr("queue.editItem")}
+                        aria-label={tr("queue.editItem")}
+                        onClick={() => handleEditQueuedItem(item.id)}
+                      >
+                        <EditIcon size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-queue-icon-btn is-danger"
+                        title={tr("queue.removeItem")}
+                        aria-label={tr("queue.removeItem")}
+                        onClick={() => handleRemoveQueuedItem(item.id)}
+                      >
+                        <CloseIcon size={11} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         <div class={`prism-composer-box ${isSidebarDragOver ? "is-drag-over" : ""}`}>
           {isSidebarDragOver && (
             <div class="prism-composer-drop-overlay" aria-hidden="true">
@@ -4865,8 +5455,14 @@ export function App(): JSX.Element {
             onDropNotice={showTransientNotice}
             onHasContentChange={setHasInputText}
             onUserEdit={handleComposerUserEdit}
-            onSubmit={() => handleSend()}
-            onEscape={isStreaming ? stopStreaming : undefined}
+            onSubmit={(opts) => handleSend(undefined, undefined, opts)}
+            onEscape={
+              showSendModeMenu
+                ? () => setShowSendModeMenu(false)
+                : isStreaming
+                  ? stopStreaming
+                  : undefined
+            }
             onRecallPrompt={handleRecallPrompt}
             onAddImages={(items) =>
               setDraftImages((prev) => {
@@ -4898,6 +5494,7 @@ export function App(): JSX.Element {
                       openSettingsWindow();
                     } else {
                       setShowEffortMenu(false);
+                      setShowSendModeMenu(false);
                       setShowProviderMenu((v) => !v);
                     }
                   }}
@@ -5008,6 +5605,7 @@ export function App(): JSX.Element {
                     })}
                     onClick={() => {
                       setShowProviderMenu(false);
+                      setShowSendModeMenu(false);
                       setShowEffortMenu((v) => !v);
                     }}
                   >
@@ -5083,7 +5681,7 @@ export function App(): JSX.Element {
                   type="button"
                   class="prism-composer-tool-btn"
                   title={tr("sidebar.capturePdfTooltip")}
-                  disabled={isStreaming || isCompacting}
+                  disabled={isCompacting}
                   onClick={() =>
                     postToHost({
                       channel: BRIDGE_CHANNEL,
@@ -5099,39 +5697,165 @@ export function App(): JSX.Element {
                 class={`prism-composer-tool-btn ${draftImages.length > 0 || draftFiles.length > 0 ? "is-active" : ""}`}
                 title={tr("sidebar.attachFilesTooltip")}
                 aria-label={tr("sidebar.attachFilesAria")}
-                disabled={isStreaming || isCompacting}
+                disabled={isCompacting}
                 onClick={() => externalFileInputRef.current?.click()}
               >
                 <PlusIcon size={13} />
               </button>
-              {isStreaming ? (
+              {isStreaming && (
                 <button
                   type="button"
                   class="prism-send-btn is-stop"
                   title={tr("composer.stopHint")}
+                  aria-label={tr("composer.stopHint")}
                   onClick={stopStreaming}
                 >
                   <StopIcon size={13} />
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  class="prism-send-btn"
-                  disabled={
-                    (!hasInputText &&
-                      draftImages.length === 0 &&
-                      draftFiles.length === 0 &&
-                      attachedSelections.length === 0 &&
-                      activeSlashCommands.length === 0) ||
-                    !activeProvider ||
-                    isCompacting
-                  }
-                  title={tr("composer.sendHint")}
-                  onClick={() => handleSend()}
-                >
-                  <SendIcon size={14} />
-                </button>
               )}
+              <div
+                ref={sendModeWrapRef}
+                class={`prism-send-split-wrap ${isStreaming ? "is-streaming" : ""} ${
+                  sendWhileStreamingMode === "send_now" ? "is-send-now" : "is-queue"
+                }`}
+              >
+                <div class="prism-send-split">
+                  <button
+                    type="button"
+                    class="prism-send-split-main"
+                    disabled={!canSubmitDraft}
+                    title={
+                      isStreaming
+                        ? sendWhileStreamingMode === "send_now"
+                          ? tr("sendMode.sendNowBtnHint")
+                          : tr("sendMode.queueBtnHint", {
+                              shortcut: platform === "mac" ? "⌘⇧↵" : "Ctrl+Shift+Enter",
+                            })
+                        : tr("composer.sendHint")
+                    }
+                    onClick={() => handleSend()}
+                  >
+                    {isStreaming ? (
+                      sendWhileStreamingMode === "send_now" ? (
+                        <>
+                          <ZapIcon size={12} />
+                          <span class="prism-send-split-label">{tr("sendMode.sendNowShort")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <QueueIcon size={12} />
+                          <span class="prism-send-split-label">{tr("sendMode.queueShort")}</span>
+                        </>
+                      )
+                    ) : (
+                      <SendIcon size={14} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    class={`prism-send-split-toggle ${showSendModeMenu ? "is-open" : ""}`}
+                    aria-haspopup="menu"
+                    aria-expanded={showSendModeMenu}
+                    aria-label={tr("sendMode.menuAria")}
+                    title={tr("sendMode.menuTooltip", {
+                      mode:
+                        sendWhileStreamingMode === "send_now"
+                          ? tr("sendMode.sendNowTitle")
+                          : tr("sendMode.queueTitle"),
+                    })}
+                    onClick={() => {
+                      setShowProviderMenu(false);
+                      setShowEffortMenu(false);
+                      setShowSendModeMenu((v) => !v);
+                    }}
+                  >
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                </div>
+
+                {showSendModeMenu && (
+                  <div
+                    class="prism-send-mode-popover"
+                    role="menu"
+                    aria-label={tr("sendMode.menuAria")}
+                  >
+                    <div class="prism-popover-heading">{tr("sendMode.menuHeading")}</div>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={sendWhileStreamingMode === "queue"}
+                      class={`prism-popover-option ${sendWhileStreamingMode === "queue" ? "is-active" : ""}`}
+                      onClick={() => handleChangeSendWhileStreamingMode("queue")}
+                    >
+                      <span class="prism-effort-option-row">
+                        <span class="prism-popover-opt-name prism-send-mode-opt-title">
+                          <QueueIcon size={12} />
+                          <span>{tr("sendMode.queueTitle")}</span>
+                          <span class="prism-send-mode-default-badge">{tr("common.default")}</span>
+                        </span>
+                        {sendWhileStreamingMode === "queue" && (
+                          <CheckIcon size={12} class="prism-effort-check" />
+                        )}
+                      </span>
+                      <span class="prism-popover-opt-model">{tr("sendMode.queueDesc")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={sendWhileStreamingMode === "send_now"}
+                      class={`prism-popover-option ${sendWhileStreamingMode === "send_now" ? "is-active" : ""}`}
+                      onClick={() => handleChangeSendWhileStreamingMode("send_now")}
+                    >
+                      <span class="prism-effort-option-row">
+                        <span class="prism-popover-opt-name prism-send-mode-opt-title">
+                          <ZapIcon size={12} />
+                          <span>{tr("sendMode.sendNowTitle")}</span>
+                        </span>
+                        {sendWhileStreamingMode === "send_now" && (
+                          <CheckIcon size={12} class="prism-effort-check" />
+                        )}
+                      </span>
+                      <span class="prism-popover-opt-model">{tr("sendMode.sendNowDesc")}</span>
+                    </button>
+                    {isStreaming && canSubmitDraft && (
+                      <>
+                        <div class="prism-popover-sep" />
+                        <button
+                          type="button"
+                          class="prism-popover-option"
+                          onClick={() => {
+                            setShowSendModeMenu(false);
+                            handleSend(undefined, undefined, {
+                              forceMode: sendWhileStreamingMode === "queue" ? "send_now" : "queue",
+                            });
+                          }}
+                        >
+                          <span class="prism-popover-opt-name prism-send-mode-opt-title">
+                            {sendWhileStreamingMode === "queue" ? (
+                              <>
+                                <ZapIcon size={12} />
+                                <span>{tr("sendMode.oneOffSendNow")}</span>
+                              </>
+                            ) : (
+                              <>
+                                <QueueIcon size={12} />
+                                <span>{tr("sendMode.oneOffQueue")}</span>
+                              </>
+                            )}
+                          </span>
+                          <span class="prism-popover-opt-model">
+                            {sendWhileStreamingMode === "queue"
+                              ? tr("sendMode.oneOffSendNowHint", {
+                                  shortcut: platform === "mac" ? "⌘⇧↵" : "Ctrl+Shift+Enter",
+                                })
+                              : tr("sendMode.oneOffQueueHint")}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

@@ -4,6 +4,8 @@
 // @ts-nocheck
 export type FluentMessageId =
   | 'prism-description'
+  | 'prism-menu-actions-submenu'
+  | 'prism-menu-add-custom-action'
   | 'prism-menu-add-to-chat'
   | 'prism-menu-ask-collection'
   | 'prism-menu-ask-item'

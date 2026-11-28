@@ -8,6 +8,11 @@ import {
   type I18nKey,
   type ResolvedUiLocale,
 } from "./core/i18n";
+import {
+  isLibraryActionVisibleForSelection,
+  parseLibraryActionsPref,
+  resolveEffectiveLibraryActions,
+} from "./core/libraryActions";
 import { buildTranslateSelectionPrompt, parseResearchPersonaPref } from "./core/persona";
 import { annotationManager } from "./host/annotationManager";
 import { chatStoreManager, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./host/chatStore";
@@ -234,6 +239,157 @@ function createReaderPopupButton(
   return btn;
 }
 
+let startupPrefDisposers: Array<() => void> = [];
+let libraryItemMenuId: string | null = null;
+
+function registerLibraryItemContextMenu(pluginID: string): void {
+  const addon = getAddon();
+  if (!addon || typeof Zotero.MenuManager?.registerMenu !== "function") {
+    return;
+  }
+
+  if (libraryItemMenuId) {
+    try {
+      Zotero.MenuManager.unregisterMenu?.(libraryItemMenuId);
+    } catch (err) {
+      logger.debug(`Failed to unregister previous library item menu: ${String(err)}`);
+    }
+    addon.data.registeredMenuIds = addon.data.registeredMenuIds.filter(
+      (id) => id !== libraryItemMenuId,
+    );
+    libraryItemMenuId = null;
+  }
+
+  const locale = getHostResolvedLocale();
+  const config = parseLibraryActionsPref(getPref<string>("libraryActions", ""));
+  const actions = resolveEffectiveLibraryActions(config, locale).filter((a) => a.enabled);
+
+  type ItemMenuEntry = NonNullable<
+    Parameters<typeof Zotero.MenuManager.registerMenu<"main/library/item">>[0]["menus"]
+  >[number];
+
+  const subMenus: ItemMenuEntry[] = [];
+
+  for (const action of actions) {
+    subMenus.push({
+      menuType: "menuitem",
+      onShowing: (_event, context) => {
+        try {
+          if (context.menuElem) {
+            context.menuElem.removeAttribute("data-l10n-id");
+            context.menuElem.setAttribute("label", action.label);
+          }
+          const win = getActiveMainWindow() as
+            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+            | undefined;
+          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+          const regular = resolveSelectedRegularItems(rawItems);
+          const effectiveCount = regular.length > 0 ? regular.length : rawItems.length;
+          context.setVisible(isLibraryActionVisibleForSelection(action, effectiveCount));
+        } catch {
+          // Never break menu popup opening
+        }
+      },
+      onCommand: (_event, context) => {
+        const win = getActiveMainWindow() as
+          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+          | undefined;
+        const host = getActiveSidebarHost();
+        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+        const regular = resolveSelectedRegularItems(rawItems);
+        const targetItems = regular.length > 0 ? regular : rawItems;
+        if (!host || targetItems.length === 0) return;
+        host.runLibraryAction(action, targetItems);
+      },
+    });
+  }
+
+  if (actions.length > 0) {
+    subMenus.push({ menuType: "separator" });
+  }
+
+  subMenus.push(
+    {
+      menuType: "menuitem",
+      l10nID: "prism-menu-ask-item",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(context.menuElem, "prism-menu-ask-item", "host.menuAskItem");
+      },
+      onCommand: () => {
+        getActiveSidebarHost()?.open();
+      },
+    },
+    {
+      menuType: "menuitem",
+      l10nID: "prism-menu-add-to-chat",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(context.menuElem, "prism-menu-add-to-chat", "host.menuAddToChat");
+      },
+      onCommand: (_event, context) => {
+        const win = getActiveMainWindow() as
+          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+          | undefined;
+        const host = getActiveSidebarHost();
+        const items = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+        if (!host || items.length === 0) return;
+        for (const item of items.slice(0, 15)) {
+          const mention = buildMentionCandidateFromItem(item);
+          if (mention) {
+            host.attachMentionAndOpen(mention, { focusInput: true });
+          }
+        }
+      },
+    },
+    { menuType: "separator" },
+    {
+      menuType: "menuitem",
+      l10nID: "prism-menu-add-custom-action",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(
+          context.menuElem,
+          "prism-menu-add-custom-action",
+          "host.menuAddCustomAction",
+        );
+      },
+      onCommand: () => {
+        getActiveSidebarHost()?.openSettingsWindow({
+          tab: "general",
+          anchorId: "general-library-actions",
+          openAddLibraryAction: true,
+        });
+      },
+    },
+  );
+
+  try {
+    const registeredId = Zotero.MenuManager.registerMenu({
+      menuID: "prism-library-item-context",
+      pluginID,
+      target: "main/library/item",
+      menus: [
+        {
+          menuType: "submenu",
+          l10nID: "prism-menu-actions-submenu",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-actions-submenu",
+              "host.menuActionsSubmenu",
+            );
+          },
+          menus: subMenus,
+        },
+      ],
+    });
+    if (typeof registeredId === "string" && registeredId.length > 0) {
+      libraryItemMenuId = registeredId;
+      addon.data.registeredMenuIds.push(registeredId);
+    }
+  } catch (err) {
+    logger.error(err, "Failed to register Prism Actions library submenu");
+  }
+}
+
 async function onStartup(info: BootstrapInfo): Promise<void> {
   const addon = getAddon();
   if (!addon) {
@@ -286,105 +442,15 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       ],
     });
 
-    registerSafe({
-      menuID: "prism-library-item-context",
-      pluginID,
-      target: "main/library/item",
-      menus: [
-        {
-          menuType: "menuitem",
-          l10nID: "prism-menu-ask-item",
-          onShowing: (_event, context) => {
-            applyLocalizedMenuElem(context.menuElem, "prism-menu-ask-item", "host.menuAskItem");
-          },
-          onCommand: () => {
-            getActiveSidebarHost()?.open();
-          },
-        },
-        {
-          menuType: "menuitem",
-          l10nID: "prism-menu-add-to-chat",
-          onShowing: (_event, context) => {
-            applyLocalizedMenuElem(
-              context.menuElem,
-              "prism-menu-add-to-chat",
-              "host.menuAddToChat",
-            );
-          },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const items = win?.ZoteroPane?.getSelectedItems?.() ?? [];
-            if (!host || items.length === 0) return;
-            for (const item of items.slice(0, 15)) {
-              const mention = buildMentionCandidateFromItem(item);
-              if (mention) {
-                host.attachMentionAndOpen(mention, { focusInput: true });
-              }
-            }
-          },
-        },
-        {
-          menuType: "menuitem",
-          l10nID: "prism-menu-compare-papers",
-          onShowing: (_event, context) => {
-            applyLocalizedMenuElem(
-              context.menuElem,
-              "prism-menu-compare-papers",
-              "host.menuComparePapers",
-            );
-            const win = getActiveMainWindow() as
-              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-              | undefined;
-            const regular = resolveSelectedRegularItems(
-              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
-            );
-            context.setVisible(regular.length >= 2);
-          },
-          onCommand: (_event, context) => {
-            const win = getActiveMainWindow() as
-              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const regular = resolveSelectedRegularItems(
-              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
-            );
-            if (!host || regular.length < 2) return;
-            const MAX_COMPARE_PAPERS = 15;
-            const mentions = regular
-              .slice(0, MAX_COMPARE_PAPERS)
-              .map((it) => buildMentionCandidateFromItem(it))
-              .filter((m): m is NonNullable<typeof m> => Boolean(m));
-            if (mentions.length >= 2) {
-              host.compareSelectedPapersInPrism(mentions, regular.length, MAX_COMPARE_PAPERS);
-            }
-          },
-        },
-        {
-          menuType: "menuitem",
-          l10nID: "prism-menu-extract-selected",
-          onShowing: (_event, context) => {
-            applyLocalizedMenuElem(
-              context.menuElem,
-              "prism-menu-extract-selected",
-              "host.menuExtractSelected",
-            );
-            const win = getActiveMainWindow() as
-              | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-              | undefined;
-            const regular = resolveSelectedRegularItems(
-              context.items ?? win?.ZoteroPane?.getSelectedItems?.(),
-            );
-            context.setVisible(regular.length >= 2);
-          },
-          onCommand: () => {
-            getActiveSidebarHost()?.openExtractionForSelectedPapers();
-          },
-        },
-      ],
-    });
+    registerLibraryItemContextMenu(pluginID);
+    startupPrefDisposers.push(
+      observePref("libraryActions", () => {
+        registerLibraryItemContextMenu(pluginID);
+      }),
+      observePref("uiLocale", () => {
+        registerLibraryItemContextMenu(pluginID);
+      }),
+    );
 
     registerSafe({
       menuID: "prism-library-collection-context",
@@ -981,6 +1047,16 @@ function onShutdown(): void {
   }
   addon.data.readerEventHandlers = [];
   addon.data.readerSelectionHandler = null;
+
+  for (const dispose of startupPrefDisposers) {
+    try {
+      dispose();
+    } catch {
+      // Ignore pref observer cleanup failure
+    }
+  }
+  startupPrefDisposers = [];
+  libraryItemMenuId = null;
 
   for (const menuId of addon.data.registeredMenuIds) {
     try {

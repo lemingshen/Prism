@@ -24,6 +24,13 @@ import {
   type UiLocalePreference,
 } from "../../core/i18n";
 import {
+  DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  MAX_LIBRARY_ACTION_LABEL_CHARS,
+  MAX_LIBRARY_ACTION_PROMPT_CHARS,
+  MAX_LIBRARY_ACTIONS,
+  resolveEffectiveLibraryActions,
+} from "../../core/libraryActions";
+import {
   DEFAULT_RESEARCH_PERSONA,
   MAX_COLLECTION_INSTRUCTION_CHARS,
   MAX_CUSTOM_LANGUAGE_CHARS,
@@ -70,7 +77,11 @@ import type {
   AgentOperationExecutionMode,
   ApiWireStyle,
   ConnectionTestResult,
+  LibraryActionKind,
+  LibraryActionSelectionScope,
   LibraryCollectionOption,
+  LibraryContextAction,
+  LibraryContextActionsConfig,
   ModelCapabilityOverrides,
   ModelsListResult,
   OtherApiStyle,
@@ -83,6 +94,7 @@ import type {
   ResearchPersonaConfig,
   ResponseLanguagePreset,
   SemanticIndexStatus,
+  SendWhileStreamingMode,
   SettingsBackupImportPreview,
   SettingsTabId,
   StarterPromptItem,
@@ -101,6 +113,7 @@ import {
   ArrowLeftIcon,
   BookIcon,
   CheckIcon,
+  CloseIcon,
   DatabaseIcon,
   EditIcon,
   EyeIcon,
@@ -138,6 +151,7 @@ interface ProviderSettingsProps {
   maxToolSteps: number;
   showCostEstimates: boolean;
   autoCompactEnabled?: boolean;
+  sendWhileStreamingMode?: SendWhileStreamingMode;
   enableProviderNativeTools?: boolean;
   enablePromptCaching?: boolean;
   autoTaskRouting?: boolean;
@@ -147,6 +161,8 @@ interface ProviderSettingsProps {
   locale?: ResolvedUiLocale;
   uiLocale?: UiLocalePreference;
   starterPrompts?: StarterPromptItem[];
+  libraryActions?: LibraryContextActionsConfig;
+  openAddLibraryActionToken?: number;
   availableSkills?: PrismSkill[];
   pendingNewProviderCategory?: ProviderCategory | null;
   onClearPendingNewProviderCategory?: () => void;
@@ -175,12 +191,14 @@ interface ProviderSettingsProps {
   onChangeMaxToolSteps: (steps: number) => void;
   onChangeShowCostEstimates: (show: boolean) => void;
   onChangeAutoCompactEnabled?: (enabled: boolean) => void;
+  onChangeSendWhileStreamingMode?: (mode: SendWhileStreamingMode) => void;
   onChangeEnableProviderNativeTools?: (enabled: boolean) => void;
   onChangeEnablePromptCaching?: (enabled: boolean) => void;
   onChangeAgentApprovalPolicy?: (policy: AgentApprovalPolicyConfig) => void;
   onChangeResearchPersona?: (persona: ResearchPersonaConfig) => void;
   onChangeUiLocale?: (uiLocale: UiLocalePreference) => void;
   onChangeStarterPrompts?: (starters: StarterPromptItem[]) => void;
+  onChangeLibraryActions?: (config: LibraryContextActionsConfig) => void;
   onExportSettingsBackup?: () => void;
   onPickSettingsBackupFile?: () => void;
   onApplySettingsBackup?: (rawJson: string) => void;
@@ -456,6 +474,8 @@ export function ProviderSettings({
   onChangeShowCostEstimates,
   autoCompactEnabled = true,
   onChangeAutoCompactEnabled,
+  sendWhileStreamingMode = "queue",
+  onChangeSendWhileStreamingMode,
   enableProviderNativeTools = true,
   onChangeEnableProviderNativeTools,
   enablePromptCaching = true,
@@ -468,6 +488,8 @@ export function ProviderSettings({
   locale = "en-US",
   uiLocale = "auto",
   starterPrompts = [],
+  libraryActions = DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  openAddLibraryActionToken = 0,
   availableSkills = [],
   pendingNewProviderCategory = null,
   onClearPendingNewProviderCategory,
@@ -477,6 +499,7 @@ export function ProviderSettings({
   onChangeResearchPersona,
   onChangeUiLocale,
   onChangeStarterPrompts,
+  onChangeLibraryActions,
   onExportSettingsBackup,
   onPickSettingsBackupFile,
   onApplySettingsBackup,
@@ -501,6 +524,19 @@ export function ProviderSettings({
   const [selectedIndexCollection, setSelectedIndexCollection] = useState("");
   const [newStarterTitle, setNewStarterTitle] = useState("");
   const [newStarterPrompt, setNewStarterPrompt] = useState("");
+  const [libraryActionDraft, setLibraryActionDraft] = useState<{
+    isNew: boolean;
+    id: string;
+    label: string;
+    kind: LibraryActionKind;
+    prompt: string;
+    skillId: string;
+    selectionScope: LibraryActionSelectionScope;
+    sendImmediately: boolean;
+    enabled: boolean;
+    source: "builtin" | "user";
+  } | null>(null);
+  const libraryActionLabelInputRef = useRef<HTMLInputElement>(null);
   const [globalPersonaDraft, setGlobalPersonaDraft] = useState<string>(
     researchPersona.globalInstructions,
   );
@@ -526,9 +562,140 @@ export function ProviderSettings({
   useEffect(() => {
     if (navigationResetKey > 0) {
       setDraft(null);
+      setLibraryActionDraft(null);
       setRecordingShortcut(false);
     }
   }, [navigationResetKey]);
+
+  useEffect(() => {
+    if (openAddLibraryActionToken <= 0) return;
+    setLibraryActionDraft({
+      isNew: true,
+      id: `user-action-${createUuid().slice(0, 8)}`,
+      label: "",
+      kind: "prompt",
+      prompt: "",
+      skillId: "",
+      selectionScope: "any",
+      sendImmediately: true,
+      enabled: true,
+      source: "user",
+    });
+  }, [openAddLibraryActionToken]);
+
+  useEffect(() => {
+    if (!libraryActionDraft) return;
+    const focusTimer = window.setTimeout(() => {
+      libraryActionLabelInputRef.current?.focus();
+    }, 30);
+    const onModalKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.querySelector(".prism-select-menu")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLibraryActionDraft(null);
+    };
+    window.addEventListener("keydown", onModalKeyDown, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onModalKeyDown, true);
+    };
+  }, [libraryActionDraft]);
+
+  const effectiveLibraryActions = resolveEffectiveLibraryActions(libraryActions, locale);
+
+  const commitLibraryActions = (nextActions: LibraryContextAction[]) => {
+    onChangeLibraryActions?.({
+      customized: true,
+      actions: nextActions,
+    });
+  };
+
+  const openNewLibraryActionModal = () => {
+    setLibraryActionDraft({
+      isNew: true,
+      id: `user-action-${createUuid().slice(0, 8)}`,
+      label: "",
+      kind: "prompt",
+      prompt: "",
+      skillId: "",
+      selectionScope: "any",
+      sendImmediately: true,
+      enabled: true,
+      source: "user",
+    });
+  };
+
+  const openEditLibraryActionModal = (action: LibraryContextAction) => {
+    setLibraryActionDraft({
+      isNew: false,
+      id: action.id,
+      label: action.label,
+      kind: action.kind,
+      prompt: action.prompt,
+      skillId: action.skillId ?? "",
+      selectionScope: action.selectionScope,
+      sendImmediately: action.sendImmediately,
+      enabled: action.enabled,
+      source: action.source,
+    });
+  };
+
+  const handleSaveLibraryActionModal = (event: Event) => {
+    event.preventDefault();
+    if (!libraryActionDraft) return;
+    const cleanLabel = libraryActionDraft.label.trim().slice(0, MAX_LIBRARY_ACTION_LABEL_CHARS);
+    const cleanPrompt =
+      libraryActionDraft.kind === "extraction_matrix"
+        ? ""
+        : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
+    if (!cleanLabel) return;
+    if (libraryActionDraft.kind === "prompt" && !cleanPrompt) return;
+
+    const savedAction: LibraryContextAction = {
+      id: libraryActionDraft.id,
+      label: cleanLabel,
+      kind: libraryActionDraft.kind,
+      prompt: cleanPrompt,
+      ...(libraryActionDraft.kind === "prompt" && libraryActionDraft.skillId
+        ? { skillId: libraryActionDraft.skillId }
+        : {}),
+      selectionScope: libraryActionDraft.selectionScope,
+      sendImmediately: libraryActionDraft.sendImmediately,
+      enabled: libraryActionDraft.enabled,
+      source: libraryActionDraft.source,
+    };
+
+    const nextList = libraryActionDraft.isNew
+      ? [...effectiveLibraryActions, savedAction].slice(0, MAX_LIBRARY_ACTIONS)
+      : effectiveLibraryActions.map((a) => (a.id === savedAction.id ? savedAction : a));
+    commitLibraryActions(nextList);
+    setLibraryActionDraft(null);
+  };
+
+  const handleToggleLibraryActionEnabled = (actionId: string, enabled: boolean) => {
+    commitLibraryActions(
+      effectiveLibraryActions.map((a) => (a.id === actionId ? { ...a, enabled } : a)),
+    );
+  };
+
+  const handleMoveLibraryAction = (idx: number, delta: -1 | 1) => {
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= effectiveLibraryActions.length) return;
+    const next = [...effectiveLibraryActions];
+    const [moved] = next.splice(idx, 1);
+    if (!moved) return;
+    next.splice(targetIdx, 0, moved);
+    commitLibraryActions(next);
+  };
+
+  const handleRemoveLibraryAction = (actionId: string) => {
+    commitLibraryActions(effectiveLibraryActions.filter((a) => a.id !== actionId));
+  };
+
+  const handleResetLibraryActions = () => {
+    onChangeLibraryActions?.({ customized: false, actions: [] });
+  };
 
   useEffect(() => {
     setCustomLangDraft(researchPersona.customResponseLanguage ?? "");
@@ -2865,6 +3032,177 @@ export function ProviderSettings({
             </div>
           </div>
 
+          <div class="prism-settings-section" data-setting-id="general-library-actions">
+            <div class="prism-section-label">{tr("settings.libraryActionsSection")}</div>
+            <div class="prism-appearance-card prism-lib-actions-card">
+              <div class="prism-lib-actions-head">
+                <span class="prism-field-hint">{tr("settings.libraryActionsHint")}</span>
+                <div class="prism-lib-actions-head-btns">
+                  {libraryActions.customized && (
+                    <button
+                      type="button"
+                      class="prism-link-btn"
+                      onClick={handleResetLibraryActions}
+                    >
+                      {tr("settings.libraryActionsReset")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="prism-btn-primary prism-btn-compact"
+                    disabled={effectiveLibraryActions.length >= MAX_LIBRARY_ACTIONS}
+                    onClick={openNewLibraryActionModal}
+                  >
+                    <PlusIcon size={12} />
+                    <span>{tr("settings.libraryActionsAddBtn")}</span>
+                  </button>
+                </div>
+              </div>
+
+              {effectiveLibraryActions.length === 0 ? (
+                <div class="prism-lib-actions-empty">
+                  <p class="prism-field-hint">{tr("settings.libraryActionsEmpty")}</p>
+                  <div class="prism-lib-actions-empty-btns">
+                    <button
+                      type="button"
+                      class="prism-btn-primary prism-btn-compact"
+                      onClick={openNewLibraryActionModal}
+                    >
+                      <PlusIcon size={12} />
+                      <span>{tr("settings.libraryActionsAddBtn")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="prism-btn-secondary prism-btn-compact"
+                      onClick={handleResetLibraryActions}
+                    >
+                      {tr("settings.libraryActionsReset")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div class="prism-lib-actions-list">
+                  {effectiveLibraryActions.map((action, idx) => {
+                    const linkedSkill = action.skillId
+                      ? availableSkills.find((s) => s.id === action.skillId)
+                      : undefined;
+                    return (
+                      <div
+                        key={action.id}
+                        class={`prism-lib-action-row ${action.enabled ? "" : "is-disabled"}`}
+                      >
+                        <label
+                          class="prism-toggle-switch prism-lib-action-toggle"
+                          title={
+                            action.enabled
+                              ? tr("settings.libraryActionsDisableTooltip")
+                              : tr("settings.libraryActionsEnableTooltip")
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            checked={action.enabled}
+                            aria-label={action.label}
+                            onChange={(e) =>
+                              handleToggleLibraryActionEnabled(
+                                action.id,
+                                (e.currentTarget as HTMLInputElement).checked,
+                              )
+                            }
+                          />
+                          <span class="prism-toggle-track" aria-hidden="true" />
+                        </label>
+
+                        <div class="prism-lib-action-main">
+                          <div class="prism-lib-action-title-row">
+                            <span class="prism-lib-action-title">{action.label}</span>
+                            {action.kind === "extraction_matrix" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeMatrix")}
+                              </span>
+                            ) : (
+                              linkedSkill && (
+                                <code class="prism-lib-action-skill-code">
+                                  {linkedSkill.trigger}
+                                </code>
+                              )
+                            )}
+                            {action.selectionScope === "single" && (
+                              <span class="prism-lib-action-badge">
+                                {tr("settings.libraryActionsScopeSingleShort")}
+                              </span>
+                            )}
+                            {action.selectionScope === "multi" && (
+                              <span class="prism-lib-action-badge">
+                                {tr("settings.libraryActionsScopeMultiShort")}
+                              </span>
+                            )}
+                            {action.kind === "prompt" && !action.sendImmediately && (
+                              <span class="prism-lib-action-badge">
+                                {tr("settings.libraryActionsDraftOnlyBadge")}
+                              </span>
+                            )}
+                            {action.source === "user" && (
+                              <span class="prism-lib-action-badge is-custom">
+                                {tr("common.custom")}
+                              </span>
+                            )}
+                          </div>
+                          <div class="prism-lib-action-desc">
+                            {action.kind === "extraction_matrix"
+                              ? tr("settings.libraryActionsMatrixDesc")
+                              : action.prompt}
+                          </div>
+                        </div>
+
+                        <div class="prism-lib-action-btns">
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            title={tr("settings.moveUp")}
+                            aria-label={tr("settings.moveUp")}
+                            disabled={idx === 0}
+                            onClick={() => handleMoveLibraryAction(idx, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            title={tr("settings.moveDown")}
+                            aria-label={tr("settings.moveDown")}
+                            disabled={idx === effectiveLibraryActions.length - 1}
+                            onClick={() => handleMoveLibraryAction(idx, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            title={tr("common.edit")}
+                            aria-label={tr("common.edit")}
+                            onClick={() => openEditLibraryActionModal(action)}
+                          >
+                            <EditIcon size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            class="prism-btn-mini is-danger"
+                            title={tr("common.remove")}
+                            aria-label={tr("common.remove")}
+                            onClick={() => handleRemoveLibraryAction(action.id)}
+                          >
+                            <TrashIcon size={11} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
           <div class="prism-settings-section" data-setting-id="general-backup">
             <div class="prism-section-label">{tr("settings.backupSection")}</div>
             <div class="prism-appearance-card prism-backup-card">
@@ -3140,6 +3478,47 @@ export function ProviderSettings({
           <div class="prism-settings-section">
             <div class="prism-section-label">{tr("settings.guardrailsSection")}</div>
             <div class="prism-appearance-card">
+              <div class="prism-setting-subblock" data-setting-id="general-send-mode">
+                <div class="prism-appearance-row">
+                  <span class="prism-appearance-label">
+                    {tr("settings.sendWhileStreamingTitle")}
+                  </span>
+                </div>
+                <p class="prism-field-hint" style={{ marginTop: "2px", marginBottom: "8px" }}>
+                  {tr("settings.sendWhileStreamingDesc")}
+                </p>
+                <div
+                  class="prism-sync-options"
+                  role="radiogroup"
+                  aria-label={tr("settings.sendWhileStreamingTitle")}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={sendWhileStreamingMode === "queue"}
+                    class={`prism-sync-card ${sendWhileStreamingMode === "queue" ? "is-active" : ""}`}
+                    onClick={() => onChangeSendWhileStreamingMode?.("queue")}
+                  >
+                    <span class="prism-sync-head">
+                      <span class="prism-sync-title">{tr("sendMode.queueTitle")}</span>
+                      <span class="prism-key-pill is-saved">{tr("common.default")}</span>
+                    </span>
+                    <span class="prism-sync-desc">{tr("sendMode.queueDesc")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={sendWhileStreamingMode === "send_now"}
+                    class={`prism-sync-card ${sendWhileStreamingMode === "send_now" ? "is-active" : ""}`}
+                    onClick={() => onChangeSendWhileStreamingMode?.("send_now")}
+                  >
+                    <span class="prism-sync-head">
+                      <span class="prism-sync-title">{tr("sendMode.sendNowTitle")}</span>
+                    </span>
+                    <span class="prism-sync-desc">{tr("sendMode.sendNowDesc")}</span>
+                  </button>
+                </div>
+              </div>
               <div class="prism-setting-subblock" data-setting-id="general-tool-steps">
                 <div class="prism-appearance-row">
                   <span class="prism-appearance-label">{tr("settings.maxToolSteps")}</span>
@@ -3650,6 +4029,285 @@ export function ProviderSettings({
               )}
             </div>
           </div>
+
+          {libraryActionDraft && (
+            <div
+              class="prism-settings-modal-backdrop"
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget) {
+                  setLibraryActionDraft(null);
+                }
+              }}
+            >
+              <div
+                class="prism-settings-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="prism-lib-action-modal-title"
+              >
+                <div class="prism-settings-modal-head">
+                  <div class="prism-settings-modal-head-main">
+                    <span class="prism-settings-modal-icon" aria-hidden="true">
+                      <ZapIcon size={14} />
+                    </span>
+                    <h2 id="prism-lib-action-modal-title" class="prism-settings-modal-title">
+                      {libraryActionDraft.isNew
+                        ? tr("settings.libraryActionsModalAddTitle")
+                        : tr("settings.libraryActionsModalEditTitle")}
+                    </h2>
+                    <span
+                      class={`prism-skill-pill ${libraryActionDraft.source === "user" ? "is-custom" : ""}`}
+                    >
+                      {libraryActionDraft.source === "builtin"
+                        ? tr("common.builtin")
+                        : tr("common.custom")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="prism-settings-modal-close"
+                    aria-label={tr("common.close")}
+                    onClick={() => setLibraryActionDraft(null)}
+                  >
+                    <CloseIcon size={15} />
+                  </button>
+                </div>
+
+                <form
+                  class="prism-settings-modal-form"
+                  onSubmit={handleSaveLibraryActionModal}
+                >
+                  <div class="prism-settings-modal-body">
+                    <label class="prism-field">
+                      <span class="prism-field-label">
+                        {tr("settings.libraryActionsFieldName")}
+                      </span>
+                      <input
+                        ref={libraryActionLabelInputRef}
+                        type="text"
+                        class="prism-input"
+                        required
+                        maxLength={MAX_LIBRARY_ACTION_LABEL_CHARS}
+                        placeholder={tr("settings.libraryActionsFieldNamePh")}
+                        value={libraryActionDraft.label}
+                        onInput={(e) =>
+                          setLibraryActionDraft({
+                            ...libraryActionDraft,
+                            label: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </label>
+
+                    <div class="prism-eco-grid">
+                      <div class="prism-field">
+                        <span class="prism-field-label">
+                          {tr("settings.libraryActionsFieldType")}
+                        </span>
+                        <PrismSelect
+                          size="sm"
+                          value={libraryActionDraft.kind}
+                          ariaLabel={tr("settings.libraryActionsFieldType")}
+                          options={[
+                            {
+                              value: "prompt",
+                              label: tr("settings.libraryActionsTypePrompt"),
+                            },
+                            {
+                              value: "extraction_matrix",
+                              label: tr("settings.libraryActionsTypeMatrix"),
+                            },
+                          ]}
+                          onChange={(val) =>
+                            setLibraryActionDraft({
+                              ...libraryActionDraft,
+                              kind: val === "extraction_matrix" ? "extraction_matrix" : "prompt",
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div class="prism-field">
+                        <span class="prism-field-label">
+                          {tr("settings.libraryActionsFieldScope")}
+                        </span>
+                        <PrismSelect
+                          size="sm"
+                          value={libraryActionDraft.selectionScope}
+                          ariaLabel={tr("settings.libraryActionsFieldScope")}
+                          options={[
+                            {
+                              value: "any",
+                              label: tr("settings.libraryActionsScopeAny"),
+                            },
+                            {
+                              value: "single",
+                              label: tr("settings.libraryActionsScopeSingle"),
+                            },
+                            {
+                              value: "multi",
+                              label: tr("settings.libraryActionsScopeMulti"),
+                            },
+                          ]}
+                          onChange={(val) =>
+                            setLibraryActionDraft({
+                              ...libraryActionDraft,
+                              selectionScope:
+                                val === "single" || val === "multi" ? val : "any",
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    {libraryActionDraft.kind === "prompt" && (
+                      <>
+                        {availableSkills.length > 0 && (
+                          <div class="prism-field">
+                            <span class="prism-field-label">
+                              {tr("settings.libraryActionsFieldSkill")}
+                            </span>
+                            <PrismSelect
+                              size="sm"
+                              value={libraryActionDraft.skillId}
+                              ariaLabel={tr("settings.libraryActionsFieldSkill")}
+                              options={[
+                                {
+                                  value: "",
+                                  label: tr("settings.libraryActionsSkillNone"),
+                                },
+                                ...availableSkills
+                                  .filter((s) => s.enabled)
+                                  .map((s) => ({
+                                    value: s.id,
+                                    label: `${s.trigger} — ${s.name}`,
+                                  })),
+                              ]}
+                              onChange={(skillId) => {
+                                const picked = availableSkills.find((s) => s.id === skillId);
+                                setLibraryActionDraft((prev) => {
+                                  if (!prev) return prev;
+                                  const nextPrompt =
+                                    !prev.prompt.trim() && picked
+                                      ? `${picked.trigger} ${picked.description}`
+                                      : prev.prompt;
+                                  const nextLabel =
+                                    !prev.label.trim() && picked ? picked.name : prev.label;
+                                  return {
+                                    ...prev,
+                                    skillId,
+                                    label: nextLabel,
+                                    prompt: nextPrompt,
+                                  };
+                                });
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        <label class="prism-field">
+                          <span class="prism-field-label">
+                            {tr("settings.libraryActionsFieldPrompt")}
+                          </span>
+                          <textarea
+                            class="prism-input prism-textarea-field"
+                            rows={4}
+                            required
+                            maxLength={MAX_LIBRARY_ACTION_PROMPT_CHARS}
+                            placeholder={tr("settings.libraryActionsFieldPromptPh")}
+                            value={libraryActionDraft.prompt}
+                            onInput={(e) =>
+                              setLibraryActionDraft({
+                                ...libraryActionDraft,
+                                prompt: (e.currentTarget as HTMLTextAreaElement).value,
+                              })
+                            }
+                          />
+                          <span class="prism-field-hint">
+                            {tr("settings.libraryActionsPlaceholdersHint")}
+                          </span>
+                        </label>
+
+                        <label class="prism-switch-row">
+                          <span class="prism-switch-copy">
+                            <span class="prism-switch-title">
+                              {tr("settings.libraryActionsSendNowTitle")}
+                            </span>
+                            <span class="prism-switch-desc">
+                              {tr("settings.libraryActionsSendNowDesc")}
+                            </span>
+                          </span>
+                          <span class="prism-toggle-switch">
+                            <input
+                              type="checkbox"
+                              checked={libraryActionDraft.sendImmediately}
+                              onChange={(e) =>
+                                setLibraryActionDraft({
+                                  ...libraryActionDraft,
+                                  sendImmediately: (e.currentTarget as HTMLInputElement).checked,
+                                })
+                              }
+                            />
+                            <span class="prism-toggle-track" aria-hidden="true" />
+                          </span>
+                        </label>
+                      </>
+                    )}
+
+                    <label class="prism-switch-row">
+                      <span class="prism-switch-copy">
+                        <span class="prism-switch-title">
+                          {tr("settings.libraryActionsEnabledTitle")}
+                        </span>
+                        <span class="prism-switch-desc">
+                          {tr("settings.libraryActionsEnabledDesc")}
+                        </span>
+                      </span>
+                      <span class="prism-toggle-switch">
+                        <input
+                          type="checkbox"
+                          checked={libraryActionDraft.enabled}
+                          onChange={(e) =>
+                            setLibraryActionDraft({
+                              ...libraryActionDraft,
+                              enabled: (e.currentTarget as HTMLInputElement).checked,
+                            })
+                          }
+                        />
+                        <span class="prism-toggle-track" aria-hidden="true" />
+                      </span>
+                    </label>
+                  </div>
+
+                  <div class="prism-settings-modal-foot">
+                    <span class="prism-settings-modal-foot-hint">{tr("skills.escHint")}</span>
+                    <div class="prism-settings-modal-foot-actions">
+                      <button
+                        type="button"
+                        class="prism-btn-secondary"
+                        onClick={() => setLibraryActionDraft(null)}
+                      >
+                        {tr("common.cancel")}
+                      </button>
+                      <button
+                        type="submit"
+                        class="prism-btn-primary"
+                        disabled={
+                          !libraryActionDraft.label.trim() ||
+                          (libraryActionDraft.kind === "prompt" &&
+                            !libraryActionDraft.prompt.trim())
+                        }
+                      >
+                        {libraryActionDraft.isNew
+                          ? tr("settings.libraryActionsSaveNewBtn")
+                          : tr("common.save")}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </>
       )}
     </section>

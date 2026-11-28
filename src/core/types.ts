@@ -145,6 +145,8 @@ export interface ModelsListResult {
 
 export type StorageMode = "attachment" | "note";
 
+export type SendWhileStreamingMode = "queue" | "send_now";
+
 export type ResponseLanguagePreset =
   | "auto"
   | "en"
@@ -186,6 +188,26 @@ export interface StarterPromptItem {
   prompt: string;
   /** Optional linked skill ID when pinned from a `/` research skill (FR-13.4) */
   skillId?: string;
+}
+
+export type LibraryActionKind = "prompt" | "extraction_matrix";
+export type LibraryActionSelectionScope = "any" | "single" | "multi";
+
+export interface LibraryContextAction {
+  id: string;
+  label: string;
+  kind: LibraryActionKind;
+  prompt: string;
+  skillId?: string;
+  selectionScope: LibraryActionSelectionScope;
+  sendImmediately: boolean;
+  enabled: boolean;
+  source: "builtin" | "user";
+}
+
+export interface LibraryContextActionsConfig {
+  customized: boolean;
+  actions: LibraryContextAction[];
 }
 
 export type UiLocalePreference =
@@ -353,10 +375,12 @@ export interface PrivacyBlockedEvent {
   localProviders: Array<{ id: string; name: string; model: string }>;
   retryContext?: {
     extractionRequest?: {
-      sourceKind: "collection" | "selected" | "active";
+      sourceKind: "items" | "collection" | "selected" | "active";
       sourceKey?: string;
       sourceLabel?: string;
+      itemKeys?: string[];
       columns: ExtractionColumn[];
+      modelRoute?: string;
     };
   };
 }
@@ -1112,6 +1136,8 @@ export interface ExtractionTableState {
   id: string;
   title: string;
   sourceLabel: string;
+  /** Human-readable provider + model label that generated this matrix (e.g. `Claude · Sonnet 4.6`) */
+  modelLabel?: string;
   columns: ExtractionColumn[];
   rows: ExtractionRow[];
   running: boolean;
@@ -1121,12 +1147,51 @@ export interface ExtractionTableState {
   updatedAt: number;
 }
 
+export interface ExtractionHistorySummary {
+  id: string;
+  title: string;
+  sourceLabel: string;
+  modelLabel?: string;
+  paperCount: number;
+  completedCount: number;
+  columnCount: number;
+  columnNames: string[];
+  citationCount: number;
+  createdAt: number;
+  updatedAt: number;
+  pinned?: boolean;
+  running?: boolean;
+}
+
 export interface ExtractionSourceOption {
   id: string;
   kind: "collection" | "selected" | "active";
   key?: string;
   label: string;
   paperCount: number;
+}
+
+export interface ExtractionPaperItem {
+  itemKey: string;
+  title: string;
+  authorsSummary: string;
+  year?: string;
+  venue?: string;
+  tags: string[];
+  /** Direct + ancestor Zotero collection keys so selecting a parent collection matches nested papers */
+  collectionKeys: string[];
+  hasPdf: boolean;
+  attachmentKey?: string;
+  isZoteroSelected?: boolean;
+  isActivePaper?: boolean;
+}
+
+export interface ExtractionCatalogSnapshot {
+  papers: ExtractionPaperItem[];
+  sources: ExtractionSourceOption[];
+  selectedItemKeys: string[];
+  activeItemKey?: string | null;
+  totalLibraryCount: number;
 }
 
 export type ExtractionExportFormat = "csv" | "xlsx" | "markdown" | "docx";
@@ -1599,6 +1664,7 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
       autoTaskRouting?: boolean;
@@ -1607,6 +1673,7 @@ export type HostToUiMessage =
       uiLocale?: UiLocalePreference;
       zoteroLocale?: string;
       starterPrompts?: StarterPromptItem[];
+      libraryActions?: LibraryContextActionsConfig;
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
       agentApprovalPolicy?: AgentApprovalPolicyConfig;
@@ -1636,6 +1703,7 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
       autoTaskRouting?: boolean;
@@ -1644,6 +1712,7 @@ export type HostToUiMessage =
       uiLocale?: UiLocalePreference;
       zoteroLocale?: string;
       starterPrompts?: StarterPromptItem[];
+      libraryActions?: LibraryContextActionsConfig;
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
       agentApprovalPolicy?: AgentApprovalPolicyConfig;
@@ -1837,8 +1906,36 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionCatalog";
+      catalog: ExtractionCatalogSnapshot;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openExtractionPreset";
+      selectionMode?: "selected" | "active" | "keep";
+      preselectedItemKeys?: string[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionViewerInit";
+      table: ExtractionTableState | null;
+      summaries: ExtractionHistorySummary[];
+      viewMode?: "rows" | "columns";
+      showInlineQuotes?: boolean;
+      expandAllCells?: boolean;
+      compactDensity?: boolean;
+      filterQuery?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:extractionUpdated";
       table: ExtractionTableState;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:extractionHistory";
+      summaries: ExtractionHistorySummary[];
+      activeTableId?: string | null;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1881,6 +1978,19 @@ export type HostToUiMessage =
       totalSelected: number;
       cappedAt: number;
       suggestedPrompt: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runLibraryAction";
+      actionId: string;
+      label: string;
+      prompt: string;
+      skillId?: string;
+      sendImmediately: boolean;
+      targetStoreKey: string;
+      mentions: MentionCandidate[];
+      totalSelected: number;
+      cappedAt: number;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1963,6 +2073,8 @@ export type HostToUiMessage =
       type: "host:openSettingsPreset";
       tab?: SettingsTabId;
       newProviderCategory?: ProviderCategory;
+      anchorId?: string;
+      openAddLibraryAction?: boolean;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -1988,7 +2100,14 @@ export interface VisualPreviewPayload {
   itemKey?: string | null;
 }
 
-export type UiSourceKind = "reader" | "library" | "settings" | "history" | "preview";
+export type UiSourceKind =
+  | "reader"
+  | "library"
+  | "settings"
+  | "history"
+  | "preview"
+  | "extraction"
+  | "extractionViewer";
 
 export interface UiBridgeEnvelope {
   channel: typeof BRIDGE_CHANNEL;
@@ -2012,6 +2131,21 @@ export type UiToHostMessage = UiBridgeEnvelope &
         initialFilter?: ChatHistoryAttachmentFilter;
       }
     | {
+        type: "ui:openExtractionWindow";
+        selectionMode?: "selected" | "active" | "keep";
+        preselectedItemKeys?: string[];
+      }
+    | {
+        type: "ui:openExtractionViewerWindow";
+        table?: ExtractionTableState;
+        tableId?: string;
+        viewMode?: "rows" | "columns";
+        showInlineQuotes?: boolean;
+        expandAllCells?: boolean;
+        compactDensity?: boolean;
+        filterQuery?: string;
+      }
+    | {
         type: "ui:openVisualPreview";
         payload: VisualPreviewPayload;
       }
@@ -2022,12 +2156,14 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setMaxToolSteps"; maxToolSteps: number }
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
+    | { type: "ui:setSendWhileStreamingMode"; mode: SendWhileStreamingMode }
     | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
     | { type: "ui:setEnablePromptCaching"; enabled: boolean }
     | { type: "ui:setAutoTaskRouting"; enabled: boolean }
     | { type: "ui:setResearchPersona"; persona: ResearchPersonaConfig }
     | { type: "ui:setUiLocale"; uiLocale: UiLocalePreference }
     | { type: "ui:setStarterPrompts"; starterPrompts: StarterPromptItem[] }
+    | { type: "ui:setLibraryActions"; config: LibraryContextActionsConfig }
     | { type: "ui:getSpendDashboard" }
     | { type: "ui:resetUsageStats" }
     | { type: "ui:setMonthlySpendAlertUsd"; thresholdUsd: number }
@@ -2123,13 +2259,31 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:restoreSkillsFromNote" }
     | { type: "ui:exportSkillMarkdown"; skillId: string }
     | { type: "ui:getExtractionSources" }
+    | { type: "ui:getExtractionCatalog" }
+    | { type: "ui:getExtractionHistory" }
+    | { type: "ui:loadExtractionHistory"; id: string }
+    | { type: "ui:renameExtractionHistory"; id: string; title: string }
+    | { type: "ui:togglePinExtractionHistory"; id: string }
+    | { type: "ui:deleteExtractionHistory"; id: string }
+    | { type: "ui:clearExtractionHistory" }
     | {
         type: "ui:runExtraction";
-        targetKind: "collection" | "selected" | "active";
+        targetKind: "items" | "collection" | "selected" | "active";
         sourceKey?: string;
         sourceLabel?: string;
+        itemKeys?: string[];
         columns: ExtractionColumn[];
+        /** Legacy profile-only override (kept for backward compatibility) */
         providerId?: string;
+        /** Composite `"profileId::modelId"` route override selected freely by the user */
+        modelRoute?: string;
+      }
+    | {
+        type: "ui:retryExtractionRow";
+        tableId: string;
+        itemKey: string;
+        providerId?: string;
+        modelRoute?: string;
       }
     | { type: "ui:cancelExtraction" }
     | {

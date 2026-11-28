@@ -21,3 +21,5 @@ prism-menu-add-to-chat = 加入 Prism 對話
 prism-menu-compare-papers = 在 Prism 中對比所選文獻
 prism-menu-extract-selected = 在 Prism 中擷取對比表格
 prism-menu-ask-collection = 向 Prism 提問此分類
+prism-menu-actions-submenu = Prism 快捷操作
+prism-menu-add-custom-action = 新增自訂操作…

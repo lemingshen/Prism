@@ -7,7 +7,9 @@
  */
 
 import { sanitizeAgentApprovalPolicy, VALID_MCP_SAFETY_POLICIES } from "./agentApproval";
+import { sanitizeSendWhileStreamingMode } from "./chat/messageQueue";
 import { sanitizeUiLocalePreference, type UiLocalePreference } from "./i18n";
+import { sanitizeLibraryActionsConfig } from "./libraryActions";
 import { sanitizeResearchPersonaConfig } from "./persona";
 import { sanitizePrivacyGuardConfig } from "./privacyGuard";
 import { stripUrlSecrets } from "./redact";
@@ -28,6 +30,7 @@ import type {
   AgentApprovalPolicyConfig,
   ExternalMcpServerConfig,
   InboundMcpMode,
+  LibraryContextActionsConfig,
   McpSafetyPolicy,
   PrismSkill,
   PrivacyGuardConfig,
@@ -35,6 +38,7 @@ import type {
   ProviderProfile,
   ReasoningEffort,
   ResearchPersonaConfig,
+  SendWhileStreamingMode,
   SettingsBackupImportPreview,
   StarterPromptItem,
   StorageMode,
@@ -243,6 +247,7 @@ export interface PrismSettingsBackup {
     maxToolSteps: number;
     showCostEstimates: boolean;
     autoCompactEnabled: boolean;
+    sendWhileStreamingMode?: SendWhileStreamingMode;
     enableProviderNativeTools: boolean;
     enablePromptCaching: boolean;
     autoTaskRouting?: boolean;
@@ -252,6 +257,7 @@ export interface PrismSettingsBackup {
   };
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
+  libraryActions?: LibraryContextActionsConfig;
   privacyGuard?: PrivacyGuardConfig;
   agentApprovalPolicy?: AgentApprovalPolicyConfig;
   ecosystem: {
@@ -271,6 +277,7 @@ export interface BuildSettingsBackupInput {
   preferences: PrismSettingsBackup["preferences"];
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
+  libraryActions?: LibraryContextActionsConfig;
   privacyGuard?: PrivacyGuardConfig;
   agentApprovalPolicy?: AgentApprovalPolicyConfig;
   inboundMcpMode: InboundMcpMode;
@@ -339,6 +346,9 @@ export function buildSecretFreeSettingsBackup(
       maxToolSteps: clampMaxToolSteps(input.preferences.maxToolSteps),
       showCostEstimates: Boolean(input.preferences.showCostEstimates),
       autoCompactEnabled: input.preferences.autoCompactEnabled !== false,
+      sendWhileStreamingMode: sanitizeSendWhileStreamingMode(
+        input.preferences.sendWhileStreamingMode,
+      ),
       enableProviderNativeTools: input.preferences.enableProviderNativeTools !== false,
       enablePromptCaching: input.preferences.enablePromptCaching !== false,
       autoTaskRouting: input.preferences.autoTaskRouting !== false,
@@ -348,6 +358,9 @@ export function buildSecretFreeSettingsBackup(
     },
     researchPersona: sanitizeResearchPersonaConfig(input.researchPersona),
     starterPrompts: sanitizeStarterPrompts(input.starterPrompts),
+    libraryActions: input.libraryActions
+      ? sanitizeLibraryActionsConfig(input.libraryActions)
+      : undefined,
     privacyGuard: input.privacyGuard
       ? sanitizePrivacyGuardConfig(input.privacyGuard)
       : undefined,
@@ -474,6 +487,7 @@ export function parseSettingsBackup(
         ),
         showCostEstimates: rawPrefs.showCostEstimates !== false,
         autoCompactEnabled: rawPrefs.autoCompactEnabled !== false,
+        sendWhileStreamingMode: sanitizeSendWhileStreamingMode(rawPrefs.sendWhileStreamingMode),
         enableProviderNativeTools: rawPrefs.enableProviderNativeTools !== false,
         enablePromptCaching: rawPrefs.enablePromptCaching !== false,
         autoTaskRouting: rawPrefs.autoTaskRouting !== false,
@@ -483,6 +497,10 @@ export function parseSettingsBackup(
       },
       researchPersona: sanitizeResearchPersonaConfig(obj.researchPersona),
       starterPrompts: sanitizeStarterPrompts(obj.starterPrompts),
+      libraryActions:
+        obj.libraryActions && typeof obj.libraryActions === "object"
+          ? sanitizeLibraryActionsConfig(obj.libraryActions)
+          : undefined,
       privacyGuard:
         obj.privacyGuard && typeof obj.privacyGuard === "object"
           ? sanitizePrivacyGuardConfig(obj.privacyGuard)

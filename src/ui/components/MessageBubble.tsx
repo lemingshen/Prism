@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { formatMarkdownToPlainText } from "../../core/academicExport";
 import { getNodeMarkdownText, type SiblingInfo } from "../../core/chat/tree";
 import { getReasoningEffortLabel } from "../../core/i18n";
 import { isDedicatedImageGenerationModel } from "../../core/providers/catalog";
@@ -122,21 +123,6 @@ interface MessageBubbleProps {
     markdown: string;
     citations?: CitationAnchor[];
   }) => void;
-}
-
-function stripMarkdownToPlainText(markdown: string): string {
-  return markdown
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/(\*\*|__)(.*?)\1/g, "$2")
-    .replace(/~~(.*?)~~/g, "$1")
-    .replace(/(\*|_)(.*?)\1/g, "$2")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -696,7 +682,7 @@ export function MessageBubble({
   };
 
   const handleCopyPlainText = () => {
-    onCopy(stripMarkdownToPlainText(content));
+    onCopy(formatMarkdownToPlainText(content));
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
     closeMoreMenu();

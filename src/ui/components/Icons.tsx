@@ -780,3 +780,23 @@ export function HelpCircleIcon({ size = 14, class: className }: IconProps): JSX.
     </svg>
   );
 }
+
+export function QueueIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M2.5 4.2H11.5M2.5 8H9.2M2.5 11.8H7.2"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+      />
+      <path
+        d="M11.6 8.2V13.4M9.4 10.4L11.6 8.2L13.8 10.4"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
