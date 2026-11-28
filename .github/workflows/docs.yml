@@ -13,6 +13,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 
 concurrency:
   group: "pages"
@@ -90,3 +91,23 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Delete previous completed Docs workflow runs
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          deleted=0
+          while IFS= read -r run_id; do
+            [ -n "$run_id" ] || continue
+            if gh api -X DELETE "repos/${REPO}/actions/runs/${run_id}" >/dev/null 2>&1; then
+              deleted=$((deleted + 1))
+            fi
+          done < <(
+            gh api --paginate "repos/${REPO}/actions/workflows/docs.yml/runs?status=completed&per_page=100" \
+              --jq ".workflow_runs[] | select(.id != (${CURRENT_RUN_ID} | tonumber)) | .id"
+          )
+          echo "Deleted ${deleted} previous completed Docs workflow run(s)."

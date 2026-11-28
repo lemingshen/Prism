@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -68,3 +69,47 @@ jobs:
             .scaffold/build/update-beta.json
           retention-days: 14
           if-no-files-found: error
+
+      - name: Delete previous completed CI runs and removed workflow runs
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          deleted=0
+          while IFS= read -r run_id; do
+            [ -n "$run_id" ] || continue
+            if gh api -X DELETE "repos/${REPO}/actions/runs/${run_id}" >/dev/null 2>&1; then
+              deleted=$((deleted + 1))
+            fi
+          done < <(
+            gh api --paginate "repos/${REPO}/actions/workflows/ci.yml/runs?status=completed&per_page=100" \
+              --jq ".workflow_runs[] | select(.id != (${CURRENT_RUN_ID} | tonumber)) | .id"
+          )
+
+          # Also prune runs belonging to workflow files that no longer exist in the repository
+          while IFS=$'\t' read -r wf_id wf_path; do
+            [ -n "$wf_id" ] || continue
+            case "$wf_path" in
+              .github/workflows/*.yml|.github/workflows/*.yaml)
+                if [ ! -f "$wf_path" ]; then
+                  while IFS= read -r old_run_id; do
+                    [ -n "$old_run_id" ] || continue
+                    if gh api -X DELETE "repos/${REPO}/actions/runs/${old_run_id}" >/dev/null 2>&1; then
+                      deleted=$((deleted + 1))
+                    fi
+                  done < <(
+                    gh api --paginate "repos/${REPO}/actions/workflows/${wf_id}/runs?status=completed&per_page=100" \
+                      --jq ".workflow_runs[].id"
+                  )
+                fi
+                ;;
+            esac
+          done < <(
+            gh api --paginate "repos/${REPO}/actions/workflows?per_page=100" \
+              --jq '.workflows[] | "\(.id)\t\(.path)"'
+          )
+
+          echo "Deleted ${deleted} previous completed workflow run(s)."
