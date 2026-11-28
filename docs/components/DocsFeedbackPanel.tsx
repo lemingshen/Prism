@@ -500,9 +500,13 @@ export function DocsFeedbackPanel({ lang = "en" }: { lang?: DocLang }): JSX.Elem
         };
       }
 
+      const isGoogleAppsScript = /^https:\/\/script\.google\.com\//i.test(url);
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        redirect: "follow",
+        headers: isGoogleAppsScript
+          ? { "Content-Type": "text/plain;charset=utf-8" }
+          : { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify(payload),
       });
       const raw = await res.text();

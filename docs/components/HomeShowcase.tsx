@@ -16,17 +16,32 @@ interface HomeFeatureItem {
   link: string;
 }
 
+interface HomeSpotlightItem {
+  mediaName: string;
+  eyebrow: string;
+  title: string;
+  desc: string;
+  points: string[];
+  link: string;
+  linkLabel: string;
+  mediaTitle: string;
+  mediaHint: string;
+}
+
 interface HomeCopy {
   metaLine: string;
-  langBarLabel: string;
   heroShotTitle: string;
   heroShotCaption: string;
   heroShotHint: string;
+  providersLabel: string;
+  spotlightsEyebrow: string;
+  spotlightsTitle: string;
+  spotlightsDesc: string;
+  spotlights: HomeSpotlightItem[];
   featuresEyebrow: string;
   featuresTitle: string;
   featuresDesc: string;
   features: HomeFeatureItem[];
-  providersLabel: string;
   quickStartEyebrow: string;
   quickStartTitle: string;
   quickStartDesc: string;
@@ -164,12 +179,82 @@ function FeatureGlyph({ kind }: { kind: FeatureIconKey }): JSX.Element {
 const COPY: Record<HomeLang, HomeCopy> = {
   en: {
     metaLine: "Zotero 7–10  ·  BYOK & Local LLMs  ·  Zero Telemetry  ·  MIT",
-    langBarLabel: "Choose documentation language",
     heroShotTitle: "Zotero Reader · Prism Workspace",
     heroShotCaption:
       "Read PDFs, EPUBs, and Web Snapshots alongside Prism with grounded click-to-jump inline citations.",
     heroShotHint:
-      "Full Zotero window with an open PDF and the Prism sidebar showing numbered citations and a hover quote preview.",
+      "Drop a full Zotero + Prism screenshot or a short 10–15s walkthrough clip showing Prism embedded next to a PDF.",
+    providersLabel: "Works seamlessly with",
+    spotlightsEyebrow: "In Action",
+    spotlightsTitle: "Designed for every stage of your literature workflow",
+    spotlightsDesc:
+      "From deep reading and cross-paper extraction to manuscript writing and library hygiene.",
+    spotlights: [
+      {
+        mediaName: "citations-hover-jump",
+        eyebrow: "Grounded Reading",
+        title: "Verify every claim with one click",
+        desc: "Compact numbered badges sit right inside assistant prose—hover to preview the verbatim quote and page number, or click to jump straight into Zotero with a multi-pulse flashing highlight.",
+        points: [
+          "Works across PDF, EPUB, and HTML Web Snapshots",
+          "Crop figures, plots, or equations directly into Vision chat",
+          "Queue follow-up prompts while streaming without losing your train of thought",
+        ],
+        link: "/guide/reading-and-chat",
+        linkLabel: "Explore Reading & Citations →",
+        mediaTitle: "Inline Citations & Flashing PDF Jump",
+        mediaHint:
+          "Record hovering an inline citation badge and clicking it to jump and flash-highlight the exact passage in Zotero.",
+      },
+      {
+        mediaName: "extraction-matrix",
+        eyebrow: "Multi-Paper Synthesis",
+        title: "Turn dozens of papers into a structured matrix",
+        desc: "Launch the dedicated Research Extraction Matrix window to pull custom columns across selected papers—with clickable page citations in every cell and instant exports for your manuscript.",
+        points: [
+          "Library-wide paper picker & reusable custom column templates",
+          "Saved matrix history so you can append new papers anytime",
+          "One-click export to Excel (.xlsx), Word (.docx), CSV, Markdown, or Zotero Notes",
+        ],
+        link: "/guide/synthesis-and-writing",
+        linkLabel: "Explore Extraction Matrix →",
+        mediaTitle: "Standalone Research Extraction Matrix",
+        mediaHint:
+          "Record or capture the standalone Extraction Matrix window extracting custom columns with clickable page badges.",
+      },
+      {
+        mediaName: "library-prism-actions",
+        eyebrow: "Library & Writing",
+        title: "Right-click workflows & publication-ready copy",
+        desc: "Trigger 9 customizable Prism Actions straight from Zotero's Library menu, and copy any synthesized response directly as Overleaf-ready LaTeX, Obsidian / Pandoc, or Cited BibTeX.",
+        points: [
+          "Add, edit, reorder, or bind custom Library actions to any / skill",
+          "Automatic Better BibTeX citekey detection across personal & group libraries",
+          "Independent /translate target language for effortless bilingual reading",
+        ],
+        link: "/guide/synthesis-and-writing",
+        linkLabel: "Explore Prism Actions & Export →",
+        mediaTitle: "Prism Actions & Academic Copy Formats",
+        mediaHint:
+          "Capture or record right-clicking a Zotero library item (Prism Actions ▸) or copying as LaTeX / Obsidian.",
+      },
+      {
+        mediaName: "skills-and-approval-card",
+        eyebrow: "Safe Automation",
+        title: "Reusable / skills with Preview, Approve & Undo",
+        desc: "Run 20+ built-in SKILL.md workflows or connect external MCP servers—every highlight, note, metadata fix, tag, or collection edit previews inline and stays atomically undoable.",
+        points: [
+          "Per-tool approval policy: Ask approval or Auto-execute",
+          "Built-in zero-key academic search across OpenAlex, arXiv, Crossref, PubMed & more",
+          "Fail-closed Local-Only Privacy Guardrail for confidential tags & collections",
+        ],
+        link: "/guide/skills-and-mcp",
+        linkLabel: "Explore Skills, Tools & MCP →",
+        mediaTitle: "Slash Skills & Inline Approval Card",
+        mediaHint:
+          "Record triggering a / skill or approving & undoing a proposed Zotero annotation/tag edit inline.",
+      },
+    ],
     featuresEyebrow: "Capabilities",
     featuresTitle: "Everything you need to read, verify, and write",
     featuresDesc:
@@ -212,7 +297,6 @@ const COPY: Record<HomeLang, HomeCopy> = {
         link: "/guide/privacy-and-sync",
       },
     ],
-    providersLabel: "Works seamlessly with",
     quickStartEyebrow: "Quick Start",
     quickStartTitle: "From install to cited answers in two minutes",
     quickStartDesc: "No account sign-up. No cloud middleman. Just Zotero and your chosen model.",
@@ -268,10 +352,75 @@ const COPY: Record<HomeLang, HomeCopy> = {
   },
   "zh-CN": {
     metaLine: "Zotero 7–10  ·  BYOK 与本地大模型  ·  零遥测  ·  MIT 开源",
-    langBarLabel: "选择文档语言",
     heroShotTitle: "Zotero 阅读器 · Prism 科研工作台",
     heroShotCaption: "在 PDF、EPUB 与网页快照旁直接对话，点击行内引用角标精准跳转并高亮原文。",
-    heroShotHint: "展示 Zotero 打开论文 PDF 的完整界面，右侧 Prism 侧边栏包含行内引用角标与悬停预览卡片。",
+    heroShotHint: "可放入 Zotero + Prism 完整界面截图，或一段 10–15 秒的精读演示视频。",
+    providersLabel: "无缝兼容主流模型与本地引擎",
+    spotlightsEyebrow: "实战演示",
+    spotlightsTitle: "覆盖科研文献阅读与写作的每一个环节",
+    spotlightsDesc: "从单篇深度精读、跨论文证据抽取，到论文写作导出与文献库自动化整理。",
+    spotlights: [
+      {
+        mediaName: "citations-hover-jump",
+        eyebrow: "可溯源精读",
+        title: "每一条结论，一点直达原文",
+        desc: "紧凑的数字引用角标直接嵌入回复正文中——悬停即可预览作者年份、页码与逐字摘录，点击立即跳转至 Zotero 阅读器并触发多脉冲闪烁高亮。",
+        points: [
+          "完整支持 PDF、EPUB 与网页快照阅读器",
+          "支持框选图表与复杂公式直接送入视觉对话",
+          "流式回复期间随时在队列托盘中追加追问，不打断思路",
+        ],
+        link: "/zh-CN/guide/reading-and-chat",
+        linkLabel: "探索精读与引用跳转 →",
+        mediaTitle: "行内引用角标与 PDF 闪烁高亮跳转",
+        mediaHint: "可录制悬停引用角标查看摘录并点击跳转到 PDF 闪烁高亮的短片，或放入对应截图。",
+      },
+      {
+        mediaName: "extraction-matrix",
+        eyebrow: "多论文综述",
+        title: "将数十篇文献一键沉淀为结构化对比矩阵",
+        desc: "在独立的科研抽取矩阵窗口中跨论文批量抽取自定义维度——每个单元格均附带可点击页码溯源，并可一键导出为多种学术格式。",
+        points: [
+          "全库论文选择器与自由定制的中英文学术列模板",
+          "自动保存矩阵历史，随时追加新论文或二次编辑",
+          "一键导出 Excel (.xlsx)、Word (.docx)、CSV、Markdown 或 Zotero 笔记",
+        ],
+        link: "/zh-CN/guide/synthesis-and-writing",
+        linkLabel: "探索科研抽取矩阵 →",
+        mediaTitle: "独立科研抽取矩阵窗口",
+        mediaHint: "可录制在独立矩阵窗口中选择论文、抽取对比列并导出表格的演示视频或截图。",
+      },
+      {
+        mediaName: "library-prism-actions",
+        eyebrow: "文献库与写作",
+        title: "自定义右键工作流与出版级学术复制",
+        desc: "在 Zotero 文献库右键菜单一键启动 9 个内置科研工作流，并可将回复直接复制为 Overleaf 可编译 LaTeX、Obsidian / Pandoc 或已引用 BibTeX。",
+        points: [
+          "在通用设置中自由新增、编辑、排序或绑定自定义右键动作到 / 技能",
+          "跨个人库与群组库自动识别 Better BibTeX 引用键",
+          "独立的 /translate 目标语言设置，轻松实现中英双语精读",
+        ],
+        link: "/zh-CN/guide/synthesis-and-writing",
+        linkLabel: "探索右键动作与写作导出 →",
+        mediaTitle: "Prism Actions 与学术写作复制",
+        mediaHint: "可录制右键文献展开 Prism Actions ▸ 或一键复制 LaTeX / Obsidian 的演示视频或截图。",
+      },
+      {
+        mediaName: "skills-and-approval-card",
+        eyebrow: "安全可控自动化",
+        title: "可复用 / 技能，所有写入先预览、后审批、可撤销",
+        desc: "运行 20+ 内置 SKILL.md 科研命令或接入外部 MCP 服务——每条 PDF 批注、笔记、元数据修复、标签与分类修改都会行内展示差异并支持原子撤销。",
+        points: [
+          "按工具类型精细配置「询问审批」或「自动执行」",
+          "内置免密钥多引擎学术检索（OpenAlex、arXiv、Crossref、PubMed 等）",
+          "为涉密标签与分类开启默认拦截的纯本地隐私护栏",
+        ],
+        link: "/zh-CN/guide/skills-and-mcp",
+        linkLabel: "探索技能、工具与 MCP →",
+        mediaTitle: "斜杠技能与行内审批卡片",
+        mediaHint: "可录制调用 / 技能或在审批卡片中确认写入与一键撤销的短片或截图。",
+      },
+    ],
     featuresEyebrow: "核心能力",
     featuresTitle: "精读、溯源、抽取与写作，一气呵成",
     featuresDesc: "原生融入 Zotero 文献库与阅读器，不打断你的科研思考节奏。",
@@ -313,7 +462,6 @@ const COPY: Record<HomeLang, HomeCopy> = {
         link: "/zh-CN/guide/privacy-and-sync",
       },
     ],
-    providersLabel: "无缝兼容主流模型与本地引擎",
     quickStartEyebrow: "快速上手",
     quickStartTitle: "两分钟从安装到精准溯源精读",
     quickStartDesc: "无需注册账号，无任何云端中转，只需 Zotero 与你选择的模型。",
@@ -367,10 +515,75 @@ const COPY: Record<HomeLang, HomeCopy> = {
   },
   "zh-HK": {
     metaLine: "Zotero 7–10  ·  BYOK 與本機大模型  ·  零遙測  ·  MIT 開源",
-    langBarLabel: "選擇文件語言",
     heroShotTitle: "Zotero 閱讀器 · Prism 科研工作台",
     heroShotCaption: "在 PDF、EPUB 及網頁快照旁直接對話，點擊行內引用角標精準跳轉並高亮原文。",
-    heroShotHint: "展示 Zotero 開啟論文 PDF 的完整介面，右側 Prism 側邊欄包含行內引用角標與懸停預覽卡片。",
+    heroShotHint: "可放入 Zotero + Prism 完整介面截圖，或一段 10–15 秒的精讀示範影片。",
+    providersLabel: "無縫相容主流模型與本機引擎",
+    spotlightsEyebrow: "實戰示範",
+    spotlightsTitle: "涵蓋學術閱讀、抽取與寫作的每個步驟",
+    spotlightsDesc: "從單篇深度精讀、跨論文證據抽取，到論文寫作匯出與文獻庫自動化整理。",
+    spotlights: [
+      {
+        mediaName: "citations-hover-jump",
+        eyebrow: "可溯源精讀",
+        title: "每項論點，一點直達原文",
+        desc: "緊湊的數字引用角標直接嵌入回覆正文——懸停即可預覽作者年份、頁碼與逐字摘錄，點擊即時跳轉至 Zotero 閱讀器並觸發多脈衝閃爍標示。",
+        points: [
+          "完整支援 PDF、EPUB 與網頁快照閱讀器",
+          "支援框選圖表與複雜公式直接送入視覺對話",
+          "串流回覆期間隨時於佇列托盤追加追問，不打斷思路",
+        ],
+        link: "/zh-HK/guide/reading-and-chat",
+        linkLabel: "探索精讀與引用跳轉 →",
+        mediaTitle: "行內引用角標與 PDF 閃爍高亮跳轉",
+        mediaHint: "可錄製懸停引用角標檢視摘錄並點擊跳轉至 PDF 高亮的短片，或放入對應截圖。",
+      },
+      {
+        mediaName: "extraction-matrix",
+        eyebrow: "多論文綜述",
+        title: "將數十篇文獻一鍵沉澱為結構化對比矩陣",
+        desc: "在獨立的科研抽取矩陣視窗中跨論文批量抽取自訂維度——每個儲存格均附帶可點擊頁碼溯源，並支援一鍵匯出多種學術格式。",
+        points: [
+          "全庫論文選擇器與彈性自訂學術欄位範本",
+          "自動儲存矩陣歷史，隨時追加新論文或再次編輯",
+          "一鍵匯出 Excel (.xlsx)、Word (.docx)、CSV、Markdown 或 Zotero 筆記",
+        ],
+        link: "/zh-HK/guide/synthesis-and-writing",
+        linkLabel: "探索科研抽取矩陣 →",
+        mediaTitle: "獨立科研抽取矩陣視窗",
+        mediaHint: "可錄製在獨立矩陣視窗選擇論文、抽取自訂欄並匯出表格的示範影片或截圖。",
+      },
+      {
+        mediaName: "library-prism-actions",
+        eyebrow: "文獻庫與寫作",
+        title: "自訂右鍵工作流與出版級學術複製",
+        desc: "於 Zotero 文獻庫右鍵選單一鍵啟動 9 個內建科研工作流，並將回覆直接複製為 Overleaf 可編譯 LaTeX、Obsidian / Pandoc 或已引用 BibTeX。",
+        points: [
+          "於一般設定自由新增、編輯、排序或綁定自訂右鍵動作至 / 技能",
+          "跨個人庫與群組庫自動偵測 Better BibTeX 引用鍵",
+          "獨立的 /translate 目標語言設定，輕鬆實現雙語精讀",
+        ],
+        link: "/zh-HK/guide/synthesis-and-writing",
+        linkLabel: "探索右鍵動作與寫作匯出 →",
+        mediaTitle: "Prism Actions 與學術寫作複製",
+        mediaHint: "可錄製右鍵文獻展開 Prism Actions ▸ 或一鍵複製 LaTeX / Obsidian 的示範影片或截圖。",
+      },
+      {
+        mediaName: "skills-and-approval-card",
+        eyebrow: "安全可控自動化",
+        title: "可重用 / 技能，所有寫入先預覽、後核准、可復原",
+        desc: "執行 20+ 內建 SKILL.md 科研指令或連接外部 MCP 伺服器——每筆 PDF 標註、筆記、中繼資料修復、標籤與分類修改皆會行內預覽並支援原子復原。",
+        points: [
+          "按工具類別細緻設定「詢問核准」或「自動執行」",
+          "內建免金鑰多引擎學術搜尋（OpenAlex、arXiv、Crossref、PubMed 等）",
+          "為機密標籤與分類啟用預設攔截的純本機私隱護欄",
+        ],
+        link: "/zh-HK/guide/skills-and-mcp",
+        linkLabel: "探索技能、工具與 MCP →",
+        mediaTitle: "斜線技能與行內核准卡片",
+        mediaHint: "可錄製呼叫 / 技能或在核准卡片中確認寫入與一鍵復原的短片或截圖。",
+      },
+    ],
     featuresEyebrow: "核心能力",
     featuresTitle: "精讀、溯源、抽取與寫作，一氣呵成",
     featuresDesc: "原生融入 Zotero 文獻庫與閱讀器，絕不打斷你的研究節奏。",
@@ -412,7 +625,6 @@ const COPY: Record<HomeLang, HomeCopy> = {
         link: "/zh-HK/guide/privacy-and-sync",
       },
     ],
-    providersLabel: "無縫相容主流模型與本機引擎",
     quickStartEyebrow: "快速上手",
     quickStartTitle: "兩分鐘由安裝到精準溯源精讀",
     quickStartDesc: "無需註冊帳號，零雲端中轉，只需 Zotero 與你挑選的模型。",
@@ -466,12 +678,77 @@ const COPY: Record<HomeLang, HomeCopy> = {
   },
   "ja-JP": {
     metaLine: "Zotero 7–10  ·  BYOK & ローカル LLM  ·  テレメトリゼロ  ·  MIT",
-    langBarLabel: "ドキュメントの言語を選択",
     heroShotTitle: "Zotero リーダー · Prism ワークスペース",
     heroShotCaption:
       "PDF・EPUB・Web スナップショットを読みながら対話し、インライン引用から原文へ即座にジャンプ。",
     heroShotHint:
-      "PDF を開いた Zotero 全体画面と、インライン引用バッジおよびホバープレビューを表示する Prism サイドバー。",
+      "Zotero＋Prism 全体スクリーンショット、または 10〜15 秒の短いデモ動画（.mp4 / .webm）を配置できます。",
+    providersLabel: "主要クラウドモデル・ローカル推論エンジンに対応",
+    spotlightsEyebrow: "機能ハイライト",
+    spotlightsTitle: "文献調査から論文執筆までの全工程を静かに加速",
+    spotlightsDesc: "精読・引用確認・複数論文の構造化抽出・執筆出力・ライブラリ整理をひとつに。",
+    spotlights: [
+      {
+        mediaName: "citations-hover-jump",
+        eyebrow: "根拠付き精読",
+        title: "すべての主張を 1 クリックで原文検証",
+        desc: "回答内の番号バッジにホバーすると著者・年・ページ番号と原文抜粋を表示。クリックすると Zotero リーダーの該当箇所へフラッシュ強調付きで即座にジャンプします。",
+        points: [
+          "PDF・EPUB・HTML Web スナップショットに完全対応",
+          "図表や複雑な数式を Crop-to-Chat でビジョンモデルへ直接送信",
+          "ストリーミング中でもキュートレイに追加質問を積んで思考を途切れさせない",
+        ],
+        link: "/ja-JP/guide/reading-and-chat",
+        linkLabel: "読解と引用ジャンプを見る →",
+        mediaTitle: "インライン引用 & PDF フラッシュジャンプ",
+        mediaHint: "引用バッジをホバー・クリックして PDF 該当箇所へジャンプする短い動画またはスクリーンショット。",
+      },
+      {
+        mediaName: "extraction-matrix",
+        eyebrow: "複数論文の統合",
+        title: "数十本の論文を構造化比較マトリクスへ",
+        desc: "専用の研究抽出マトリクスウィンドウで複数論文から任意の列を一括抽出。各セルにページ引用リンクが付き、そのまま論文や表計算へ出力できます。",
+        points: [
+          "ライブラリ横断ピッカー＆再利用可能なカスタム列プリセット",
+          "マトリクス履歴を保存し、後から新着論文を追加可能",
+          "Excel (.xlsx)・Word (.docx)・CSV・Markdown・Zotero ノートへ 1 クリック出力",
+        ],
+        link: "/ja-JP/guide/synthesis-and-writing",
+        linkLabel: "研究抽出マトリクスを見る →",
+        mediaTitle: "研究抽出マトリクス専用ウィンドウ",
+        mediaHint: "専用ウィンドウで複数論文を比較抽出しエクスポートするデモ動画またはスクリーンショット。",
+      },
+      {
+        mediaName: "library-prism-actions",
+        eyebrow: "ライブラリ＆執筆",
+        title: "右クリックアクション＆そのまま貼れる学術形式コピー",
+        desc: "Zotero ライブラリの右クリックから 9 種のカスタマイズ可能な Prism Actions を実行。回答は Overleaf 用 LaTeX、Obsidian / Pandoc、引用済み BibTeX でコピーできます。",
+        points: [
+          "一般設定からアクションの追加・編集・並べ替え・/ スキル紐づけが可能",
+          "個人・グループライブラリ双方で Better BibTeX citekey を自動検出",
+          "通常チャットとは独立した /translate 翻訳先言語で快適なバイリンガル読解",
+        ],
+        link: "/ja-JP/guide/synthesis-and-writing",
+        linkLabel: "Prism Actions と執筆出力を見る →",
+        mediaTitle: "Prism Actions & 学術執筆コピー",
+        mediaHint: "右クリックの Prism Actions ▸ 展開や LaTeX / Obsidian コピーのデモ動画またはスクリーンショット。",
+      },
+      {
+        mediaName: "skills-and-approval-card",
+        eyebrow: "安全な自動化",
+        title: "再利用可能な / スキルと、プレビュー・承認・Undo",
+        desc: "20 種以上の組み込み SKILL.md ワークフローや外部 MCP ツールを実行。注釈・ノート・メタデータ・タグ・コレクション変更は必ず事前確認でき、1 クリックで Undo 可能です。",
+        points: [
+          "ツール種別ごとに「承認を求める」/「自動実行」を個別制御",
+          "OpenAlex・arXiv・Crossref・PubMed 等を横断するキー不要の学術検索",
+          "機密タグ・コレクションを守るフェイルクローズのローカル専用プライバシーガードレール",
+        ],
+        link: "/ja-JP/guide/skills-and-mcp",
+        linkLabel: "スキル・ツール・MCP を見る →",
+        mediaTitle: "スラッシュスキル & インライン承認カード",
+        mediaHint: "/ スキル実行や承認カードでの適用・Undo 操作を収めた動画またはスクリーンショット。",
+      },
+    ],
     featuresEyebrow: "主な機能",
     featuresTitle: "読む・確かめる・書くを、ひとつの静かな体験に",
     featuresDesc: "Zotero のライブラリとリーダーへ自然に溶け込み、研究の集中を妨げません。",
@@ -513,7 +790,6 @@ const COPY: Record<HomeLang, HomeCopy> = {
         link: "/ja-JP/guide/privacy-and-sync",
       },
     ],
-    providersLabel: "主要クラウドモデル・ローカル推論エンジンに対応",
     quickStartEyebrow: "クイックスタート",
     quickStartTitle: "2 分でセットアップして、根拠付き読解へ",
     quickStartDesc: "アカウント登録も中継サーバーも不要。Zotero とお好みのモデルだけで完結します。",
@@ -567,12 +843,77 @@ const COPY: Record<HomeLang, HomeCopy> = {
   },
   "ko-KR": {
     metaLine: "Zotero 7–10  ·  BYOK & 로컬 LLM  ·  텔레메트리 제로  ·  MIT",
-    langBarLabel: "문서 언어 선택",
     heroShotTitle: "Zotero 리더 · Prism 워크스페이스",
     heroShotCaption:
       "PDF, EPUB, 웹 스냅샷 옆에서 바로 대화하고 인라인 인용 배지를 클릭해 원문으로 즉시 이동하세요.",
     heroShotHint:
-      "PDF가 열린 Zotero 전체 창과 인라인 인용 배지·호버 미리보기가 표시된 Prism 사이드바.",
+      "Zotero + Prism 전체 스크린샷 또는 10~15초짜리 짧은 데모 영상(.mp4 / .webm)을 넣어 보세요.",
+    providersLabel: "주요 클라우드 모델 및 로컬 엔진 완벽 지원",
+    spotlightsEyebrow: "실제 워크플로",
+    spotlightsTitle: "문헌 탐색부터 논문 집필까지 모든 단계를 매끄럽게",
+    spotlightsDesc: "심층 정독, 원문 검증, 다중 논문 비교 추출, 집필 내보내기, 라이브러리 정리를 한 곳에서.",
+    spotlights: [
+      {
+        mediaName: "citations-hover-jump",
+        eyebrow: "근거 기반 정독",
+        title: "모든 주장을 클릭 한 번으로 원문 검증",
+        desc: "답변 본문 속 깔끔한 번호 배지에 마우스를 올리면 저자·연도·페이지와 원문 발췌가 뜨고, 클릭하면 Zotero 리더의 해당 구절로 깜빡이는 하이라이트와 함께 바로 이동합니다.",
+        points: [
+          "PDF, EPUB, HTML 웹 스냅샷 리더 완벽 지원",
+          "그래프·표·수식을 Crop-to-Chat으로 비전 모델에 바로 첨부",
+          "스트리밍 중에도 대기열 트레이에 후속 질문을 쌓아 사고 흐름 유지",
+        ],
+        link: "/ko-KR/guide/reading-and-chat",
+        linkLabel: "정독 및 인용 점프 살펴보기 →",
+        mediaTitle: "인라인 인용 배지 & PDF 깜빡임 점프",
+        mediaHint: "인용 배지를 호버하고 클릭해 PDF 해당 문장으로 점프하는 짧은 영상 또는 스크린샷.",
+      },
+      {
+        mediaName: "extraction-matrix",
+        eyebrow: "다중 논문 종합",
+        title: "수십 편 논문을 한눈에 비교하는 추출 매트릭스",
+        desc: "전용 연구 추출 매트릭스 창에서 여러 논문의 핵심 항목을 사용자 지정 열로 한 번에 추출하세요. 모든 셀에 클릭 가능한 페이지 인용이 달려 즉시 원문을 확인할 수 있습니다.",
+        points: [
+          "전체 라이브러리 논문 선택기 및 재사용 가능한 열 프리셋",
+          "매트릭스 기록 저장으로 언제든 새 논문을 추가해 업데이트",
+          "Excel (.xlsx), Word (.docx), CSV, Markdown, Zotero 노트로 원클릭 내보내기",
+        ],
+        link: "/ko-KR/guide/synthesis-and-writing",
+        linkLabel: "연구 추출 매트릭스 살펴보기 →",
+        mediaTitle: "전용 연구 추출 매트릭스 창",
+        mediaHint: "전용 추출 매트릭스 창에서 열을 추출하고 표를 내보내는 영상 또는 스크린샷.",
+      },
+      {
+        mediaName: "library-prism-actions",
+        eyebrow: "라이브러리 & 집필",
+        title: "맞춤형 우클릭 액션 & 원고 바로 붙여넣기",
+        desc: "Zotero 라이브러리 우클릭에서 9가지 맞춤형 Prism Actions를 실행하고, 답변을 Overleaf용 LaTeX, Obsidian / Pandoc, 인용된 BibTeX 형식으로 즉시 복사하세요.",
+        points: [
+          "일반 설정에서 우클릭 액션 추가·편집·정렬 및 / 스킬 연결 지원",
+          "개인·그룹 라이브러리 모두에서 Better BibTeX citekey 자동 감지",
+          "일반 채팅 언어와 독립된 /translate 대상 언어로 매끄러운 이중 언어 정독",
+        ],
+        link: "/ko-KR/guide/synthesis-and-writing",
+        linkLabel: "Prism Actions 및 내보내기 살펴보기 →",
+        mediaTitle: "Prism Actions & 학술 집필 복사",
+        mediaHint: "라이브러리 우클릭(Prism Actions ▸) 또는 LaTeX / Obsidian 복사 메뉴 영상·스크린샷.",
+      },
+      {
+        mediaName: "skills-and-approval-card",
+        eyebrow: "안전한 자동화",
+        title: "재사용 가능한 / 스킬과 미리보기 · 승인 · Undo",
+        desc: "20개 이상의 내장 SKILL.md 워크플로와 외부 MCP 서버를 실행하세요. 모든 하이라이트, 노트, 메타데이터, 태그, 컬렉션 수정은 인라인 미리보기와 원자적 실행 취소를 지원합니다.",
+        points: [
+          "도구 유형별 「승인 요청」 또는 「자동 실행」 세부 정책",
+          "OpenAlex, arXiv, Crossref, PubMed 등을 아우르는 무키 무료 학술 검색",
+          "민감한 태그와 컬렉션을 지키는 Fail-Closed 로컬 전용 개인정보 가드레일",
+        ],
+        link: "/ko-KR/guide/skills-and-mcp",
+        linkLabel: "스킬 · 도구 · MCP 살펴보기 →",
+        mediaTitle: "슬래시 스킬 & 인라인 승인 카드",
+        mediaHint: "/ 스킬 실행이나 승인 카드에서 적용 및 Undo를 보여주는 짧은 영상 또는 스크린샷.",
+      },
+    ],
     featuresEyebrow: "핵심 기능",
     featuresTitle: "읽기, 검증, 정리, 집필을 하나의 간결한 흐름으로",
     featuresDesc: "Zotero 라이브러리와 리더에 자연스럽게 녹아들어 연구 몰입을 지켜줍니다.",
@@ -614,7 +955,6 @@ const COPY: Record<HomeLang, HomeCopy> = {
         link: "/ko-KR/guide/privacy-and-sync",
       },
     ],
-    providersLabel: "주요 클라우드 모델 및 로컬 엔진 완벽 지원",
     quickStartEyebrow: "빠른 시작",
     quickStartTitle: "설치부터 원문 근거 답변까지 단 2분",
     quickStartDesc: "회원가입도 외부 중계 서버도 필요 없습니다. Zotero와 원하는 모델만 있으면 됩니다.",
@@ -694,16 +1034,17 @@ export function HomeShowcase({ lang = "en" }: { lang?: HomeLang }): JSX.Element 
         </div>
       </div>
 
-      {/* Hero Product Showcase */}
+      {/* Hero Product Showcase (Screenshot or Video Demo) */}
       <DocScreenshot
         name="hero-showcase"
         title={c.heroShotTitle}
         caption={c.heroShotCaption}
         hint={c.heroShotHint}
         hero
+        allowVideo
       />
 
-      {/* Quiet Typographic Provider Bar */}
+      {/* Quiet Typographic Providers Bar */}
       <div className="prism-providers-bar">
         <span className="prism-providers-label">{c.providersLabel}</span>
         <div className="prism-providers-list">
@@ -719,6 +1060,48 @@ export function HomeShowcase({ lang = "en" }: { lang?: HomeLang }): JSX.Element 
           ))}
         </div>
       </div>
+
+      {/* Alternating Visual & Video Feature Spotlights */}
+      <section className="prism-home-section">
+        <div className="prism-home-section-head">
+          <span className="prism-home-eyebrow">{c.spotlightsEyebrow}</span>
+          <h2 className="prism-home-section-title">{c.spotlightsTitle}</h2>
+          <p className="prism-home-section-desc">{c.spotlightsDesc}</p>
+        </div>
+
+        <div className="prism-spotlights">
+          {c.spotlights.map((item, idx) => (
+            <div
+              key={item.mediaName}
+              className={`prism-spotlight-row${idx % 2 === 1 ? " is-reversed" : ""}`}
+            >
+              <div className="prism-spotlight-copy">
+                <span className="prism-spotlight-eyebrow">{item.eyebrow}</span>
+                <h3 className="prism-spotlight-title">{item.title}</h3>
+                <p className="prism-spotlight-desc">{item.desc}</p>
+                <ul className="prism-spotlight-points">
+                  {item.points.map((pt) => (
+                    <li key={pt}>{pt}</li>
+                  ))}
+                </ul>
+                <a className="prism-spotlight-link" href={withBase(item.link)}>
+                  {item.linkLabel}
+                </a>
+              </div>
+              <div className="prism-spotlight-media">
+                <DocScreenshot
+                  name={item.mediaName}
+                  title={item.mediaTitle}
+                  caption={item.title}
+                  hint={item.mediaHint}
+                  allowVideo
+                  compact
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Minimalist 3x2 Hairline Capabilities Grid */}
       <section className="prism-home-section">

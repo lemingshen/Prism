@@ -45,13 +45,22 @@ const feedbackWeb3FormsKey = (
 ).trim();
 
 const imagesDir = path.join(__dirname, "docs", "public", "images");
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
-const availableImages = fs.existsSync(imagesDir)
-  ? fs
-      .readdirSync(imagesDir)
-      .filter((name) => IMAGE_EXT_RE.test(name))
-      .sort()
-  : [];
+const videosDir = path.join(__dirname, "docs", "public", "videos");
+const MEDIA_EXT_RE = /\.(png|jpe?g|webp|gif|avif|mp4|webm|mov)$/i;
+
+function scanPublicMedia(dir: string, urlPrefix: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => MEDIA_EXT_RE.test(name))
+    .sort()
+    .map((name) => `${urlPrefix}/${name}`);
+}
+
+const availableMedia = [
+  ...scanPublicMedia(videosDir, "/videos"),
+  ...scanPublicMedia(imagesDir, "/images"),
+];
 
 export default defineConfig({
   root: path.join(__dirname, "docs"),
@@ -135,7 +144,7 @@ export default defineConfig({
     source: {
       define: {
         __PRISM_VERSION__: JSON.stringify(prismVersion),
-        __PRISM_DOC_IMAGES__: JSON.stringify(availableImages),
+        __PRISM_DOC_MEDIA__: JSON.stringify(availableMedia),
         __PRISM_FEEDBACK_ENDPOINT__: JSON.stringify(feedbackEndpoint),
         __PRISM_WEB3FORMS_KEY__: JSON.stringify(feedbackWeb3FormsKey),
       },
