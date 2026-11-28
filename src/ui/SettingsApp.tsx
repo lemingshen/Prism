@@ -137,18 +137,18 @@ const NAV_ITEMS: Array<{
   labelKey: I18nKey;
   subtitleKey: I18nKey;
 }> = [
+  { id: "general", labelKey: "settings.nav.general", subtitleKey: "settings.nav.generalSub" },
   { id: "providers", labelKey: "settings.nav.providers", subtitleKey: "settings.nav.providersSub" },
   { id: "routing", labelKey: "settings.nav.routing", subtitleKey: "settings.nav.routingSub" },
   { id: "index", labelKey: "settings.nav.index", subtitleKey: "settings.nav.indexSub" },
   { id: "mcp", labelKey: "settings.nav.mcp", subtitleKey: "settings.nav.mcpSub" },
   { id: "skills", labelKey: "settings.nav.skills", subtitleKey: "settings.nav.skillsSub" },
   { id: "usage", labelKey: "settings.nav.usage", subtitleKey: "settings.nav.usageSub" },
-  { id: "general", labelKey: "settings.nav.general", subtitleKey: "settings.nav.generalSub" },
   { id: "feedback", labelKey: "settings.nav.feedback", subtitleKey: "settings.nav.feedbackSub" },
 ];
 
 export function SettingsApp(): JSX.Element {
-  const [activeTab, setActiveTab] = useState<SettingsSectionTab>("providers");
+  const [activeTab, setActiveTab] = useState<SettingsSectionTab>("general");
   const [version, setVersion] = useState<string>("1.0.0");
   const [providers, setProviders] = useState<ProviderProfileSummary[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string | null>(null);

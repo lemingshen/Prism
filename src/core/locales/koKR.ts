@@ -745,7 +745,7 @@ export const KO_KR: Record<I18nKey, string> = {
   "settings.nav.skillsSub": "/로 실행하는 재사용 가능한 연구 워크플로우(SKILL.md)를 만들고 가져옵니다.",
   "settings.nav.usage": "사용량 및 개인정보",
   "settings.nav.usageSub": "로컬 API 사용량, 캐시 절감액, 월간 지출 알림 및 로컬 전용 개인정보 보호 가드레일을 관리합니다.",
-  "settings.nav.general": "일반 및 페르소나",
+  "settings.nav.general": "일반 설정",
   "settings.nav.generalSub": "표시 언어, 연구 페르소나, 시작 프롬프트, 글꼴, 비밀 제외 백업 및 동기화를 설정합니다.",
   "settings.nav.feedback": "피드백",
   "settings.nav.feedbackSub": "버그 제보, 기능 제안, 사용 소감을 개발자 이메일로 자유롭게 보내세요.",

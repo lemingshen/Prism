@@ -738,7 +738,7 @@ export const ZH_HK: Record<I18nKey, string> = {
   "settings.nav.skillsSub": "建立、匯入（SKILL.md）並管理透過 / 觸發的可重用研究工作流程。",
   "settings.nav.usage": "用量與私隱",
   "settings.nav.usageSub": "檢視本機 API 費用統計、快取節省、月度預算提醒及純本機私隱護欄。",
-  "settings.nav.general": "一般與人設",
+  "settings.nav.general": "一般設定",
   "settings.nav.generalSub": "設定介面語言、研究人設、快捷提示詞、字體排版、零金鑰備份與同步模式。",
   "settings.nav.feedback": "意見回饋",
   "settings.nav.feedbackSub": "自由分享問題回報、功能建議或使用感受，直接傳送至開發者電郵。",

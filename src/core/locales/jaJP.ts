@@ -746,7 +746,7 @@ export const JA_JP: Record<I18nKey, string> = {
   "settings.nav.skillsSub": "/ で呼び出せる再利用可能な研究ワークフロー（SKILL.md）を作成・インポート・管理します。",
   "settings.nav.usage": "利用量とプライバシー",
   "settings.nav.usageSub": "ローカル API 利用量・キャッシュ節約額・月間アラート・ローカル限定プライバシー保護を管理します。",
-  "settings.nav.general": "一般・ペルソナ",
+  "settings.nav.general": "一般設定",
   "settings.nav.generalSub": "表示言語、リサーチペルソナ、スタータープロンプト、フォント、バックアップ、同期を設定します。",
   "settings.nav.feedback": "フィードバック",
   "settings.nav.feedbackSub": "不具合報告・機能要望・ご感想を開発者のメールへ自由に送信できます。",

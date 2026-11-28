@@ -737,7 +737,7 @@ export const ZH_CN: Record<I18nKey, string> = {
   "settings.nav.skillsSub": "创建、导入（SKILL.md）并管理通过 / 触发的可复用科研工作流。",
   "settings.nav.usage": "用量与隐私",
   "settings.nav.usageSub": "查看本地 API 费用统计、缓存节省、月度预算提醒及纯本地隐私护栏。",
-  "settings.nav.general": "通用与人设",
+  "settings.nav.general": "通用设置",
   "settings.nav.generalSub": "配置界面语言、科研人设、快捷提示词、排版字号、无密钥备份与同步模式。",
   "settings.nav.feedback": "反馈建议",
   "settings.nav.feedbackSub": "自由反馈 Bug、功能建议或使用体验，直接发送至开发者邮箱。",

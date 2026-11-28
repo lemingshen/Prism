@@ -52,24 +52,24 @@ export interface BuildSettingsSearchCatalogInput {
 }
 
 export const SETTINGS_SEARCH_TAB_ORDER: readonly SettingsSearchTabId[] = [
+  "general",
   "providers",
   "routing",
   "index",
   "mcp",
   "skills",
   "usage",
-  "general",
   "feedback",
 ];
 
 const TAB_ORDER_RANK: Record<SettingsSearchTabId, number> = {
-  providers: 0,
-  routing: 1,
-  index: 2,
-  mcp: 3,
-  skills: 4,
-  usage: 5,
-  general: 6,
+  general: 0,
+  providers: 1,
+  routing: 2,
+  index: 3,
+  mcp: 4,
+  skills: 5,
+  usage: 6,
   feedback: 7,
 };
 

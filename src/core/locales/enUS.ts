@@ -791,7 +791,7 @@ export const EN_US = {
   "settings.nav.usage": "Spend & Privacy",
   "settings.nav.usageSub":
     "Track local API usage, prompt-cache savings, monthly spend alerts, and local-only privacy guardrails.",
-  "settings.nav.general": "General & Persona",
+  "settings.nav.general": "General Settings",
   "settings.nav.generalSub":
     "Configure interface language, research persona, starter prompts, typography, backup, and sync.",
   "settings.nav.feedback": "Feedback",

@@ -32,6 +32,7 @@ declare namespace _ZoteroTypes {
       "lastUpdateCheckAt": string;
       "cachedLatestVersion": string;
       "cachedUpdateUrl": string;
+      "cachedUpdateHash": string;
       "toggleShortcut": string;
       "activeProviderId": string;
       "providers": string;

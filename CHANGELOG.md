@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-11-28
+
+### Changed
+- **Settings Navigation Polish:**
+  - Renamed the **General & Persona** tab to **General Settings** across all 6 locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`) and moved it to the top of the Settings navigation rail (defaulting to **General Settings** when opening Settings).
+
 ## [1.2.2] - 2026-11-28
 
 ### Added
