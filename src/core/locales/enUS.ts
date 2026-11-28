@@ -1389,9 +1389,9 @@ export const EN_US = {
   "updates.checkNowBtn": "Check for Updates",
   "updates.installBtn": "Install v{version}",
   "updates.installAnywayBtn": "Install Anyway",
-  "updates.autoCheckTitle": "Automatic daily update check",
+  "updates.autoCheckTitle": "Check for updates on startup",
   "updates.autoCheckDesc":
-    "Opt-in lightweight check against Prism's official release manifest at most once every 24 hours. Fails silently offline and never blocks startup or chat.",
+    "Automatically checks Prism's official release manifest when Zotero starts (and at most once every 24 hours) and opens a reminder window when a new version is available. Fails silently offline and never blocks startup.",
   "updates.availableTitle": "Prism v{version} is available",
   "updates.availableGuide":
     "Click Install to download, verify (SHA-512), and update Prism directly inside Zotero, or open Zotero Add-ons Manager.",
@@ -1408,6 +1408,14 @@ export const EN_US = {
   "updates.lastChecked": "Last checked: {time}",
   "updates.offlineError":
     "Could not reach GitHub Releases ({error}). Check your connection or try again later.",
+  "updates.promptWindowTitle": "Prism Update Available",
+  "updates.promptHeading": "A new version of Prism is available",
+  "updates.promptBody":
+    "Install v{version} now to get the latest features and fixes. Prism downloads and verifies the official release package (SHA-512) directly inside Zotero.",
+  "updates.promptLaterBtn": "Remind Me Later",
+  "updates.promptSkipBtn": "Skip This Version",
+  "updates.promptAutoCheckLabel": "Automatically check for updates when Zotero starts",
+  "updates.promptCloseBtn": "Close",
 
   // User Feedback Module
   "feedback.sectionTitle": "Send Feedback to Developer",

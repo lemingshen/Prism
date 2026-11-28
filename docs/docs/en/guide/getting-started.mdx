@@ -123,16 +123,23 @@ Open **Prism Settings → General Settings** (the **Documentation** link at the 
 
 Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification (separate manifests exist for Stable and Beta/Prerelease channels).
 
-### Option A: One-Click Update Inside Prism Settings
+### Option A: Automatic Startup Check & Reminder Popup *(Default)*
+Whenever Zotero starts, Prism runs a lightweight, non-blocking check against the official release manifest (failing silently when offline). If a newer version is available, Prism opens a centered **Prism Update Available** popup window where you can:
+- Click **`Install vX.Y.Z`** to download, verify (`SHA-512`), install via Zotero's `AddonManager`, and reload in one click.
+- Click **`View Release Notes`** to inspect what changed.
+- Click **`Remind Me Later`** (reminds on next Zotero launch) or **`Skip This Version`** (suppresses prompts until an even newer release ships).
+- Toggle **`Automatically check for updates when Zotero starts`** off anytime right from the popup or in **Prism Settings → General Settings → About & Updates** (**`Check for updates on startup`**).
+
+### Option B: Manual One-Click Update Inside Prism Settings
 1. Open **Prism Settings → General Settings → About & Updates** (or click the **`↑ vX.Y.Z`** pill in the Settings left rail whenever an update is detected).
-2. Click **Check for Updates**, or opt in to **Automatic daily update check** *(off by default; throttled to once per 24 hours and skipped when Zotero is offline)*.
+2. Click **Check for Updates**, or toggle **Check for updates on startup** *(enabled by default; also runs at most once every 24 hours while Zotero stays open and skips silently when offline)*.
 3. When a newer version appears, click **`Install vX.Y.Z`**. Prism downloads the official GitHub `.xpi`, verifies its `sha512` digest through Zotero's `AddonManager`, installs the update, and reloads automatically.
 
 :::warning Active Stream Safety Guard
 If an AI response is still streaming when you click **Install**, Prism pauses and asks you to either wait for the reply to finish or confirm **Install Anyway** so you never lose work mid-generation.
 :::
 
-### Option B: Zotero Background Auto-Updates
+### Option C: Zotero Background Auto-Updates
 Make sure **Tools → Plugins → ⚙ → Update Plugins Automatically** is enabled in Zotero. You can also jump directly to **View Release Notes**, **Documentation**, or **Open Zotero Add-ons Manager** from the **About & Updates** card.
 
 <DocScreenshot

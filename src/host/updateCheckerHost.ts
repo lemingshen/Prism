@@ -24,6 +24,7 @@ import {
   OFFICIAL_RELEASES_URL,
   parseZoteroUpdateManifest,
   shouldRunAutoUpdateCheck,
+  shouldShowStartupUpdateReminder,
 } from "../core/updateChecker";
 import { getPref, setPref } from "../utils/prefs";
 import { logger } from "./logger";
@@ -73,10 +74,16 @@ class UpdateCheckerHost {
   private lastManualError: string | undefined;
   private lastInstallError: string | undefined;
   private activeStreamWarning = false;
+  private startupCheckAttempted = false;
+  private promptedVersionThisSession: string | null = null;
   private readonly listeners = new Set<(state: UpdateCheckState) => void>();
 
   public isAutoCheckEnabled(): boolean {
-    return Boolean(getPref<boolean>("autoCheckUpdates", false));
+    return Boolean(getPref<boolean>("autoCheckUpdates", true));
+  }
+
+  public getSkippedVersion(): string {
+    return String(getPref<string>("skippedUpdateVersion", "") ?? "").trim();
   }
 
   public getLastCheckedAt(): number {
@@ -88,6 +95,7 @@ class UpdateCheckerHost {
   public getState(currentVersion: string): UpdateCheckState {
     const autoCheckEnabled = this.isAutoCheckEnabled();
     const checkedAt = this.getLastCheckedAt() || undefined;
+    const skippedVersion = this.getSkippedVersion() || undefined;
     const cachedLatest = String(getPref<string>("cachedLatestVersion", "") ?? "").trim();
     const cachedUrl = String(getPref<string>("cachedUpdateUrl", "") ?? "").trim();
     const cachedHash = String(getPref<string>("cachedUpdateHash", "") ?? "").trim();
@@ -103,6 +111,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
+        skippedVersion,
         installProgress: this.installProgress,
         autoCheckEnabled,
       };
@@ -117,6 +126,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
+        skippedVersion,
         installProgress: 100,
         autoCheckEnabled,
       };
@@ -131,6 +141,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
+        skippedVersion,
         autoCheckEnabled,
       };
     }
@@ -144,6 +155,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         checkedAt,
+        skippedVersion,
         error: this.lastManualError,
         autoCheckEnabled,
       };
@@ -159,6 +171,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest),
         checkedAt,
+        skippedVersion,
         installError: hasUpdate ? this.lastInstallError : undefined,
         activeStreamWarning: hasUpdate ? this.activeStreamWarning : undefined,
         autoCheckEnabled,
@@ -170,6 +183,7 @@ class UpdateCheckerHost {
       currentVersion,
       releasePageUrl: OFFICIAL_RELEASES_URL,
       checkedAt,
+      skippedVersion,
       autoCheckEnabled,
     };
   }
@@ -196,6 +210,65 @@ class UpdateCheckerHost {
     const next = this.getState(currentVersion);
     this.emit(next);
     return next;
+  }
+
+  public skipVersion(version: string, currentVersion: string): UpdateCheckState {
+    const clean = typeof version === "string" ? version.trim() : "";
+    setPref("skippedUpdateVersion", clean);
+    if (clean) {
+      this.promptedVersionThisSession = clean;
+    }
+    const next = this.getState(currentVersion);
+    this.emit(next);
+    return next;
+  }
+
+  /**
+   * Runs once per Zotero startup when `autoCheckUpdates` is enabled.
+   * Strictly non-blocking and fail-silent offline; returns `shouldPrompt: true`
+   * when a newer, non-skipped release is discovered so the host can open the
+   * Update Reminder popup window.
+   */
+  public async checkOnStartup(params: {
+    currentVersion: string;
+    fetchImpl: FetchLike;
+  }): Promise<{ state: UpdateCheckState; shouldPrompt: boolean }> {
+    if (this.startupCheckAttempted) {
+      return { state: this.getState(params.currentVersion), shouldPrompt: false };
+    }
+    this.startupCheckAttempted = true;
+
+    if (!this.isAutoCheckEnabled()) {
+      return { state: this.getState(params.currentVersion), shouldPrompt: false };
+    }
+
+    const state = await this.runCheck({ ...params, manual: false });
+    const shouldPrompt = shouldShowStartupUpdateReminder({
+      autoCheckEnabled: this.isAutoCheckEnabled(),
+      status: state.status,
+      currentVersion: params.currentVersion,
+      latestVersion: state.latestVersion,
+      skippedVersion: this.getSkippedVersion(),
+      promptedVersionThisSession: this.promptedVersionThisSession,
+    });
+    if (shouldPrompt && state.latestVersion) {
+      this.promptedVersionThisSession = state.latestVersion;
+    }
+    return { state, shouldPrompt };
+  }
+
+  public destroy(): void {
+    this.startupCheckAttempted = false;
+    this.promptedVersionThisSession = null;
+    this.inFlightPromise = null;
+    this.installInFlightPromise = null;
+    this.isChecking = false;
+    this.installPhase = "idle";
+    this.installProgress = undefined;
+    this.lastManualError = undefined;
+    this.lastInstallError = undefined;
+    this.activeStreamWarning = false;
+    this.listeners.clear();
   }
 
   /**

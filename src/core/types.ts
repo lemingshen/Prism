@@ -401,6 +401,7 @@ export interface UpdateCheckState {
   updateHash?: string;
   releasePageUrl: string;
   checkedAt?: number;
+  skippedVersion?: string;
   error?: string;
   installProgress?: number;
   installError?: string;
@@ -2119,7 +2120,8 @@ export type UiSourceKind =
   | "history"
   | "preview"
   | "extraction"
-  | "extractionViewer";
+  | "extractionViewer"
+  | "updatePrompt";
 
 export interface UiBridgeEnvelope {
   channel: typeof BRIDGE_CHANNEL;
@@ -2184,6 +2186,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:checkForUpdates" }
     | { type: "ui:installUpdate"; force?: boolean }
     | { type: "ui:setAutoCheckUpdates"; enabled: boolean }
+    | { type: "ui:skipUpdateVersion"; version: string }
     | { type: "ui:openAddonsManager" }
     | { type: "ui:openExternalUrl"; url: string }
     | { type: "ui:exportSettingsBackup" }

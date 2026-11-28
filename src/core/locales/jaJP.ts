@@ -1295,9 +1295,9 @@ export const JA_JP: Record<I18nKey, string> = {
   "updates.checkNowBtn": "アップデートを確認",
   "updates.installBtn": "v{version} をインストール",
   "updates.installAnywayBtn": "このままインストール",
-  "updates.autoCheckTitle": "1 日 1 回の自動アップデート確認",
+  "updates.autoCheckTitle": "Zotero 起動時にアップデートを自動確認",
   "updates.autoCheckDesc":
-    "オプトインで 24 時間に最大 1 回、公式リリースマニフェストを確認します。オフライン時は静かにスキップし、起動やチャットを妨げません。",
+    "Zotero の起動時に公式リリースマニフェストを自動確認し（起動中は最大 24 時間に 1 回）、新しいバージョンが見つかったときに通知ウィンドウを表示します。オフライン時は静かにスキップし、起動を妨げません。",
   "updates.availableTitle": "Prism v{version} が利用可能です",
   "updates.availableGuide":
     "「インストール」をクリックすると Zotero 内で直接ダウンロード・SHA-512 検証して更新できます。Zotero アドオンマネージャーからも更新可能です。",
@@ -1314,6 +1314,14 @@ export const JA_JP: Record<I18nKey, string> = {
   "updates.lastChecked": "最終確認: {time}",
   "updates.offlineError":
     "GitHub Releases に接続できませんでした（{error}）。ネットワーク接続を確認して後でお試しください。",
+  "updates.promptWindowTitle": "Prism のアップデートがあります",
+  "updates.promptHeading": "新しいバージョンの Prism が利用可能です",
+  "updates.promptBody":
+    "今すぐ v{version} をインストールして最新機能と修正をご利用ください。Prism は Zotero 内で公式パッケージを直接ダウンロードし SHA-512 検証を行います。",
+  "updates.promptLaterBtn": "後で通知",
+  "updates.promptSkipBtn": "このバージョンをスキップ",
+  "updates.promptAutoCheckLabel": "Zotero 起動時にアップデートを自動確認する",
+  "updates.promptCloseBtn": "閉じる",
 
   // User Feedback Module
   "feedback.sectionTitle": "開発者へフィードバックを送信",

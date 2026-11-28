@@ -36,6 +36,7 @@ import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 import { skillsManager } from "./host/skillsManager";
+import { updateCheckerHost } from "./host/updateCheckerHost";
 import { usageLedgerManager } from "./host/usageLedgerManager";
 import { getPref, observePref } from "./utils/prefs";
 
@@ -1035,6 +1036,7 @@ function onShutdown(): void {
   libraryMutationManager.destroy();
   annotationManager.destroy();
   skillsManager.destroy();
+  updateCheckerHost.destroy();
   usageLedgerManager.destroy();
   clearPaperTextCache();
 

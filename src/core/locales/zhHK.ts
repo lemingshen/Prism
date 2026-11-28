@@ -1286,9 +1286,9 @@ export const ZH_HK: Record<I18nKey, string> = {
   "updates.checkNowBtn": "檢查更新",
   "updates.installBtn": "安裝 v{version}",
   "updates.installAnywayBtn": "仍然安裝",
-  "updates.autoCheckTitle": "每日自動檢查更新",
+  "updates.autoCheckTitle": "啟動 Zotero 時自動檢查更新",
   "updates.autoCheckDesc":
-    "選用的輕量級更新檢查，每 24 小時最多查詢一次官方發布清單。離線時會靜默略過，絕不阻礙啟動或對話。",
+    "於 Zotero 啟動時自動查詢官方發布清單（執行期間每 24 小時最多一次），發現新版本時彈出提醒視窗。離線時會靜默略過，絕不阻礙啟動。",
   "updates.availableTitle": "Prism v{version} 現已推出",
   "updates.availableGuide":
     "點擊「安裝」即可在 Zotero 內直接下載、驗證 SHA-512 並完成更新，或開啟 Zotero 附加元件管理員升級。",
@@ -1304,6 +1304,14 @@ export const ZH_HK: Record<I18nKey, string> = {
   "updates.docsBtn": "線上文件",
   "updates.lastChecked": "上次檢查：{time}",
   "updates.offlineError": "未能連線至 GitHub Releases（{error}），請檢查網絡連線後再試。",
+  "updates.promptWindowTitle": "Prism 有可用更新",
+  "updates.promptHeading": "Prism 新版本現已推出",
+  "updates.promptBody":
+    "立即安裝 v{version} 以體驗最新功能與修復。Prism 會在 Zotero 內直接下載並驗證官方安裝套件（SHA-512）。",
+  "updates.promptLaterBtn": "稍後提醒",
+  "updates.promptSkipBtn": "略過此版本",
+  "updates.promptAutoCheckLabel": "啟動 Zotero 時自動檢查更新",
+  "updates.promptCloseBtn": "關閉",
 
   // User Feedback Module
   "feedback.sectionTitle": "向開發者傳送意見回饋",

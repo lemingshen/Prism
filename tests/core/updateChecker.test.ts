@@ -21,6 +21,7 @@ import {
   parseSemver,
   parseZoteroUpdateManifest,
   shouldRunAutoUpdateCheck,
+  shouldShowStartupUpdateReminder,
   UPDATE_CHECK_INTERVAL_MS,
 } from "../../src/core/updateChecker";
 
@@ -109,6 +110,71 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
         now,
       }),
     ).toBe(true);
+  });
+
+  it("gates startup update reminder popups on autoCheck, SemVer, skipped version, and session deduplication", () => {
+    // Shows when enabled and a strictly newer release is available
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: true,
+        status: "update-available",
+        currentVersion: "1.2.5",
+        latestVersion: "1.2.6",
+      }),
+    ).toBe(true);
+
+    // Suppressed when user turned off startup checks
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: false,
+        status: "update-available",
+        currentVersion: "1.2.5",
+        latestVersion: "1.2.6",
+      }),
+    ).toBe(false);
+
+    // Suppressed when already up to date or checking/error
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: true,
+        status: "up-to-date",
+        currentVersion: "1.2.6",
+        latestVersion: "1.2.6",
+      }),
+    ).toBe(false);
+
+    // Suppressed when user clicked "Skip This Version" for 1.2.6
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: true,
+        status: "update-available",
+        currentVersion: "1.2.5",
+        latestVersion: "1.2.6",
+        skippedVersion: "1.2.6",
+      }),
+    ).toBe(false);
+
+    // Re-enables reminder when an even newer version (1.2.7) ships after skipping 1.2.6
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: true,
+        status: "update-available",
+        currentVersion: "1.2.5",
+        latestVersion: "1.2.7",
+        skippedVersion: "1.2.6",
+      }),
+    ).toBe(true);
+
+    // Never double-prompts for the same version within one Zotero session
+    expect(
+      shouldShowStartupUpdateReminder({
+        autoCheckEnabled: true,
+        status: "update-available",
+        currentVersion: "1.2.5",
+        latestVersion: "1.2.6",
+        promptedVersionThisSession: "1.2.6",
+      }),
+    ).toBe(false);
   });
 
   it("parses Zotero update.json manifests, selects the highest version, and rejects malformed inputs", () => {

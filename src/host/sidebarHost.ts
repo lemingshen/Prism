@@ -378,6 +378,9 @@ export class SidebarHost {
   private currentExtractionViewerTableId: string | null = null;
   private currentExtractionViewerTitle: string | null = null;
   private previewWin: Window | null = null;
+  private updatePromptWin: Window | null = null;
+  private startupUpdateTimer: number | null = null;
+  private isUnmounted = false;
   private pendingVisualPreview: VisualPreviewPayload | null = null;
   private historyRefreshTimer: number | null = null;
   private lastHistoryQuery: {
@@ -545,6 +548,7 @@ export class SidebarHost {
         this.syncHistoryWindowTitle();
         this.syncExtractionWindowTitle();
         this.syncExtractionViewerWindowTitle();
+        this.syncUpdatePromptWindowTitle();
         this.broadcastProviders();
       }),
       observePref("starterPrompts", () => this.broadcastProviders()),
@@ -572,6 +576,10 @@ export class SidebarHost {
         this.broadcastUpdateStatus(state);
       }),
     );
+
+    // Non-blocking startup update check: runs once per Zotero session after a short delay
+    // and opens the Update Reminder popup window if a newer, non-skipped release is found.
+    this.scheduleStartupUpdateCheck();
   }
 
   public toggle(): void {
@@ -868,6 +876,23 @@ export class SidebarHost {
     }
     this.previewWin = null;
     this.pendingVisualPreview = null;
+    this.isUnmounted = true;
+    if (this.startupUpdateTimer !== null) {
+      try {
+        this.win.clearTimeout(this.startupUpdateTimer);
+      } catch {
+        // Ignore timer cleanup failure
+      }
+      this.startupUpdateTimer = null;
+    }
+    if (this.updatePromptWin && !this.updatePromptWin.closed) {
+      try {
+        this.updatePromptWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.updatePromptWin = null;
 
     for (const clarId of Array.from(this.pendingClarifications.keys())) {
       this.resolvePendingClarification(clarId, "cancelled", []);
@@ -1141,6 +1166,19 @@ export class SidebarHost {
       try {
         if (settingsWin.document) {
           settingsWin.document.title = t(this.getResolvedUiLocale(), "settings.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncUpdatePromptWindowTitle(): void {
+    const promptWin = this.getUpdatePromptWindow();
+    if (promptWin && !promptWin.closed) {
+      try {
+        if (promptWin.document) {
+          promptWin.document.title = t(this.getResolvedUiLocale(), "updates.promptWindowTitle");
         }
       } catch {
         // Ignore cross-compartment title sync failures
@@ -1799,6 +1837,45 @@ export class SidebarHost {
     return null;
   }
 
+  private getUpdatePromptWindow(): Window | null {
+    if (this.updatePromptWin && !this.updatePromptWin.closed) {
+      return this.updatePromptWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (
+            candidate &&
+            !candidate.closed &&
+            String(candidate.location?.href ?? "").includes(
+              `chrome://${PLUGIN_REF}/content/update-prompt.html`,
+            )
+          ) {
+            this.updatePromptWin = candidate;
+            return candidate;
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
   private resolveMessageTarget(
     source: MessageEventSource | null,
     sourceKind?: UiSourceKind,
@@ -1828,6 +1905,10 @@ export class SidebarHost {
       const replyWin = this.getPreviewWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
     }
+    if (sourceKind === "updatePrompt") {
+      const replyWin = this.getUpdatePromptWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
 
     if (source) {
       for (const slot of this.slots.values()) {
@@ -1854,6 +1935,10 @@ export class SidebarHost {
       const previewWin = this.getPreviewWindow();
       if (previewWin && previewWin === source) {
         return { replyWin: previewWin };
+      }
+      const updatePromptWin = this.getUpdatePromptWindow();
+      if (updatePromptWin && updatePromptWin === source) {
+        return { replyWin: updatePromptWin };
       }
     }
 
@@ -2112,7 +2197,8 @@ export class SidebarHost {
           } else if (
             (replyWin === this.settingsWin ||
               replyWin === this.historyWin ||
-              replyWin === this.previewWin) &&
+              replyWin === this.previewWin ||
+              replyWin === this.updatePromptWin) &&
             !replyWin.closed
           ) {
             replyWin.close();
@@ -2309,6 +2395,16 @@ export class SidebarHost {
               currentVersion,
               fetchImpl: this.getNonStreamingFetch(),
             });
+          }
+          break;
+        }
+        case "ui:skipUpdateVersion": {
+          const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
+          const nextState = updateCheckerHost.skipVersion(data.version, currentVersion);
+          this.broadcastUpdateStatus(nextState);
+          const promptWin = this.getUpdatePromptWindow();
+          if (promptWin && !promptWin.closed) {
+            promptWin.close();
           }
           break;
         }
@@ -7685,6 +7781,10 @@ export class SidebarHost {
     if (previewWin) {
       this.postToWindow(previewWin, payload);
     }
+    const updatePromptWin = this.getUpdatePromptWindow();
+    if (updatePromptWin) {
+      this.postToWindow(updatePromptWin, payload);
+    }
     this.broadcastSemanticIndexStatus();
   }
 
@@ -7714,6 +7814,10 @@ export class SidebarHost {
     const settingsWin = this.getSettingsWindow();
     if (settingsWin) {
       this.postToWindow(settingsWin, payload);
+    }
+    const updatePromptWin = this.getUpdatePromptWindow();
+    if (updatePromptWin) {
+      this.postToWindow(updatePromptWin, payload);
     }
     for (const slot of this.slots.values()) {
       if (slot.uiReady) {
@@ -7843,6 +7947,10 @@ export class SidebarHost {
       const previewWin = this.getPreviewWindow();
       if (previewWin) {
         this.postToWindow(previewWin, payload);
+      }
+      const updatePromptWin = this.getUpdatePromptWindow();
+      if (updatePromptWin) {
+        this.postToWindow(updatePromptWin, payload);
       }
     });
     this.disposers.push(stopWatching);
@@ -8599,6 +8707,76 @@ export class SidebarHost {
       }
     } catch (err) {
       logger.error(err, "Failed to open Prism Visual Preview window");
+    }
+  }
+
+  private scheduleStartupUpdateCheck(): void {
+    if (this.startupUpdateTimer !== null || !updateCheckerHost.isAutoCheckEnabled()) {
+      return;
+    }
+    this.startupUpdateTimer = this.win.setTimeout(() => {
+      this.startupUpdateTimer = null;
+      if (this.isUnmounted || !this.win || this.win.closed) {
+        return;
+      }
+      const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
+      void updateCheckerHost
+        .checkOnStartup({
+          currentVersion,
+          fetchImpl: this.getNonStreamingFetch(),
+        })
+        .then(({ shouldPrompt }) => {
+          if (!shouldPrompt || this.isUnmounted || !this.win || this.win.closed) {
+            return;
+          }
+          this.openUpdatePromptWindow();
+        })
+        .catch((err) => {
+          logger.debug(`Prism startup update check skipped: ${String(err)}`);
+        });
+    }, 3_500);
+  }
+
+  public openUpdatePromptWindow(): void {
+    try {
+      const existing = this.getUpdatePromptWindow();
+      if (existing) {
+        existing.focus();
+        this.syncUpdatePromptWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/update-prompt.html?slot=update-prompt&token=${encodeURIComponent(this.bridgeToken)}`;
+      const features = "chrome,centerscreen,resizable,dialog=no,width=496,height=372";
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-update-prompt-window", features, this.win)
+          : this.win.open(url, "prism-update-prompt-window", features);
+
+      if (opened) {
+        this.updatePromptWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.updatePromptWin = opened;
+            this.syncUpdatePromptWindowTitle();
+            this.sendInitPayloadToWindow(opened);
+            opened.addEventListener(
+              "unload",
+              () => {
+                if (this.updatePromptWin === opened) {
+                  this.updatePromptWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Update Reminder window");
     }
   }
 

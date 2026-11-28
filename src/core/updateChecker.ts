@@ -219,6 +219,45 @@ export function shouldRunAutoUpdateCheck(options: {
   return now - last >= interval;
 }
 
+/**
+ * Determines whether Prism should open the startup update reminder popup window.
+ *
+ * - Respects the user's `autoCheckUpdates` preference (`false` suppresses startup popups).
+ * - Requires a valid SemVer `latestVersion` strictly newer than `currentVersion`.
+ * - Suppresses versions the user explicitly chose to skip (`skippedVersion`), while
+ *   re-enabling reminders as soon as an even newer release ships.
+ * - Never prompts twice for the same version within one Zotero session.
+ */
+export function shouldShowStartupUpdateReminder(options: {
+  autoCheckEnabled: boolean;
+  status: string;
+  currentVersion: string;
+  latestVersion?: string | null;
+  skippedVersion?: string | null;
+  promptedVersionThisSession?: string | null;
+}): boolean {
+  if (!options.autoCheckEnabled) return false;
+  if (options.status !== "update-available") return false;
+  const latest = typeof options.latestVersion === "string" ? options.latestVersion.trim() : "";
+  if (!latest || !parseSemver(latest)) return false;
+  if (compareSemver(latest, options.currentVersion) <= 0) return false;
+
+  const skipped = typeof options.skippedVersion === "string" ? options.skippedVersion.trim() : "";
+  if (skipped && parseSemver(skipped) && compareSemver(latest, skipped) <= 0) {
+    return false;
+  }
+
+  const prompted =
+    typeof options.promptedVersionThisSession === "string"
+      ? options.promptedVersionThisSession.trim()
+      : "";
+  if (prompted && parseSemver(prompted) && compareSemver(latest, prompted) <= 0) {
+    return false;
+  }
+
+  return true;
+}
+
 export interface ParsedUpdateManifestResult {
   ok: true;
   latestVersion: string;

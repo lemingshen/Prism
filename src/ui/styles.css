@@ -11624,6 +11624,207 @@ div[data-type="block-math"].Tiptap-mathematics-render {
   transition: width 180ms ease;
 }
 
+/* Startup Update Reminder Popup Window */
+.prism-update-prompt-window-body {
+  margin: 0;
+  padding: 0;
+  background: var(--prism-bg);
+  color: var(--prism-text);
+  font-family: var(--prism-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: calc(13px * var(--prism-ui-scale));
+  overflow: hidden;
+}
+
+#prism-update-prompt-root {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.prism-update-prompt-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 22px 16px;
+  gap: 14px;
+  background: var(--prism-bg);
+  overflow-y: auto;
+}
+
+.prism-update-prompt-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.prism-update-prompt-logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  background: linear-gradient(145deg, var(--prism-accent-soft), rgba(64, 114, 229, 0.24));
+  color: var(--prism-accent-text);
+  border: 1px solid var(--prism-accent-border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.prism-update-prompt-heading-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-update-prompt-title {
+  margin: 0;
+  font-size: calc(15.5px * var(--prism-ui-scale));
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--prism-text);
+  line-height: 1.25;
+}
+
+.prism-update-prompt-versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-update-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 8px;
+  border-radius: 999px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.prism-update-ver-pill.is-current {
+  background: var(--prism-hover);
+  color: var(--prism-text-secondary);
+  border: 1px solid var(--prism-border);
+}
+
+.prism-update-ver-pill.is-latest {
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  border: 1px solid var(--prism-accent-border);
+}
+
+.prism-update-ver-arrow {
+  color: var(--prism-muted);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+}
+
+.prism-update-prompt-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prism-update-prompt-desc {
+  margin: 0;
+  color: var(--prism-text-secondary);
+  font-size: calc(12.5px * var(--prism-ui-scale));
+  line-height: 1.55;
+}
+
+.prism-update-prompt-callout {
+  margin: 0;
+}
+
+.prism-update-prompt-installed-row {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.prism-update-prompt-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--prism-card-bg);
+  border: 1px solid var(--prism-border);
+}
+
+.prism-update-prompt-progress-label {
+  font-size: calc(12px * var(--prism-ui-scale));
+  font-weight: 500;
+  color: var(--prism-text);
+}
+
+.prism-update-prompt-error-fallback {
+  margin-top: 8px;
+}
+
+.prism-update-prompt-primary-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.prism-update-prompt-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--prism-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-update-prompt-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.prism-update-prompt-checkbox input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--prism-accent);
+  cursor: pointer;
+}
+
+.prism-update-prompt-secondary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-update-prompt-link-btn {
+  border: none;
+  background: transparent;
+  padding: 4px 2px;
+  color: var(--prism-muted);
+  font-size: calc(12px * var(--prism-ui-scale));
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.prism-update-prompt-link-btn:hover:not(:disabled) {
+  color: var(--prism-text);
+}
+
+.prism-update-prompt-link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .prism-update-inline-error {
   margin-top: 6px;
   color: var(--prism-danger);

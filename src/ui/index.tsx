@@ -1,6 +1,7 @@
 import "katex/dist/katex.min.css";
 import { render } from "preact";
 import { App } from "./App";
+import { UpdatePromptApp } from "./UpdatePromptApp";
 import { VisualPreviewApp } from "./VisualPreviewApp";
 import "./styles.css";
 
@@ -13,8 +14,11 @@ if (stylesheetLink) {
   }
 }
 
+const updatePromptContainer = document.getElementById("prism-update-prompt-root");
 const previewContainer = document.getElementById("prism-preview-root");
-if (previewContainer) {
+if (updatePromptContainer) {
+  render(<UpdatePromptApp />, updatePromptContainer);
+} else if (previewContainer) {
   render(<VisualPreviewApp />, previewContainer);
 } else {
   const container = document.getElementById("prism-root");

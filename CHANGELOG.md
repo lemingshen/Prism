@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-11-28
+
+### Added
+- **Automatic Startup Update Check & Reminder Popup Window:**
+  - Prism now automatically checks for new official releases ~3.5 seconds after Zotero starts (`autoCheckUpdates` enabled by default; completely non-blocking and fail-silent offline, running once per Zotero session).
+  - When a newer version is discovered, Prism opens a dedicated, native-themed **Prism Update Available** popup window supporting Light & Dark themes, UI font scaling, and all 6 UI locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`), with 1-click SHA-512 verified **Install**, **View Release Notes**, **Skip This Version**, **Remind Me Later**, and an inline toggle for automatic startup update checks.
+
 ## [1.2.5] - 2026-11-28
 
 ### Fixed
