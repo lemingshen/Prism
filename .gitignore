@@ -18,6 +18,9 @@ update-beta.json
 coverage/
 .vitest/
 
+# Local analysis artifacts
+graphify-out/
+
 # Logs & OS files
 *.log
 npm-debug.log*
