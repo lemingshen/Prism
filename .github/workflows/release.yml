@@ -32,7 +32,7 @@ jobs:
       - name: Setup Node.js LTS
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       - name: Resolve and validate release version tag
@@ -82,7 +82,10 @@ jobs:
           '
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          npm ci
 
       - name: Run full check & production XPI build
         env:
