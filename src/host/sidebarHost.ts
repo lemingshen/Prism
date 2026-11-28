@@ -8384,7 +8384,7 @@ export class SidebarHost {
       }
 
       const url = `chrome://${PLUGIN_REF}/content/settings.html?slot=settings&token=${encodeURIComponent(this.bridgeToken)}`;
-      const features = "chrome,centerscreen,resizable,dialog=no,width=840,height=680";
+      const features = "chrome,centerscreen,resizable,dialog=no,width=960,height=760";
       const opened =
         typeof this.win.openDialog === "function"
           ? this.win.openDialog(url, "prism-settings-window", features, this.win)

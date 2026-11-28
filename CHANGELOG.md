@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-11-28
+
+### Changed
+- **Larger Pop-Up Settings Window:**
+  - Increased the default **Prism Settings** pop-up window dimensions from `840×680` to `960×760` and expanded `.prism-settings-pane` max-width (`760px`) for cleaner breathing room across the left navigation rail and main settings cards.
+
 ## [1.2.6] - 2026-11-28
 
 ### Added
