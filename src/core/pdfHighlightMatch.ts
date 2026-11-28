@@ -447,3 +447,77 @@ export function mergeLineRects(rects: RectBox[], lineTolerancePx = 6, gapToleran
 
   return merged;
 }
+
+export interface CenteredScrollInput {
+  containerScrollTop: number;
+  containerScrollLeft: number;
+  containerClientHeight: number;
+  containerClientWidth: number;
+  containerScrollHeight: number;
+  containerScrollWidth: number;
+  containerTop: number;
+  containerLeft: number;
+  pageTop: number;
+  pageLeft: number;
+  /** Highlighted bounding boxes relative to `pageEl` top-left (empty -> frame top of page cleanly) */
+  rects: ReadonlyArray<RectBox>;
+}
+
+export interface CenteredScrollResult {
+  top: number;
+  left?: number;
+  /** Vertical midpoint of the target inside the container viewport before scrolling */
+  currentCenterOffsetInViewport: number;
+}
+
+/**
+ * Computes the scroll container `top` (and optional `left` when zoomed-in horizontally)
+ * needed to position the vertical midpoint of highlighted citation boxes squarely in the
+ * center of the reader viewport, clamped cleanly to scrollable bounds.
+ */
+export function computeCenteredScrollTarget(input: CenteredScrollInput): CenteredScrollResult {
+  const maxScrollTop = Math.max(0, input.containerScrollHeight - input.containerClientHeight);
+
+  if (input.rects.length === 0) {
+    const pageOffsetInViewport = input.pageTop - input.containerTop;
+    const rawTop = input.containerScrollTop + pageOffsetInViewport - 16;
+    return {
+      top: Math.max(0, Math.min(maxScrollTop, Math.round(rawTop))),
+      currentCenterOffsetInViewport: pageOffsetInViewport,
+    };
+  }
+
+  let minTop = Infinity;
+  let maxBottom = -Infinity;
+  let minLeft = Infinity;
+  let maxRight = -Infinity;
+  for (const r of input.rects) {
+    if (r.top < minTop) minTop = r.top;
+    if (r.top + r.height > maxBottom) maxBottom = r.top + r.height;
+    if (r.left < minLeft) minLeft = r.left;
+    if (r.left + r.width > maxRight) maxRight = r.left + r.width;
+  }
+
+  const targetCenterYInPage = (minTop + maxBottom) / 2;
+  const currentCenterOffsetInViewport = input.pageTop - input.containerTop + targetCenterYInPage;
+  const targetDocY = input.containerScrollTop + currentCenterOffsetInViewport;
+  const rawTop = targetDocY - input.containerClientHeight / 2;
+  const top = Math.max(0, Math.min(maxScrollTop, Math.round(rawTop)));
+
+  let left: number | undefined;
+  const maxScrollLeft = Math.max(0, input.containerScrollWidth - input.containerClientWidth);
+  if (maxScrollLeft > 4) {
+    const visLeft = input.pageLeft - input.containerLeft + minLeft;
+    const visRight = input.pageLeft - input.containerLeft + maxRight;
+    const margin = 24;
+    if (visLeft < margin || visRight > input.containerClientWidth - margin) {
+      const targetCenterXInPage = (minLeft + maxRight) / 2;
+      const targetDocX =
+        input.containerScrollLeft + (input.pageLeft - input.containerLeft) + targetCenterXInPage;
+      const rawLeft = targetDocX - input.containerClientWidth / 2;
+      left = Math.max(0, Math.min(maxScrollLeft, Math.round(rawLeft)));
+    }
+  }
+
+  return { top, left, currentCenterOffsetInViewport };
+}

@@ -6,6 +6,7 @@
  */
 
 import {
+  computeCenteredScrollTarget,
   matchQuoteToTextSpans,
   mergeLineRects,
   type RectBox,
@@ -28,6 +29,9 @@ import {
 
 const FLASH_STYLE_ID = "prism-citation-flash-style";
 const FLASH_LAYER_CLASS = "prism-citation-flash-layer";
+
+/** Monotonic token so a newer citation click supersedes any pending post-navigation re-center. */
+let activeJumpSeq = 0;
 
 function sleep(win: Window, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -308,46 +312,154 @@ function collectLeafTextSpans(textLayer: HTMLElement): {
   return { elements, spans };
 }
 
-function scrollPageTargetIntoCenter(
+function findPdfScrollContainer(
   doc: Document,
+  iframeWin: Window,
+  pageEl: HTMLElement,
+): HTMLElement | null {
+  const viewerContainer = doc.getElementById("viewerContainer");
+  if (viewerContainer && viewerContainer.clientHeight > 0) {
+    return viewerContainer;
+  }
+
+  let cur: HTMLElement | null = pageEl.parentElement;
+  while (cur && cur !== doc.documentElement) {
+    try {
+      const overflowY = iframeWin.getComputedStyle(cur)?.overflowY ?? "";
+      if (
+        (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") &&
+        cur.scrollHeight > cur.clientHeight + 2
+      ) {
+        return cur;
+      }
+    } catch {
+      // Ignore cross-compartment style reads
+    }
+    cur = cur.parentElement;
+  }
+
+  return (doc.scrollingElement as HTMLElement | null) ?? null;
+}
+
+function applyContainerCenteredScroll(
+  container: HTMLElement,
+  iframeWin: Window,
+  pageEl: HTMLElement,
+  rects: ReadonlyArray<RectBox>,
+  behavior: ScrollBehavior,
+): ReturnType<typeof computeCenteredScrollTarget> | null {
+  try {
+    const containerRect = container.getBoundingClientRect();
+    const pageRect = pageEl.getBoundingClientRect();
+    const target = computeCenteredScrollTarget({
+      containerScrollTop: container.scrollTop,
+      containerScrollLeft: container.scrollLeft,
+      containerClientHeight: container.clientHeight,
+      containerClientWidth: container.clientWidth,
+      containerScrollHeight: container.scrollHeight,
+      containerScrollWidth: container.scrollWidth,
+      containerTop: containerRect.top,
+      containerLeft: containerRect.left,
+      pageTop: pageRect.top,
+      pageLeft: pageRect.left,
+      rects,
+    });
+
+    const scrollOpts: Record<string, unknown> = { top: target.top, behavior };
+    if (typeof target.left === "number") {
+      scrollOpts.left = target.left;
+    }
+    if (typeof container.scrollTo === "function") {
+      try {
+        container.scrollTo(cloneIntoWindow(scrollOpts, iframeWin) as ScrollToOptions);
+        return target;
+      } catch {
+        // Fall through to direct numeric assignment
+      }
+    }
+    container.scrollTop = target.top;
+    if (typeof target.left === "number") {
+      container.scrollLeft = target.left;
+    }
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+function scrollPageTargetIntoCenter(
+  hostWin: Window,
+  iframeWin: Window,
   pageEl: HTMLElement,
   targetEl: HTMLElement | null,
-  targetTopInPage?: number,
+  rects: ReadonlyArray<RectBox>,
+  jumpSeq: number,
 ): void {
-  if (targetEl) {
-    try {
-      targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-      return;
-    } catch {
-      try {
-        targetEl.scrollIntoView(true);
-        return;
-      } catch {
-        // Fall through to #viewerContainer scroll
+  const doc = iframeWin.document;
+  const container = findPdfScrollContainer(doc, iframeWin, pageEl);
+
+  if (container) {
+    const applied = applyContainerCenteredScroll(container, iframeWin, pageEl, rects, "smooth");
+    if (applied) {
+      // Zotero's internal reader.navigate() occasionally finishes an async top-align scroll
+      // shortly after resolving. Verify once after 220ms and re-center only if the target
+      // drifted out of the middle band (and no newer citation jump superseded this one).
+      if (rects.length > 0) {
+        hostWin.setTimeout(() => {
+          if (jumpSeq !== activeJumpSeq) return;
+          try {
+            if (!pageEl.isConnected || !container.isConnected) return;
+            const containerRect = container.getBoundingClientRect();
+            const pageRect = pageEl.getBoundingClientRect();
+            const recheck = computeCenteredScrollTarget({
+              containerScrollTop: container.scrollTop,
+              containerScrollLeft: container.scrollLeft,
+              containerClientHeight: container.clientHeight,
+              containerClientWidth: container.clientWidth,
+              containerScrollHeight: container.scrollHeight,
+              containerScrollWidth: container.scrollWidth,
+              containerTop: containerRect.top,
+              containerLeft: containerRect.left,
+              pageTop: pageRect.top,
+              pageLeft: pageRect.left,
+              rects,
+            });
+            const outsideMiddleBand =
+              recheck.currentCenterOffsetInViewport < container.clientHeight * 0.22 ||
+              recheck.currentCenterOffsetInViewport > container.clientHeight * 0.78;
+            if (outsideMiddleBand && Math.abs(container.scrollTop - recheck.top) > 28) {
+              applyContainerCenteredScroll(container, iframeWin, pageEl, rects, "smooth");
+            }
+          } catch {
+            // Non-fatal if tab closed during settle delay
+          }
+        }, 220);
       }
+      return;
     }
   }
 
-  const container = doc.getElementById("viewerContainer");
-  if (container) {
+  if (targetEl) {
     try {
-      const containerRect = container.getBoundingClientRect();
-      const pageRect = pageEl.getBoundingClientRect();
-      const offsetInPage = typeof targetTopInPage === "number" ? targetTopInPage : 0;
-      const desiredTop =
-        container.scrollTop +
-        (pageRect.top - containerRect.top) +
-        offsetInPage -
-        container.clientHeight * 0.4;
-      container.scrollTop = Math.max(0, desiredTop);
+      targetEl.scrollIntoView(
+        cloneIntoWindow(
+          { behavior: "smooth", block: "center", inline: "nearest" },
+          iframeWin,
+        ) as ScrollIntoViewOptions,
+      );
       return;
     } catch {
-      // Fall through to pageEl.scrollIntoView
+      // Fall through to pageEl scroll
     }
   }
 
   try {
-    pageEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    pageEl.scrollIntoView(
+      cloneIntoWindow(
+        { behavior: "smooth", block: rects.length > 0 ? "center" : "start" },
+        iframeWin,
+      ) as ScrollIntoViewOptions,
+    );
   } catch {
     try {
       pageEl.scrollIntoView(true);
@@ -441,6 +553,7 @@ export async function jumpToCitationAndHighlight(
   win: Window,
   citation: CitationAnchor,
 ): Promise<boolean> {
+  const jumpSeq = ++activeJumpSeq;
   try {
     const attachment = await resolveAttachmentForCitation(citation);
     if (!attachment) {
@@ -623,10 +736,12 @@ export async function jumpToCitationAndHighlight(
           citation.highlightColor,
         );
         scrollPageTargetIntoCenter(
-          iframeWin.document,
+          win,
+          iframeWin,
           pageEl,
           firstBox,
-          projectedBoxes[0]?.top,
+          projectedBoxes,
+          jumpSeq,
         );
         return true;
       }
@@ -685,10 +800,12 @@ export async function jumpToCitationAndHighlight(
               citation.highlightColor,
             );
             scrollPageTargetIntoCenter(
-              doc,
+              win,
+              iframeWin,
               candPageEl,
               firstSpanEl ?? firstBox,
-              mergedRects[0]?.top,
+              mergedRects,
+              jumpSeq,
             );
             return true;
           }
@@ -697,7 +814,7 @@ export async function jumpToCitationAndHighlight(
     }
 
     // Passage-level fallback: scroll smoothly to the target page with a brief indicator badge
-    scrollPageTargetIntoCenter(iframeWin.document, pageEl, null, 0);
+    scrollPageTargetIntoCenter(win, iframeWin, pageEl, null, [], jumpSeq);
     flashHighlightOverlayOnPage(
       win,
       iframeWin,

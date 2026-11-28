@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-11-28
+
+### Fixed
+- **Centered Citation Jump Scrolling (PDF, EPUB & Web Snapshots):**
+  - Fixed Gecko cross-compartment `scrollIntoView` options failing and silently falling back to top-edge alignment (`scrollIntoView(true)`) when clicking inline citation badges.
+  - Clicking any citation badge now computes the vertical midpoint across all highlighted lines, smoothly scrolls the PDF viewer container (`#viewerContainer`) to center the passage on screen (with a post-navigation settle guard against Zotero's async scroll and optional horizontal centering when zoomed in), and properly clones scroll options in EPUB/Web Snapshot readers.
+
 ## [1.2.7] - 2026-11-28
 
 ### Changed

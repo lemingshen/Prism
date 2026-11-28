@@ -763,7 +763,25 @@ export function findAndFlashDomQuoteInReader(
       }
 
       if (bestEl && bestScore >= 0.45) {
-        bestEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        try {
+          bestEl.scrollIntoView(
+            cloneIntoWindow(
+              { behavior: "smooth", block: "center", inline: "nearest" },
+              win,
+            ) as ScrollIntoViewOptions,
+          );
+        } catch {
+          try {
+            const rect = bestEl.getBoundingClientRect();
+            const targetTop = Math.max(
+              0,
+              Math.round(win.scrollY + rect.top + rect.height / 2 - win.innerHeight / 2),
+            );
+            win.scrollTo(0, targetTop);
+          } catch {
+            // Non-fatal scroll fallback
+          }
+        }
 
         // Flash subtle temporary highlight directly on the matched DOM element
         const prevBg = bestEl.style.backgroundColor;

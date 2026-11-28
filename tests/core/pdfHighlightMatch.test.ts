@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeCenteredScrollTarget,
   matchQuoteToTextSpans,
   mergeLineRects,
   type TextLayerSpan,
@@ -111,5 +112,80 @@ describe("PDF text-to-citation span matching & rect merging (FR-4.3 & NFR-4)", (
     expect(match!.matchedSpanIndices).toEqual([0, 1, 2, 3]);
     expect(match!.firstSpanCharStart).toBe(17); // `"Un"` inside `"Background text. Un"`
     expect(match!.lastSpanCharEnd).toBe(4); // `"Conv"` inside `"Conv. Trailing sentence."`
+  });
+
+  it("centers single-line and multi-line PDF citation rects vertically and clamps to scroll bounds", () => {
+    // Multi-line passage spanning top=120..180 (midpoint=150) on a page currently at pageTop=10
+    // inside an 800px-tall container at scrollTop=2000 -> target docY = 2000 + 10 + 150 = 2160
+    // -> centered scrollTop = 2160 - 400 = 1760
+    const centered = computeCenteredScrollTarget({
+      containerScrollTop: 2000,
+      containerScrollLeft: 0,
+      containerClientHeight: 800,
+      containerClientWidth: 900,
+      containerScrollHeight: 10000,
+      containerScrollWidth: 900,
+      containerTop: 0,
+      containerLeft: 0,
+      pageTop: 10,
+      pageLeft: 40,
+      rects: [
+        { left: 320, top: 120, width: 240, height: 14 },
+        { left: 320, top: 142, width: 240, height: 14 },
+        { left: 320, top: 166, width: 180, height: 14 },
+      ],
+    });
+    expect(centered.top).toBe(1760);
+    expect(centered.left).toBeUndefined();
+    expect(centered.currentCenterOffsetInViewport).toBe(160);
+
+    // Clamps cleanly at top (0) when near top of page 1
+    const nearTop = computeCenteredScrollTarget({
+      containerScrollTop: 0,
+      containerScrollLeft: 0,
+      containerClientHeight: 800,
+      containerClientWidth: 900,
+      containerScrollHeight: 4000,
+      containerScrollWidth: 900,
+      containerTop: 0,
+      containerLeft: 0,
+      pageTop: 10,
+      pageLeft: 0,
+      rects: [{ left: 50, top: 60, width: 200, height: 14 }],
+    });
+    expect(nearTop.top).toBe(0);
+
+    // Horizontally centers when zoomed in and highlight is clipped off to the right
+    const zoomedHoriz = computeCenteredScrollTarget({
+      containerScrollTop: 1000,
+      containerScrollLeft: 0,
+      containerClientHeight: 800,
+      containerClientWidth: 600,
+      containerScrollHeight: 10000,
+      containerScrollWidth: 1400,
+      containerTop: 0,
+      containerLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+      rects: [{ left: 750, top: 300, width: 250, height: 16 }],
+    });
+    expect(zoomedHoriz.top).toBe(908);
+    expect(zoomedHoriz.left).toBe(575);
+
+    // Page-only fallback (empty rects) frames top of page with 16px breathing margin
+    const pageFallback = computeCenteredScrollTarget({
+      containerScrollTop: 500,
+      containerScrollLeft: 0,
+      containerClientHeight: 800,
+      containerClientWidth: 900,
+      containerScrollHeight: 10000,
+      containerScrollWidth: 900,
+      containerTop: 0,
+      containerLeft: 0,
+      pageTop: 200,
+      pageLeft: 0,
+      rects: [],
+    });
+    expect(pageFallback.top).toBe(684);
   });
 });
