@@ -1,74 +1,243 @@
-# Prism — Local-First, BYOK AI Research Assistant for Zotero
+<div align="center">
 
-**Prism** (`zotero-prism`) is a native, zero-account, Bring-Your-Own-Key (BYOK) multimodal AI research assistant built for **Zotero 7–10**. It embeds directly into Zotero's right-hand sidebar across both the Library and Reader (PDF, EPUB, and Web Snapshots) with zero external servers, zero telemetry, and strict privacy guardrails.
+<a href="https://lemingshen.github.io/Prism/">
+  <img src="docs/docs/public/logo.svg" alt="Prism Logo" width="84" height="84" />
+</a>
 
-📖 **Online Documentation (EN / 简体中文 / 繁體中文 / 日本語 / 한국어):** [https://lemingshen.github.io/Prism/](https://lemingshen.github.io/Prism/)  
-📦 **Latest Release (`.xpi`):** [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest)
+# Prism
+
+**The local-first, BYOK multimodal AI research workspace built natively for Zotero 7–10.**
+
+*Read papers with click-to-jump inline citations, extract multi-paper matrices, automate Zotero annotations & organization safely, and export straight to LaTeX or Obsidian — with zero external accounts and zero telemetry.*
+
+<p>
+  <a href="https://github.com/lemingshen/Prism/releases/latest">
+    <img src="https://img.shields.io/github/v/release/lemingshen/Prism?style=flat-square&color=4072E5&label=Release" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/lemingshen/Prism/releases">
+    <img src="https://img.shields.io/github/downloads/lemingshen/Prism/total?style=flat-square&color=10B981&label=Downloads" alt="Total Downloads" />
+  </a>
+  <a href="https://github.com/lemingshen/Prism/stargazers">
+    <img src="https://img.shields.io/github/stars/lemingshen/Prism?style=flat-square&color=F59E0B&label=Stars" alt="GitHub Stars" />
+  </a>
+  <img src="https://img.shields.io/badge/Zotero-7.0%20--%2010.*-CC2936?style=flat-square" alt="Zotero 7–10 Compatible" />
+  <a href="https://github.com/lemingshen/Prism/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/lemingshen/Prism/ci.yml?style=flat-square&label=CI" alt="CI Status" />
+  </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/github/license/lemingshen/Prism?style=flat-square&color=6366F1" alt="MIT License" />
+  </a>
+</p>
+
+<p>
+  <a href="https://github.com/lemingshen/Prism/releases/latest"><strong>⬇ Download Latest .xpi</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://lemingshen.github.io/Prism/"><strong>📖 Documentation</strong></a>
+  &nbsp;·&nbsp;
+  <a href="./CHANGELOG.md"><strong>📋 Changelog</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/lemingshen/Prism/issues"><strong>💬 Feedback & Issues</strong></a>
+</p>
+
+<p>
+  <sub>
+    Docs in 5 Languages:
+    <a href="https://lemingshen.github.io/Prism/">English</a> ·
+    <a href="https://lemingshen.github.io/Prism/zh-CN/">简体中文</a> ·
+    <a href="https://lemingshen.github.io/Prism/zh-HK/">繁體中文</a> ·
+    <a href="https://lemingshen.github.io/Prism/ja-JP/">日本語</a> ·
+    <a href="https://lemingshen.github.io/Prism/ko-KR/">한국어</a>
+  </sub>
+</p>
+
+<br />
+
+<img src="docs/docs/public/images/hero-showcase.jpg" alt="Prism sidebar inside Zotero Reader with grounded inline citations" width="100%" />
+
+<p><sub><em>Prism embedded natively in Zotero's right-hand sidebar — supporting PDFs, EPUBs, Web Snapshots, Light & Dark themes, and 6 UI languages.</em></sub></p>
+
+</div>
 
 ---
 
-## Key Features
+## ✨ Why Researchers Choose Prism
 
-### Multi-Provider BYOK & Prompt Caching
-- **Four Model Families + Local LLMs:** Connect official **OpenAI**, **Claude**, **Google Gemini**, or **Others** (DeepSeek, OpenRouter, custom OpenAI/Claude-compatible gateways, and local **Ollama** / **LM Studio** / **vLLM**).
-- **Task-Based Model Routing:** Assign dedicated profiles for Chat, Fast/Cheap compaction & extraction, Vision, and Embeddings.
-- **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix caching + opaque `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching with cache-adjusted cost telemetry.
-- **Free Off-the-Shelf Academic & Web Search:** Built-in zero-key discovery across OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed, Wikipedia, and DuckDuckGo (plus optional Tavily / Brave / SearXNG BYOK).
-
-### Deep Zotero Reading, Synthesis & Writing Workflows
-- **Grounded Click-to-Jump Citations:** Verifiable per-paper, per-page citations that jump straight to and highlight the exact passage in Zotero's PDF, EPUB, or Web Snapshot reader.
-- **Multimodal Reader Integration:** Select text, crop figures/tables/equations, drag annotations into the composer, or right-click to **Ask Prism** / **Translate with Prism**.
-- **Multi-Paper Comparison & Extraction Matrix:** Select 2+ papers in Zotero to compare them in one click or extract structured citation-backed tables and export to **CSV**, **XLSX**, **Markdown**, or **DOCX**.
-- **Academic Writing Copy & Export:** One-click **Copy for LaTeX / Overleaf** (`\cite[p.~4]{citekey}`), **Copy for Obsidian / Pandoc** (`[@citekey, p. 4]`), and **Copy Cited BibTeX** with automatic Better BibTeX citekey detection.
-- **Safe Zotero Mutations (`Preview → Approve → Commit` + Undo):** Propose PDF highlights/notes, bibliographic metadata fixes, tag/collection organization, and OA paper imports—every write is previewed inline and atomically undoable.
-- **Local Semantic Index & Global Chat Search:** Device-local Tier 1 (metadata/abstracts/notes/annotations) and Tier 2 (full-text PDF) hybrid search index plus fast search across all past paper & workspace chats.
-- **MCP & Reusable Skills:** Built-in loopback MCP server exposing Zotero to external coding/research agents, external MCP client support, and customizable `/` `SKILL.md` workflows.
-
-### Spend Transparency, Privacy & Localization
-- **Local Usage & Spend Dashboard:** Track **Today / Last 7 Days / This Month** estimated API spend, prompt-cache savings, per-model breakdowns, and an optional dismissible Monthly Soft Spend Alert—stored strictly locally without ever recording prompt or paper text.
-- **Local-Only Privacy Guardrail (Fail-Closed):** Protect Zotero tags (e.g., `confidential`, `unpublished`, `private`) and collections (including nested subcollections) so protected papers are blocked before any cloud chat, tool read, compaction, extraction, or embedding request—with one-click switching to a local LLM (Ollama / LM Studio).
-- **6 Display Languages (100% Plugin-Wide):** Instant live switching across **English (US)**, **English (UK)**, **Simplified Chinese (CN)**, **Traditional Chinese (HK)**, **Japanese (JP)**, and **Korean (South Korea)** covering the Sidebar, Settings, Zotero menus, Reader popups, Preferences pane, and Fluent `.ftl` bundles.
+| | Pillar | What Makes Prism Different |
+| :-: | :--- | :--- |
+| 🎯 | **Verifiable Grounded Reading** | Inline numbered citations (`1`, `2`, …) with hover preview cards and **centered click-to-jump flashing highlights** across PDFs, EPUBs, and Web Snapshots — never lose track of where an AI claim came from. |
+| 🔑 | **True BYOK & 100% Local LLMs** | Zero subscriptions, zero proxy servers, zero markups. Connect **OpenAI**, **Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom gateways, or completely offline **Ollama / LM Studio / vLLM** — with native prompt caching built in. |
+| 🛡️ | **Safe Agentic Zotero Control** | Ask Prism to highlight key passages, fix metadata, tag/sort collections, or import open-access papers. Every library edit follows **`Preview → Approve → Commit`** with atomic **1-click Undo**. |
+| 🔒 | **Privacy-First & Native Sync** | **Fail-closed Local-Only Privacy Guardrail** blocks cloud requests for confidential/unpublished tags & collections. Chat histories and attachments sync via your own **Zotero Storage / WebDAV**, while API keys stay OS-encrypted on-device. |
 
 ---
 
-## Privacy & Security Architecture
+## 📸 Visual Tour
 
-- **Zero Accounts & Zero Telemetry:** Prism communicates only with the LLM / search / MCP endpoints you explicitly configure.
-- **OS-Encrypted Local-Only Credentials:** All API keys and MCP tokens are stored locally in Zotero's encrypted Login Manager (`Services.logins`) and **never synced** across devices or included in settings backups.
-- **Native Zotero Sync for Chats Only:** Paper-bound tree chat histories sync cleanly via your existing Zotero Storage / WebDAV (Child Attachments) or Zotero Data Sync (Child Notes), while vector indices, search caches, and spend ledgers remain strictly device-local inside your Zotero Profile directory.
-- **100% Offline UI:** All math (KaTeX), code highlighting, diagram rendering, icons, SVG flags, and localization packs are bundled inside the `.xpi` with zero CDN dependencies.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/citations-hover-jump.jpg" alt="Grounded Click-to-Jump Citations" width="100%" />
+      <p><strong>🎯 Click-to-Jump Inline Citations</strong><br />
+      Hover any numbered badge to inspect the author-year, page number, and verbatim quote; click to jump directly to and highlight the centered passage in Zotero Reader.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/reader-crop-and-popup.png" alt="Multimodal Figure Cropping and Reader Popup" width="100%" />
+      <p><strong>🖼️ Multimodal Figure Cropping & Reader Popups</strong><br />
+      Crop figures, tables, or equations straight from a PDF into chat, drag annotations into the composer, or select text to <strong>Ask</strong> / <strong>Translate with Prism</strong>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/extraction-matrix.png" alt="Standalone Research Extraction Matrix" width="100%" />
+      <p><strong>📊 Research Extraction Matrix</strong><br />
+      Select multiple papers to extract structured, citation-backed comparison tables in a dedicated window — and export to <strong>CSV, Excel (.xlsx), Markdown, Word (.docx), or Zotero Notes</strong>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/multimodal-interaction-generation-1.png" alt="Inline Plots, Charts, and Diagrams" width="100%" />
+      <p><strong>📈 Inline Plots, Diagrams & Math</strong><br />
+      Generate publication-ready bar/line/area/scatter charts, Mermaid & Graphviz diagrams, KaTeX equations, and Code Execution plots rendered directly inline — 100% offline.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/library-prism-actions.png" alt="Library Prism Actions Right-Click Menu" width="100%" />
+      <p><strong>⚡ One-Click Library <code>Prism Actions ▸</code></strong><br />
+      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Sort Collections</em>, <em>Fix Metadata</em>, or run your own custom workflows.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/approval-card.png" alt="Preview Approve Commit Approval Card" width="100%" />
+      <p><strong>✅ Preview → Approve → Commit (+ Undo)</strong><br />
+      Review every proposed PDF annotation, tag, collection move, or metadata fix inline before it touches your library — and roll back any batch in one click.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/privacy-guardrail.png" alt="Local-Only Privacy Guardrail" width="100%" />
+      <p><strong>🔐 Fail-Closed Local-Only Privacy Guardrail</strong><br />
+      Mark sensitive tags (e.g. <code>unpublished</code>, <code>confidential</code>) or collections as local-only. Prism blocks cloud calls before they leave Zotero and offers 1-click switching to local Ollama / LM Studio.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/spend-dashboard.png" alt="Local Spend and Prompt-Cache Dashboard" width="100%" />
+      <p><strong>💰 Local Spend & Prompt-Cache Dashboard</strong><br />
+      Monitor Today / 7-Day / Monthly API cost estimates, Anthropic/OpenAI/Gemini cache savings, per-model breakdowns, and soft spend alerts — stored strictly on your machine.</p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary><strong>📷 Explore More Screenshots (Providers, Routing, Skills, MCP, Academic Exports & History)</strong></summary>
+<br />
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/select-model-provider.png" alt="Multi-Provider Setup" width="100%" />
+      <p><strong>Multi-Provider BYOK Setup</strong> — Live-fetched models across OpenAI, Claude, Gemini, DeepSeek, OpenRouter & Ollama.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/model-routing.png" alt="Task-Based Model Routing" width="100%" />
+      <p><strong>Task-Based Model Routing</strong> — Route Chat, Fast compaction/extraction, Vision, Image Gen, and Embeddings to separate models.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/skills.png" alt="Reusable Slash Skills" width="100%" />
+      <p><strong>Reusable <code>/</code> Skills</strong> — Built-in & custom <code>SKILL.md</code> research workflows (<code>/summarize</code>, <code>/translate</code>, <code>/peer-review</code>, <code>/lit-review</code>, and more).</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/configure-local-remote-MCP.png" alt="Built-in and External MCP Integration" width="100%" />
+      <p><strong>Bidirectional MCP Integration</strong> — Expose your Zotero library to Claude Code / Cursor / Codex via local loopback MCP, or connect external stdio & HTTP MCP servers.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/academic-copy-menu.png" alt="Academic Copy for LaTeX, Obsidian, and BibTeX" width="100%" />
+      <p><strong>Academic Writing Copy Formats</strong> — One-click <strong>LaTeX / Overleaf</strong>, <strong>Obsidian / Pandoc</strong>, <strong>Cited BibTeX</strong> (with Better BibTeX citekeys), and Plain Text.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/chat-history.png" alt="Global Chat History and Multi-Device Sync" width="100%" />
+      <p><strong>Global Chat History & Multi-Device Sync</strong> — Full-text search across every past paper & workspace session with tree branching and native Zotero Sync.</p>
+    </td>
+  </tr>
+</table>
+</details>
 
 ---
 
-## Installation
+## 🧩 Full Feature Highlights
 
-### Requirements
-- **Zotero 7.0 – 10.\*** (macOS, Windows, or Linux)
+### 🧠 Multi-Provider BYOK, Routing & Caching
+- **Any Model You Want:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM**.
+- **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix layout + `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching — slashing repeat reading costs by up to 80–90%.
+- **Free Zero-Key Academic Search:** Built-in discovery across **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed**, **Wikipedia**, and **DuckDuckGo** (plus optional Tavily / Brave / SearXNG BYOK).
+- **Queued & Interruptible Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode.
 
-### Install from Release `.xpi`
-1. Download the latest `zotero-prism-<version>.xpi` from the [GitHub Releases](https://github.com/lemingshen/Prism/releases) page.
-2. Open Zotero and navigate to **Tools → Plugins** (or **Tools → Add-ons**).
-3. Click the gear icon (⚙) in the top-right corner and select **Install Plugin From File…**
-4. Choose the downloaded `.xpi` file and restart Zotero if prompted.
-5. Open the Prism sidebar from the right-hand pane icon (or press `Cmd/Ctrl + J`) and follow the 3-step setup card to add your API key or local Ollama endpoint.
+### 📚 Deep Reading, Synthesis & Academic Writing
+- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke built-in or custom `SKILL.md` skills and MCP tools.
+- **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
+- **Publication-Ready Copy Formats:**
+  - **LaTeX / Overleaf:** Compilable headings, tables, math, and `\cite[p.~4]{citekey}`
+  - **Obsidian / Pandoc:** Clean `[@citekey, p. 4]`, `$...$` math, and foldable callouts
+  - **Cited BibTeX:** Only the papers actually cited in the answer, with automatic Better BibTeX citekeys
+- **Local Hybrid Semantic Index:** Device-local Tier 1 (metadata/abstracts/notes/annotations) and Tier 2 (full-text PDF) search index for instant cross-library Q&A.
 
-### Automatic Updates
-Prism publishes Zotero-compatible `update.json` manifests (with SHA-512 verification) on every tagged release. Update in 1 click inside **Prism Settings → General Settings → About & Updates** (`Check for Updates → Install`), or let Zotero's Add-ons Manager auto-update in the background.
+### 🌍 Built for Global Researchers
+- **6 Built-In UI Languages (Instant Live Switch):** **English (US)** · **English (UK)** · **简体中文** · **繁體中文** · **日本語** · **한국어** — covering Sidebar, Settings, Zotero menus, Reader popups, Fluent `.ftl` bundles, and **multilingual in-app update changelogs**.
+- **Interactive First-Run Tour:** New users are greeted with an optical welcome animation and a 7-step spotlight tour (replayable anytime from Settings).
+- **100% Offline UI:** KaTeX math, Highlight.js code blocks, SVG/Mermaid/Graphviz diagrams, icons, and fonts are bundled directly inside the `.xpi` — zero external CDNs.
 
 ---
 
-## Development
+## 🔌 Supported AI Providers
+
+| Provider | Prompt Caching | Native PDF / Vision | Reasoning Effort | Local / Offline |
+| :--- | :---: | :---: | :---: | :---: |
+| **Anthropic Claude** | ✅ `cache_control` | ✅ Native PDF + Images | ✅ | ☁️ Direct BYOK |
+| **OpenAI** | ✅ Prefix + Cache Key | ✅ PDF + Images + Code Exec | ✅ | ☁️ Direct BYOK |
+| **Google Gemini** | ✅ Implicit & Explicit | ✅ Native PDF + Images | ✅ | ☁️ Direct BYOK |
+| **DeepSeek / OpenRouter / Gateways** | ✅ Provider-supported | ✅ Model-dependent | ✅ | ☁️ Direct BYOK |
+| **Ollama / LM Studio / vLLM** | ✅ Local KV cache | ✅ Vision models | ✅ | 🏠 **100% Offline** |
+
+---
+
+## 🚀 Quick Installation (30 Seconds)
+
+**Requirement:** **Zotero 7.0 – 10.\*** on macOS, Windows, or Linux.
+
+1. Download the latest `zotero-prism-<version>.xpi` from [**GitHub Releases**](https://github.com/lemingshen/Prism/releases/latest).
+2. In Zotero, open **Tools → Plugins** (or **Tools → Add-ons**).
+3. Click the gear icon (**⚙**) in the top-right corner → **Install Plugin From File…** and select the downloaded `.xpi`.
+4. Open Prism from the right-hand sidebar icon (or press **`⌘J`** on macOS / **`Ctrl+J`** on Windows & Linux).
+5. Follow the **interactive welcome tour** and add your API key (or local Ollama URL) in **Prism Settings**.
+
+> **🔄 Automatic Updates with Multilingual Changelogs**  
+> Prism checks for official signed (`SHA-512`) releases and displays localized **What's New** release notes directly inside Zotero. Update in 1 click from the popup or **General Settings → About & Updates** — or let Zotero's Plugins Manager update automatically.
+
+---
+
+## 🔒 Privacy & Multi-Device Sync Architecture
+
+| Data Category | Storage Location | Synced Across Devices? |
+| :--- | :--- | :---: |
+| **API Keys & MCP Tokens** | Zotero OS-encrypted Login Manager (`Services.logins`) | ❌ Never synced or exported |
+| **Paper & Workspace Chats + Media** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
+| **Semantic Index & Search Cache** | Local Zotero Profile (`prism-cache/`) | ❌ Device-local only |
+| **Usage & Spend Ledger** | Local Zotero Profile (metadata only — zero prompt/paper text) | ❌ Device-local only |
+| **Telemetry / Analytics** | None — Prism has zero backend servers | ❌ Never collected |
+
+---
+
+<details>
+<summary><strong>🛠️ Development & Building from Source</strong></summary>
 
 ### Prerequisites
-- Node.js 22 LTS (or Node.js 20+)
-- npm
+- Node.js 22 LTS (or Node.js 20+) & `npm`
 
 ### Commands
 ```bash
 # Install dependencies
 npm ci
 
-# Run TypeScript typecheck, ESLint, Vitest unit tests, and production .xpi build
+# Run TypeScript check, ESLint, Vitest unit tests, and production .xpi build
 npm run check
 
 # Individual scripts
@@ -77,20 +246,28 @@ npm run lint
 npm run test
 npm run build        # Outputs .scaffold/build/zotero-prism-<version>.xpi & update.json
 npm run build:dev    # Unminified build with source maps
-npm run dev          # Start zotero-plugin-scaffold live dev server
+npm run dev          # Launch Zotero dev sandbox with hot reload
 ```
 
 ### Automated Releases
-1. Bump `"version"` in `package.json` and document changes under `## [X.Y.Z]` in `CHANGELOG.md`.
-2. Commit and push a matching semantic version tag:
+1. Bump `"version"` in `package.json` / `package-lock.json`, document changes in `CHANGELOG.md`, and add 5-language notes in `changelogs/localized.json`.
+2. Commit and push a matching SemVer tag:
    ```bash
-   git tag v1.1.0
-   git push origin main v1.1.0
+   git tag v1.3.0
+   git push origin main v1.3.0
    ```
-3. GitHub Actions (`.github/workflows/release.yml`) automatically verifies the tag, runs `npm run check`, verifies the SHA-512 hash in `update.json` (or `update-beta.json` for pre-releases), publishes the versioned GitHub Release with the `.xpi`, and updates the floating `release` manifest for Zotero auto-updates.
+3. GitHub Actions (`.github/workflows/release.yml`) runs `npm run check`, verifies the SHA-512 hash and embedded multilingual changelog in `update.json`, publishes the versioned GitHub Release `.xpi`, and updates the floating `release` auto-update manifest.
+
+</details>
 
 ---
 
-## License
+<div align="center">
 
-MIT — see [LICENSE](./LICENSE).
+If **Prism** makes reading and writing research faster, consider giving the repo a ⭐ on GitHub!
+
+[📖 Read the Full Guide](https://lemingshen.github.io/Prism/) · [⬇ Download Latest Release](https://github.com/lemingshen/Prism/releases/latest) · [🐛 Report an Issue](https://github.com/lemingshen/Prism/issues)
+
+MIT License © [lemingshen](./LICENSE)
+
+</div>
