@@ -6,12 +6,16 @@ import {
   type GeckoAddonInstall,
   type GeckoAddonInstallListener,
   type GeckoAddonManager,
+  getOfficialDocsUrl,
   getUpdateManifestUrl,
   installAddonUpdateWithManager,
+  isSafeDocsUrl,
+  isSafeOfficialExternalUrl,
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
   OFFICIAL_BETA_UPDATE_JSON_URL,
+  OFFICIAL_DOCS_URL,
   OFFICIAL_RELEASES_URL,
   OFFICIAL_UPDATE_JSON_URL,
   parseSemver,
@@ -56,6 +60,25 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
 
     expect(deriveReleasePageUrl("1.1.0")).toBe(`${OFFICIAL_RELEASES_URL}/tag/v1.1.0`);
     expect(deriveReleasePageUrl("invalid")).toBe(OFFICIAL_RELEASES_URL);
+
+    // Locale-matched official GitHub Pages documentation URLs & strict validation
+    expect(getOfficialDocsUrl("en-US")).toBe(OFFICIAL_DOCS_URL);
+    expect(getOfficialDocsUrl("en-GB")).toBe(OFFICIAL_DOCS_URL);
+    expect(getOfficialDocsUrl("zh-CN")).toBe("https://lemingshen.github.io/Prism/zh-CN/");
+    expect(getOfficialDocsUrl("zh-HK")).toBe("https://lemingshen.github.io/Prism/zh-HK/");
+    expect(getOfficialDocsUrl("ja-JP")).toBe("https://lemingshen.github.io/Prism/ja-JP/");
+    expect(getOfficialDocsUrl("ko-KR")).toBe("https://lemingshen.github.io/Prism/ko-KR/");
+
+    expect(isSafeDocsUrl("https://lemingshen.github.io/Prism/")).toBe(true);
+    expect(isSafeDocsUrl("https://lemingshen.github.io/Prism/zh-CN/guide/getting-started")).toBe(
+      true,
+    );
+    expect(isSafeDocsUrl("http://lemingshen.github.io/Prism/")).toBe(false);
+    expect(isSafeDocsUrl("https://lemingshen.github.io/OtherRepo/")).toBe(false);
+    expect(isSafeDocsUrl("https://evil.example/Prism/")).toBe(false);
+    expect(isSafeOfficialExternalUrl("https://lemingshen.github.io/Prism/ja-JP/")).toBe(true);
+    expect(isSafeOfficialExternalUrl("https://github.com/lemingshen/Prism/releases")).toBe(true);
+    expect(isSafeOfficialExternalUrl("https://evil.example/Prism/")).toBe(false);
   });
 
   it("enforces opt-in and at-most-once-per-24h throttling for automatic background checks", () => {

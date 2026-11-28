@@ -69,7 +69,7 @@ import {
   resolveProviderForTask,
   TASK_ROLE_ORDER,
 } from "../../core/providers/routing";
-import { OFFICIAL_RELEASES_URL } from "../../core/updateChecker";
+import { getOfficialDocsUrl, OFFICIAL_RELEASES_URL } from "../../core/updateChecker";
 import type {
   AgentApprovalCategory,
   AgentApprovalOperation,
@@ -4013,6 +4013,14 @@ export function ProviderSettings({
                   }
                 >
                   {tr("updates.viewReleaseBtn")}
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-inline-icon"
+                  onClick={() => onOpenExternalUrl?.(getOfficialDocsUrl(locale))}
+                >
+                  <BookIcon size={13} />
+                  <span>{tr("updates.docsBtn")}</span>
                 </button>
                 {updateState?.checkedAt && (
                   <span class="prism-field-hint">

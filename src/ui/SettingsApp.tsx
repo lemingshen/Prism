@@ -62,9 +62,11 @@ import {
   type UpdateCheckState,
 } from "../core/types";
 import {
+  BookIcon,
   ChevronRightIcon,
   CloseIcon,
   DatabaseIcon,
+  ExternalWindowIcon,
   GlobeIcon,
   KeyIcon,
   MessageSquareIcon,
@@ -75,6 +77,7 @@ import {
   SlidersIcon,
   SparklesIcon,
 } from "./components/Icons";
+import { getOfficialDocsUrl } from "../core/updateChecker";
 import { EcosystemSettings } from "./components/EcosystemSettings";
 import { FeedbackPanel } from "./components/FeedbackPanel";
 import { ProviderSettings, type SettingsSectionTab } from "./components/ProviderSettings";
@@ -1156,6 +1159,23 @@ export function SettingsApp(): JSX.Element {
               </button>
             );
           })}
+          <div class="prism-prefs-nav-divider" aria-hidden="true" />
+          <button
+            type="button"
+            class="prism-prefs-nav-item prism-prefs-nav-external"
+            title={getOfficialDocsUrl(resolvedLocale)}
+            onClick={() =>
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:openExternalUrl",
+                url: getOfficialDocsUrl(resolvedLocale),
+              })
+            }
+          >
+            <BookIcon size={15} />
+            <span class="prism-prefs-nav-label">{tr("updates.docsBtn")}</span>
+            <ExternalWindowIcon size={11} class="prism-prefs-nav-ext-icon" />
+          </button>
         </nav>
 
         <div class="prism-prefs-trust">

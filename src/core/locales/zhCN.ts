@@ -1300,6 +1300,7 @@ export const ZH_CN: Record<I18nKey, string> = {
     "Prism 将自动重新加载。如果新版本未生效，请重启 Zotero。",
   "updates.openAddonsBtn": "打开 Zotero 插件管理器",
   "updates.viewReleaseBtn": "查看更新日志",
+  "updates.docsBtn": "在线文档",
   "updates.lastChecked": "上次检查：{time}",
   "updates.offlineError": "无法连接 GitHub Releases（{error}），请检查网络后重试。",
 

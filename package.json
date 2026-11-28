@@ -12,7 +12,7 @@
     "type": "git",
     "url": "https://github.com/lemingshen/Prism.git"
   },
-  "homepage": "https://github.com/lemingshen/Prism",
+  "homepage": "https://lemingshen.github.io/Prism/",
   "scripts": {
     "dev": "zotero-plugin serve",
     "build": "node scripts/build.mjs",

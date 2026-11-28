@@ -14,6 +14,7 @@ import { PLUGIN_ID } from "./config";
 export const OFFICIAL_REPO_OWNER = "lemingshen";
 export const OFFICIAL_REPO_NAME = "Prism";
 export const OFFICIAL_HOMEPAGE_URL = `https://github.com/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}`;
+export const OFFICIAL_DOCS_URL = `https://${OFFICIAL_REPO_OWNER}.github.io/${OFFICIAL_REPO_NAME}/`;
 export const OFFICIAL_RELEASES_URL = `${OFFICIAL_HOMEPAGE_URL}/releases`;
 export const OFFICIAL_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update.json`;
 export const OFFICIAL_BETA_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update-beta.json`;
@@ -119,6 +120,49 @@ export function isSafeReleaseUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Returns the locale-matched official Prism online documentation URL.
+ */
+export function getOfficialDocsUrl(locale?: string | null): string {
+  switch (locale) {
+    case "zh-CN":
+      return `${OFFICIAL_DOCS_URL}zh-CN/`;
+    case "zh-HK":
+      return `${OFFICIAL_DOCS_URL}zh-HK/`;
+    case "ja-JP":
+      return `${OFFICIAL_DOCS_URL}ja-JP/`;
+    case "ko-KR":
+      return `${OFFICIAL_DOCS_URL}ko-KR/`;
+    default:
+      return OFFICIAL_DOCS_URL;
+  }
+}
+
+/**
+ * Validates that a URL uses HTTPS and points to the official Prism GitHub Pages documentation site.
+ */
+export function isSafeDocsUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    if (host !== `${OFFICIAL_REPO_OWNER.toLowerCase()}.github.io`) return false;
+    const pathLower = u.pathname.toLowerCase();
+    const expectedPrefix = `/${OFFICIAL_REPO_NAME.toLowerCase()}`;
+    return pathLower === expectedPrefix || pathLower.startsWith(`${expectedPrefix}/`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates that a URL is either an official Prism GitHub release/repo URL or official docs URL.
+ */
+export function isSafeOfficialExternalUrl(rawUrl: string): boolean {
+  return isSafeReleaseUrl(rawUrl) || isSafeDocsUrl(rawUrl);
 }
 
 /**

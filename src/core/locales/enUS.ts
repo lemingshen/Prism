@@ -1404,6 +1404,7 @@ export const EN_US = {
     "Prism will reload automatically. If the updated version does not appear, restart Zotero.",
   "updates.openAddonsBtn": "Open Zotero Add-ons Manager",
   "updates.viewReleaseBtn": "View Release Notes",
+  "updates.docsBtn": "Documentation",
   "updates.lastChecked": "Last checked: {time}",
   "updates.offlineError":
     "Could not reach GitHub Releases ({error}). Check your connection or try again later.",

@@ -1309,6 +1309,7 @@ export const KO_KR: Record<I18nKey, string> = {
     "Prism이 자동으로 다시 로드됩니다. 새 버전이 반영되지 않으면 Zotero를 다시 시작하세요.",
   "updates.openAddonsBtn": "Zotero 부가 기능 관리자 열기",
   "updates.viewReleaseBtn": "릴리스 노트 보기",
+  "updates.docsBtn": "온라인 문서",
   "updates.lastChecked": "마지막 확인: {time}",
   "updates.offlineError":
     "GitHub Releases에 연결할 수 없습니다 ({error}). 네트워크 연결을 확인한 뒤 다시 시도하세요.",

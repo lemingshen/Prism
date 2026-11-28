@@ -11570,6 +11570,22 @@ div[data-type="block-math"].Tiptap-mathematics-render {
   gap: 8px;
 }
 
+.prism-prefs-nav-divider {
+  height: 1px;
+  margin: 6px 10px;
+  background: var(--prism-border);
+}
+
+.prism-prefs-nav-external {
+  color: var(--prism-text-secondary);
+}
+
+.prism-prefs-nav-ext-icon {
+  margin-left: auto;
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
 .prism-update-callout {
   align-items: flex-start;
   flex-direction: column;

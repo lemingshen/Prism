@@ -1310,6 +1310,7 @@ export const JA_JP: Record<I18nKey, string> = {
     "Prism は自動的に再読み込みされます。新しいバージョンが反映されない場合は Zotero を再起動してください。",
   "updates.openAddonsBtn": "Zotero アドオンマネージャーを開く",
   "updates.viewReleaseBtn": "リリースノートを見る",
+  "updates.docsBtn": "ドキュメント",
   "updates.lastChecked": "最終確認: {time}",
   "updates.offlineError":
     "GitHub Releases に接続できませんでした（{error}）。ネットワーク接続を確認して後でお試しください。",

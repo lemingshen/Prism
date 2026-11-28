@@ -17,6 +17,7 @@ import {
   type GeckoAddonManager,
   getUpdateManifestUrl,
   installAddonUpdateWithManager,
+  isSafeOfficialExternalUrl,
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
@@ -433,7 +434,7 @@ class UpdateCheckerHost {
   }
 
   public openExternalReleaseUrl(rawUrl: string): void {
-    const target = isSafeReleaseUrl(rawUrl) ? rawUrl.trim() : OFFICIAL_RELEASES_URL;
+    const target = isSafeOfficialExternalUrl(rawUrl) ? rawUrl.trim() : OFFICIAL_RELEASES_URL;
     try {
       if (typeof Zotero !== "undefined" && typeof Zotero.launchURL === "function") {
         Zotero.launchURL(target);
