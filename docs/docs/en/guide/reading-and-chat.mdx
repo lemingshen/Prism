@@ -48,6 +48,12 @@ Click the **highlighter icon** in the sidebar header to open the **Paper Annotat
 - **Filters:** Search annotation text, filter by **8 Zotero colors**, filter by type (**`All`**, **`Highlight`**, **`Underline`**, **`Image`**, **`Note`**), and expand **`Filters`** for **`Comment`**, **`Tag`** (with autocomplete), **`From date`**, and **`To date`**. *(For cross-library filtering by author or collection, ask Prism in chat or run `/find-annotations`, which uses the `search_annotations` tool.)*
 - **Actions on Every Match:** **`Jump to PDF`**, **`Add to Chat`**, or **drag directly** into the Prism composer.
 
+<DocScreenshot
+  name="annotation-search"
+  title="Paper Annotations Drawer — Color, Type & Tag Filters"
+  caption="Search PDF highlights and comments by color, type, tag, or date, then jump straight to the PDF or add any match to chat."
+/>
+
 ### Attaching Files via `+` Button or Drag-and-Drop
 Click the **`+` Attach Files** button in the composer toolbar—or drag, drop, or paste directly into the composer (while reading in Zotero Reader with Prism open, Prism suppresses Zotero's automatic switch back to the Library tab so OS file drops land cleanly in Prism):
 
@@ -108,6 +114,18 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
   - **Interactive Visual Cards:** Renders **10 Mermaid diagram families** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `mindmap`, `pie`, `timeline`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`), **Graphviz DOT**, sanitized **inline SVG**, **JSON charts** (`Chart.js`, `Vega-Lite`, `echarts`/`plot`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`), **CSV/TSV tables**, and ASCII box diagrams. Every card includes an inline toolbar: **`Zoom`**, **`Save to Note`**, **`Save`**, **`Source` / `Preview` toggle**, and **`Copy`**.
   - **Generated Images & Audio Output:** Assistant-generated images display a **`Generated with {model}`** badge plus inline **`Save to Note`** and **`Save`** buttons; up to the **6 most recent generated images** automatically carry forward into subsequent turns so vision models can iteratively refine figures. Models returning audio render an inline HTML5 `<audio controls>` player with optional transcript.
 
+<DocScreenshot
+  name="multimodal-interaction-generation-1"
+  title="Multimodal Image Generation & Multi-Turn Refinement"
+  caption="Generate scientific visuals inline via your Image Generation route and iteratively refine angle, layout, or details across follow-up turns."
+/>
+
+<DocScreenshot
+  name="multimodal-interaction-generation-2"
+  title="Interactive Offline Charts & Data Plots"
+  caption="Turn paper tables into crisp, theme-aware grouped bar charts and diagrams right inside the sidebar—complete with Zoom, Save to Note, SVG export, and inline citations."
+/>
+
 ## 7. Streaming: Background Execution, Queue Mode & Auto-Follow Scroll
 
 - **Background Streaming Across Paper / Tab Switches:** Switching to another paper, collection, or Zotero tab while Prism is replying **never aborts the stream**—generation continues bound to the originating session and smoothly restores live text, thinking timer, tool activities, and proposals when you switch back.
@@ -130,6 +148,12 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
 ### Sidebar `Chat sessions` Drawer
 Click the **History icon** in the sidebar header to manage sessions for the active paper (or Workspace) without leaving the sidebar: view the live **Sync Status Pill** (`Attachment sync` / `Note sync` / `Saving…` / `Sync error`), **Pinned / Recent** grouping with message & branch counts (`X msgs · Y br`), **double-click any title to rename**, pin/unpin, delete, **`+ New`**, **`Clear all`**, **`Search all`**, or open the standalone **`All history`** window. Empty chats also include a **`Customize prompts`** shortcut on the welcome screen.
 
+<DocScreenshot
+  name="chat-history"
+  title="Chat Sessions Drawer & All Chat History Window"
+  caption="Switch sessions from the sidebar drawer or open All Chat History to search, pin, and manage synced paper and Research Workspace chats."
+/>
+
 ### Non-Destructive Branching Tree History
 - Click **Edit** on any previous user message (supporting adding/removing attached images, `@` mentions, and `/` skills) or **Retry** on any assistant reply to create a non-destructive sibling branch.
 - Switch branches anytime with the **`< 1 / 2 >`** pager; Prism remembers the active leaf inside each branch.
@@ -143,3 +167,9 @@ Click the **History icon** in the sidebar header to manage sessions for the acti
 - **In-Chat Find (`⌘F` / `Ctrl+F`):** Highlights up to `2,000` matches, includes an **`Aa` Match Case** toggle, supports `F3` / `Shift+F3` navigation, and automatically expands collapsed thinking (`<details>`) blocks when a match is inside.
 - **Global Cross-Paper Search (`⌘⇧F` / `Ctrl+Shift+F`):** Searches text, `@` mentions, `/` commands, and quotes across every paper, workspace chat, and alternate branch with **`All` / `Pinned` / `Papers` / `Workspace`** chips.
 - **Clarifying Question Cards:** On ambiguous organization, comparison, or multi-step prompts, Prism may proactively inspect your library first and pause with a tabbed multi-question card (`1–6` questions, `2–8` options each, **`Recommended`** badges, optional **`Other`** input up to `1,000` chars, **`Back` / `Next`**, **`Skip`** to use defaults, and collapsible answered summary).
+
+<DocScreenshot
+  name="agent-clarification-card"
+  title="Interactive Quick Clarification Card"
+  caption="On open-ended workflows like /annotate, Prism pauses inline with a tabbed multi-question card, Recommended defaults, and custom Other input before acting."
+/>

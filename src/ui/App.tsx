@@ -43,12 +43,14 @@ import {
   createEmptySession,
   createEmptyStore,
   createRegenerateBranch,
+  deleteSessionsFromStore,
   editUserMessageAsBranch,
   estimateActivePathTokens,
   getActivePath,
   getNodeMarkdownText,
   getPathToNode,
   getSiblingInfo,
+  renameSessionInStore,
   replaceClarificationInStore,
   replaceProposalInStore,
   resolveAutoCompactContextTokens,
@@ -1084,6 +1086,7 @@ export function App(): JSX.Element {
           if (data.store.paperItemKey !== loadedStoreKeyRef.current) {
             break;
           }
+          storeRef.current = data.store;
           setChatStore(data.store);
           setStoreReady(true);
           setStorageMode(data.storageMode);
@@ -2607,6 +2610,7 @@ export function App(): JSX.Element {
       ...chatStore,
       activeSessionId: sessionId,
     };
+    storeRef.current = nextStore;
     setChatStore(nextStore);
     persistStore(nextStore, false);
     setShowHistory(false);
@@ -2616,17 +2620,9 @@ export function App(): JSX.Element {
     const trimmed = renameDraft.trim();
     setRenamingSessionId(null);
     if (!trimmed) return;
-    const target = chatStore.sessions[sessionId];
-    if (!target || target.title === trimmed) return;
-    const now = Date.now();
-    const nextStore: PaperChatStore = {
-      ...chatStore,
-      updatedAt: now,
-      sessions: {
-        ...chatStore.sessions,
-        [sessionId]: { ...target, title: trimmed, updatedAt: now },
-      },
-    };
+    const nextStore = renameSessionInStore(chatStore, sessionId, trimmed);
+    if (nextStore === chatStore) return;
+    storeRef.current = nextStore;
     setChatStore(nextStore);
     persistStore(nextStore, false);
   };
@@ -2634,6 +2630,7 @@ export function App(): JSX.Element {
   const handleTogglePinSession = (sessionId: string) => {
     const nextStore = toggleSessionPin(chatStore, sessionId);
     if (nextStore === chatStore) return;
+    storeRef.current = nextStore;
     setChatStore(nextStore);
     persistStore(nextStore, false);
   };
@@ -2674,39 +2671,30 @@ export function App(): JSX.Element {
         ? clearStoreQueues(prev, chatStore.paperItemKey)
         : clearSessionQueue(prev, chatStore.paperItemKey, sessionId),
     );
-    const remainingEntries = deleteAll
-      ? []
-      : Object.entries(chatStore.sessions).filter(([id]) => id !== sessionId);
-    const now = Date.now();
-    let nextStore: PaperChatStore;
-    if (remainingEntries.length === 0) {
-      const fresh = createEmptySession(scope, "New chat", now);
-      nextStore = {
-        ...chatStore,
-        updatedAt: now,
-        activeSessionId: fresh.id,
-        sessions: { [fresh.id]: fresh },
-      };
-    } else {
-      const sessionsObj = Object.fromEntries(remainingEntries);
-      const nextActive =
-        chatStore.activeSessionId === sessionId
-          ? (Object.values(sessionsObj).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null)
-          : chatStore.activeSessionId;
-      nextStore = {
-        ...chatStore,
-        updatedAt: now,
-        activeSessionId: nextActive,
-        sessions: sessionsObj,
-      };
+    const { store: nextStore, deletedMediaAssetIds } = deleteSessionsFromStore(chatStore, {
+      sessionId: deleteAll ? undefined : sessionId,
+      deleteAll: Boolean(deleteAll),
+      defaultScope: scope,
+    });
+    if (deletedMediaAssetIds.size > 0) {
+      const nextMedia: Record<string, string> = {};
+      for (const [assetId, url] of Object.entries(mediaDataUrlsRef.current)) {
+        if (!deletedMediaAssetIds.has(assetId)) {
+          nextMedia[assetId] = url;
+        }
+      }
+      mediaDataUrlsRef.current = nextMedia;
+      setMediaDataUrls(nextMedia);
     }
+    storeRef.current = nextStore;
     setChatStore(nextStore);
-    // Explicitly notify host to update JSON store or erase the Zotero JSON attachment/note when empty
+    // Explicitly notify host to update JSON store (with tombstones) or erase Zotero attachments/notes when empty
     postToHost({
       channel: BRIDGE_CHANNEL,
       type: "ui:deleteChatHistory",
       store: nextStore,
       deletedSessionId: sessionId,
+      deleteAll: Boolean(deleteAll),
     });
   };
 
@@ -2721,6 +2709,14 @@ export function App(): JSX.Element {
       mentionsSnapshot?: AttachedMentionContext[],
       slashSnapshot?: AttachedSlashCommand[],
       filesSnapshot?: AttachedExternalFile[],
+      extraPendingMedia?: Array<{
+        assetId: string;
+        mimeType: string;
+        dataBase64: string;
+        caption?: string;
+        provider?: string;
+        model?: string;
+      }>,
     ) => {
       if (!activeProvider) {
         openSettingsWindow();
@@ -2729,9 +2725,13 @@ export function App(): JSX.Element {
 
       setCompactError(null);
       setPrivacyBlocked(null);
-      // Persist the pending user + assistant nodes immediately so host background stream
-      // completion & tab-switch re-attachment always find this turn in the chat store.
-      persistStore(storeAfterInsert, false);
+      // Persist the pending user + assistant nodes (and any attached user images/PDFs) ONCE immediately
+      // so host background stream completion & multi-device sync receive a single clean write.
+      persistStore(
+        storeAfterInsert,
+        Boolean(extraPendingMedia && extraPendingMedia.length > 0),
+        extraPendingMedia ?? [],
+      );
 
       const requestId = createUuid();
       activeStreamTargetRef.current = {
@@ -3139,7 +3139,6 @@ export function App(): JSX.Element {
       if (pendingUserMedia.length > 0) {
         mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newMediaDataUrls };
         setMediaDataUrls((prev) => ({ ...prev, ...newMediaDataUrls }));
-        persistStore(nextStore, false, pendingUserMedia);
       }
 
       storeRef.current = nextStore;
@@ -3155,6 +3154,7 @@ export function App(): JSX.Element {
         item.mentions,
         item.attachedCommands,
         item.files,
+        pendingUserMedia.length > 0 ? pendingUserMedia : undefined,
       );
       return true;
     },
@@ -3164,7 +3164,6 @@ export function App(): JSX.Element {
       dispatchStreamForAssistantNode,
       engageAutoFollow,
       openSettingsWindow,
-      persistStore,
     ],
   );
 
@@ -3861,8 +3860,8 @@ export function App(): JSX.Element {
     if (pendingUserMedia.length > 0) {
       mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newMediaDataUrls };
       setMediaDataUrls((prev) => ({ ...prev, ...newMediaDataUrls }));
-      persistStore(nextStore, false, pendingUserMedia);
     }
+    storeRef.current = nextStore;
     setChatStore(nextStore);
     dispatchStreamForAssistantNode(
       nextStore,
@@ -3873,6 +3872,8 @@ export function App(): JSX.Element {
       pendingUserMedia.length > 0 ? newMediaDataUrls : undefined,
       edited.newUserNode.attachedMentions,
       edited.newUserNode.attachedCommands,
+      undefined,
+      pendingUserMedia.length > 0 ? pendingUserMedia : undefined,
     );
   };
 
@@ -3928,13 +3929,16 @@ export function App(): JSX.Element {
     if (switched === activeSession) {
       return;
     }
+    const now = Date.now();
     const nextStore: PaperChatStore = {
       ...chatStore,
+      updatedAt: now,
       sessions: {
         ...chatStore.sessions,
-        [switched.id]: switched,
+        [switched.id]: { ...switched, updatedAt: now },
       },
     };
+    storeRef.current = nextStore;
     setChatStore(nextStore);
     persistStore(nextStore, false);
   };

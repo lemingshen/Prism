@@ -18,7 +18,11 @@ import {
   type ChatSearchIndex,
   type ChatStoreIndexMeta,
 } from "../core/chat/searchIndex";
-import { parsePaperChatStore } from "../core/chat/tree";
+import {
+  collectReferencedMediaAssetIds,
+  mergePaperChatStores,
+  parsePaperChatStore,
+} from "../core/chat/tree";
 import {
   WORKSPACE_STORE_KEY,
   type ChatHistoryAttachmentFilter,
@@ -35,6 +39,18 @@ import { getLocalProfileDir } from "./zoteroDbHelpers";
 const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
 const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
 const PRISM_CHAT_FILENAME = "prism-chat-history.json";
+const ALL_MEDIA_EXTS = [
+  "png",
+  "jpg",
+  "webp",
+  "gif",
+  "svg",
+  "pdf",
+  "mp3",
+  "wav",
+  "txt",
+  "bin",
+] as const;
 
 interface GlobalIoUtils {
   readUTF8: (path: string) => Promise<string>;
@@ -44,6 +60,10 @@ interface GlobalIoUtils {
   makeDirectory: (
     path: string,
     options?: { ignoreExisting?: boolean; createAncestors?: boolean },
+  ) => Promise<void>;
+  remove?: (
+    path: string,
+    options?: { ignoreAbsent?: boolean; recursive?: boolean },
   ) => Promise<void>;
 }
 
@@ -266,54 +286,101 @@ class ChatSearchIndexManager {
     }
   }
 
+  private async ensureAttachmentDownloadedForIndex(
+    item: Zotero.Item,
+    io: GlobalIoUtils,
+    pathUtils: GlobalPathUtils,
+  ): Promise<string | null> {
+    const checkLocalPath = async (): Promise<string | null> => {
+      try {
+        const storageDir = Zotero.Attachments.getStorageDirectory(item);
+        const jsonPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
+        if (await io.exists(jsonPath)) return jsonPath;
+      } catch {
+        // Fall through to getFilePathAsync
+      }
+      try {
+        const altPath = await item.getFilePathAsync?.();
+        if (altPath && (await io.exists(altPath))) return altPath;
+      } catch {
+        // Not downloaded yet
+      }
+      return null;
+    };
+
+    const existing = await checkLocalPath();
+    if (existing) return existing;
+
+    // Support Zotero "Download files as needed" sync mode by requesting an on-demand download
+    try {
+      const storageLocal = (
+        Zotero as unknown as {
+          Sync?: {
+            Storage?: {
+              Local?: {
+                downloadFile?: (itemOrId: unknown) => Promise<unknown>;
+                syncFile?: (itemOrId: unknown) => Promise<unknown>;
+              };
+            };
+          };
+        }
+      ).Sync?.Storage?.Local;
+      if (storageLocal?.downloadFile) {
+        try {
+          await storageLocal.downloadFile(item.id);
+        } catch {
+          await storageLocal.downloadFile(item).catch(() => {});
+        }
+      } else if (storageLocal?.syncFile) {
+        await storageLocal.syncFile(item).catch(() => {});
+      }
+    } catch {
+      // Offline or sync unavailable
+    }
+
+    return checkLocalPath();
+  }
+
+  private async removeStaleLocalCachedMedia(
+    assetIds: Iterable<string>,
+    io: GlobalIoUtils,
+    pathUtils: GlobalPathUtils,
+    profileDir: string,
+  ): Promise<void> {
+    if (!io.remove) return;
+    const mediaDir = pathUtils.join(profileDir, "prism-cache", "media");
+    for (const assetId of assetIds) {
+      const safeId = assetId.replace(/[^a-zA-Z0-9_-]/g, "");
+      if (!safeId) continue;
+      for (const ext of ALL_MEDIA_EXTS) {
+        await io.remove(pathUtils.join(mediaDir, `${safeId}.${ext}`), { ignoreAbsent: true }).catch(() => {});
+      }
+    }
+  }
+
   private async rebuildIndexInternal(): Promise<ChatSearchIndex> {
     let nextIndex = createEmptyChatSearchIndex();
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     const profileDir = getLocalProfileDir();
 
-    // 1. Scan local cached store JSON files (`<profileDir>/prism-cache/stores/*.json`)
-    if (io?.getChildren && pathUtils && profileDir) {
-      try {
-        const storesDir = pathUtils.join(profileDir, "prism-cache", "stores");
-        if (await io.exists(storesDir)) {
-          const children = await io.getChildren(storesDir);
-          for (const filePath of children) {
-            if (!filePath.endsWith(".json")) continue;
-            try {
-              const raw = await io.readUTF8(filePath);
-              const parsed = JSON.parse(raw) as unknown;
-              const baseName = (filePath.split(/[\\/]/).pop() ?? "").replace(/\.json$/i, "");
-              const parsedObj =
-                parsed && typeof parsed === "object"
-                  ? (parsed as { __prismCacheWrapper?: unknown; store?: unknown })
-                  : null;
-              const storePayload =
-                parsedObj && parsedObj.__prismCacheWrapper !== undefined && parsedObj.store
-                  ? parsedObj.store
-                  : parsed;
-              const store = parsePaperChatStore(storePayload, baseName);
-              if (store) {
-                const meta = await resolveMetaForStoreKey(store.paperItemKey);
-                nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
-              }
-            } catch {
-              // Skip unreadable cache file
-            }
-          }
-        }
-      } catch (err) {
-        logger.debug(`Local store directory scan skipped: ${String(err)}`);
-      }
-    }
+    const syncedStoresByKey = new Map<
+      string,
+      { store: PaperChatStore; meta: ChatStoreIndexMeta }
+    >();
+    // Tracks every storeKey that still has at least one Zotero `_ai_chat_store` item in DB,
+    // even if its attachment file is not yet downloaded (e.g. offline on-demand mode).
+    const syncedZoteroStoreKeys = new Set<string>();
+    const hasZoteroRuntime = typeof Zotero !== "undefined";
 
-    // 2. Scan synced Zotero items tagged `_ai_chat_store` (attachments & notes) across all
-    // user & group libraries so chats synced from other devices via WebDAV / Zotero Sync are
-    // immediately discoverable too!
-    if (typeof Zotero !== "undefined") {
+    // 1. Scan synced Zotero items tagged `_ai_chat_store` (attachments & notes) FIRST across
+    // all user & group libraries so chats synced from other devices via WebDAV / Zotero Sync
+    // are authoritative, merged across duplicate attachments/chains, and remotely deleted stores
+    // can be detected and pruned from stale local cache files.
+    if (hasZoteroRuntime) {
       try {
         const libraries = getAllZoteroLibraries();
-        const notesByParent = new Map<
+        const notesByStoreKey = new Map<
           string,
           { parent: Zotero.Item | null; storeKey: string; htmls: string[] }
         >();
@@ -330,23 +397,23 @@ class ChatSearchIndexManager {
             const parent = item.parentItem ?? null;
             const isWorkspace = Boolean(parent?.hasTag?.(PRISM_WORKSPACE_TAG));
             const storeKey = isWorkspace ? WORKSPACE_STORE_KEY : (parent?.key ?? item.key);
+            syncedZoteroStoreKeys.add(storeKey);
 
             if (item.isAttachment?.() && io && pathUtils) {
               try {
-                const storageDir = Zotero.Attachments.getStorageDirectory(item);
-                const jsonPath = pathUtils.join(storageDir.path, PRISM_CHAT_FILENAME);
-                const targetPath = (await io.exists(jsonPath))
-                  ? jsonPath
-                  : await item.getFilePathAsync?.();
-                if (!targetPath || !(await io.exists(targetPath))) continue;
+                const targetPath = await this.ensureAttachmentDownloadedForIndex(
+                  item,
+                  io,
+                  pathUtils,
+                );
+                if (!targetPath) continue;
                 const raw = await io.readUTF8(targetPath);
                 const store = parsePaperChatStore(JSON.parse(raw), storeKey);
                 if (store) {
-                  const existing = nextIndex.stores[storeKey];
-                  if (!existing || store.updatedAt >= existing.updatedAt) {
-                    const meta = summarizeItemMeta(parent, storeKey);
-                    nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
-                  }
+                  const prev = syncedStoresByKey.get(storeKey);
+                  const merged = prev ? mergePaperChatStores(prev.store, store) : store;
+                  const meta = prev?.meta ?? summarizeItemMeta(parent, storeKey);
+                  syncedStoresByKey.set(storeKey, { store: merged, meta });
                 }
               } catch {
                 // Skip unreadable attachment
@@ -354,27 +421,98 @@ class ChatSearchIndexManager {
             } else if (item.isNote?.()) {
               const html = String(item.getNote?.() ?? "");
               if (html.includes("data-prism-payload")) {
-                const bucket = notesByParent.get(storeKey) ?? { parent, storeKey, htmls: [] };
+                const bucket = notesByStoreKey.get(storeKey) ?? { parent, storeKey, htmls: [] };
                 bucket.htmls.push(html);
-                notesByParent.set(storeKey, bucket);
+                notesByStoreKey.set(storeKey, bucket);
               }
             }
           }
         }
 
-        for (const bucket of notesByParent.values()) {
+        for (const bucket of notesByStoreKey.values()) {
           const store = decodeStoreFromNoteHtmlParts(bucket.htmls, bucket.storeKey);
           if (store) {
-            const existing = nextIndex.stores[bucket.storeKey];
-            if (!existing || store.updatedAt > existing.updatedAt) {
-              const meta = summarizeItemMeta(bucket.parent, bucket.storeKey);
-              nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
-            }
+            const prev = syncedStoresByKey.get(bucket.storeKey);
+            const merged = prev ? mergePaperChatStores(prev.store, store) : store;
+            const meta = prev?.meta ?? summarizeItemMeta(bucket.parent, bucket.storeKey);
+            syncedStoresByKey.set(bucket.storeKey, { store: merged, meta });
           }
         }
       } catch (err) {
         logger.debug(`Zotero chat-store tag scan skipped: ${String(err)}`);
       }
+    }
+
+    // 2. Scan local cached store JSON files (`<profileDir>/prism-cache/stores/*.json`) SECOND:
+    // - If a cache file was previously synced (`wasSynced: true`) and no Zotero `_ai_chat_store`
+    //   item exists for it anymore, it was deleted on another device -> purge the stale local
+    //   cache & its local cached media files rather than resurrecting it in search/history!
+    // - If a cache file has unsynced local edits (`wasSynced: false`), merge with any synced store
+    //   so local offline work remains searchable.
+    const finalStores = new Map<string, { store: PaperChatStore; meta: ChatStoreIndexMeta }>(
+      syncedStoresByKey,
+    );
+
+    if (io?.getChildren && pathUtils && profileDir) {
+      try {
+        const storesDir = pathUtils.join(profileDir, "prism-cache", "stores");
+        if (await io.exists(storesDir)) {
+          const children = await io.getChildren(storesDir);
+          for (const filePath of children) {
+            if (!filePath.endsWith(".json")) continue;
+            try {
+              const raw = await io.readUTF8(filePath);
+              const parsed = JSON.parse(raw) as unknown;
+              const baseName = (filePath.split(/[\\/]/).pop() ?? "").replace(/\.json$/i, "");
+              const parsedObj =
+                parsed && typeof parsed === "object"
+                  ? (parsed as {
+                      __prismCacheWrapper?: unknown;
+                      wasSynced?: unknown;
+                      store?: unknown;
+                    })
+                  : null;
+              const isWrapped = parsedObj !== null && parsedObj.__prismCacheWrapper !== undefined;
+              const wasSynced = isWrapped ? Boolean(parsedObj.wasSynced) : false;
+              const storePayload = isWrapped && parsedObj.store ? parsedObj.store : parsed;
+              const localStore = parsePaperChatStore(storePayload, baseName);
+              if (!localStore) continue;
+
+              const storeKey = localStore.paperItemKey;
+              if (hasZoteroRuntime && wasSynced && !syncedZoteroStoreKeys.has(storeKey)) {
+                // Remotely deleted on another device: clean up stale local cache & cached media
+                const staleAssets = collectReferencedMediaAssetIds(localStore);
+                await io.remove?.(filePath, { ignoreAbsent: true }).catch(() => {});
+                if (staleAssets.size > 0) {
+                  await this.removeStaleLocalCachedMedia(staleAssets, io, pathUtils, profileDir);
+                }
+                continue;
+              }
+
+              const existing = finalStores.get(storeKey);
+              if (!existing) {
+                // Either an unsynced local-only store OR an offline-undownloadable synced store
+                const meta = await resolveMetaForStoreKey(storeKey);
+                finalStores.set(storeKey, { store: localStore, meta });
+              } else if (!wasSynced) {
+                // Unsynced local edits exist on top of the synced store: merge for search visibility
+                finalStores.set(storeKey, {
+                  store: mergePaperChatStores(localStore, existing.store),
+                  meta: existing.meta,
+                });
+              }
+            } catch {
+              // Skip unreadable cache file
+            }
+          }
+        }
+      } catch (err) {
+        logger.debug(`Local store directory scan skipped: ${String(err)}`);
+      }
+    }
+
+    for (const { store, meta } of finalStores.values()) {
+      nextIndex = upsertStoreInChatSearchIndex(nextIndex, store, meta);
     }
 
     this.index = nextIndex;

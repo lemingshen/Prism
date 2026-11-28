@@ -98,7 +98,8 @@ export function DocScreenshot({
             muted
             loop
             playsInline
-            controls
+            disablePictureInPicture
+            disableRemotePlayback
             aria-label={caption}
           />
         ) : resolved?.kind === "image" ? (

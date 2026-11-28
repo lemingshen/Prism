@@ -7,6 +7,7 @@ import {
   createEmptySession,
   createEmptyStore,
   createRegenerateBranch,
+  deleteSessionsFromStore,
   editUserMessageAsBranch,
   getActivePath,
   getLatestPostCompactionUsageTokens,
@@ -15,6 +16,7 @@ import {
   mergePaperChatStores,
   parsePaperChatStore,
   reconcileStoreProposals,
+  renameSessionInStore,
   replaceProposalInStore,
   resolveAutoCompactContextTokens,
   sanitizeStoreForPersistence,
@@ -932,5 +934,246 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
       { allowOpaqueCompaction: true },
     );
     expect(openAiHistory[0]?.parts.some((p) => p.type === "compaction")).toBe(true);
+  });
+
+  it("propagates session deletion tombstones across devices, computes orphaned media IDs, and allows newer post-delete offline edits to survive", () => {
+    let sessA = createEmptySession("paper", "Session A", 1_000, "sess-a");
+    sessA = appendNode(sessA, {
+      id: "ua",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Keep this" },
+        { type: "media_ref", assetId: "img-shared", mimeType: "image/png" },
+        { type: "media_ref", assetId: "img-a-only", mimeType: "image/png" },
+      ],
+      now: 1_001,
+    }).session;
+
+    let sessB = createEmptySession("paper", "Session B", 1_000, "sess-b");
+    sessB = appendNode(sessB, {
+      id: "ub",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Delete this" },
+        { type: "media_ref", assetId: "img-shared", mimeType: "image/png" },
+        { type: "media_ref", assetId: "img-b-only", mimeType: "image/png" },
+        {
+          type: "file_ref",
+          assetId: "pdf-b-only",
+          name: "extra.pdf",
+          mimeType: "application/pdf",
+          kind: "pdf",
+        },
+      ],
+      now: 1_002,
+    }).session;
+
+    const baseStore: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_SYNC",
+      updatedAt: 1_002,
+      activeSessionId: "sess-b",
+      sessions: { "sess-a": sessA, "sess-b": sessB },
+    };
+
+    // Device 1 deletes sess-b at t=2000
+    const delResult = deleteSessionsFromStore(baseStore, {
+      sessionId: "sess-b",
+      defaultScope: "paper",
+      now: 2_000,
+    });
+    expect(delResult.deletedIds).toEqual(["sess-b"]);
+    // Shared asset stays referenced by sess-a; only sess-b-exclusive PNG + PDF are marked orphaned
+    expect(Array.from(delResult.deletedMediaAssetIds).sort()).toEqual([
+      "img-b-only",
+      "pdf-b-only",
+    ]);
+    expect(delResult.store.deletedSessions?.["sess-b"]).toBe(2_000);
+    expect(Object.keys(delResult.store.sessions)).toEqual(["sess-a"]);
+    expect(delResult.store.activeSessionId).toBe("sess-a");
+
+    // Persistence round-trip preserves deletedSessions tombstones (capped at 200 newest)
+    const manyTombstones: Record<string, number> = {};
+    for (let i = 0; i < 230; i += 1) {
+      manyTombstones[`old-del-${i}`] = 100 + i;
+    }
+    const sanitizedCap = sanitizeStoreForPersistence({
+      ...delResult.store,
+      deletedSessions: { ...manyTombstones, "sess-b": 2_000 },
+    });
+    const reparsedCap = parsePaperChatStore(JSON.parse(JSON.stringify(sanitizedCap)), "PAPER_SYNC")!;
+    expect(Object.keys(reparsedCap.deletedSessions ?? {})).toHaveLength(200);
+    expect(reparsedCap.deletedSessions?.["sess-b"]).toBe(2_000);
+
+    // Device 2 still has stale sess-b (activity at t=1002 < deletedAt 2000): merge MUST NOT resurrect sess-b!
+    const mergedAfterDelete = mergePaperChatStores(baseStore, delResult.store);
+    expect(Object.keys(mergedAfterDelete.sessions)).toEqual(["sess-a"]);
+    expect(mergedAfterDelete.deletedSessions?.["sess-b"]).toBe(2_000);
+
+    // Reverse argument order produces the exact same non-resurrection result
+    const mergedReverse = mergePaperChatStores(delResult.store, baseStore);
+    expect(Object.keys(mergedReverse.sessions)).toEqual(["sess-a"]);
+    expect(mergedReverse.deletedSessions?.["sess-b"]).toBe(2_000);
+
+    // If Device 2 edited sess-b offline AFTER t=2000 (at t=3000), newer edit survives the older delete
+    const editedSessB = appendNode(sessB, {
+      id: "ub2",
+      parentId: "ub",
+      role: "user",
+      text: "Newer offline message on Device 2",
+      now: 3_000,
+    }).session;
+    const device2Newer: PaperChatStore = {
+      ...baseStore,
+      updatedAt: 3_000,
+      sessions: { "sess-a": sessA, "sess-b": editedSessB },
+    };
+    const mergedNewerEdit = mergePaperChatStores(delResult.store, device2Newer);
+    expect(Object.keys(mergedNewerEdit.sessions).sort()).toEqual(["sess-a", "sess-b"]);
+    expect(mergedNewerEdit.sessions["sess-b"]?.nodes["ub2"]).toBeDefined();
+
+    // Clear all records tombstones for every session and returns all referenced assets
+    const clearAll = deleteSessionsFromStore(baseStore, {
+      deleteAll: true,
+      defaultScope: "paper",
+      now: 4_000,
+    });
+    expect(clearAll.deletedIds.sort()).toEqual(["sess-a", "sess-b"]);
+    expect(Array.from(clearAll.deletedMediaAssetIds).sort()).toEqual([
+      "img-a-only",
+      "img-b-only",
+      "img-shared",
+      "pdf-b-only",
+    ]);
+    expect(clearAll.store.deletedSessions).toEqual({ "sess-a": 4_000, "sess-b": 4_000 });
+  });
+
+  it("merges explicit session renames via titleUpdatedAt, preserves settled proposals/clarifications, and drops redundant blank placeholders", () => {
+    let baseSess = createEmptySession("paper", "New chat", 1_000, "sess-1");
+    baseSess = appendNode(baseSess, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      text: "Initial question",
+      now: 1_001,
+    }).session;
+    baseSess = appendNode(baseSess, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      text: "Initial answer",
+      now: 1_002,
+    }).session;
+    baseSess.nodes["a1"]!.proposals = [
+      {
+        id: "p1",
+        kind: "create_annotations",
+        title: "Add highlight",
+        summary: "Highlight claim",
+        status: "pending",
+        items: [],
+        createdAt: 1_002,
+        updatedAt: 1_002,
+      },
+    ];
+    baseSess.nodes["a1"]!.clarifications = [
+      {
+        id: "c1",
+        requestId: "r1",
+        title: "Clarify scope",
+        questions: [],
+        status: "pending",
+        answers: [],
+        createdAt: 1_002,
+        updatedAt: 1_002,
+      },
+    ];
+
+    const baseStore: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_RENAME",
+      updatedAt: 1_002,
+      activeSessionId: "sess-1",
+      sessions: { "sess-1": baseSess },
+    };
+
+    // Device A explicitly renames session at t=2000 and commits the proposal + answers clarification
+    let deviceA = renameSessionInStore(baseStore, "sess-1", "Key Methods & Ablation", 2_000);
+    expect(deviceA.sessions["sess-1"]?.titleUpdatedAt).toBe(2_000);
+    // Original chronological updatedAt is untouched by rename alone
+    expect(deviceA.sessions["sess-1"]?.updatedAt).toBe(1_002);
+    deviceA = {
+      ...deviceA,
+      sessions: {
+        ...deviceA.sessions,
+        "sess-1": {
+          ...deviceA.sessions["sess-1"]!,
+          nodes: {
+            ...deviceA.sessions["sess-1"]!.nodes,
+            a1: {
+              ...deviceA.sessions["sess-1"]!.nodes["a1"]!,
+              proposals: [
+                {
+                  ...baseSess.nodes["a1"]!.proposals![0]!,
+                  status: "committed",
+                  updatedAt: 2_100,
+                },
+              ],
+              clarifications: [
+                {
+                  ...baseSess.nodes["a1"]!.clarifications![0]!,
+                  status: "answered",
+                  answers: [{ questionId: "q1", selectedLabels: ["Yes"] }],
+                  updatedAt: 2_100,
+                },
+              ],
+              updatedAt: 2_100,
+            },
+          },
+        },
+      },
+    };
+
+    // Device B adds a new message at t=3000 WITHOUT renaming (still has auto title "Initial question")
+    // and also has a blank "New chat" placeholder session created on startup
+    const deviceBSess = appendNode(baseSess, {
+      id: "u2",
+      parentId: "a1",
+      role: "user",
+      text: "Follow-up on Device B",
+      now: 3_000,
+    }).session;
+    const blankPlaceholder = createEmptySession("paper", "New chat", 2_500, "sess-blank");
+    const deviceB: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_RENAME",
+      updatedAt: 3_000,
+      activeSessionId: "sess-1",
+      sessions: {
+        "sess-1": deviceBSess,
+        "sess-blank": blankPlaceholder,
+      },
+    };
+
+    // Merge: Device A's explicit rename wins even though Device B has newer message updatedAt!
+    const merged = mergePaperChatStores(deviceA, deviceB);
+    expect(merged.sessions["sess-1"]?.title).toBe("Key Methods & Ablation");
+    expect(merged.sessions["sess-1"]?.titleUpdatedAt).toBe(2_000);
+    // Settled proposal and answered clarification survive even when merged against stale pending ones!
+    expect(merged.sessions["sess-1"]?.nodes["a1"]?.proposals?.[0]?.status).toBe("committed");
+    expect(merged.sessions["sess-1"]?.nodes["a1"]?.clarifications?.[0]?.status).toBe("answered");
+    // Device B's new follow-up node is also preserved!
+    expect(merged.sessions["sess-1"]?.nodes["u2"]).toBeDefined();
+    // Redundant blank "New chat" placeholder is stripped!
+    expect(Object.keys(merged.sessions)).toEqual(["sess-1"]);
+
+    // Persistence round-trip preserves titleUpdatedAt
+    const reparsed = parsePaperChatStore(
+      JSON.parse(JSON.stringify(sanitizeStoreForPersistence(merged))),
+      "PAPER_RENAME",
+    )!;
+    expect(reparsed.sessions["sess-1"]?.titleUpdatedAt).toBe(2_000);
   });
 });

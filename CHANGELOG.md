@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-11-28
+
+### Fixed
+- **Multi-Device Chat History Sync & Conflict Resolution:**
+  - Added per-session deletion tombstones (`deletedSessions`) and explicit rename timestamps (`titleUpdatedAt`) to Prism's conversation tree engine so deleting or renaming sessions on one device propagates cleanly across devices without resurrecting deleted sessions or losing titles to concurrent message edits.
+  - Added deterministic merging of approval proposals and clarifications (preserving settled states over stale pending snapshots), pre-write merge guards on local saves so concurrent remote sync arrivals are never overwritten, and clean synced-cache adoption (no false conflict banner on clean reads).
+  - Hardened duplicate offline recovery across Attachment mode (`prism-chat-history.json`), Note mode (revision-tagged `data-prism-rev` multi-part chains), standalone `[Prism AI Research Workspace]` items, and Attachment ↔ Note storage-mode switches.
+  - Upgraded the `Zotero.Notifier` observer and global chat search index to live-reload open sidebar panels and History windows when remote synced chat updates, media downloads, or deletions arrive (while suppressing self-written echoes and respecting active streams).
+- **Synced Media Attachments & Complete Deletion Cleanup:**
+  - Staged synced chat JSON and `_ai_chat_media` child attachments (pasted images, PDF figure crops, external PDFs, AI-generated images/audio) with exact basenames, forced Zotero File Sync / WebDAV upload dirty flags (`attachmentSyncState = "to_upload"`, `updateSyncStates`, `updateSynced(false)`), and added on-demand download support (`downloadFile`) for Zotero's *"Download files as needed"* mode plus self-healing media recovery.
+  - Guaranteed complete removal of orphaned Zotero `_ai_chat_media` child attachments, legacy storage media directories, and device-local `prism-cache/media/` files (across all extensions including `.pdf` and `.txt`) whenever a single session or full chat history is deleted locally or via remote sync.
+
+### Changed
+- **Documentation Media & Visual Showcase:**
+  - Embedded 25 product screenshots and 2× web-optimized walkthrough videos (with clean, borderless looping playback and hidden native control bars) across all 5 documentation locales (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+
 ## [1.2.9] - 2026-11-28
 
 ### Fixed

@@ -1104,6 +1104,62 @@ function mergeNodePartsPreservingMedia(
   return out;
 }
 
+function mergeProposalsById(
+  primaryProposals?: ApprovalProposal[],
+  secondaryProposals?: ApprovalProposal[],
+): ApprovalProposal[] | undefined {
+  if (!primaryProposals?.length && !secondaryProposals?.length) return undefined;
+  const byId = new Map<string, ApprovalProposal>();
+  const rankStatus = (s: ApprovalProposal["status"]): number =>
+    s === "committed" || s === "undone" || s === "rejected" ? 2 : s === "applying" ? 1 : 0;
+
+  for (const p of secondaryProposals ?? []) {
+    byId.set(p.id, p);
+  }
+  for (const p of primaryProposals ?? []) {
+    const existing = byId.get(p.id);
+    if (!existing) {
+      byId.set(p.id, p);
+      continue;
+    }
+    if (
+      p.updatedAt > existing.updatedAt ||
+      (p.updatedAt === existing.updatedAt && rankStatus(p.status) >= rankStatus(existing.status))
+    ) {
+      byId.set(p.id, p);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function mergeClarificationsById(
+  primaryClarifications?: ClarificationRequest[],
+  secondaryClarifications?: ClarificationRequest[],
+): ClarificationRequest[] | undefined {
+  if (!primaryClarifications?.length && !secondaryClarifications?.length) return undefined;
+  const byId = new Map<string, ClarificationRequest>();
+  const rankStatus = (s: ClarificationRequest["status"]): number =>
+    s === "answered" || s === "skipped" ? 2 : s === "cancelled" ? 1 : 0;
+
+  for (const c of secondaryClarifications ?? []) {
+    byId.set(c.id, c);
+  }
+  for (const c of primaryClarifications ?? []) {
+    const existing = byId.get(c.id);
+    if (!existing) {
+      byId.set(c.id, c);
+      continue;
+    }
+    if (
+      c.updatedAt > existing.updatedAt ||
+      (c.updatedAt === existing.updatedAt && rankStatus(c.status) >= rankStatus(existing.status))
+    ) {
+      byId.set(c.id, c);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
   const primary = remoteNode.updatedAt > localNode.updatedAt ? remoteNode : localNode;
   const secondary = primary === remoteNode ? localNode : remoteNode;
@@ -1115,10 +1171,18 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ? Math.max(0, mergedChildrenIds.indexOf(primaryActiveChildId))
     : Math.max(0, mergedChildrenIds.length - 1);
 
+  const mergedProposals = mergeProposalsById(primary.proposals, secondary.proposals);
+  const mergedClarifications = mergeClarificationsById(
+    primary.clarifications,
+    secondary.clarifications,
+  );
+
   return {
     ...secondary,
     ...primary,
     parts: mergeNodePartsPreservingMedia(primary.parts, secondary.parts),
+    ...(mergedProposals ? { proposals: mergedProposals } : {}),
+    ...(mergedClarifications ? { clarifications: mergedClarifications } : {}),
     childrenIds: mergedChildrenIds,
     activeChildIndex: clampIndex(resolvedIndex, mergedChildrenIds.length),
     createdAt: Math.min(localNode.createdAt, remoteNode.createdAt),
@@ -1232,9 +1296,31 @@ export function mergeChatSessions(local: ChatSession, remote: ChatSession): Chat
       : newerSession;
   const mergedPinUpdatedAt = Math.max(localPinTs, remotePinTs);
 
+  // Resolve title deterministically using explicit `titleUpdatedAt` when available,
+  // otherwise prefer non-default titles over `"New chat"` and fall back to the newer session.
+  const localTitleTs = local.titleUpdatedAt ?? 0;
+  const remoteTitleTs = remote.titleUpdatedAt ?? 0;
+  const mergedTitleUpdatedAt = Math.max(localTitleTs, remoteTitleTs);
+  let resolvedTitle: string;
+  if (localTitleTs !== remoteTitleTs) {
+    resolvedTitle =
+      remoteTitleTs > localTitleTs
+        ? remote.title || local.title
+        : local.title || remote.title;
+  } else {
+    const newerIsDefault = !newerSession.title.trim() || newerSession.title === "New chat";
+    const otherSession = newerSession === remote ? local : remote;
+    const otherIsDefault = !otherSession.title.trim() || otherSession.title === "New chat";
+    resolvedTitle =
+      newerIsDefault && !otherIsDefault
+        ? otherSession.title
+        : newerSession.title || local.title || remote.title;
+  }
+
   const base: ChatSession = {
     id: local.id,
-    title: newerSession.title || local.title || remote.title,
+    title: resolvedTitle,
+    ...(mergedTitleUpdatedAt > 0 ? { titleUpdatedAt: mergedTitleUpdatedAt } : {}),
     scope: newerSession.scope,
     ...(pinSource.pinned
       ? {
@@ -1310,6 +1396,136 @@ export function toggleSessionPin(
       [sessionId]: nextSession,
     },
   };
+}
+
+/**
+ * Renames a session within its `PaperChatStore`, recording `titleUpdatedAt` so explicit user
+ * renames sync deterministically across devices without losing to concurrent message edits.
+ */
+export function renameSessionInStore(
+  store: PaperChatStore,
+  sessionId: string,
+  title: string,
+  now = Date.now(),
+): PaperChatStore {
+  const target = store.sessions[sessionId];
+  const trimmed = title.trim();
+  if (!target || !trimmed || target.title === trimmed) {
+    return store;
+  }
+  return {
+    ...store,
+    updatedAt: Math.max(store.updatedAt, now),
+    sessions: {
+      ...store.sessions,
+      [sessionId]: {
+        ...target,
+        title: trimmed,
+        titleUpdatedAt: now,
+      },
+    },
+  };
+}
+
+const MAX_DELETED_SESSION_TOMBSTONES = 200;
+
+/**
+ * Normalizes and caps a `deletedSessions` tombstone map (`sessionId -> deletedAtMs`)
+ * so persisted stores stay compact while reliably propagating multi-device deletions.
+ */
+export function normalizeDeletedSessions(
+  raw: Record<string, unknown> | undefined | null,
+): Record<string, number> | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const entries: Array<[string, number]> = [];
+  for (const [sid, ts] of Object.entries(raw)) {
+    const cleanId = sid.trim();
+    if (cleanId && typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+      entries.push([cleanId, Math.trunc(ts)]);
+    }
+  }
+  if (entries.length === 0) {
+    return undefined;
+  }
+  if (entries.length > MAX_DELETED_SESSION_TOMBSTONES) {
+    entries.sort((a, b) => b[1] - a[1]);
+    entries.length = MAX_DELETED_SESSION_TOMBSTONES;
+  }
+  return Object.fromEntries(entries);
+}
+
+/**
+ * Removes one session (or all sessions when `deleteAll` is true) from a `PaperChatStore`
+ * and records `deletedSessions` tombstones so deletions never resurrect during multi-device merges.
+ */
+export function deleteSessionsFromStore(
+  store: PaperChatStore,
+  options: {
+    sessionId?: string;
+    deleteAll?: boolean;
+    defaultScope: ChatScope;
+    now?: number;
+  },
+): {
+  store: PaperChatStore;
+  deletedIds: string[];
+  deletedMediaAssetIds: Set<string>;
+} {
+  const now = options.now ?? Date.now();
+  const deletedIds = options.deleteAll
+    ? Object.keys(store.sessions)
+    : options.sessionId && store.sessions[options.sessionId]
+      ? [options.sessionId]
+      : [];
+  const deletedSet = new Set(deletedIds);
+
+  const nextDeleted: Record<string, number> = {
+    ...(store.deletedSessions ?? {}),
+  };
+  for (const sid of deletedIds) {
+    nextDeleted[sid] = Math.max(nextDeleted[sid] ?? 0, now);
+  }
+  const normalizedDeleted = normalizeDeletedSessions(nextDeleted);
+
+  const remainingEntries = Object.entries(store.sessions).filter(([id]) => !deletedSet.has(id));
+  const priorMediaIds = collectReferencedMediaAssetIds(store);
+
+  let nextStore: PaperChatStore;
+  if (remainingEntries.length === 0) {
+    const fresh = createEmptySession(options.defaultScope, "New chat", now);
+    nextStore = {
+      ...store,
+      updatedAt: now,
+      activeSessionId: fresh.id,
+      sessions: { [fresh.id]: fresh },
+      ...(normalizedDeleted ? { deletedSessions: normalizedDeleted } : {}),
+    };
+  } else {
+    const sessionsObj = Object.fromEntries(remainingEntries);
+    const nextActive =
+      store.activeSessionId && sessionsObj[store.activeSessionId]
+        ? store.activeSessionId
+        : (Object.values(sessionsObj).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null);
+    nextStore = {
+      ...store,
+      updatedAt: now,
+      activeSessionId: nextActive,
+      sessions: sessionsObj,
+      ...(normalizedDeleted ? { deletedSessions: normalizedDeleted } : {}),
+    };
+  }
+
+  const remainingMediaIds = collectReferencedMediaAssetIds(nextStore);
+  const deletedMediaAssetIds = new Set<string>();
+  for (const id of priorMediaIds) {
+    if (!remainingMediaIds.has(id)) {
+      deletedMediaAssetIds.add(id);
+    }
+  }
+
+  return { store: nextStore, deletedIds, deletedMediaAssetIds };
 }
 
 /**
@@ -1483,13 +1699,52 @@ export function reconcileStoreProposals(
   };
 }
 
+function getSessionLatestActivityMs(session: ChatSession): number {
+  let latest = Math.max(
+    session.updatedAt,
+    session.pinUpdatedAt ?? 0,
+    session.titleUpdatedAt ?? 0,
+  );
+  for (const node of Object.values(session.nodes)) {
+    if (node.updatedAt > latest) {
+      latest = node.updatedAt;
+    }
+  }
+  return latest;
+}
+
+function isEmptyPlaceholderSession(session: ChatSession): boolean {
+  return (
+    Object.keys(session.nodes).length === 0 &&
+    !session.pinned &&
+    (!session.title.trim() || session.title === "New chat") &&
+    !session.titleUpdatedAt
+  );
+}
+
 /**
  * Deterministic cross-device conflict merger for `PaperChatStore` (FR-2.6).
+ * Unions tombstones (`deletedSessions`) so intentional session deletions propagate cleanly across
+ * devices without resurrecting deleted sessions, while preserving offline edits made after a
+ * deletion timestamp and discarding redundant blank placeholder sessions.
  */
 export function mergePaperChatStores(
   local: PaperChatStore,
   remote: PaperChatStore,
 ): PaperChatStore {
+  const mergedDeletedMap: Record<string, number> = {};
+  for (const [sid, ts] of Object.entries(local.deletedSessions ?? {})) {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+      mergedDeletedMap[sid] = Math.max(mergedDeletedMap[sid] ?? 0, Math.trunc(ts));
+    }
+  }
+  for (const [sid, ts] of Object.entries(remote.deletedSessions ?? {})) {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+      mergedDeletedMap[sid] = Math.max(mergedDeletedMap[sid] ?? 0, Math.trunc(ts));
+    }
+  }
+  const normalizedDeleted = normalizeDeletedSessions(mergedDeletedMap);
+
   const mergedSessions: Record<string, ChatSession> = {};
   const allSessionIds = new Set<string>([
     ...Object.keys(local.sessions),
@@ -1499,12 +1754,35 @@ export function mergePaperChatStores(
   for (const sessionId of allSessionIds) {
     const lSess = local.sessions[sessionId];
     const rSess = remote.sessions[sessionId];
+    const deletedAt = normalizedDeleted?.[sessionId] ?? 0;
+
+    let candidate: ChatSession | null = null;
     if (lSess && rSess) {
-      mergedSessions[sessionId] = mergeChatSessions(lSess, rSess);
+      candidate = mergeChatSessions(lSess, rSess);
     } else if (lSess) {
-      mergedSessions[sessionId] = lSess;
+      candidate = lSess;
     } else if (rSess) {
-      mergedSessions[sessionId] = rSess;
+      candidate = rSess;
+    }
+    if (!candidate) continue;
+
+    // Respect deletion tombstones whenever the deletion is as new as (or newer than) the session's
+    // latest modification across both devices.
+    if (deletedAt > 0 && deletedAt >= getSessionLatestActivityMs(candidate)) {
+      continue;
+    }
+
+    mergedSessions[sessionId] = candidate;
+  }
+
+  // Drop untouched blank "New chat" placeholder sessions when meaningful sessions exist
+  const allMerged = Object.values(mergedSessions);
+  const nonPlaceholder = allMerged.filter((s) => !isEmptyPlaceholderSession(s));
+  if (nonPlaceholder.length > 0 && nonPlaceholder.length < allMerged.length) {
+    for (const s of allMerged) {
+      if (isEmptyPlaceholderSession(s)) {
+        delete mergedSessions[s.id];
+      }
     }
   }
 
@@ -1520,6 +1798,7 @@ export function mergePaperChatStores(
     updatedAt: Math.max(local.updatedAt, remote.updatedAt),
     activeSessionId,
     sessions: mergedSessions,
+    ...(normalizedDeleted ? { deletedSessions: normalizedDeleted } : {}),
   };
 }
 
@@ -1642,6 +1921,9 @@ export function sanitizeStoreForPersistence(
     cleanSessions[sessionId] = {
       id: session.id,
       title: session.title,
+      ...(typeof session.titleUpdatedAt === "number" && Number.isFinite(session.titleUpdatedAt)
+        ? { titleUpdatedAt: session.titleUpdatedAt }
+        : {}),
       scope: session.scope,
       ...(session.pinned
         ? {
@@ -1659,12 +1941,15 @@ export function sanitizeStoreForPersistence(
     };
   }
 
+  const cleanDeleted = normalizeDeletedSessions(store.deletedSessions);
+
   return {
     schemaVersion: 1,
     paperItemKey: store.paperItemKey,
     updatedAt: store.updatedAt,
     activeSessionId: store.activeSessionId,
     sessions: cleanSessions,
+    ...(cleanDeleted ? { deletedSessions: cleanDeleted } : {}),
   };
 }
 
@@ -1877,6 +2162,9 @@ export function parsePaperChatStore(
     sessions[id] = {
       id,
       title: typeof sObj.title === "string" && sObj.title.trim() ? sObj.title : "New chat",
+      ...(typeof sObj.titleUpdatedAt === "number" && Number.isFinite(sObj.titleUpdatedAt)
+        ? { titleUpdatedAt: sObj.titleUpdatedAt }
+        : {}),
       scope:
         sObj.scope === "collection" || sObj.scope === "library" ? sObj.scope : "paper",
       ...(sObj.pinned === true
@@ -1907,6 +2195,10 @@ export function parsePaperChatStore(
       ? obj.activeSessionId
       : (Object.values(sessions).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null);
 
+  const deletedSessions = normalizeDeletedSessions(
+    obj.deletedSessions as Record<string, unknown> | undefined,
+  );
+
   return {
     schemaVersion: 1,
     paperItemKey:
@@ -1916,5 +2208,6 @@ export function parsePaperChatStore(
     updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : Date.now(),
     activeSessionId,
     sessions,
+    ...(deletedSessions ? { deletedSessions } : {}),
   };
 }

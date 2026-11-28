@@ -3,6 +3,7 @@ import type { ChatExportScope, ChatNode, ChatSession, CitationAnchor, PaperChatS
 import {
   getActivePath,
   getNodeMarkdownText,
+  mergePaperChatStores,
   parsePaperChatStore,
   sanitizeStoreForPersistence,
 } from "./tree";
@@ -89,7 +90,7 @@ export function encodeStoreToNoteHtmlParts(
         : `<p>Continuation chunk ${partIndex} of ${totalParts}.</p>`;
 
     const html = [
-      `<div data-prism-chat-store="1" data-prism-schema="1" data-prism-part="${partIndex}" data-prism-total="${totalParts}" data-prism-item="${escapeHtml(cleanStore.paperItemKey)}">`,
+      `<div data-prism-chat-store="1" data-prism-schema="1" data-prism-part="${partIndex}" data-prism-total="${totalParts}" data-prism-rev="${cleanStore.updatedAt}" data-prism-item="${escapeHtml(cleanStore.paperItemKey)}">`,
       `<h3>${escapeHtml(titleLine + partSuffix)}</h3>`,
       sessionSummary,
       `<pre data-prism-payload="1" style="display:none;white-space:pre-wrap;">${chunk}</pre>`,
@@ -102,12 +103,15 @@ export function encodeStoreToNoteHtmlParts(
 
 /**
  * Decodes single or chained Zotero child note HTML documents back into a `PaperChatStore` (FR-2.1 & FR-2.4).
+ * When concurrent offline edits across devices produced duplicate note chains (e.g., two `part="1"`
+ * notes on the same parent item), decodes each chain independently and merges them deterministically
+ * via `mergePaperChatStores` instead of corrupting the JSON stream.
  */
 export function decodeStoreFromNoteHtmlParts(
   htmlParts: string[],
   fallbackPaperItemKey: string,
 ): PaperChatStore | null {
-  const parsedChunks: Array<{ part: number; total: number; payload: string }> = [];
+  const parsedChunks: Array<{ part: number; total: number; rev: string; payload: string }> = [];
 
   for (const html of htmlParts) {
     if (!html || !html.includes("data-prism-payload")) {
@@ -115,6 +119,7 @@ export function decodeStoreFromNoteHtmlParts(
     }
     const partMatch = html.match(/data-prism-part="(\d+)"/);
     const totalMatch = html.match(/data-prism-total="(\d+)"/);
+    const revMatch = html.match(/data-prism-rev="([^"]+)"/);
     const payloadMatch = html.match(/<pre[^>]*data-prism-payload="1"[^>]*>([\s\S]*?)<\/pre>/i);
     if (!payloadMatch || typeof payloadMatch[1] !== "string") {
       continue;
@@ -122,6 +127,7 @@ export function decodeStoreFromNoteHtmlParts(
     parsedChunks.push({
       part: partMatch ? Number(partMatch[1]) : 1,
       total: totalMatch ? Number(totalMatch[1]) : 1,
+      rev: revMatch?.[1] ?? "",
       payload: payloadMatch[1],
     });
   }
@@ -130,16 +136,65 @@ export function decodeStoreFromNoteHtmlParts(
     return null;
   }
 
-  parsedChunks.sort((a, b) => a.part - b.part);
-  const combinedEscaped = parsedChunks.map((c) => c.payload).join("");
-  const rawJson = unescapeHtml(combinedEscaped);
+  const decodeChain = (
+    chain: Array<{ part: number; total: number; rev: string; payload: string }>,
+  ): PaperChatStore | null => {
+    const sorted = [...chain].sort((a, b) => a.part - b.part);
+    const rawJson = unescapeHtml(sorted.map((c) => c.payload).join(""));
+    try {
+      return parsePaperChatStore(JSON.parse(rawJson) as unknown, fallbackPaperItemKey);
+    } catch {
+      return null;
+    }
+  };
 
-  try {
-    const parsed = JSON.parse(rawJson) as unknown;
-    return parsePaperChatStore(parsed, fallbackPaperItemKey);
-  } catch {
-    return null;
+  // Fast path: no duplicate part indices -> single clean note chain
+  const seenParts = new Set<number>();
+  let hasDuplicatePart = false;
+  for (const chunk of parsedChunks) {
+    if (seenParts.has(chunk.part)) {
+      hasDuplicatePart = true;
+      break;
+    }
+    seenParts.add(chunk.part);
   }
+  if (!hasDuplicatePart) {
+    return decodeChain(parsedChunks);
+  }
+
+  // Multi-device conflict path: separate concurrent note chains cleanly and merge them
+  const chains: Array<Array<{ part: number; total: number; rev: string; payload: string }>> = [];
+  const byRevAndTotal = new Map<
+    string,
+    Array<{ part: number; total: number; rev: string; payload: string }>
+  >();
+
+  for (const chunk of parsedChunks) {
+    if (chunk.total <= 1) {
+      chains.push([chunk]);
+      continue;
+    }
+    const groupKey = `${chunk.rev}|${chunk.total}`;
+    const existing = byRevAndTotal.get(groupKey);
+    if (existing && !existing.some((c) => c.part === chunk.part)) {
+      existing.push(chunk);
+    } else if (!existing) {
+      const next = [chunk];
+      byRevAndTotal.set(groupKey, next);
+      chains.push(next);
+    } else {
+      // Another duplicate chain with identical rev/total: start a fresh bucket
+      chains.push([chunk]);
+    }
+  }
+
+  let merged: PaperChatStore | null = null;
+  for (const chain of chains) {
+    const decoded = decodeChain(chain);
+    if (!decoded) continue;
+    merged = merged ? mergePaperChatStores(merged, decoded) : decoded;
+  }
+  return merged;
 }
 
 function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {

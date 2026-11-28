@@ -1534,6 +1534,8 @@ export interface ChatNode {
 export interface ChatSession {
   id: string;
   title: string;
+  /** Timestamp of the most recent explicit user title rename (for deterministic cross-device merge) */
+  titleUpdatedAt?: number;
   scope: ChatScope;
   /** Whether the user pinned this chat session in this paper's (or workspace's) history */
   pinned?: boolean;
@@ -1557,6 +1559,11 @@ export interface PaperChatStore {
   updatedAt: number;
   activeSessionId: string | null;
   sessions: Record<string, ChatSession>;
+  /**
+   * Session deletion tombstones (`sessionId -> deletedAtMs`) so deleting a chat session on one
+   * device propagates reliably across multi-device merges without resurrecting deleted sessions.
+   */
+  deletedSessions?: Record<string, number>;
 }
 
 export interface ChatSyncStatus {
@@ -2351,6 +2358,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
         type: "ui:deleteChatHistory";
         store: PaperChatStore;
         deletedSessionId: string;
+        deleteAll?: boolean;
       }
     | { type: "ui:exportChat"; request: ChatExportRequest }
     | {

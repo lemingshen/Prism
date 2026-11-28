@@ -42,6 +42,12 @@ For **vLLM** or self-hosted OpenAI-compatible servers, choose **Others → OpenA
   - **Prompt Token Cap / Context Window Override:** `2,048 – 10,000,000` tokens in the editor (live `/models` responses also auto-detect `context_length` / `inputTokenLimit` / `max_model_len` / `n_ctx` and model-ID suffixes like `-32k` or `-1m` for up to `200` models per provider).
   - **Capability Overrides:** Tool Calling, Vision Input, Image Output, Embedding Model, and custom Reasoning Effort levels.
 
+<DocScreenshot
+  name="select-model-provider"
+  title="Settings — API Providers"
+  caption="Add OpenAI, Claude, Google Gemini, or local/custom providers and inspect live context-window, tool, vision, and reasoning badges."
+/>
+
 ## 2. Live-Fetched Models, Quick Switcher & Reasoning Effort
 
 :::tip Fetched-Only Model Lists & Sidebar Quick Switcher
@@ -88,10 +94,9 @@ When **Automatic model selection in chat** is enabled *(default: on)*:
 5. **Privacy-Safe Long-Context Upgrade:** If a prompt exceeds `90%` of the active model's context window, Prism can upgrade to a larger-window configured model while enforcing a strict one-way privacy boundary—**a local prompt is never silently routed to a cloud provider**.
 
 <DocScreenshot
-  name="providers-and-routing"
-  title="Settings — API Providers & Model Routing"
-  caption="Manage cloud and local LLM profiles and assign dedicated models across all five task routing slots."
-  hint="Capture Prism Settings → API Providers or Model Routing showing configured providers and task slots."
+  name="model-routing"
+  title="Settings — Task-Based Model Routing"
+  caption="Assign dedicated models or automatic selection across all five task routing slots: Chat / Reasoning, Fast / Cheap, Vision, Image Generation, and Embedding."
 />
 
 ## 5. Automatic PDF Delivery Modes & Native Server Tools

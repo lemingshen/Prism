@@ -26,6 +26,12 @@ Assign an embedding model under **Prism Settings → Model Routing → Embedding
 ### Hybrid Ranking & Graceful Offline Degradation
 Queries combine **dense cosine similarity (`0.72`)** and **BM25-style lexical matching (`0.28`)** via Reciprocal Rank Fusion (`k=40`), capping at `2` chunks per paper to preserve cross-paper diversity. If chunks already exist locally while your embedding API is offline, Prism degrades gracefully to **lexical-only** ranking over your indexed chunks. You can **`Cancel`** an in-progress run or click **`Clear Local Vector Index`** anytime.
 
+<DocScreenshot
+  name="semantic-index"
+  title="Settings — Local Semantic Index (Tier 1 & Tier 2)"
+  caption="Monitor Tier 1 library papers, Tier 2 full-text PDF chunks, and vector dimensions, and trigger incremental updates strictly on your local disk."
+/>
+
 ## 2. Local-Only Privacy Guardrail (Fail-Closed)
 
 Open **Prism Settings → Spend & Privacy → Local-Only Privacy Guardrail** to guarantee that confidential drafts, clinical data, or unpublished manuscripts never leave your machine.

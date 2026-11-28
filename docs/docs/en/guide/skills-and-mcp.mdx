@@ -63,6 +63,12 @@ Open **Prism Settings → Skills** to manage your workflow library:
 - **Edit Any Skill (Including Built-Ins):** Double-click any skill card (or click **Edit**) to customize instructions, allowed tools, or the **`No-tools fast mode`** toggle (only Delete is restricted to custom skills; built-ins can also be disabled cleanly).
 - **Import, Export & Sync:** Click **`Import SKILL.md`** (paste Markdown or **`Choose .md File…`**), click **`Export SKILL.md`** on any card, or use **`Backup to Note`** / **`Restore`** to sync custom skills through a standalone Zotero note.
 
+<DocScreenshot
+  name="skills"
+  title="Settings — Research Skills Manager"
+  caption="Browse, search, filter, toggle, edit, import/export SKILL.md workflows, or back up custom skills to a Zotero note."
+/>
+
 ### Portable `SKILL.md` Format
 ```markdown
 ---
@@ -109,11 +115,15 @@ Prism equips the model with **26 built-in tools** (`25` always-registered + `1` 
 - Adjust **Max Tool Steps** (`1 – 15`, default **`6`**) in **General Settings**. Interactive human approval and clarification waits receive up to **`8` bonus interactive step credits** per turn so approval checkpoints don't cut short complex workflows.
 
 <DocScreenshot
+  name="approval-card"
+  title="Inline Approval Card — PDF Annotations Preview & Commit"
+  caption="Review proposed PDF highlights with Exact match badges, Preview PDF jumps, per-item checkboxes, and Approve & Apply / Reject controls."
+/>
+
+<DocScreenshot
   name="skills-and-approval-card"
-  title="Slash Skills & Inline Approval Card"
-  caption="Run reusable / skills and review every Zotero mutation inline with per-item checkboxes, Approve, and one-click atomic Undo."
-  hint="Capture or record triggering a / skill or approving & undoing a proposed Zotero annotation/tag/metadata edit inline."
-  allowVideo
+  title="Inline Approval Card — Paper Discovery & Open-Access Import"
+  caption="Discover related literature and approve multi-paper imports with verified DOIs, auto-suggested collections, and Open-Access PDF ready badges."
 />
 
 ## 4. Free Zero-Key Academic & Web Search (Plus Optional BYOK)
@@ -168,3 +178,9 @@ Give Prism access to Obsidian vaults, Python sandboxes, lab databases, or instit
 - **Local Stdio Subprocess Transport:** Launch desktop MCP binaries directly via Gecko's `Subprocess.sys.mjs` with **Command**, **Arguments**, and **`KEY=VALUE` Environment Variables** (`20s` timeout).
 - **Sync & Slash Invocation:** Click **`Test & Sync Tools`** to discover and cache tools across restarts (qualified as `mcp_<server>_<tool>`). Enabled servers appear immediately in the composer's `/` menu as **`/<server>`** (or `/mcp-<slug>` if the name collides with a skill slug) and can even auto-discover tools on demand when sent.
 - **Per-Server Tool Permissions (`Read & Write`):** Inside the server modal, configure **`Read tools`** and **`Write tools`** independently with **`Ask approval`** *(default)* or **`Auto-execute`** toggles (displayed on server cards as `Read: Ask/Auto` and `Write: Ask/Auto` badges).
+
+<DocScreenshot
+  name="configure-local-remote-MCP"
+  title="Settings — Inbound Local MCP Server & External MCP Servers"
+  caption="Enable the loopback-only Zotero MCP server across four permission modes and connect external HTTP or Stdio MCP servers with per-server Read/Write permissions."
+/>

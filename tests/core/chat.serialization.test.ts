@@ -207,4 +207,65 @@ describe("Epic 2 Note chunking (<180K chars) & Markdown/Note export (FR-2.1, FR-
     expect(noteHtml).toContain("<blockquote>");
     expect(noteHtml).toContain("Second refined summary.");
   });
+
+  it("decodes and deterministically merges duplicate multi-part note chains created offline on two devices", () => {
+    // Device A writes a multi-part note chain at rev=1000
+    let sessA = createEmptySession("paper", "Device A Analysis", 1_000, "sess-a");
+    for (let i = 0; i < 4; i += 1) {
+      sessA = appendNode(sessA, {
+        id: `a-${i}`,
+        parentId: i === 0 ? null : `a-${i - 1}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `Device A turn ${i}: ` + "Transformer attention weights details. ".repeat(40),
+        now: 1_000 + i,
+      }).session;
+    }
+    const storeA = {
+      schemaVersion: 1 as const,
+      paperItemKey: "PAPER_DUP_NOTE",
+      updatedAt: 1_500,
+      activeSessionId: "sess-a",
+      sessions: { "sess-a": sessA },
+    };
+
+    // Device B (offline) writes a DIFFERENT multi-part note chain at rev=2000
+    let sessB = createEmptySession("paper", "Device B Critique", 2_000, "sess-b");
+    for (let i = 0; i < 4; i += 1) {
+      sessB = appendNode(sessB, {
+        id: `b-${i}`,
+        parentId: i === 0 ? null : `b-${i - 1}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `Device B turn ${i}: ` + "Ablation study variance analysis. ".repeat(40),
+        now: 2_000 + i,
+      }).session;
+    }
+    const storeB = {
+      schemaVersion: 1 as const,
+      paperItemKey: "PAPER_DUP_NOTE",
+      updatedAt: 2_500,
+      activeSessionId: "sess-b",
+      sessions: { "sess-b": sessB },
+    };
+
+    const partsA = encodeStoreToNoteHtmlParts(storeA, { maxNoteChars: 4_000 });
+    const partsB = encodeStoreToNoteHtmlParts(storeB, { maxNoteChars: 4_000 });
+    expect(partsA.length).toBeGreaterThan(1);
+    expect(partsB.length).toBeGreaterThan(1);
+    expect(partsA[0]!.html).toContain('data-prism-rev="1500"');
+    expect(partsB[0]!.html).toContain('data-prism-rev="2500"');
+
+    // Interleave all parts from BOTH chains (simulating Zotero Sync delivering duplicate child notes!)
+    const interleavedHtmls: string[] = [];
+    const maxLen = Math.max(partsA.length, partsB.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      if (partsB[i]) interleavedHtmls.push(partsB[i]!.html);
+      if (partsA[i]) interleavedHtmls.push(partsA[i]!.html);
+    }
+
+    const decoded = decodeStoreFromNoteHtmlParts(interleavedHtmls, "PAPER_DUP_NOTE");
+    expect(decoded).not.toBeNull();
+    expect(Object.keys(decoded!.sessions).sort()).toEqual(["sess-a", "sess-b"]);
+    expect(Object.keys(decoded!.sessions["sess-a"]!.nodes)).toHaveLength(4);
+    expect(Object.keys(decoded!.sessions["sess-b"]!.nodes)).toHaveLength(4);
+  });
 });

@@ -20,9 +20,10 @@ import {
 } from "../core/chat/messageQueue";
 import {
   buildLlmHistoryFromPath,
-  createEmptySession,
+  deleteSessionsFromStore,
   getPathToNode,
   reconcileStoreProposals,
+  renameSessionInStore,
   replaceProposalInStore,
   toggleSessionPin,
 } from "../core/chat/tree";
@@ -202,7 +203,14 @@ import {
   GENERATE_IMAGE_TOOL,
 } from "./builtinTools";
 import { chatSearchIndexManager } from "./chatSearchIndexManager";
-import { chatStoreManager } from "./chatStore";
+import {
+  chatStoreManager,
+  PRISM_CHAT_FILENAME,
+  PRISM_CHAT_MEDIA_PREFIX,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import { extractionManager } from "./extractionManager";
 import {
@@ -291,6 +299,11 @@ interface PanelSlot {
   active: boolean;
   uiReady: boolean;
   wasCollapsedBeforeOpen: boolean;
+  loadedStoreKey?: string;
+  loadedScope?: ChatScope;
+  loadedLibraryID?: number;
+  hydratedMediaKeys?: Set<string>;
+  lastStoreFingerprint?: string;
   disposers: Array<() => void>;
 }
 
@@ -423,6 +436,9 @@ export class SidebarHost {
   private mountRetryTimer: number | null = null;
   private pollTimer: number | null = null;
   private notifierId: string | null = null;
+  private externalSyncTimer: number | null = null;
+  private readonly pendingExternalSyncStoreKeys = new Set<string>();
+  private pendingExternalSyncSawDelete = false;
   private lastContextKey = "";
   private lastActivePaperKey: string | null = null;
   private externalFileDragActiveUntil = 0;
@@ -831,6 +847,12 @@ export class SidebarHost {
       this.win.clearTimeout(this.historyRefreshTimer);
       this.historyRefreshTimer = null;
     }
+    if (this.externalSyncTimer !== null) {
+      this.win.clearTimeout(this.externalSyncTimer);
+      this.externalSyncTimer = null;
+    }
+    this.pendingExternalSyncStoreKeys.clear();
+    this.pendingExternalSyncSawDelete = false;
     if (this.settingsWin && !this.settingsWin.closed) {
       try {
         this.settingsWin.close();
@@ -3252,6 +3274,15 @@ export class SidebarHost {
         }
         case "ui:saveChatStore": {
           const ctx = detectReadingContext(this.win);
+          const slotForSave = this.findSlotByWindow(replyWin);
+          if (slotForSave && slotForSave.loadedStoreKey === data.store.paperItemKey) {
+            const mediaKeys = new Set(slotForSave.hydratedMediaKeys ?? []);
+            for (const blob of data.pendingMedia ?? []) {
+              mediaKeys.add(blob.assetId);
+            }
+            slotForSave.hydratedMediaKeys = mediaKeys;
+            slotForSave.lastStoreFingerprint = this.computeStoreFingerprint(data.store, mediaKeys);
+          }
           chatStoreManager.scheduleSave(
             data.store,
             this.getStorageMode(),
@@ -3275,7 +3306,7 @@ export class SidebarHost {
         case "ui:deleteChatHistory": {
           void (async () => {
             const ctx = detectReadingContext(this.win);
-            const { purgedItem } = await chatStoreManager.deleteSessionAndSync(
+            const { purgedItem, finalStore } = await chatStoreManager.deleteSessionAndSync(
               data.store,
               this.getStorageMode(),
               (status) => {
@@ -3286,6 +3317,29 @@ export class SidebarHost {
                 });
               },
               ctx.libraryID,
+              {
+                deleteAll: Boolean(data.deleteAll),
+                deletedSessionId: data.deletedSessionId,
+              },
+            );
+            const inputIds = Object.keys(data.store.sessions).sort().join(",");
+            const finalIds = Object.keys(finalStore.sessions).sort().join(",");
+            const storeChangedDuringReconcile = inputIds !== finalIds;
+            const reloadedMedia = purgedItem
+              ? {}
+              : (
+                  await chatStoreManager.loadStore(
+                    finalStore.paperItemKey,
+                    finalStore.paperItemKey === WORKSPACE_STORE_KEY ? "library" : "paper",
+                    this.getStorageMode(),
+                    ctx.libraryID,
+                  )
+                ).mediaDataUrls;
+            // Broadcast to all other open slots (and also replyWin if reconciliation merged remote sessions)
+            this.broadcastUpdatedStoreToSlots(
+              finalStore,
+              reloadedMedia,
+              storeChangedDuringReconcile ? undefined : replyWin,
             );
             this.postToWindow(replyWin, {
               channel: BRIDGE_CHANNEL,
@@ -7322,6 +7376,17 @@ export class SidebarHost {
           ctx.libraryID,
         );
       }
+      const slotForReply = this.findSlotByWindow(replyWin);
+      if (slotForReply) {
+        slotForReply.loadedStoreKey = storeKey;
+        slotForReply.loadedScope = scope;
+        slotForReply.loadedLibraryID = ctx.libraryID;
+        slotForReply.hydratedMediaKeys = new Set(Object.keys(mediaDataUrls));
+        slotForReply.lastStoreFingerprint = this.computeStoreFingerprint(
+          reconciled.store,
+          slotForReply.hydratedMediaKeys,
+        );
+      }
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:chatStoreLoaded",
@@ -7901,8 +7966,16 @@ export class SidebarHost {
     try {
       this.notifierId = Zotero.Notifier.registerObserver(
         {
-          notify: () => {
+          notify: (
+            event: string,
+            type: string,
+            ids: Array<number | string>,
+            extraData?: Record<string, unknown>,
+          ) => {
             refresh();
+            if (type === "item") {
+              this.inspectNotifierItemEventsForExternalSync(event, ids, extraData);
+            }
           },
         },
         ["tab", "item"],
@@ -7915,6 +7988,236 @@ export class SidebarHost {
     const onSelect = () => refresh();
     this.win.addEventListener("select", onSelect, true);
     this.disposers.push(() => this.win.removeEventListener("select", onSelect, true));
+  }
+
+  private findSlotByWindow(targetWin: Window): PanelSlot | null {
+    for (const slot of this.slots.values()) {
+      if (slot.iframe?.contentWindow === targetWin) {
+        return slot;
+      }
+    }
+    return null;
+  }
+
+  private computeStoreFingerprint(
+    store: PaperChatStore,
+    mediaKeysSource: Record<string, string> | Iterable<string>,
+  ): string {
+    const sessionSig = Object.values(store.sessions)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((s) => {
+        const nodeCount = Object.keys(s.nodes).length;
+        const maxNodeUpdated = Object.values(s.nodes).reduce(
+          (acc, n) => Math.max(acc, n.updatedAt ?? 0),
+          0,
+        );
+        return `${s.id}:${s.updatedAt}:${s.titleUpdatedAt ?? 0}:${s.pinUpdatedAt ?? 0}:${s.pinned ? 1 : 0}:${s.title}:${nodeCount}:${maxNodeUpdated}`;
+      })
+      .join("|");
+    const tombstones = Object.entries(store.deletedSessions ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join(",");
+    const mediaKeys = (
+      Symbol.iterator in Object(mediaKeysSource)
+        ? Array.from(mediaKeysSource as Iterable<string>)
+        : Object.keys(mediaKeysSource as Record<string, string>)
+    )
+      .sort()
+      .join(",");
+    return `${store.paperItemKey}#${store.updatedAt}#${store.activeSessionId ?? ""}#${sessionSig}#${tombstones}#${mediaKeys}`;
+  }
+
+  private inspectNotifierItemEventsForExternalSync(
+    event: string,
+    ids: Array<number | string>,
+    extraData?: Record<string, unknown>,
+  ): void {
+    if (
+      event !== "add" &&
+      event !== "modify" &&
+      event !== "refresh" &&
+      event !== "delete" &&
+      event !== "trash"
+    ) {
+      return;
+    }
+
+    let shouldSchedule = false;
+    for (const rawId of ids) {
+      const numId = Number(rawId);
+      if (Number.isFinite(numId) && chatStoreManager.isRecentSelfWrittenItem(numId)) {
+        continue;
+      }
+
+      if (event === "delete" || event === "trash") {
+        const extra = extraData?.[String(rawId)] as
+          | {
+              old?: {
+                itemType?: string;
+                parentKey?: string;
+                tags?: Array<{ tag?: string } | string>;
+                title?: string;
+                filename?: string;
+              };
+            }
+          | undefined;
+        const oldMeta = extra?.old;
+        const rawItem = Number.isFinite(numId) ? Zotero.Items.get(numId) : null;
+        const item = rawItem || null;
+
+        if (oldMeta?.itemType) {
+          const itemType = String(oldMeta.itemType);
+          if (itemType !== "attachment" && itemType !== "note" && itemType !== "document") {
+            continue;
+          }
+        }
+
+        const itemTags = new Set<string>();
+        if (Array.isArray(oldMeta?.tags)) {
+          for (const tagEntry of oldMeta.tags) {
+            const tagName = typeof tagEntry === "string" ? tagEntry : tagEntry?.tag;
+            if (tagName) itemTags.add(tagName);
+          }
+        }
+        const filename = String(oldMeta?.filename ?? item?.attachmentFilename ?? "");
+        const looksPrismItem =
+          itemTags.has(PRISM_CHAT_STORE_TAG) ||
+          itemTags.has(PRISM_CHAT_MEDIA_TAG) ||
+          itemTags.has(PRISM_WORKSPACE_TAG) ||
+          Boolean(item?.hasTag?.(PRISM_CHAT_STORE_TAG)) ||
+          Boolean(item?.hasTag?.(PRISM_CHAT_MEDIA_TAG)) ||
+          Boolean(item?.hasTag?.(PRISM_WORKSPACE_TAG)) ||
+          filename === PRISM_CHAT_FILENAME ||
+          filename.startsWith(PRISM_CHAT_MEDIA_PREFIX);
+
+        const parentKey = oldMeta?.parentKey ?? item?.parentItem?.key ?? undefined;
+        if (itemTags.has(PRISM_WORKSPACE_TAG) || item?.hasTag?.(PRISM_WORKSPACE_TAG)) {
+          this.pendingExternalSyncStoreKeys.add(WORKSPACE_STORE_KEY);
+          this.pendingExternalSyncSawDelete = true;
+          shouldSchedule = true;
+        } else if (parentKey) {
+          if (item?.parentItem?.hasTag?.(PRISM_WORKSPACE_TAG)) {
+            this.pendingExternalSyncStoreKeys.add(WORKSPACE_STORE_KEY);
+          } else {
+            this.pendingExternalSyncStoreKeys.add(parentKey);
+          }
+          this.pendingExternalSyncSawDelete = true;
+          shouldSchedule = true;
+        } else if (looksPrismItem || !oldMeta) {
+          this.pendingExternalSyncSawDelete = true;
+          shouldSchedule = true;
+        }
+        continue;
+      }
+
+      if (!Number.isFinite(numId)) continue;
+      const item = Zotero.Items.get(numId);
+      if (!item || item.deleted) continue;
+
+      const filename = String(item.attachmentFilename ?? "");
+      const isPrismItem =
+        Boolean(item.hasTag?.(PRISM_CHAT_STORE_TAG)) ||
+        Boolean(item.hasTag?.(PRISM_CHAT_MEDIA_TAG)) ||
+        Boolean(item.hasTag?.(PRISM_WORKSPACE_TAG)) ||
+        (Boolean(item.isAttachment?.()) &&
+          (filename === PRISM_CHAT_FILENAME || filename.startsWith(PRISM_CHAT_MEDIA_PREFIX))) ||
+        (Boolean(item.isNote?.()) &&
+          String(item.getNote?.() ?? "").includes("data-prism-payload"));
+
+      if (!isPrismItem) continue;
+
+      const parent = item.parentItem ?? null;
+      const isWorkspace =
+        Boolean(item.hasTag?.(PRISM_WORKSPACE_TAG)) ||
+        Boolean(parent?.hasTag?.(PRISM_WORKSPACE_TAG));
+      const storeKey = isWorkspace ? WORKSPACE_STORE_KEY : (parent?.key ?? item.key);
+      if (storeKey) {
+        this.pendingExternalSyncStoreKeys.add(storeKey);
+        shouldSchedule = true;
+      }
+    }
+
+    if (shouldSchedule) {
+      this.scheduleExternalSyncRefresh();
+    }
+  }
+
+  private scheduleExternalSyncRefresh(): void {
+    if (this.isUnmounted) return;
+    if (this.externalSyncTimer !== null) {
+      this.win.clearTimeout(this.externalSyncTimer);
+    }
+    this.externalSyncTimer = this.win.setTimeout(() => {
+      this.externalSyncTimer = null;
+      const keys = new Set(this.pendingExternalSyncStoreKeys);
+      const sawDelete = this.pendingExternalSyncSawDelete;
+      this.pendingExternalSyncStoreKeys.clear();
+      this.pendingExternalSyncSawDelete = false;
+      void this.handleExternalSyncedChatChange(keys, sawDelete);
+    }, 500);
+  }
+
+  private async handleExternalSyncedChatChange(
+    affectedStoreKeys: Set<string>,
+    sawDelete: boolean,
+  ): Promise<void> {
+    if (this.isUnmounted) return;
+    const storageMode = this.getStorageMode();
+    let anySlotChanged = false;
+
+    for (const slot of this.slots.values()) {
+      if (!slot.uiReady || !slot.loadedStoreKey) continue;
+      const storeKey = slot.loadedStoreKey;
+      if (!sawDelete && !affectedStoreKeys.has(storeKey)) continue;
+      if (this.findActiveStreamByStoreKey(storeKey)) continue;
+      if (chatStoreManager.hasPendingLocalWrite(storeKey)) continue;
+
+      try {
+        const scope =
+          slot.loadedScope ?? (storeKey === WORKSPACE_STORE_KEY ? "library" : "paper");
+        const loaded = await chatStoreManager.loadStore(
+          storeKey,
+          scope,
+          storageMode,
+          slot.loadedLibraryID,
+        );
+        const loadedMediaKeys = new Set(Object.keys(loaded.mediaDataUrls));
+        const fingerprint = this.computeStoreFingerprint(loaded.store, loadedMediaKeys);
+        if (fingerprint === slot.lastStoreFingerprint) {
+          continue;
+        }
+        slot.hydratedMediaKeys = loadedMediaKeys;
+        slot.lastStoreFingerprint = fingerprint;
+        anySlotChanged = true;
+        this.postToSlot(slot, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:chatStoreLoaded",
+          store: loaded.store,
+          storageMode,
+          mergedConflict: loaded.mergedConflict,
+          mediaDataUrls: loaded.mediaDataUrls,
+          activeStream: null,
+        });
+      } catch (err) {
+        logger.debug(`External sync reload skipped for ${storeKey}: ${String(err)}`);
+      }
+    }
+
+    const historyWin = this.getHistoryWindow();
+    const shouldRebuildIndex =
+      affectedStoreKeys.size > 0 || anySlotChanged || Boolean(historyWin && !historyWin.closed);
+    if (shouldRebuildIndex) {
+      try {
+        if (historyWin && !historyWin.closed) {
+          await this.sendHistoryOverviewToWindow(historyWin, this.lastHistoryQuery, undefined, true);
+        } else {
+          await chatSearchIndexManager.rebuildIndex();
+        }
+      } catch (err) {
+        logger.debug(`External sync search index refresh skipped: ${String(err)}`);
+      }
+    }
   }
 
   private bindThemeObserver(): void {
@@ -8970,11 +9273,13 @@ export class SidebarHost {
   private broadcastUpdatedStoreToSlots(
     store: PaperChatStore,
     mediaDataUrls: Record<string, string>,
+    skipWindow?: Window,
   ): void {
     const activeStream = this.findActiveStreamByStoreKey(store.paperItemKey);
     const overlaidStore = activeStream
       ? overlayActiveStreamOnStore(store, activeStream)
       : store;
+    const fingerprint = this.computeStoreFingerprint(overlaidStore, mediaDataUrls);
     const payload: HostToUiMessage = {
       channel: BRIDGE_CHANNEL,
       type: "host:chatStoreLoaded",
@@ -8985,9 +9290,15 @@ export class SidebarHost {
       activeStream: activeStream ? toActiveStreamSnapshot(activeStream) : null,
     };
     for (const slot of this.slots.values()) {
-      if (slot.uiReady) {
-        this.postToSlot(slot, payload);
+      if (!slot.uiReady) continue;
+      if (slot.loadedStoreKey === store.paperItemKey) {
+        slot.hydratedMediaKeys = new Set(Object.keys(mediaDataUrls));
+        slot.lastStoreFingerprint = fingerprint;
       }
+      if (skipWindow && slot.iframe?.contentWindow === skipWindow) {
+        continue;
+      }
+      this.postToSlot(slot, payload);
     }
   }
 
@@ -9054,17 +9365,8 @@ export class SidebarHost {
         storageMode,
         data.libraryID,
       );
-      const target = loaded.store.sessions[data.sessionId];
-      if (!target || target.title === trimmed) return;
-      const now = Date.now();
-      const nextStore: PaperChatStore = {
-        ...loaded.store,
-        updatedAt: now,
-        sessions: {
-          ...loaded.store.sessions,
-          [data.sessionId]: { ...target, title: trimmed, updatedAt: now },
-        },
-      };
+      const nextStore = renameSessionInStore(loaded.store, data.sessionId, trimmed);
+      if (nextStore === loaded.store) return;
       chatStoreManager.scheduleSave(nextStore, storageMode, [], true, undefined, data.libraryID);
       await chatSearchIndexManager.indexStore(nextStore, data.libraryID);
       this.broadcastUpdatedStoreToSlots(nextStore, loaded.mediaDataUrls);
@@ -9102,45 +9404,37 @@ export class SidebarHost {
         storageMode,
         data.libraryID,
       );
-      const remainingEntries = data.deleteAllInStore
-        ? []
-        : Object.entries(loaded.store.sessions).filter(([id]) => id !== data.sessionId);
-      const now = Date.now();
-      let nextStore: PaperChatStore;
-      if (remainingEntries.length === 0) {
-        const fresh = createEmptySession(defaultScope, "New chat", now);
-        nextStore = {
-          ...loaded.store,
-          updatedAt: now,
-          activeSessionId: fresh.id,
-          sessions: { [fresh.id]: fresh },
-        };
-      } else {
-        const sessionsObj = Object.fromEntries(remainingEntries);
-        const nextActive =
-          loaded.store.activeSessionId === data.sessionId
-            ? (Object.values(sessionsObj).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? null)
-            : loaded.store.activeSessionId;
-        nextStore = {
-          ...loaded.store,
-          updatedAt: now,
-          activeSessionId: nextActive,
-          sessions: sessionsObj,
-        };
-      }
+      const { store: nextStore, deletedMediaAssetIds } = deleteSessionsFromStore(loaded.store, {
+        sessionId: data.deleteAllInStore ? undefined : data.sessionId,
+        deleteAll: Boolean(data.deleteAllInStore),
+        defaultScope,
+      });
 
-      const { purgedItem } = await chatStoreManager.deleteSessionAndSync(
+      const { purgedItem, finalStore } = await chatStoreManager.deleteSessionAndSync(
         nextStore,
         storageMode,
         undefined,
         data.libraryID,
+        {
+          deleteAll: Boolean(data.deleteAllInStore),
+          deletedSessionId: data.sessionId,
+        },
       );
-      if (remainingEntries.length === 0) {
+      if (purgedItem) {
         await chatSearchIndexManager.removeStore(data.storeKey);
       } else {
-        await chatSearchIndexManager.indexStore(nextStore, data.libraryID);
+        await chatSearchIndexManager.indexStore(finalStore, data.libraryID);
       }
-      this.broadcastUpdatedStoreToSlots(nextStore, loaded.mediaDataUrls);
+      const prunedMedia: Record<string, string> = {};
+      if (!purgedItem) {
+        const removedSet = new Set(deletedMediaAssetIds);
+        for (const [assetId, url] of Object.entries(loaded.mediaDataUrls)) {
+          if (!removedSet.has(assetId)) {
+            prunedMedia[assetId] = url;
+          }
+        }
+      }
+      this.broadcastUpdatedStoreToSlots(finalStore, prunedMedia);
 
       const opts = {
         query: data.query ?? this.lastHistoryQuery.query,
