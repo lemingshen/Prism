@@ -8,9 +8,12 @@ import {
   sanitizeInlineSvg,
 } from "../../src/core/markdown/mermaidSvg";
 import {
+  computeNiceAxisTicks,
+  formatChartTickValue,
   isAsciiArtDiagram,
   parseChartSpec,
   parseDelimitedTable,
+  wrapChartAxisLabel,
 } from "../../src/core/markdown/multimodalVisuals";
 import {
   hasRichMarkdownPreviewContent,
@@ -599,5 +602,90 @@ describe("Off-the-shelf markdown-it + KaTeX + highlight.js engine", () => {
     );
     expect(escapedBracketDoc.html).not.toContain("katex-error");
     expect(escapedBracketDoc.html).not.toContain("prism-math-block");
+  });
+
+  it("parses grouped bar charts, ECharts/Chart.js specs, nice axis ticks, and multi-line wrapped category labels", () => {
+    const table4Chart = parseChartSpec(
+      JSON.stringify({
+        type: "grouped_bar",
+        title: "Generalization Results on Unseen Scenarios (Table 4)",
+        yLabel: "Success Rate (%)",
+        labels: [
+          "Novel Objects (rubbish)",
+          "Novel Objects (dustpan)",
+          "Dynamic Distractors",
+          "Background Variations",
+          "Illumination Changes",
+          "Static Distractors",
+        ],
+        datasets: [
+          { label: "π0", data: [15, 50, 5, 30, 15, 10] },
+          { label: "XR-1 (ours)", data: [65, 60, 55, 55, 30, 30] },
+        ],
+      }),
+    );
+    expect(table4Chart?.chartType).toBe("bar");
+    expect(table4Chart?.labels).toHaveLength(6);
+    expect(table4Chart?.datasets).toHaveLength(2);
+    expect(table4Chart?.datasets[1]?.values).toEqual([65, 60, 55, 55, 30, 30]);
+
+    // ECharts-style spec inside ```echarts / ```chart
+    const echartsSpec = parseChartSpec(
+      JSON.stringify({
+        title: { text: "Table 4 Comparison" },
+        xAxis: { data: ["Rubbish", "Dustpan"], name: "Setting" },
+        yAxis: { name: "Success (%)" },
+        series: [
+          { name: "π0", type: "bar", data: [15, 50] },
+          { name: "XR-1", type: "bar", data: [65, 60] },
+        ],
+      }),
+    );
+    expect(echartsSpec?.chartType).toBe("bar");
+    expect(echartsSpec?.title).toBe("Table 4 Comparison");
+    expect(echartsSpec?.xLabel).toBe("Setting");
+    expect(echartsSpec?.yLabel).toBe("Success (%)");
+    expect(echartsSpec?.datasets).toHaveLength(2);
+
+    // Chart.js nested scales titles + array backgroundColor
+    const chartJsSpec = parseChartSpec(
+      JSON.stringify({
+        type: "bar",
+        data: {
+          labels: ["A", "B"],
+          datasets: [{ label: "Score", data: [20, 80], backgroundColor: ["#3b82f6", "#10b981"] }],
+        },
+        options: {
+          scales: {
+            x: { title: { text: "Method" } },
+            y: { title: { text: "Accuracy (%)" } },
+          },
+        },
+      }),
+    );
+    expect(chartJsSpec?.xLabel).toBe("Method");
+    expect(chartJsSpec?.yLabel).toBe("Accuracy (%)");
+    expect(chartJsSpec?.datasets[0]?.color).toBe("#3b82f6");
+
+    // Nice rounded Y-axis ticks & formatting
+    expect(computeNiceAxisTicks(0, 65)).toEqual({
+      min: 0,
+      max: 80,
+      ticks: [0, 20, 40, 60, 80],
+    });
+    expect(computeNiceAxisTicks(0, 100)).toEqual({
+      min: 0,
+      max: 100,
+      ticks: [0, 25, 50, 75, 100],
+    });
+    expect(formatChartTickValue(15000)).toBe("15k");
+    expect(formatChartTickValue(0.25)).toBe("0.25");
+
+    // Multi-line label wrapping keeps long shared-prefix labels distinct
+    const wrappedRubbish = wrapChartAxisLabel("Novel Objects (rubbish)", 15);
+    const wrappedDustpan = wrapChartAxisLabel("Novel Objects (dustpan)", 15);
+    expect(wrappedRubbish).toEqual(["Novel Objects", "(rubbish)"]);
+    expect(wrappedDustpan).toEqual(["Novel Objects", "(dustpan)"]);
+    expect(wrappedRubbish).not.toEqual(wrappedDustpan);
   });
 });

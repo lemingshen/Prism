@@ -12,7 +12,8 @@
  *   with automatic fallback to native `inlineData` (`application/pdf`).
  */
 
-import type { PdfUploadStrategy, ProviderProfile } from "../types";
+import type { GeneratedImageOutput, PdfUploadStrategy, ProviderProfile } from "../types";
+import type { ProviderGeneratedFileRef } from "./adapters";
 import { normalizeBaseUrl } from "./catalog";
 import type { FetchLike } from "./client";
 
@@ -751,4 +752,347 @@ export async function prepareProviderPdfDocument(options: {
   }
 
   return null;
+}
+
+const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_GENERATED_FILES_PER_TURN = 6;
+const NON_IMAGE_EXTENSIONS = new Set([
+  "csv",
+  "tsv",
+  "json",
+  "jsonl",
+  "txt",
+  "md",
+  "markdown",
+  "py",
+  "js",
+  "ts",
+  "tsx",
+  "jsx",
+  "html",
+  "htm",
+  "xml",
+  "yaml",
+  "yml",
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "ppt",
+  "pptx",
+  "zip",
+  "tar",
+  "gz",
+  "7z",
+  "rar",
+  "mp3",
+  "wav",
+  "mp4",
+  "mov",
+  "parquet",
+  "pkl",
+  "npy",
+  "npz",
+]);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
+
+function getFileExtension(filename?: string): string {
+  if (!filename) return "";
+  const clean = filename.trim().split(/[?#]/)[0] ?? "";
+  const base = clean.split(/[\\/]/).pop() ?? "";
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
+  return base.slice(dotIdx + 1).toLowerCase();
+}
+
+function parseContentDispositionFilename(header: string | null | undefined): string | undefined {
+  if (!header) return undefined;
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      const decoded = decodeURIComponent(utf8Match[1].trim()).split(/[\\/]/).pop()?.trim();
+      if (decoded) return decoded;
+    } catch {
+      // Fall back to plain filename parameter
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+  const raw = (plainMatch?.[1] ?? plainMatch?.[2] ?? "").trim();
+  const base = raw.split(/[\\/]/).pop()?.trim();
+  return base || undefined;
+}
+
+/**
+ * Sniffs raster/vector image MIME types from raw binary magic bytes (and explicit `image/*`
+ * `Content-Type` headers as a fallback), while rejecting non-image payloads like PDFs, ZIPs,
+ * CSVs, JSON, or HTML error pages.
+ */
+export function detectImageMimeTypeFromBytes(
+  bytes: Uint8Array,
+  contentType?: string | null,
+): string | null {
+  if (bytes.byteLength < 4) return null;
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.byteLength >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+
+  // GIF: GIF8
+  if (
+    bytes.byteLength >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return "image/gif";
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+
+  // Reject known non-image binary formats before checking SVG/Content-Type fallback
+  const isPdf =
+    bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
+  const isGzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (isPdf || isZip || isGzip) {
+    return null;
+  }
+
+  // SVG: XML/SVG header within first 512 bytes
+  try {
+    const head = new TextDecoder("utf-8", { fatal: false })
+      .decode(bytes.subarray(0, Math.min(bytes.byteLength, 512)))
+      .replace(/^\uFEFF/, "")
+      .trimStart();
+    if (/^(?:<\?xml[\s\S]{0,200}\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(head)) {
+      return "image/svg+xml";
+    }
+  } catch {
+    // Ignore non-UTF8 payloads
+  }
+
+  // Explicit `image/*` Content-Type fallback (normalizes `image/jpg` -> `image/jpeg`)
+  const rawCt = (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (rawCt === "image/jpg" || rawCt === "image/jpeg") return "image/jpeg";
+  if (
+    rawCt === "image/png" ||
+    rawCt === "image/webp" ||
+    rawCt === "image/gif" ||
+    rawCt === "image/svg+xml"
+  ) {
+    return rawCt;
+  }
+
+  return null;
+}
+
+/**
+ * Downloads image files created inside Anthropic Code Execution (`GET /v1/files/{file_id}/content`)
+ * or OpenAI Responses Code Interpreter containers (`GET /v1/containers/{container_id}/files/{file_id}/content`)
+ * so plots like matplotlib PNGs render directly inline in the chat bubble.
+ *
+ * Non-image artifacts (CSVs, scripts, PDFs), oversized files (>10 MB), or unsupported proxy endpoints
+ * are skipped silently so the assistant's text response is never disrupted.
+ */
+export async function downloadProviderGeneratedImages(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  files: ReadonlyArray<ProviderGeneratedFileRef>;
+  openAiContainerIdsToProbe?: ReadonlyArray<string>;
+  fetchImpl: FetchLike;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<GeneratedImageOutput[]> {
+  const {
+    profile,
+    apiKey,
+    files,
+    openAiContainerIdsToProbe = [],
+    fetchImpl,
+    signal,
+    timeoutMs = DEFAULT_FILES_API_TIMEOUT_MS,
+    abortControllerCtor,
+  } = options;
+
+  if (signal?.aborted) {
+    return [];
+  }
+
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
+  const queue: ProviderGeneratedFileRef[] = [];
+  const seenKeys = new Set<string>();
+
+  const enqueue = (ref: ProviderGeneratedFileRef) => {
+    const fileId = ref.fileId.trim();
+    const containerId = ref.containerId?.trim() ?? "";
+    if (!fileId) return;
+    if (ref.provider === "openai" && !containerId) return;
+    const ext = getFileExtension(ref.filename);
+    if (ext && NON_IMAGE_EXTENSIONS.has(ext)) return;
+    const key = `${ref.provider}:${containerId}:${fileId}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    queue.push({
+      provider: ref.provider,
+      fileId,
+      ...(containerId ? { containerId } : {}),
+      ...(ref.filename?.trim() ? { filename: ref.filename.trim() } : {}),
+    });
+  };
+
+  for (const ref of files) {
+    enqueue(ref);
+  }
+
+  // Fallback for OpenAI Code Interpreter when the model saved an image into `/mnt/data`
+  // without emitting a `container_file_citation` annotation in the assistant text.
+  if (profile.category === "openai" && openAiContainerIdsToProbe.length > 0 && !signal?.aborted) {
+    const citedContainers = new Set(
+      queue.filter((r) => r.provider === "openai" && r.containerId).map((r) => r.containerId!),
+    );
+    for (const rawCid of openAiContainerIdsToProbe) {
+      const cid = rawCid.trim();
+      if (!cid || citedContainers.has(cid) || signal?.aborted) continue;
+      const baseHeaders: Record<string, string> = {};
+      if (apiKey.trim()) {
+        baseHeaders.Authorization = `Bearer ${apiKey.trim()}`;
+      }
+      const linked = createLinkedTimeout(timeoutMs, signal, abortControllerCtor);
+      try {
+        const listRes = await fetchImpl(
+          `${baseUrl}/containers/${encodeURIComponent(cid)}/files`,
+          {
+            method: "GET",
+            headers: mergeProfileHeaders(baseHeaders, profile.customHeaders),
+            signal: linked.signal,
+          },
+        );
+        if (!listRes.ok) continue;
+        const parsed = (await listRes.json().catch(() => null)) as {
+          data?: Array<{ id?: string; path?: string; source?: string }>;
+        } | null;
+        for (const entry of parsed?.data ?? []) {
+          if (!entry || typeof entry !== "object") continue;
+          const fid = typeof entry.id === "string" ? entry.id.trim() : "";
+          const pathStr = typeof entry.path === "string" ? entry.path.trim() : "";
+          const source = typeof entry.source === "string" ? entry.source.trim().toLowerCase() : "";
+          if (!fid || source === "user") continue;
+          const basename = pathStr.split(/[\\/]/).pop()?.trim() || undefined;
+          const ext = getFileExtension(basename);
+          if (ext && IMAGE_EXTENSIONS.has(ext)) {
+            enqueue({
+              provider: "openai",
+              containerId: cid,
+              fileId: fid,
+              filename: basename,
+            });
+          }
+        }
+      } catch {
+        // Non-fatal container listing failure
+      } finally {
+        linked.cleanup();
+      }
+    }
+  }
+
+  if (queue.length === 0) {
+    return [];
+  }
+
+  const out: GeneratedImageOutput[] = [];
+  for (const ref of queue.slice(0, MAX_GENERATED_FILES_PER_TURN)) {
+    if (signal?.aborted) break;
+
+    const url =
+      ref.provider === "claude"
+        ? `${baseUrl}/files/${encodeURIComponent(ref.fileId)}/content`
+        : `${baseUrl}/containers/${encodeURIComponent(ref.containerId!)}/files/${encodeURIComponent(ref.fileId)}/content`;
+
+    const baseHeaders: Record<string, string> = {};
+    if (ref.provider === "claude") {
+      baseHeaders["anthropic-version"] = "2023-06-01";
+      baseHeaders["anthropic-beta"] = ANTHROPIC_FILES_BETA;
+      if (apiKey.trim()) {
+        baseHeaders["x-api-key"] = apiKey.trim();
+      }
+    } else if (apiKey.trim()) {
+      baseHeaders.Authorization = `Bearer ${apiKey.trim()}`;
+    }
+
+    const linked = createLinkedTimeout(timeoutMs, signal, abortControllerCtor);
+    try {
+      const res = await fetchImpl(url, {
+        method: "GET",
+        headers: mergeProfileHeaders(baseHeaders, profile.customHeaders),
+        signal: linked.signal,
+      });
+      if (!res.ok) continue;
+
+      const contentLenRaw = res.headers?.get?.("content-length");
+      const declaredLen = contentLenRaw ? Number.parseInt(contentLenRaw, 10) : NaN;
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_GENERATED_IMAGE_BYTES) {
+        continue;
+      }
+
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > MAX_GENERATED_IMAGE_BYTES) {
+        continue;
+      }
+
+      const bytes = new Uint8Array(buf);
+      const mimeType = detectImageMimeTypeFromBytes(bytes, res.headers?.get?.("content-type"));
+      if (!mimeType) {
+        continue;
+      }
+
+      const dispositionName = parseContentDispositionFilename(
+        res.headers?.get?.("content-disposition"),
+      );
+      const caption = ref.filename || dispositionName || undefined;
+      out.push({
+        mimeType,
+        dataBase64: encodeUint8ArrayToBase64(bytes),
+        ...(caption ? { caption } : {}),
+      });
+    } catch {
+      // Non-fatal download failure: never break the chat turn
+    } finally {
+      linked.cleanup();
+    }
+  }
+
+  return out;
 }

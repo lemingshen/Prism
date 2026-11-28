@@ -22,7 +22,8 @@ import {
   streamChatCompletion,
   type FetchLike,
 } from "../../src/core/providers/client";
-import type { LlmChatMessage, ProviderProfile } from "../../src/core/types";
+import { detectImageMimeTypeFromBytes } from "../../src/core/providers/fileUpload";
+import type { GeneratedImageOutput, LlmChatMessage, ProviderProfile } from "../../src/core/types";
 
 function makeStreamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
@@ -1680,5 +1681,237 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(res.toolCalls[0]?.name).toBe("list_projects");
     expect(phases).toEqual(["connecting_model", "preparing_tools"]);
     expect(diagKinds).toEqual(["headers", "first_chunk", "step_complete"]);
+  });
+
+  it("downloads and emits inline PNG plots from Anthropic Code Execution and OpenAI Responses Code Interpreter containers", async () => {
+    const samplePng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const sampleJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const samplePdf = new TextEncoder().encode("%PDF-1.7\n1 0 obj");
+    const sampleCsv = new TextEncoder().encode("Setting,pi0,XR-1\nNovel Objects,15,65\n");
+    const sampleSvg = new TextEncoder().encode('<svg viewBox="0 0 100 100"><rect width="100" height="100"/></svg>');
+
+    expect(detectImageMimeTypeFromBytes(samplePng)).toBe("image/png");
+    expect(detectImageMimeTypeFromBytes(sampleJpeg)).toBe("image/jpeg");
+    expect(detectImageMimeTypeFromBytes(sampleSvg)).toBe("image/svg+xml");
+    expect(detectImageMimeTypeFromBytes(samplePdf, "image/png")).toBeNull();
+    expect(detectImageMimeTypeFromBytes(sampleCsv, "text/csv")).toBeNull();
+
+    // 1. Anthropic Claude `bash_code_execution_tool_result` -> downloads PNG via `/v1/files/{id}/content`, skips CSV
+    const claudeProfile: ProviderProfile = {
+      id: "p-claude-plot",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-sonnet-5-5",
+    };
+    const claudeStreamedImages: GeneratedImageOutput[] = [];
+    const claudeFileRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+    const claudeRes = await streamChatCompletion({
+      profile: claudeProfile,
+      apiKey: "sk-ant-plot",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Generate a bar plot for Table 4" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onImageOutput: (img) => claudeStreamedImages.push(img),
+      },
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/messages")) {
+          return makeStreamResponse([
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: {
+                type: "server_tool_use",
+                id: "srvtoolu_1",
+                name: "bash_code_execution",
+                input: {},
+              },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 1,
+              content_block: {
+                type: "bash_code_execution_tool_result",
+                tool_use_id: "srvtoolu_1",
+                content: {
+                  type: "bash_code_execution_result",
+                  stdout: "Saved table4_bar.png",
+                  stderr: "",
+                  return_code: 0,
+                  content: [
+                    { type: "bash_code_execution_output", file_id: "file_plot_png_1" },
+                    { type: "bash_code_execution_output", file_id: "file_data_csv_2" },
+                  ],
+                },
+              },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 2,
+              content_block: { type: "text", text: "" },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 2,
+              delta: { type: "text_delta", text: "Generated the bar plot for Table 4." },
+            })}\n\n`,
+            'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+          ]);
+        }
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        claudeFileRequests.push({ url, headers });
+        if (url.endsWith("/files/file_plot_png_1/content")) {
+          return new Response(samplePng, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Content-Disposition": 'attachment; filename="table4_bar.png"',
+            },
+          });
+        }
+        if (url.endsWith("/files/file_data_csv_2/content")) {
+          return new Response(sampleCsv, {
+            status: 200,
+            headers: { "Content-Type": "text/csv" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    expect(claudeRes.text).toBe("Generated the bar plot for Table 4.");
+    expect(claudeRes.images).toHaveLength(1);
+    expect(claudeRes.images[0]?.mimeType).toBe("image/png");
+    expect(claudeRes.images[0]?.caption).toBe("table4_bar.png");
+    expect(claudeRes.images[0]?.dataBase64.length).toBeGreaterThan(0);
+    expect(claudeStreamedImages).toHaveLength(1);
+    expect(claudeFileRequests[0]?.headers["anthropic-beta"]).toBe("files-api-2025-04-14");
+    expect(claudeFileRequests[0]?.headers["x-api-key"]).toBe("sk-ant-plot");
+
+    // 2. OpenAI Responses API `container_file_citation` -> downloads PNG, skips `.csv` without fetching
+    const openAiProfile: ProviderProfile = {
+      id: "p-oai-plot",
+      name: "OpenAI",
+      category: "openai",
+      apiStyle: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-5.4",
+    };
+    const oaiFetchedUrls: string[] = [];
+    const oaiStreamedImages: GeneratedImageOutput[] = [];
+    const oaiRes = await streamChatCompletion({
+      profile: openAiProfile,
+      apiKey: "sk-oai-plot",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Plot Table 4" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onImageOutput: (img) => oaiStreamedImages.push(img),
+      },
+      fetchImpl: async (url) => {
+        if (url.endsWith("/responses")) {
+          return makeStreamResponse([
+            `event: response.output_text.delta\ndata: ${JSON.stringify({
+              type: "response.output_text.delta",
+              delta: "Here is the Table 4 bar plot.",
+            })}\n\n`,
+            `event: response.output_text.annotation.added\ndata: ${JSON.stringify({
+              type: "response.output_text.annotation.added",
+              annotation: {
+                type: "container_file_citation",
+                container_id: "cntr_table4",
+                file_id: "cfile_bar_1",
+                filename: "table4_bar.png",
+              },
+            })}\n\n`,
+            `event: response.output_text.annotation.added\ndata: ${JSON.stringify({
+              type: "response.output_text.annotation.added",
+              annotation: {
+                type: "container_file_citation",
+                container_id: "cntr_table4",
+                file_id: "cfile_raw_csv",
+                filename: "table4.csv",
+              },
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({
+              type: "response.completed",
+              response: { output: [] },
+            })}\n\n`,
+          ]);
+        }
+        oaiFetchedUrls.push(url);
+        if (url.endsWith("/containers/cntr_table4/files/cfile_bar_1/content")) {
+          return new Response(samplePng, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    expect(oaiRes.images).toHaveLength(1);
+    expect(oaiRes.images[0]?.mimeType).toBe("image/png");
+    expect(oaiRes.images[0]?.caption).toBe("table4_bar.png");
+    expect(oaiStreamedImages).toHaveLength(1);
+    expect(oaiFetchedUrls).toEqual([
+      "https://api.openai.com/v1/containers/cntr_table4/files/cfile_bar_1/content",
+    ]);
+
+    // 3. OpenAI Responses API fallback container file listing when no citation annotation was emitted
+    const fallbackImages: GeneratedImageOutput[] = [];
+    const oaiFallbackRes = await streamChatCompletion({
+      profile: openAiProfile,
+      apiKey: "sk-oai-plot",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Plot Table 4" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onImageOutput: (img) => fallbackImages.push(img),
+      },
+      fetchImpl: async (url) => {
+        if (url.endsWith("/responses")) {
+          return makeStreamResponse([
+            `event: response.output_item.done\ndata: ${JSON.stringify({
+              type: "response.output_item.done",
+              output_index: 0,
+              item: {
+                type: "code_interpreter_call",
+                id: "ci_1",
+                status: "completed",
+                container_id: "cntr_uncited",
+                outputs: [{ type: "logs", logs: "Saved chart.png" }],
+              },
+            })}\n\n`,
+            `event: response.output_text.delta\ndata: ${JSON.stringify({
+              type: "response.output_text.delta",
+              delta: "Done.",
+            })}\n\n`,
+            `event: response.completed\ndata: ${JSON.stringify({
+              type: "response.completed",
+              response: { output: [] },
+            })}\n\n`,
+          ]);
+        }
+        if (url.endsWith("/containers/cntr_uncited/files")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: "cfile_user_1", path: "/mnt/data/input.png", source: "user" },
+                { id: "cfile_py_1", path: "/mnt/data/plot.py", source: "assistant" },
+                { id: "cfile_chart_1", path: "/mnt/data/chart.png", source: "assistant" },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/containers/cntr_uncited/files/cfile_chart_1/content")) {
+          return new Response(samplePng, { status: 200, headers: { "Content-Type": "image/png" } });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    expect(oaiFallbackRes.images).toHaveLength(1);
+    expect(oaiFallbackRes.images[0]?.caption).toBe("chart.png");
+    expect(fallbackImages).toHaveLength(1);
   });
 });

@@ -37,6 +37,8 @@ import {
   buildListModelsRequest,
   buildOpenAiNativeCompactRequest,
   buildProviderRequest,
+  extractClaudeCodeExecutionFiles,
+  extractOpenAiContainerFiles,
   parseClaudeNativeCompactResponse,
   parseEmbeddingResponse,
   parseImageGenerationResponse,
@@ -45,7 +47,9 @@ import {
   parseProviderSseEvent,
   resolveEffectiveNativeServerTools,
   safeParseToolArguments,
+  type ProviderGeneratedFileRef,
 } from "./adapters";
+import { downloadProviderGeneratedImages } from "./fileUpload";
 import {
   clampMaxToolSteps,
   estimateUsageCostUsd,
@@ -823,6 +827,8 @@ export async function streamChatCompletion(options: {
   };
   const images: GeneratedImageOutput[] = [];
   const audios: GeneratedAudioOutput[] = [];
+  const pendingGeneratedFiles: ProviderGeneratedFileRef[] = [];
+  const openAiCodeInterpreterContainerIds = new Set<string>();
   const webSources: ProviderWebSource[] = [];
   const completedToolCalls: ToolCall[] = [];
   const pendingToolCalls = new Map<number, { id: string; name: string; argumentsJson: string }>();
@@ -1108,6 +1114,18 @@ export async function streamChatCompletion(options: {
         images.push(chunk.image);
         callbacks?.onImageOutput?.(chunk.image);
       }
+      if (chunk.extraImages && chunk.extraImages.length > 0) {
+        for (const extraImg of chunk.extraImages) {
+          images.push(extraImg);
+          callbacks?.onImageOutput?.(extraImg);
+        }
+      }
+      if (chunk.generatedFiles && chunk.generatedFiles.length > 0) {
+        pendingGeneratedFiles.push(...chunk.generatedFiles);
+      }
+      if (chunk.openAiCodeInterpreterContainerId) {
+        openAiCodeInterpreterContainerIds.add(chunk.openAiCodeInterpreterContainerId);
+      }
       if (chunk.audio) {
         audios.push(chunk.audio);
         callbacks?.onAudioOutput?.(chunk.audio);
@@ -1334,6 +1352,56 @@ export async function streamChatCompletion(options: {
       openAiReasoningContent !== undefined ||
       openAiReasoningFieldText !== undefined ||
       openAiReasoningDetails.length > 0;
+
+    // Collect any container-generated image files from Anthropic Code Execution or
+    // OpenAI Responses Code Interpreter (including safety-net scan over completed output items)
+    // and download them as inline `GeneratedImageOutput` artifacts so plots render directly in chat.
+    if (apiStyle === "claude" && assembledAnthropicContent.length > 0) {
+      for (const blk of assembledAnthropicContent) {
+        const bType = typeof blk.type === "string" ? blk.type : "";
+        if (bType.endsWith("_tool_result") || bType === "server_tool_result") {
+          pendingGeneratedFiles.push(...extractClaudeCodeExecutionFiles(blk.content));
+        }
+      }
+    } else if (profile.category === "openai") {
+      const scanItems =
+        openAiCompletedOutput ??
+        Array.from(rawOpenAiOutputItemsMap.entries())
+          .sort(([a], [b]) => a - b)
+          .map(([, item]) => item);
+      if (scanItems.length > 0) {
+        const extracted = extractOpenAiContainerFiles(scanItems);
+        if (extracted.files.length > 0) {
+          pendingGeneratedFiles.push(...extracted.files);
+        }
+        for (const cid of extracted.containerIds) {
+          openAiCodeInterpreterContainerIds.add(cid);
+        }
+      }
+    }
+
+    const containersToProbe =
+      profile.category === "openai" && images.length === 0
+        ? Array.from(openAiCodeInterpreterContainerIds)
+        : [];
+    if (
+      !signal?.aborted &&
+      (pendingGeneratedFiles.length > 0 || containersToProbe.length > 0)
+    ) {
+      const downloadedImages = await downloadProviderGeneratedImages({
+        profile,
+        apiKey,
+        files: pendingGeneratedFiles,
+        openAiContainerIdsToProbe: containersToProbe,
+        fetchImpl,
+        signal,
+        abortControllerCtor: AbortCtor,
+      });
+      for (const img of downloadedImages) {
+        images.push(img);
+        callbacks?.onImageOutput?.(img);
+      }
+    }
 
     callbacks?.onDiagnostic?.({
       kind: "step_complete",

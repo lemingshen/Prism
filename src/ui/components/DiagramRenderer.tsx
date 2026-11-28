@@ -6,7 +6,13 @@ import type {
   MermaidDiagramSvg,
   MermaidFlowNode,
 } from "../../core/markdown/mermaidSvg";
-import type { ChartVisualSpec, DelimitedTableSpec } from "../../core/markdown/multimodalVisuals";
+import {
+  computeNiceAxisTicks,
+  formatChartTickValue,
+  wrapChartAxisLabel,
+  type ChartVisualSpec,
+  type DelimitedTableSpec,
+} from "../../core/markdown/multimodalVisuals";
 import { useI18n } from "../i18nContext";
 import { CheckIcon, CopyIcon, DownloadIcon, EyeIcon, NoteIcon } from "./Icons";
 
@@ -1503,27 +1509,25 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
   }
 
   const showLegend = datasets.length > 1;
-  const width = Math.max(400, 100 + Math.max(labels.length, 5) * 58);
-  const height = 258 + (showLegend ? 22 : 0) + (xLabel ? 14 : 0);
-  const padL = 56;
-  const padR = 22;
-  const padT = (title ? 34 : 16) + (showLegend ? 20 : 0);
-  const padB = 38 + (xLabel ? 14 : 0);
-  const plotW = width - padL - padR;
-  const plotH = height - padT - padB;
+  const padL = yLabel ? 62 : 52;
+  const padR = 24;
 
   if (chartType === "scatter") {
+    const width = 500;
+    const height = 280 + (showLegend ? 22 : 0) + (xLabel ? 16 : 0);
+    const padT = (title ? 34 : 16) + (showLegend ? 22 : 0);
+    const padB = 38 + (xLabel ? 16 : 0);
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
     const allPts = datasets.flatMap((d) => d.points ?? []);
     const xs = allPts.map((p) => p.x);
     const ys = allPts.map((p) => p.y);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const minY = Math.min(...ys);
-    const maxY = Math.max(...ys);
-    const rx = Math.max(1e-6, maxX - minX);
-    const ry = Math.max(1e-6, maxY - minY);
-    const toX = (x: number) => padL + ((x - minX) / rx) * plotW;
-    const toY = (y: number) => padT + plotH - ((y - minY) / ry) * plotH;
+    const xAxis = computeNiceAxisTicks(Math.min(...xs), Math.max(...xs), 4);
+    const yAxis = computeNiceAxisTicks(Math.min(...ys), Math.max(...ys), 4);
+    const rx = Math.max(1e-6, xAxis.max - xAxis.min);
+    const ry = Math.max(1e-6, yAxis.max - yAxis.min);
+    const toX = (x: number) => padL + ((x - xAxis.min) / rx) * plotW;
+    const toY = (y: number) => padT + plotH - ((y - yAxis.min) / ry) * plotH;
 
     return (
       <svg class="prism-mermaid-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
@@ -1532,18 +1536,33 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
             {title}
           </text>
         )}
-        {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
-          const yVal = minY + ry * frac;
+        {yAxis.ticks.map((yVal, idx) => {
           const y = toY(yVal);
           return (
-            <g key={idx}>
+            <g key={`sy-${idx}`}>
               <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--prism-border)" stroke-dasharray="3 3" />
               <text x={padL - 8} y={y + 3.5} text-anchor="end" font-size="10" fill="var(--prism-muted)">
-                {Number.isInteger(yVal) ? String(yVal) : yVal.toFixed(1)}
+                {formatChartTickValue(yVal)}
               </text>
             </g>
           );
         })}
+        {xAxis.ticks.map((xVal, idx) => {
+          const x = toX(xVal);
+          return (
+            <text
+              key={`sx-${idx}`}
+              x={x}
+              y={padT + plotH + 16}
+              text-anchor="middle"
+              font-size="10"
+              fill="var(--prism-muted)"
+            >
+              {formatChartTickValue(xVal)}
+            </text>
+          );
+        })}
+        <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="var(--prism-border-strong)" />
         <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="var(--prism-border-strong)" />
         {datasets.map((ds, dIdx) =>
           (ds.points ?? []).map((p, pIdx) => (
@@ -1566,12 +1585,12 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
         )}
         {yLabel && (
           <text
-            x={14}
+            x={15}
             y={padT + plotH / 2}
             text-anchor="middle"
             font-size="10.5"
             fill="var(--prism-text-secondary)"
-            transform={`rotate(-90 14 ${padT + plotH / 2})`}
+            transform={`rotate(-90 15 ${padT + plotH / 2})`}
           >
             {yLabel}
           </text>
@@ -1581,72 +1600,147 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
   }
 
   const allVals = datasets.flatMap((d) => d.values);
-  const yMin = Math.min(0, ...allVals);
-  const rawMax = Math.max(...allVals);
-  const yMax = rawMax === yMin ? yMin + 10 : rawMax * 1.1;
+  const rawMin = Math.min(0, ...allVals);
+  const rawMax = Math.max(0, ...allVals);
+  const yAxis = computeNiceAxisTicks(rawMin, rawMax, 4);
+  const yMin = yAxis.min;
+  const yMax = yAxis.max;
   const range = Math.max(1e-6, yMax - yMin);
-  const toY = (v: number) => padT + plotH - ((v - yMin) / range) * plotH;
+
+  const slotMinW =
+    chartType === "bar" ? Math.max(88, datasets.length * 28 + 30) : Math.max(72, 82);
+  const width = Math.max(
+    460,
+    Math.min(920, padL + padR + Math.max(labels.length, 4) * slotMinW),
+  );
+  const plotW = width - padL - padR;
   const stepX = plotW / Math.max(1, labels.length);
+
+  // Wrap category labels into up to 3 lines based on the real horizontal slot width
+  const maxCharsPerLine = Math.max(8, Math.min(18, Math.floor((stepX - 8) / 5.5)));
+  const wrappedLabels = labels.map((lbl) => wrapChartAxisLabel(lbl, maxCharsPerLine, 3));
+  const maxLabelLines = Math.max(1, ...wrappedLabels.map((lines) => lines.length));
+
+  // Build centered, auto-wrapping legend rows so series names never collide or overflow
+  const legendRows: Array<Array<{ ds: ChartVisualSpec["datasets"][number]; width: number; text: string }>> = [];
+  if (showLegend) {
+    let currentRow: Array<{ ds: ChartVisualSpec["datasets"][number]; width: number; text: string }> = [];
+    let currentRowW = 0;
+    for (const ds of datasets) {
+      const text = ds.label.length > 24 ? `${ds.label.slice(0, 23)}…` : ds.label;
+      const itemW = 16 + text.length * 6.2 + 16;
+      if (currentRow.length > 0 && currentRowW + itemW > plotW) {
+        legendRows.push(currentRow);
+        currentRow = [];
+        currentRowW = 0;
+      }
+      currentRow.push({ ds, width: itemW, text });
+      currentRowW += itemW;
+    }
+    if (currentRow.length > 0) legendRows.push(currentRow);
+  }
+
+  const groupW = Math.min(56, stepX * 0.7);
+  const singleW = groupW / Math.max(1, datasets.length);
+  const barWidth = Math.max(5, singleW - (datasets.length > 1 ? 3 : 2));
+  const showBarValues =
+    chartType === "bar" && barWidth >= 14 && labels.length * datasets.length <= 24;
+
+  const titleBlockH = title ? 28 : 8;
+  const legendBlockH = legendRows.length > 0 ? legendRows.length * 18 + 6 : 0;
+  const padT = titleBlockH + legendBlockH + (showBarValues ? 18 : 10);
+  const plotH = 196;
+  const padB = 18 + maxLabelLines * 13 + (xLabel ? 18 : 6);
+  const height = padT + plotH + padB;
+
+  const toY = (v: number) => padT + plotH - ((v - yMin) / range) * plotH;
+  const zeroY = toY(Math.max(yMin, Math.min(yMax, 0)));
 
   return (
     <svg class="prism-mermaid-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height}>
       {title && (
-        <text x={width / 2} y={20} text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--prism-text)">
+        <text x={width / 2} y={19} text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--prism-text)">
           {title}
         </text>
       )}
-      {showLegend && (
-        <g>
-          {datasets.map((ds, idx) => {
-            const lx = padL + idx * 112;
-            const ly = title ? 36 : 16;
-            return (
-              <g key={`lg-${idx}`}>
-                <rect x={lx} y={ly - 8} width={10} height={10} rx={2.5} fill={ds.color} />
-                <text x={lx + 15} y={ly} font-size="10.5" fill="var(--prism-text-secondary)">
-                  {ds.label.slice(0, 14)}
-                </text>
-              </g>
-            );
-          })}
-        </g>
-      )}
-      {[0, 0.25, 0.5, 0.75, 1].map((frac, idx) => {
-        const val = yMin + range * frac;
-        const y = toY(val);
+      {legendRows.map((row, rowIdx) => {
+        const totalRowW = row.reduce((sum, item) => sum + item.width, 0) - 16;
+        let cursorX = padL + Math.max(0, (plotW - totalRowW) / 2);
+        const ly = titleBlockH + 11 + rowIdx * 18;
         return (
-          <g key={idx}>
-            <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--prism-border)" stroke-dasharray="3 3" />
+          <g key={`lgr-${rowIdx}`}>
+            {row.map((item, idx) => {
+              const x = cursorX;
+              cursorX += item.width;
+              return (
+                <g key={`lg-${rowIdx}-${idx}`}>
+                  <rect x={x} y={ly - 8} width={10} height={10} rx={2.5} fill={item.ds.color} />
+                  <text x={x + 14} y={ly} font-size="10.5" font-weight="500" fill="var(--prism-text-secondary)">
+                    {item.text}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      {yAxis.ticks.map((val, idx) => {
+        const y = toY(val);
+        const isZero = Math.abs(val) < 1e-9;
+        return (
+          <g key={`yt-${idx}`}>
+            <line
+              x1={padL}
+              y1={y}
+              x2={padL + plotW}
+              y2={y}
+              stroke={isZero ? "var(--prism-border-strong)" : "var(--prism-border)"}
+              stroke-dasharray={isZero ? undefined : "3 3"}
+            />
             <text x={padL - 8} y={y + 3.5} text-anchor="end" font-size="10" fill="var(--prism-muted)">
-              {Number.isInteger(val) ? String(val) : val.toFixed(1)}
+              {formatChartTickValue(val)}
             </text>
           </g>
         );
       })}
+      <line x1={padL} y1={padT} x2={padL} y2={padT + plotH} stroke="var(--prism-border-strong)" />
       <line x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} stroke="var(--prism-border-strong)" />
 
       {chartType === "bar" &&
-        datasets.map((ds, dIdx) => {
-          const groupW = Math.min(40, stepX * 0.68);
-          const singleW = groupW / Math.max(1, datasets.length);
-          const zeroY = toY(Math.max(yMin, 0));
-          return ds.values.map((v, i) => {
-            const x = padL + i * stepX + (stepX - groupW) / 2 + dIdx * singleW;
+        datasets.map((ds, dIdx) =>
+          ds.values.map((v, i) => {
+            const x = padL + i * stepX + (stepX - groupW) / 2 + dIdx * singleW + 1;
             const y = toY(v);
+            const rectY = Math.min(y, zeroY);
+            const rectH = Math.max(v === 0 ? 1 : 2, Math.abs(zeroY - y));
+            const valLabelY = v >= 0 ? rectY - 4 : rectY + rectH + 10;
             return (
-              <rect
-                key={`bar-${dIdx}-${i}`}
-                x={x}
-                y={Math.min(y, zeroY)}
-                width={Math.max(4, singleW - 2)}
-                height={Math.max(2, Math.abs(zeroY - y))}
-                rx={3}
-                fill={ds.color}
-                fill-opacity="0.88"
-              />
+              <g key={`bar-${dIdx}-${i}`}>
+                <rect
+                  x={x}
+                  y={rectY}
+                  width={barWidth}
+                  height={rectH}
+                  rx={3}
+                  fill={ds.color}
+                  fill-opacity="0.9"
+                />
+                {showBarValues && (
+                  <text
+                    x={x + barWidth / 2}
+                    y={valLabelY}
+                    text-anchor="middle"
+                    font-size="9.5"
+                    font-weight="600"
+                    fill="var(--prism-text-secondary)"
+                  >
+                    {formatChartTickValue(v)}
+                  </text>
+                )}
+              </g>
             );
-          });
-        })}
+          }),
+        )}
 
       {(chartType === "line" || chartType === "area") &&
         datasets.map((ds, dIdx) => {
@@ -1655,10 +1749,9 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
             y: toY(v),
           }));
           const lineD = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
-          const baseY = toY(Math.max(yMin, 0));
           const areaD =
             pts.length > 0
-              ? `${lineD} L ${pts[pts.length - 1]!.x} ${baseY} L ${pts[0]!.x} ${baseY} Z`
+              ? `${lineD} L ${pts[pts.length - 1]!.x} ${zeroY} L ${pts[0]!.x} ${zeroY} Z`
               : "";
           return (
             <g key={`ln-${dIdx}`}>
@@ -1681,31 +1774,39 @@ function ChartSpecSvgView({ chart }: { chart: ChartVisualSpec }): JSX.Element {
           );
         })}
 
-      {labels.map((lbl, i) => (
-        <text
-          key={i}
-          x={padL + i * stepX + stepX / 2}
-          y={padT + plotH + 17}
-          text-anchor="middle"
-          font-size="10.5"
-          fill="var(--prism-text-secondary)"
-        >
-          {lbl.slice(0, 12)}
-        </text>
-      ))}
+      {wrappedLabels.map((lines, i) => {
+        const cx = padL + i * stepX + stepX / 2;
+        return (
+          <text
+            key={`xl-${i}`}
+            x={cx}
+            y={padT + plotH + 15}
+            text-anchor="middle"
+            font-size="10"
+            fill="var(--prism-text-secondary)"
+          >
+            {lines.map((line, lIdx) => (
+              <tspan key={lIdx} x={cx} dy={lIdx === 0 ? "0" : "12.5"}>
+                {line}
+              </tspan>
+            ))}
+          </text>
+        );
+      })}
       {xLabel && (
-        <text x={padL + plotW / 2} y={height - 8} text-anchor="middle" font-size="10.5" fill="var(--prism-text-secondary)">
+        <text x={padL + plotW / 2} y={height - 6} text-anchor="middle" font-size="10.5" font-weight="500" fill="var(--prism-text-secondary)">
           {xLabel}
         </text>
       )}
       {yLabel && (
         <text
-          x={14}
+          x={15}
           y={padT + plotH / 2}
           text-anchor="middle"
           font-size="10.5"
+          font-weight="500"
           fill="var(--prism-text-secondary)"
-          transform={`rotate(-90 14 ${padT + plotH / 2})`}
+          transform={`rotate(-90 15 ${padT + plotH / 2})`}
         >
           {yLabel}
         </text>

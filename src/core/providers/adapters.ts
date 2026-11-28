@@ -43,6 +43,13 @@ export interface ToolCallDelta {
   argumentsFull?: string;
 }
 
+export interface ProviderGeneratedFileRef {
+  provider: "claude" | "openai";
+  fileId: string;
+  containerId?: string;
+  filename?: string;
+}
+
 export interface ParsedStreamChunk {
   textDelta?: string;
   reasoningDelta?: string;
@@ -68,7 +75,12 @@ export interface ParsedStreamChunk {
   /** Verbatim OpenRouter `delta.reasoning_details` objects for lossless multi-turn reasoning replay */
   openAiReasoningDetailsDelta?: Array<Record<string, unknown>>;
   image?: GeneratedImageOutput;
+  extraImages?: GeneratedImageOutput[];
   audio?: GeneratedAudioOutput;
+  /** Container/sandbox file references emitted by server-side Code Execution / Code Interpreter tools */
+  generatedFiles?: ProviderGeneratedFileRef[];
+  /** OpenAI Code Interpreter container ID seen in `code_interpreter_call` items (for fallback file discovery) */
+  openAiCodeInterpreterContainerId?: string;
   toolCallDeltas?: ToolCallDelta[];
   completedToolCalls?: ToolCall[];
   /** Live status updates for provider-executed built-in server tools */
@@ -143,6 +155,142 @@ function parseDataImageUri(uri: unknown): GeneratedImageOutput | null {
     mimeType: match[1].toLowerCase(),
     dataBase64: match[2].replace(/\s+/g, ""),
   };
+}
+
+/**
+ * Recursively extracts Anthropic server-side Code Execution generated file IDs
+ * (`bash_code_execution_output` / `code_execution_output` blocks carrying `file_id`)
+ * from `*_tool_result` content payloads.
+ */
+export function extractClaudeCodeExecutionFiles(content: unknown): ProviderGeneratedFileRef[] {
+  const out: ProviderGeneratedFileRef[] = [];
+  const seen = new Set<string>();
+
+  const walk = (node: unknown, depth: number): void => {
+    if (!node || depth > 5) return;
+    if (Array.isArray(node)) {
+      for (const entry of node) {
+        walk(entry, depth + 1);
+      }
+      return;
+    }
+    if (typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    const rawFileId = typeof rec.file_id === "string" ? rec.file_id.trim() : "";
+    if (rawFileId && !seen.has(rawFileId)) {
+      seen.add(rawFileId);
+      const rawName =
+        typeof rec.filename === "string"
+          ? rec.filename.trim()
+          : typeof rec.name === "string"
+            ? rec.name.trim()
+            : "";
+      out.push({
+        provider: "claude",
+        fileId: rawFileId,
+        ...(rawName ? { filename: rawName } : {}),
+      });
+    }
+    if (rec.content !== undefined) {
+      walk(rec.content, depth + 1);
+    }
+    if (rec.files !== undefined) {
+      walk(rec.files, depth + 1);
+    }
+    if (rec.outputs !== undefined) {
+      walk(rec.outputs, depth + 1);
+    }
+  };
+
+  walk(content, 0);
+  return out;
+}
+
+/**
+ * Extracts OpenAI Responses API `container_file_citation` references and `code_interpreter_call`
+ * container IDs from output items (either streamed `output_item.done` or `response.completed`).
+ */
+export function extractOpenAiContainerFiles(
+  items: ReadonlyArray<Record<string, unknown>>,
+): {
+  files: ProviderGeneratedFileRef[];
+  containerIds: string[];
+} {
+  const files: ProviderGeneratedFileRef[] = [];
+  const seenFiles = new Set<string>();
+  const containerIds: string[] = [];
+  const seenContainers = new Set<string>();
+
+  const pushFile = (containerId: string, fileId: string, filename?: string) => {
+    const cid = containerId.trim();
+    const fid = fileId.trim();
+    if (!cid || !fid) return;
+    const key = `${cid}:${fid}`;
+    if (seenFiles.has(key)) return;
+    seenFiles.add(key);
+    const cleanName = filename?.trim();
+    files.push({
+      provider: "openai",
+      containerId: cid,
+      fileId: fid,
+      ...(cleanName ? { filename: cleanName } : {}),
+    });
+  };
+
+  const pushContainer = (containerId: unknown) => {
+    if (typeof containerId !== "string") return;
+    const cid = containerId.trim();
+    if (!cid || seenContainers.has(cid)) return;
+    seenContainers.add(cid);
+    containerIds.push(cid);
+  };
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const itemType = typeof item.type === "string" ? item.type : "";
+    if (itemType === "code_interpreter_call") {
+      const parentCid = typeof item.container_id === "string" ? item.container_id.trim() : "";
+      if (parentCid) pushContainer(parentCid);
+      if (Array.isArray(item.outputs)) {
+        for (const rawOut of item.outputs) {
+          if (!rawOut || typeof rawOut !== "object") continue;
+          const outRec = rawOut as Record<string, unknown>;
+          const cid =
+            typeof outRec.container_id === "string" && outRec.container_id.trim()
+              ? outRec.container_id.trim()
+              : parentCid;
+          const fid = typeof outRec.file_id === "string" ? outRec.file_id.trim() : "";
+          const fname = typeof outRec.filename === "string" ? outRec.filename : undefined;
+          if (cid && fid) {
+            pushFile(cid, fid, fname);
+          }
+        }
+      }
+    } else if (itemType === "message" && Array.isArray(item.content)) {
+      for (const rawPart of item.content) {
+        if (!rawPart || typeof rawPart !== "object") continue;
+        const part = rawPart as Record<string, unknown>;
+        if (!Array.isArray(part.annotations)) continue;
+        for (const rawAnn of part.annotations) {
+          if (!rawAnn || typeof rawAnn !== "object") continue;
+          const ann = rawAnn as Record<string, unknown>;
+          if (
+            ann.type === "container_file_citation" &&
+            typeof ann.container_id === "string" &&
+            typeof ann.file_id === "string"
+          ) {
+            pushFile(
+              ann.container_id,
+              ann.file_id,
+              typeof ann.filename === "string" ? ann.filename : undefined,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  return { files, containerIds };
 }
 
 const ANTHROPIC_BUDGET_MAP: Record<Exclude<ReasoningEffort, "off">, number> = {
@@ -1885,6 +2033,11 @@ export function parseProviderSseEvent(
           }
         }
 
+        const generatedFiles = extractClaudeCodeExecutionFiles(block.content);
+        if (!summary && generatedFiles.length > 0) {
+          summary = `${generatedFiles.length} output file${generatedFiles.length === 1 ? "" : "s"}`;
+        }
+
         return {
           serverToolActivities: [
             {
@@ -1895,6 +2048,7 @@ export function parseProviderSseEvent(
             },
           ],
           ...(webSources.length > 0 ? { webSources } : {}),
+          ...(generatedFiles.length > 0 ? { generatedFiles } : {}),
           anthropicBlockStart,
         };
       }
@@ -2217,10 +2371,38 @@ export function parseProviderSseEvent(
       return parsed.delta.length > 0 ? { textDelta: parsed.delta } : null;
     }
     if (responseEventType === "response.output_text.annotation.added") {
-      const ann = parsed.annotation as { type?: string; url?: string; title?: string } | undefined;
+      const ann = parsed.annotation as
+        | {
+            type?: string;
+            url?: string;
+            title?: string;
+            container_id?: string;
+            file_id?: string;
+            filename?: string;
+          }
+        | undefined;
       if (ann?.type === "url_citation") {
         const src = normalizeWebSource(ann.url, ann.title, true);
         return src ? { webSources: [src] } : null;
+      }
+      if (
+        ann?.type === "container_file_citation" &&
+        typeof ann.container_id === "string" &&
+        ann.container_id.trim() &&
+        typeof ann.file_id === "string" &&
+        ann.file_id.trim()
+      ) {
+        const fname = typeof ann.filename === "string" ? ann.filename.trim() : "";
+        return {
+          generatedFiles: [
+            {
+              provider: "openai",
+              containerId: ann.container_id.trim(),
+              fileId: ann.file_id.trim(),
+              ...(fname ? { filename: fname } : {}),
+            },
+          ],
+        };
       }
       return null;
     }
@@ -2372,13 +2554,18 @@ export function parseProviderSseEvent(
         };
       }
       if (item?.type === "code_interpreter_call") {
-        let outImage: GeneratedImageOutput | undefined;
+        const parsedImages: GeneratedImageOutput[] = [];
         let summary: string | undefined;
+        const containerId =
+          typeof (rawItem as { container_id?: unknown } | undefined)?.container_id === "string"
+            ? String((rawItem as { container_id?: string }).container_id).trim()
+            : "";
+        const extracted = rawItem ? extractOpenAiContainerFiles([rawItem]) : { files: [], containerIds: [] };
         if (Array.isArray(item.outputs)) {
           for (const output of item.outputs) {
             if (output.type === "image" && output.url) {
               const parsedImg = parseDataImageUri(output.url);
-              if (parsedImg) outImage = parsedImg;
+              if (parsedImg) parsedImages.push(parsedImg);
             } else if (output.type === "logs" && typeof output.logs === "string" && output.logs.trim()) {
               summary = output.logs.trim().slice(0, 120);
             }
@@ -2393,9 +2580,21 @@ export function parseProviderSseEvent(
               ...(summary ? { summary } : {}),
             },
           ],
-          ...(outImage ? { image: outImage } : {}),
+          ...(parsedImages.length > 0 ? { image: parsedImages[0] } : {}),
+          ...(parsedImages.length > 1 ? { extraImages: parsedImages.slice(1) } : {}),
+          ...(extracted.files.length > 0 ? { generatedFiles: extracted.files } : {}),
+          ...(containerId ? { openAiCodeInterpreterContainerId: containerId } : {}),
           openAiOutputItem,
         };
+      }
+      if (item?.type === "message" && rawItem) {
+        const extracted = extractOpenAiContainerFiles([rawItem]);
+        if (extracted.files.length > 0) {
+          return {
+            generatedFiles: extracted.files,
+            openAiOutputItem,
+          };
+        }
       }
       if (item?.type === "image_generation_call") {
         const rawFmt = (item.output_format || "png").toLowerCase();

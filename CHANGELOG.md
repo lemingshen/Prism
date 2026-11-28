@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-11-28
+
+### Fixed
+- **Inline Plots, Charts & Code Execution Image Outputs:**
+  - Added explicit inline multimodal visual guidance (`chart` JSON, `mermaid`, `dot`, `svg`, and `$OUTPUT_DIR` / container-file rules) to Prism's static system prompt so every model (Claude, OpenAI, Gemini, DeepSeek, OpenRouter, Ollama) renders quantitative plots directly inline instead of referencing inaccessible sandbox files like `table4_bar.png`.
+  - Added automatic image artifact retrieval for server-side Code Execution / Code Interpreter containers: Anthropic Claude `bash_code_execution_tool_result` (`file_id` via `GET /v1/files/{file_id}/content` with `anthropic-beta: files-api-2025-04-14`) and OpenAI Responses `container_file_citation` + `/containers/{container_id}/files` fallback, with magic-byte MIME sniffing so generated PNG/JPEG/WebP/GIF/SVG plots display directly in chat (while safely skipping non-image artifacts).
+  - Upgraded Prism's offline SVG grouped bar/line/area/scatter chart renderer with rounded Y-axis ticks, multi-line wrapped category labels (preventing shared-prefix truncation), bar value labels, centered auto-wrapping legends, and ECharts / Chart.js scale-title & chart-type alias parsing.
+
 ## [1.2.8] - 2026-11-28
 
 ### Fixed
