@@ -1162,7 +1162,7 @@ export function SettingsApp(): JSX.Element {
           <div class="prism-prefs-nav-divider" aria-hidden="true" />
           <button
             type="button"
-            class="prism-prefs-nav-item prism-prefs-nav-external"
+            class="prism-prefs-nav-btn prism-prefs-nav-external"
             title={getOfficialDocsUrl(resolvedLocale)}
             onClick={() =>
               postToHost({
@@ -1172,9 +1172,13 @@ export function SettingsApp(): JSX.Element {
               })
             }
           >
-            <BookIcon size={15} />
-            <span class="prism-prefs-nav-label">{tr("updates.docsBtn")}</span>
-            <ExternalWindowIcon size={11} class="prism-prefs-nav-ext-icon" />
+            <span class="prism-prefs-nav-left">
+              <span class="prism-prefs-nav-icon">
+                <BookIcon size={15} />
+              </span>
+              <span class="prism-prefs-nav-label">{tr("updates.docsBtn")}</span>
+            </span>
+            <ExternalWindowIcon size={12} class="prism-prefs-nav-ext-icon" />
           </button>
         </nav>
 

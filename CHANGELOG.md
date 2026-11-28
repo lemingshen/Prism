@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-11-28
+
+### Fixed
+- **Settings Left-Rail Documentation Link Styling:**
+  - Fixed the **Documentation** link in Prism Settings to use `.prism-prefs-nav-btn` and `.prism-prefs-nav-left` / `.prism-prefs-nav-icon` alignment so it matches all other Settings navigation items seamlessly in both Light and Dark themes (instead of rendering with native Gecko default button styling), plus refined hover micro-animation and compact horizontal-bar divider support.
+
 ## [1.2.4] - 2026-11-28
 
 ### Added
