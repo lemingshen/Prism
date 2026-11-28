@@ -1,0 +1,15 @@
+[
+  {
+    "text": "使用指南",
+    "link": "/zh-HK/guide/getting-started",
+    "activeMatch": "^/zh-HK/guide/"
+  },
+  {
+    "text": "版本下載",
+    "link": "https://github.com/lemingshen/Prism/releases"
+  },
+  {
+    "text": "更新日誌",
+    "link": "https://github.com/lemingshen/Prism/blob/main/CHANGELOG.md"
+  }
+]

@@ -1,0 +1,45 @@
+---
+title: 常見問題與疑難排解
+description: 解答 Ollama 連線、Better BibTeX 引用鍵、PDF 傳送方式、語意索引與更新檢查等常見問題。
+---
+
+# 常見問題與疑難排解
+
+## 如何連接本機 Ollama 或 LM Studio？
+
+1. 啟動 Ollama（`ollama serve`，預設位址 `http://127.0.0.1:11434/v1`）或啟用 LM Studio 本機伺服器（`http://127.0.0.1:1234/v1`）。
+2. 前往 **Prism 設定 → API 供應商 → 新增供應商 → 其他（Others）**。
+3. 填入本機 Base URL（API 金鑰留空），點擊 **擷取模型**。
+4. 選擇已下載的本機模型（如 `qwen3:14b`、`llama3.3`、`deepseek-r1`）並儲存。
+
+若無法連線，請確認服務監聽於 `127.0.0.1` 且未被防火牆或系統代理阻擋。
+
+## 為何在另一部電腦上需要重新輸入 API 金鑰？
+
+這是 Prism 的核心安全設計：API 金鑰與 MCP 權杖僅加密存放於目前裝置的 **Zotero 登入管理員**中，絕不同步或寫入匯出備份。設定新裝置時，請先匯入「無金鑰設定備份」，再於本機重新填入金鑰。
+
+## Prism 如何決定 BibTeX 引用鍵？
+
+使用 **複製用於寫作 → LaTeX / Overleaf**、**Obsidian / Pandoc** 或 **已引用 BibTeX** 時，Prism 會優先從個人庫與群組庫讀取 **Better BibTeX** 引用鍵；若未安裝 Better BibTeX 或項目尚未指派引用鍵，則自動產生確定性的 `FirstAuthorYearTitleWord` 回退鍵。
+
+## 應該使用文字擷取還是原生 PDF／視覺傳送？
+
+- **文字擷取（預設）：** 速度最快、Token 成本最低，適用於所有純文字模型與大多數論文。
+- **原生 PDF／視覺：** 適合掃描 PDF、密集數學公式、多欄複雜表格或圖表為主的論文（Gemini、Claude 及視覺模型原生支援）。亦可隨時針對單一圖表使用 **框選識圖**。
+
+## 全庫搜尋找不到剛匯入的新論文？
+
+前往 **Prism 設定 → 語意索引（Semantic Index）** 檢查索引計數：
+
+- **Tier 1** 快速索引標題、摘要、筆記與標註。
+- **Tier 2** 深度索引 PDF 全文（可手動為目前論文／分類建立索引，或啟用開啟論文時自動建立 Tier 2 索引）。
+
+如剛批次匯入文獻，點擊 **重建索引** 即可立即更新。
+
+## 點擊「檢查更新」提示未能連線至 GitHub Releases？
+
+這通常代表目前網絡環境無法直連 `github.com`。請檢查網絡連線或 Zotero 代理設定，亦可手動前往 [GitHub Releases](https://github.com/lemingshen/Prism/releases) 下載最新 `.xpi`。
+
+## 如何回報錯誤或提出功能建議？
+
+開啟 **Prism 設定 → 意見回饋（Feedback）** 即可於 Zotero 內直接聯絡開發者，或前往 [GitHub Issues](https://github.com/lemingshen/Prism/issues) 提交回報。

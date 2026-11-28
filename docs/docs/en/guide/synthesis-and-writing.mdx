@@ -1,0 +1,74 @@
+---
+title: Multi-Paper Synthesis & Academic Writing
+description: Use customizable Library right-click actions, the Research Extraction Matrix window, and LaTeX/Obsidian/BibTeX copy formats.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Multi-Paper Synthesis & Academic Writing
+
+Beyond single-paper reading, Prism accelerates literature reviews, structured evidence extraction, and manuscript drafting.
+
+## Customizable Library `Prism Actions ▸`
+
+Right-click one or multiple papers in your Zotero Library and open the **`Prism Actions ▸`** submenu. Prism ships with **9 built-in workflows**:
+
+1. **Summarize** — Crisp structured overview with key contributions and limitations.
+2. **How does this fit into my library?** — Cross-references related papers already in your Zotero library.
+3. **Find similar papers** — Searches local library + open academic indexes (OpenAlex, arXiv, Semantic Scholar).
+4. **Auto-tag** — Proposes consistent Zotero tags with inline preview & approval.
+5. **Sort into collections** — Suggests matching collections in your library hierarchy.
+6. **Fix metadata** — Inspects missing DOIs, venues, years, and authors against Crossref.
+7. **Write a literature review** — Synthesizes 2+ selected papers with grounded citations.
+8. **Create a research table** — Launches the Research Extraction Matrix for selected items.
+9. **Compare selected papers** — Side-by-side multi-paper comparison in the Prism sidebar.
+
+Open **Settings → General Settings → Library Context Menu Actions** to **add**, **edit**, **reorder**, **toggle**, or **reset** actions—or bind any custom action to your favorite `/` skill.
+
+<DocScreenshot
+  name="library-prism-actions"
+  title="Zotero Library — Prism Actions Submenu"
+  caption="Launch 9 built-in or custom AI workflows directly from Zotero's Library right-click menu."
+  hint="Capture Zotero's Library view with a paper right-clicked showing the 'Prism Actions ▸' submenu expanded."
+/>
+
+## Dedicated Research Extraction Matrix
+
+Prism includes a dedicated standalone **Research Extraction Matrix** window designed for systematic reviews and comparative tables:
+
+- **Library-Wide Paper Picker:** Add papers from any collection or search across your entire library.
+- **Flexible Columns:** Use built-in academic presets (Research Question, Dataset, Method, Key Findings, Limitations) or define custom columns in any language.
+- **Citation-Backed Cells:** Every extracted value includes clickable page citations that jump straight back into Zotero's PDF reader.
+- **Saved Matrix History:** Revisit, edit, or append new papers to previous matrices anytime.
+- **One-Click Exports:** Export your completed table to **CSV**, **Excel (`.xlsx`)**, **Markdown**, **Word (`.docx`)**, or save it directly as a **Zotero Note**.
+
+<DocScreenshot
+  name="extraction-matrix"
+  title="Research Extraction Matrix Window"
+  caption="Extract structured, citation-backed comparison tables across dozens of papers and export to Excel, Word, CSV, or Markdown."
+  hint="Capture the standalone Research Extraction Matrix window showing multiple papers, extracted columns, page badges, and export options."
+/>
+
+## Academic Writing Copy Formats
+
+Click the **`⋯`** menu under any assistant response → **Copy for writing** to paste publication-ready markup directly into your manuscript:
+
+- **LaTeX / Overleaf:** Converts Markdown headings, bold/italic, nested lists, aligned tables, quotes, code blocks, and math (`$$...$$` → `\[...\]`) into Overleaf-compilable LaTeX, rewriting inline badges into `\cite[p.~4]{citekey}`.
+- **Obsidian / Pandoc:** Rewrites all inline citation formats into `[@citekey, p. 4]`, normalizes MathJax delimiters (`\(...\)` → `$...$`, `\[...\]` → `$$...$$`), and converts `<details>` blocks into foldable Obsidian callouts (`> [!note]-`).
+- **Cited BibTeX:** Copies clean `.bib` entries for every paper cited in that response.
+- **Copy Plain Text:** Strips Markdown formatting cleanly (converting tables into tab-separated rows) without breaking `snake_case` identifiers.
+
+:::tip Automatic Better BibTeX Detection
+If you use **Better BibTeX**, Prism automatically reads your configured citation keys across both personal and group libraries—falling back to deterministic `AuthorYearKeyword` keys when Better BibTeX is not installed.
+:::
+
+<DocScreenshot
+  name="academic-copy-menu"
+  title="Copy for Writing — LaTeX, Obsidian & BibTeX"
+  caption="Copy responses directly as Overleaf-ready LaTeX, Obsidian / Pandoc Markdown, or Cited BibTeX."
+  hint="Capture a Prism assistant message with the '⋯ → Copy for writing' submenu open."
+/>
+
+## Independent Bilingual Translation (`/translate`)
+
+Under **General Settings**, your **`/translate` Target Language** is completely independent from your general chat response language. For example, you can read and discuss papers in English while using `/translate` (or the Reader **Translate with Prism** popup) to produce crisp Chinese, Japanese, or Korean academic translations that preserve equations and terminology.

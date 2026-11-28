@@ -1,0 +1,72 @@
+---
+title: 供應商、模型路由與成本控制
+description: 連接雲端與本機大模型、按任務路由專用模型、啟用 Prompt Caching 並於本機追蹤花費。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 供應商、模型路由與成本控制
+
+Prism 採用徹底的 **BYOK（自備金鑰）** 架構：直接連接你所選的模型供應商或本機推理伺服器，零額外加價、無任何中轉代理。
+
+## 支援的模型供應商
+
+開啟 **Prism 設定 → API 供應商** 即可新增一個或多個模型設定：
+
+| 類別 | 代表供應商 | 說明 |
+| --- | --- | --- |
+| **OpenAI** | 官方 OpenAI API（`gpt-5*`、`o3*` 等） | 支援推理強度調整、視覺辨識、Prompt Caching 與原生工具 |
+| **Claude** | 官方 Anthropic API（`claude-sonnet-*`、`claude-opus-*`、`claude-haiku-*`） | 支援自適應／延伸思考、原生 PDF 傳送與 `cache_control` 快取斷點 |
+| **Google Gemini** | Gemini API（`gemini-2.5-*`、`gemini-3.*`） | 支援原生 PDF 多模態解析、隱式與顯式長文件上下文快取 |
+| **其他 / 本機模型** | DeepSeek、OpenRouter、自訂 OpenAI/Claude 相容閘道、**Ollama**、**LM Studio**、**vLLM** | 本機回環位址（`127.0.0.1` / `localhost`）無需填寫 API 金鑰 |
+
+:::tip 即時載入模型列表
+Prism 絕不硬編碼過時模型清單。儲存金鑰或本機網址後，Prism 會即時查詢你帳號可用的模型並按發布時間排序；亦可使用 **+ 新增模型** 手動釘選特定模型 ID。
+:::
+
+## 系統級本機加密金鑰儲存
+
+所有 API 金鑰與 MCP 認證權杖皆加密存放於本機 Zotero **登入管理員**（`Services.logins`）：**絕不經由 Zotero 同步**，亦**不會寫入匯出的設定備份檔**。
+
+## 按任務模型路由
+
+於 **Prism 設定 → 模型路由** 中，可為不同科研任務指派專屬模型：
+
+- **主對話模型（Chat）：** 深度精讀、同行評審與多文綜述。
+- **快速／低成本模型（Fast）：** 對話壓縮、中繼資料檢查與輕量抽取。
+- **視覺模型（Vision）：** 分析框選圖表、複雜公式與掃描 PDF 頁面。
+- **向量嵌入模型（Embeddings）：** 驅動本機語意索引（Tier 1 與 Tier 2）。
+
+啟用 **自動任務路由** 後，Prism 會在包含圖片輸入時自動切換至視覺模型，並確保工具呼叫與 MCP 回合使用支援工具呼叫的模型。
+
+<DocScreenshot
+  name="providers-and-routing"
+  title="設定 — API 供應商與模型路由"
+  caption="統一管理雲端與本機模型設定，並按對話、快速、視覺、嵌入角色靈活路由。"
+  hint="截圖佔位：Prism 設定 → API 供應商或模型路由介面。"
+/>
+
+## Prompt Caching 與本機花費儀表板
+
+### 供應商原生 Prompt Caching
+反覆追問一篇 30 頁長文時，啟用快取可大幅節省 Token 支出：
+
+- **Anthropic Claude：** 自動於系統指令、工具定義、附帶 PDF 與對話前綴加入 `cache_control` 斷點。
+- **OpenAI：** 採用確定性前綴排版並附帶無敏感資訊的 `prompt_cache_key`。
+- **Google Gemini：** 自動統計隱式快取命中（`cachedContentTokenCount`），並支援為大型 PDF 啟用顯式 `cachedContents` 快取。
+
+### 本機花費透明度
+開啟 **Prism 設定 → 花費與私隱** 即可檢視：
+
+- **今日 / 近 7 天 / 本月** 預估 API 花費與 Token 用量。
+- **Prompt 快取節省金額**與各模型消耗明細。
+- **每月軟預算提醒：** 可設定美元門檻，接近時顯示溫和且可關閉的提示。
+
+花費帳本僅留存於本機，**絕不記錄任何提問內容或論文正文**。
+
+<DocScreenshot
+  name="spend-dashboard"
+  title="設定 — 用量與預估花費儀表板"
+  caption="於本機清晰掌握預估花費、Prompt 快取節省額與各模型使用佔比。"
+  hint="截圖佔位：Prism 設定 → 花費與私隱中的用量與花費儀表板。"
+/>

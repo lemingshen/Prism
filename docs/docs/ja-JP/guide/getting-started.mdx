@@ -1,0 +1,65 @@
+---
+title: はじめに
+description: Zotero 7–10 への Prism インストール、初期設定、自動アップデートの手順を解説します。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# はじめに
+
+Prism は Zotero の右側サイドバーにネイティブ統合され、**ライブラリ画面**と **PDF / EPUB / Web スナップショットリーダー**の両方でシームレスに動作します。外部アカウント登録、中継サーバー、テレメトリは一切ありません。
+
+## 動作要件
+
+- **Zotero 7.0 – 10.\***（macOS / Windows / Linux）
+- いずれかの AI プロバイダーの API キー（OpenAI、Claude、Google Gemini、DeepSeek、OpenRouter 等）、**または**ローカルモデルサーバー（Ollama、LM Studio、vLLM）。
+
+## 1. `.xpi` プラグインのインストール
+
+1. [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest) から最新の `zotero-prism-<version>.xpi` をダウンロードします。
+2. Zotero を開き、**ツール → プラグイン（Tools → Plugins）** に進みます。
+3. 右上の歯車アイコン（**⚙**）をクリックし、**ファイルからプラグインをインストール…（Install Plugin From File…）** を選択します。
+4. ダウンロードした `.xpi` ファイルを選び、必要に応じて Zotero を再起動します。
+
+<DocScreenshot
+  name="install-plugins-manager"
+  title="Zotero プラグインマネージャー — ファイルからインストール"
+  caption="Zotero のプラグインマネージャーからダウンロードした .xpi をインストールします。"
+  hint="スクリーンショット枠：Zotero「ツール → プラグイン」の歯車メニューから「ファイルからプラグインをインストール…」を開いた状態。"
+/>
+
+## 2. 初回セットアップ
+
+右側ペインの Prism アイコンをクリックするか、**`Cmd + J`**（macOS）／**`Ctrl + J`**（Windows / Linux）でサイドバーを開きます。
+
+初回起動時には **3 ステップのオンボーディングカード** が表示されます：
+
+1. **表示言語を選択**（日本語、English US/UK、簡体字中国語、繁体字中国語、韓国語）。
+2. **AI プロバイダーを追加**（クラウド API キーまたはローカルの Ollama / LM Studio URL）し、利用可能な最新モデル一覧を取得。
+3. **チャットを開始**：開いている論文や選択中の文献についてすぐ質問できます。
+
+<DocScreenshot
+  name="onboarding-setup"
+  title="Prism 初回 3 ステップセットアップ"
+  caption="サイドバー内のガイドに沿って 2 分以内に最初のモデルを接続できます。"
+  hint="スクリーンショット枠：Prism サイドバーに表示される初回 3 ステップセットアップカード。"
+/>
+
+## 3. 自動アップデート
+
+すべてのリリースには **SHA-512** ハッシュ検証付きの Zotero 互換 `update.json` が公開されます。更新方法は 2 通りあります：
+
+### 方法 A：Prism 設定画面から 1 クリック更新
+1. **Prism 設定 → 一般設定 → バージョン情報とアップデート** を開きます。
+2. **アップデートを確認** をクリックします（**1 日 1 回の自動アップデート確認** もオンにできます）。
+3. 新バージョンが見つかると **vX.Y.Z をインストール** ボタンが表示されます。クリックすると Zotero の `AddonManager` 経由で SHA-512 検証・インストール・自動再読み込みが完了します。
+
+### 方法 B：Zotero のバックグラウンド自動更新
+Zotero の **ツール → プラグイン → ⚙ → プラグインを自動的に更新** を有効にしておくと、Zotero が定期的に最新版へ自動更新します。
+
+<DocScreenshot
+  name="in-app-update"
+  title="一般設定 — バージョン情報とアップデート"
+  caption="一般設定から SHA-512 検証済みの最新リリースを 1 クリックでインストールできます。"
+  hint="スクリーンショット枠：Prism 設定 → 一般設定の「バージョン情報とアップデート」カード。"
+/>

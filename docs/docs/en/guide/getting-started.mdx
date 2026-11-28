@@ -1,0 +1,65 @@
+---
+title: Getting Started
+description: Install Prism in Zotero 7–10, complete first-run setup, and enable automatic updates.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Getting Started
+
+Prism embeds directly into Zotero's right-hand sidebar across both the **Library** view and the **PDF / EPUB / Web Snapshot** reader — with zero external accounts, zero proxy servers, and zero telemetry.
+
+## Requirements
+
+- **Zotero 7.0 – 10.\*** on macOS, Windows, or Linux.
+- At least one AI provider API key (OpenAI, Anthropic Claude, Google Gemini, DeepSeek, OpenRouter, etc.) **or** a local model server (Ollama, LM Studio, vLLM).
+
+## 1. Install the `.xpi` Plugin
+
+1. Download the latest `zotero-prism-<version>.xpi` from [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest).
+2. Open Zotero and go to **Tools → Plugins** (or **Tools → Add-ons**).
+3. Click the gear icon (**⚙**) in the top-right corner and select **Install Plugin From File…**.
+4. Select the downloaded `.xpi` file and restart Zotero if prompted.
+
+<DocScreenshot
+  name="install-plugins-manager"
+  title="Zotero Plugins Manager — Install From File"
+  caption="Install the downloaded .xpi package from Zotero's Plugins Manager."
+  hint="Capture Zotero Tools → Plugins with the gear menu open highlighting 'Install Plugin From File…'."
+/>
+
+## 2. First-Run Setup
+
+Open the Prism sidebar from the right-hand pane icon or press **`Cmd + J`** (macOS) / **`Ctrl + J`** (Windows & Linux).
+
+On your first launch, Prism shows a guided **3-step onboarding card**:
+
+1. **Choose your language** (English US/UK, Simplified Chinese, Traditional Chinese, Japanese, or Korean).
+2. **Add an AI provider** (cloud API key or local Ollama/LM Studio endpoint) and fetch available models.
+3. **Start chatting** with the currently open paper or your selected library items.
+
+<DocScreenshot
+  name="onboarding-setup"
+  title="Prism 3-Step First-Run Onboarding"
+  caption="Follow the guided setup card in the Prism sidebar to connect your first model in under two minutes."
+  hint="Capture the Prism right-hand sidebar showing the 3-step onboarding card."
+/>
+
+## 3. Automatic Updates
+
+Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification. You can update in two automatic ways:
+
+### Option A: One-Click Update Inside Prism Settings
+1. Open **Prism Settings → General Settings → About & Updates**.
+2. Click **Check for Updates** (or toggle on **Automatic daily update check**).
+3. When a new version is available, click **Install vX.Y.Z**. Prism downloads, verifies the SHA-512 hash through Zotero's native `AddonManager`, installs the `.xpi`, and reloads automatically.
+
+### Option B: Zotero Background Auto-Updates
+Ensure **Tools → Plugins → ⚙ → Update Plugins Automatically** is enabled in Zotero. Zotero will periodically check and install new Prism releases automatically in the background.
+
+<DocScreenshot
+  name="in-app-update"
+  title="General Settings — About & Updates"
+  caption="Check for updates and install verified Prism releases in one click directly inside General Settings."
+  hint="Capture Prism Settings → General Settings scrolled to the About & Updates card."
+/>

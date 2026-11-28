@@ -1,0 +1,72 @@
+---
+title: Providers, Models & Cost Control
+description: Connect cloud or local LLMs, route tasks to specialized models, enable prompt caching, and track spend locally.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Providers, Models & Cost Control
+
+Prism follows a strict **Bring Your Own Key (BYOK)** architecture. You pay your model provider directly—or run completely free local models—with zero markup or intermediary servers.
+
+## Supported Providers
+
+Open **Prism Settings → API Providers** to add one or more provider profiles:
+
+| Family | Examples | Notes |
+| --- | --- | --- |
+| **OpenAI** | Official OpenAI API (`gpt-5*`, `o3*`, etc.) | Supports reasoning effort, vision, prompt caching, and native tools |
+| **Claude** | Official Anthropic API (`claude-sonnet-*`, `claude-opus-*`, `claude-haiku-*`) | Supports adaptive/extended thinking, PDF delivery, and `cache_control` breakpoints |
+| **Google Gemini** | Gemini API (`gemini-2.5-*`, `gemini-3.*`) | Supports native PDF multimodal input, implicit & explicit PDF context caching |
+| **Others / Local** | DeepSeek, OpenRouter, custom OpenAI/Claude gateways, **Ollama**, **LM Studio**, **vLLM** | No API key required for local loopback servers (`127.0.0.1` / `localhost`) |
+
+:::tip Live-Fetched Model Lists
+Prism never hardcodes stale model lists. After saving your key or local base URL, Prism fetches the live models available to your account and sorts them by release recency. Use **+ Add model** to pin any additional model ID.
+:::
+
+## OS-Encrypted Local Key Storage
+
+All API keys and MCP authentication tokens are encrypted and stored strictly locally in Zotero's **Login Manager** (`Services.logins`). Keys are **never synced** via Zotero Sync and **never included** in exported settings backups.
+
+## Task-Based Model Routing
+
+Under **Prism Settings → Model Routing**, you can assign specialized models to different roles:
+
+- **Chat (Primary):** Deep analysis, peer review, and synthesis.
+- **Fast / Cheap:** History compaction, quick metadata tasks, and lightweight extraction.
+- **Vision:** Inspecting cropped figures, equations, charts, and scanned PDF pages.
+- **Embeddings:** Powering Prism's device-local Semantic Index (Tier 1 & Tier 2).
+
+When **Auto Task Routing** is enabled, Prism automatically picks your Vision model for image-heavy prompts and keeps tool-calling or MCP turns on a tool-capable model.
+
+<DocScreenshot
+  name="providers-and-routing"
+  title="Settings — API Providers & Model Routing"
+  caption="Manage cloud and local LLM profiles and assign dedicated models per task role."
+  hint="Capture Prism Settings → API Providers or Model Routing showing configured providers and task slots."
+/>
+
+## Prompt Caching & Local Spend Dashboard
+
+### Provider-Native Prompt Caching
+Reading a 30-page paper across 15 follow-up questions can be expensive without caching. Prism automatically enables provider-native prompt caching (configurable in Settings):
+
+- **Anthropic Claude:** Ephemeral `cache_control` breakpoints across system instructions, tools, attached PDFs, and rolling conversation prefixes.
+- **OpenAI:** Deterministic prefix layout paired with an opaque, secret-free `prompt_cache_key`.
+- **Google Gemini:** Implicit cache-hit tracking (`cachedContentTokenCount`) plus opt-in explicit `cachedContents` caching for large PDFs.
+
+### Spend Transparency
+Open **Settings → Spend & Privacy** to monitor:
+
+- **Today / Last 7 Days / This Month** estimated spend and token counts.
+- **Prompt-cache savings** and per-model cost breakdowns.
+- **Monthly Soft Spend Alert:** Set an optional USD threshold to show a gentle, dismissible notice when approached.
+
+The spend ledger stays strictly on your device and **never records prompt or paper text**.
+
+<DocScreenshot
+  name="spend-dashboard"
+  title="Settings — Usage & Estimated Spend Dashboard"
+  caption="Monitor estimated API spend, prompt-cache savings, and per-model breakdowns locally on your device."
+  hint="Capture Prism Settings → Spend & Privacy showing the Spend Dashboard metrics and chart/breakdown."
+/>

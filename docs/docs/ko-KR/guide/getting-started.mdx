@@ -1,0 +1,65 @@
+---
+title: 시작하기
+description: Zotero 7–10에 Prism을 설치하고 초기 설정 및 자동 업데이트를 구성하는 방법을 안내합니다.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 시작하기
+
+Prism은 Zotero의 오른쪽 사이드바에 네이티브로 통합되어 **라이브러리**와 **PDF / EPUB / 웹 스냅샷 리더** 모두에서 동작합니다. 별도 계정, 외부 프록시 서버, 텔레메트리가 전혀 없습니다.
+
+## 시스템 요구 사항
+
+- **Zotero 7.0 – 10.\*** (macOS, Windows, Linux)
+- 하나 이상의 AI 공급자 API 키(OpenAI, Claude, Google Gemini, DeepSeek, OpenRouter 등) **또는** 로컬 모델 서버(Ollama, LM Studio, vLLM)
+
+## 1. `.xpi` 플러그인 설치
+
+1. [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest)에서 최신 `zotero-prism-<version>.xpi` 파일을 내려받습니다.
+2. Zotero를 열고 **도구 → 플러그인(Tools → Plugins)** 으로 이동합니다.
+3. 오른쪽 상단의 톱니바퀴 아이콘(**⚙**)을 클릭하고 **파일에서 플러그인 설치…(Install Plugin From File…)** 를 선택합니다.
+4. 내려받은 `.xpi` 파일을 선택하고 안내에 따라 설치를 마칩니다.
+
+<DocScreenshot
+  name="install-plugins-manager"
+  title="Zotero 플러그인 관리자 — 파일에서 설치"
+  caption="Zotero 플러그인 관리자에서 내려받은 .xpi 패키지를 설치합니다."
+  hint="스크린샷 자리표시자: Zotero 도구 → 플러그인에서 톱니바퀴 메뉴의 '파일에서 플러그인 설치…'를 연 화면."
+/>
+
+## 2. 첫 실행 설정
+
+오른쪽 패널의 Prism 아이콘을 클릭하거나 **`Cmd + J`**(macOS) / **`Ctrl + J`**(Windows & Linux)를 눌러 사이드바를 엽니다.
+
+첫 실행 시 **3단계 온보딩 카드**가 표시됩니다:
+
+1. **표시 언어 선택** (한국어, English US/UK, 간체 중국어, 번체 중국어, 일본어).
+2. **AI 공급자 추가** (클라우드 API 키 또는 로컬 Ollama / LM Studio 주소) 후 실시간 모델 목록 가져오기.
+3. **대화 시작**: 열려 있는 논문이나 선택한 라이브러리에 바로 질문하세요.
+
+<DocScreenshot
+  name="onboarding-setup"
+  title="Prism 3단계 첫 실행 온보딩"
+  caption="사이드바의 안내 카드를 따라 2분 안에 첫 모델을 연결할 수 있습니다."
+  hint="스크린샷 자리표시자: Prism 오른쪽 사이드바에 표시되는 3단계 초기 설정 카드."
+/>
+
+## 3. 자동 업데이트
+
+모든 Prism 릴리스는 **SHA-512** 무결성 검증이 포함된 Zotero 공식 `update.json` 매니페스트를 제공합니다. 두 가지 자동 업데이트 방식을 지원합니다:
+
+### 방법 A: Prism 설정 내 원클릭 업데이트
+1. **Prism 설정 → 일반 설정 → 정보 및 업데이트**로 이동합니다.
+2. **업데이트 확인**을 클릭합니다(**매일 자동 업데이트 확인**을 켤 수도 있습니다).
+3. 새 버전이 감지되면 **vX.Y.Z 설치** 버튼을 클릭하세요. Prism이 Zotero 네이티브 `AddonManager`로 다운로드, SHA-512 검증, 설치 및 자동 재로드를 완료합니다.
+
+### 방법 B: Zotero 백그라운드 자동 업데이트
+Zotero의 **도구 → 플러그인 → ⚙ → 플러그인 자동 업데이트**가 켜져 있으면 백그라운드에서 주기적으로 최신 버전을 자동 설치합니다.
+
+<DocScreenshot
+  name="in-app-update"
+  title="일반 설정 — 정보 및 업데이트"
+  caption="일반 설정에서 SHA-512 검증된 최신 릴리스를 원클릭으로 바로 설치하세요."
+  hint="스크린샷 자리표시자: Prism 설정 → 일반 설정 하단의 '정보 및 업데이트' 카드."
+/>

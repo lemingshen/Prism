@@ -1,0 +1,506 @@
+/* Prism Brand Tokens & Light/Dark Polish for Rspress v2 */
+
+:root {
+  --rp-c-brand: #4072e5;
+  --rp-c-brand-dark: #2e5bc7;
+  --rp-c-brand-darker: #2246a3;
+  --rp-c-brand-light: #5b89f0;
+  --rp-c-brand-lighter: #84a8f8;
+  --rp-c-brand-tint: rgba(64, 114, 229, 0.12);
+
+  --rp-home-hero-name-color: transparent;
+  --rp-home-hero-name-background: linear-gradient(125deg, #2554c7 0%, #4072e5 52%, #6b5ce7 100%);
+  --rp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(64, 114, 229, 0.24) 0%,
+    rgba(107, 92, 231, 0.12) 48%,
+    rgba(255, 255, 255, 0) 74%
+  );
+  --rp-home-hero-image-filter: blur(42px);
+
+  --prism-doc-surface: #ffffff;
+  --prism-doc-surface-soft: #f8fafc;
+  --prism-doc-surface-elevated: #ffffff;
+  --prism-doc-border: rgba(15, 23, 42, 0.1);
+  --prism-doc-border-strong: rgba(64, 114, 229, 0.28);
+  --prism-doc-text: #0f172a;
+  --prism-doc-text-muted: #475569;
+  --prism-doc-text-subtle: #64748b;
+  --prism-doc-shadow: 0 18px 48px -22px rgba(15, 23, 42, 0.18), 0 4px 14px -4px rgba(15, 23, 42, 0.06);
+  --prism-doc-dot-grid: radial-gradient(rgba(64, 114, 229, 0.16) 1px, transparent 1px);
+  --prism-doc-pill-bg: rgba(64, 114, 229, 0.08);
+  --prism-doc-pill-text: #2a55c2;
+  --prism-doc-cta-bg: linear-gradient(135deg, rgba(64, 114, 229, 0.09) 0%, rgba(107, 92, 231, 0.08) 100%);
+}
+
+html.dark,
+.dark {
+  --rp-c-brand: #6394ff;
+  --rp-c-brand-dark: #4b7df5;
+  --rp-c-brand-darker: #3a6be0;
+  --rp-c-brand-light: #85adff;
+  --rp-c-brand-lighter: #adc9ff;
+  --rp-c-brand-tint: rgba(99, 148, 255, 0.16);
+
+  --rp-home-hero-name-background: linear-gradient(125deg, #8ab4ff 0%, #6394ff 52%, #a78bfa 100%);
+  --rp-home-hero-image-background-image: radial-gradient(
+    circle,
+    rgba(99, 148, 255, 0.34) 0%,
+    rgba(139, 92, 246, 0.18) 48%,
+    rgba(15, 23, 42, 0) 74%
+  );
+  --rp-home-hero-image-filter: blur(52px);
+
+  --prism-doc-surface: #0f172a;
+  --prism-doc-surface-soft: #111c33;
+  --prism-doc-surface-elevated: rgba(15, 23, 42, 0.86);
+  --prism-doc-border: rgba(148, 163, 184, 0.18);
+  --prism-doc-border-strong: rgba(99, 148, 255, 0.36);
+  --prism-doc-text: #f8fafc;
+  --prism-doc-text-muted: #cbd5e1;
+  --prism-doc-text-subtle: #94a3b8;
+  --prism-doc-shadow: 0 24px 56px -22px rgba(2, 6, 23, 0.72), 0 6px 18px -6px rgba(2, 6, 23, 0.45);
+  --prism-doc-dot-grid: radial-gradient(rgba(148, 163, 184, 0.2) 1px, transparent 1px);
+  --prism-doc-pill-bg: rgba(99, 148, 255, 0.14);
+  --prism-doc-pill-text: #9bc0ff;
+  --prism-doc-cta-bg: linear-gradient(135deg, rgba(64, 114, 229, 0.16) 0%, rgba(139, 92, 246, 0.14) 100%);
+}
+
+/* Refine Rspress Home Feature cards subtly for Light & Dark elegance */
+.rp-home-feature-card,
+.rspress-home-feature-card {
+  border-radius: 16px !important;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease !important;
+}
+
+.rp-home-feature-card:hover,
+.rspress-home-feature-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--prism-doc-border-strong) !important;
+}
+
+/* ============================================================================
+ * Homepage Custom Showcase Container
+ * ========================================================================== */
+
+.prism-home-wrap {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 0 24px 72px;
+}
+
+.prism-home-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: -12px auto 34px;
+}
+
+.prism-home-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  background: var(--prism-doc-pill-bg);
+  color: var(--prism-doc-pill-text);
+  border: 1px solid var(--prism-doc-border-strong);
+}
+
+.prism-home-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.prism-home-section {
+  margin-top: 64px;
+}
+
+.prism-home-section-head {
+  text-align: center;
+  max-width: 680px;
+  margin: 0 auto 28px;
+}
+
+.prism-home-eyebrow {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rp-c-brand);
+  margin-bottom: 8px;
+}
+
+.prism-home-section-title {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--prism-doc-text);
+  border: 0 !important;
+  padding: 0 !important;
+}
+
+.prism-home-section-desc {
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.65;
+  color: var(--prism-doc-text-muted);
+}
+
+/* 3-Step Quick Start Grid */
+.prism-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.prism-step-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px 22px;
+  border-radius: 16px;
+  background: var(--prism-doc-surface-soft);
+  border: 1px solid var(--prism-doc-border);
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.prism-step-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--prism-doc-border-strong);
+  box-shadow: var(--prism-doc-shadow);
+}
+
+.prism-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--prism-doc-pill-bg);
+  color: var(--prism-doc-pill-text);
+  border: 1px solid var(--prism-doc-border-strong);
+}
+
+.prism-step-title {
+  margin: 2px 0 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--prism-doc-text);
+}
+
+.prism-step-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--prism-doc-text-muted);
+}
+
+/* Bento Privacy & Architecture Grid */
+.prism-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.prism-bento-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+  border-radius: 16px;
+  background: var(--prism-doc-surface);
+  border: 1px solid var(--prism-doc-border);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.prism-bento-card:hover {
+  border-color: var(--prism-doc-border-strong);
+  box-shadow: var(--prism-doc-shadow);
+}
+
+.prism-bento-tag {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--prism-doc-pill-bg);
+  color: var(--prism-doc-pill-text);
+}
+
+.prism-bento-title {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--prism-doc-text);
+}
+
+.prism-bento-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--prism-doc-text-muted);
+}
+
+/* Providers Strip */
+.prism-providers-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.prism-provider-chip {
+  padding: 8px 15px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--prism-doc-text);
+  background: var(--prism-doc-surface-soft);
+  border: 1px solid var(--prism-doc-border);
+}
+
+/* Bottom CTA Banner */
+.prism-home-cta {
+  margin-top: 64px;
+  padding: 40px 28px;
+  border-radius: 22px;
+  text-align: center;
+  background: var(--prism-doc-cta-bg);
+  border: 1px solid var(--prism-doc-border-strong);
+}
+
+.prism-home-cta-title {
+  margin: 0 0 10px;
+  font-size: clamp(22px, 2.8vw, 28px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--prism-doc-text);
+}
+
+.prism-home-cta-desc {
+  margin: 0 auto 24px;
+  max-width: 580px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--prism-doc-text-muted);
+}
+
+.prism-home-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.prism-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 22px;
+  border-radius: 999px;
+  font-size: 14.5px;
+  font-weight: 600;
+  text-decoration: none !important;
+  transition: transform 150ms ease, filter 150ms ease, border-color 150ms ease;
+}
+
+.prism-cta-btn:hover {
+  transform: translateY(-1px);
+}
+
+.prism-cta-btn-primary {
+  background: linear-gradient(135deg, #4072e5 0%, #2e5bc7 100%);
+  color: #ffffff !important;
+  box-shadow: 0 8px 22px -8px rgba(64, 114, 229, 0.65);
+}
+
+.prism-cta-btn-primary:hover {
+  filter: brightness(1.06);
+}
+
+.prism-cta-btn-secondary {
+  background: var(--prism-doc-surface);
+  color: var(--prism-doc-text) !important;
+  border: 1px solid var(--prism-doc-border);
+}
+
+.prism-cta-btn-secondary:hover {
+  border-color: var(--prism-doc-border-strong);
+}
+
+/* ============================================================================
+ * DocScreenshot Frame & Drop-In Placeholder (Light & Dark Theme Aware)
+ * ========================================================================== */
+
+.prism-shot-figure {
+  margin: 24px 0 28px;
+}
+
+.prism-shot-figure.is-hero {
+  margin: 0 auto 8px;
+  max-width: 1020px;
+}
+
+.prism-shot-frame {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--prism-doc-border);
+  background: var(--prism-doc-surface-elevated);
+  box-shadow: var(--prism-doc-shadow);
+}
+
+.prism-shot-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--prism-doc-surface-soft);
+  border-bottom: 1px solid var(--prism-doc-border);
+}
+
+.prism-shot-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-shot-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.prism-shot-dot.is-red {
+  background: #ff5f57;
+}
+
+.prism-shot-dot.is-yellow {
+  background: #febc2e;
+}
+
+.prism-shot-dot.is-green {
+  background: #28c840;
+}
+
+.prism-shot-chrome-title {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--prism-doc-text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-shot-chrome-spacer {
+  width: 42px;
+  flex-shrink: 0;
+}
+
+.prism-shot-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 !important;
+  border-radius: 0 !important;
+}
+
+.prism-shot-placeholder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 44px 24px;
+  min-height: 240px;
+  background-color: var(--prism-doc-surface);
+  background-image: var(--prism-doc-dot-grid);
+  background-size: 18px 18px;
+}
+
+.prism-shot-figure.is-hero .prism-shot-placeholder {
+  min-height: 340px;
+  padding: 56px 28px;
+}
+
+.prism-shot-ph-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--prism-doc-pill-bg);
+  color: var(--rp-c-brand);
+  border: 1px solid var(--prism-doc-border-strong);
+}
+
+.prism-shot-ph-title {
+  font-size: 15.5px;
+  font-weight: 650;
+  color: var(--prism-doc-text);
+  max-width: 540px;
+}
+
+.prism-shot-ph-hint {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--prism-doc-text-muted);
+  max-width: 560px;
+}
+
+.prism-shot-ph-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  color: var(--prism-doc-pill-text);
+  background: var(--prism-doc-pill-bg);
+  border: 1px dashed var(--prism-doc-border-strong);
+}
+
+.prism-shot-caption {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--prism-doc-text-subtle);
+}
+
+@media (max-width: 860px) {
+  .prism-steps-grid,
+  .prism-bento-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prism-home-wrap {
+    padding: 0 16px 56px;
+  }
+
+  .prism-home-cta {
+    padding: 32px 20px;
+  }
+}

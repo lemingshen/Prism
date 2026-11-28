@@ -2,6 +2,9 @@
 
 **Prism** (`zotero-prism`) is a native, zero-account, Bring-Your-Own-Key (BYOK) multimodal AI research assistant built for **Zotero 7–10**. It embeds directly into Zotero's right-hand sidebar across both the Library and Reader (PDF, EPUB, and Web Snapshots) with zero external servers, zero telemetry, and strict privacy guardrails.
 
+📖 **Online Documentation (EN / 简体中文 / 繁體中文 / 日本語 / 한국어):** [https://lemingshen.github.io/Prism/](https://lemingshen.github.io/Prism/)  
+📦 **Latest Release (`.xpi`):** [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest)
+
 ---
 
 ## Key Features
@@ -50,7 +53,7 @@
 5. Open the Prism sidebar from the right-hand pane icon (or press `Cmd/Ctrl + J`) and follow the 3-step setup card to add your API key or local Ollama endpoint.
 
 ### Automatic Updates
-Prism publishes Zotero-compatible `update.json` manifests (with SHA-512 verification) on every tagged release. Zotero's Add-ons Manager checks and installs updates automatically, and you can also enable the opt-in daily update indicator under **Prism Settings → General & Persona → About & Updates**.
+Prism publishes Zotero-compatible `update.json` manifests (with SHA-512 verification) on every tagged release. Update in 1 click inside **Prism Settings → General Settings → About & Updates** (`Check for Updates → Install`), or let Zotero's Add-ons Manager auto-update in the background.
 
 ---
 

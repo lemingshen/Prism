@@ -1,0 +1,65 @@
+---
+title: 快速开始
+description: 在 Zotero 7–10 中安装 Prism、完成首次引导配置并开启自动更新。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 快速开始
+
+Prism 直接嵌入 Zotero 的右侧边栏，无缝覆盖**文献库视图**与 **PDF / EPUB / 网页快照阅读器**——无需外部账号，无任何云端中转服务器，零遥测追踪。
+
+## 环境要求
+
+- **Zotero 7.0 – 10.\***（支持 macOS、Windows 与 Linux）。
+- 至少一个 AI 服务商 API 密钥（OpenAI、Claude、Google Gemini、DeepSeek、OpenRouter 等），**或者**一个本地模型服务（Ollama、LM Studio、vLLM）。
+
+## 1. 安装 `.xpi` 插件
+
+1. 前往 [GitHub Releases](https://github.com/lemingshen/Prism/releases/latest) 下载最新的 `zotero-prism-<version>.xpi`。
+2. 打开 Zotero，进入 **工具 → 插件（Tools → Plugins）**。
+3. 点击右上角齿轮图标（**⚙**），选择 **从文件安装插件…（Install Plugin From File…）**。
+4. 选中下载好的 `.xpi` 文件，按提示完成安装。
+
+<DocScreenshot
+  name="install-plugins-manager"
+  title="Zotero 插件管理器 — 从文件安装插件"
+  caption="在 Zotero 插件管理器中导入已下载的 .xpi 安装包。"
+  hint="截图占位：打开 Zotero「工具 → 插件」并展开右上角齿轮菜单中的「从文件安装插件…」。"
+/>
+
+## 2. 首次启动配置
+
+点击 Zotero 右侧边栏的 Prism 图标，或按快捷键 **`Cmd + J`**（macOS）/ **`Ctrl + J`**（Windows / Linux）打开侧边栏。
+
+首次启动时，Prism 会展示简洁的**三步引导卡片**：
+
+1. **选择界面语言**（简体中文、繁体中文、English US/UK、日本語、한국어）。
+2. **添加 AI 服务商**（填写云端 API 密钥或本地 Ollama / LM Studio 地址）并拉取实时可用模型列表。
+3. **开始对话**：直接向当前打开的论文或选中的文献提问。
+
+<DocScreenshot
+  name="onboarding-setup"
+  title="Prism 首次启动三步引导"
+  caption="按照侧边栏内的三步引导卡片，两分钟内即可连接首个模型开始阅读。"
+  hint="截图占位：Prism 右侧边栏中展示首次启动的三步配置引导卡片。"
+/>
+
+## 3. 自动更新
+
+每次发布的 Prism 版本都会生成带有 **SHA-512** 完整性校验的 Zotero 官方 `update.json` 清单。支持两种自动升级方式：
+
+### 方式一：在 Prism 设置内一键升级
+1. 打开 **Prism 设置 → 通用设置 → 关于与更新**。
+2. 点击 **检查更新**（也可开启 **每日自动检查更新**）。
+3. 检测到新版本后，点击 **安装 vX.Y.Z**。Prism 会调用 Zotero 原生 `AddonManager` 下载、校验 SHA-512 哈希、安装并自动热重载。
+
+### 方式二：Zotero 原生后台自动更新
+在 Zotero 中确认 **工具 → 插件 → ⚙ → 自动更新插件** 已勾选，Zotero 会在后台定期检测并自动安装新版本。
+
+<DocScreenshot
+  name="in-app-update"
+  title="通用设置 — 关于与更新"
+  caption="在通用设置中一键检查并直接安装经 SHA-512 校验的新版本。"
+  hint="截图占位：Prism 设置 → 通用设置底部的「关于与更新」卡片。"
+/>

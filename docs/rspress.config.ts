@@ -1,0 +1,108 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "@rspress/core";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const isProd = process.env.NODE_ENV === "production";
+const base = process.env.RSPRESS_BASE ?? (isProd ? "/Prism/" : "/");
+
+const rootPkgPath = path.resolve(__dirname, "..", "package.json");
+const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8")) as { version?: string };
+const prismVersion = String(rootPkg.version ?? "1.2.3").trim();
+
+const imagesDir = path.join(__dirname, "docs", "public", "images");
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
+const availableImages = fs.existsSync(imagesDir)
+  ? fs
+      .readdirSync(imagesDir)
+      .filter((name) => IMAGE_EXT_RE.test(name))
+      .sort()
+  : [];
+
+export default defineConfig({
+  root: path.join(__dirname, "docs"),
+  base,
+  lang: "en",
+  title: "Prism",
+  description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–10.",
+  icon: "/favicon.svg",
+  logo: "/logo.svg",
+  logoText: "Prism",
+  globalStyles: path.join(__dirname, "styles", "custom.css"),
+  mediumZoom: true,
+  sitemap: {
+    siteUrl: "https://lemingshen.github.io/Prism",
+  },
+  head: [
+    ["meta", { name: "theme-color", content: "#4072E5" }],
+    ["meta", { property: "og:title", content: "Prism — AI Research Assistant for Zotero" }],
+    [
+      "meta",
+      {
+        property: "og:description",
+        content:
+          "Local-first, BYOK multimodal AI research assistant for Zotero 7–10 with grounded click-to-jump citations, extraction matrices, LaTeX/Obsidian export, and strict privacy guardrails.",
+      },
+    ],
+  ],
+  locales: [
+    {
+      lang: "en",
+      label: "English (US)",
+      title: "Prism",
+      description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–10.",
+    },
+    {
+      lang: "zh-CN",
+      label: "简体中文",
+      title: "Prism",
+      description: "适用于 Zotero 7–10 的本地优先、BYOK 多模态 AI 科研助手。",
+    },
+    {
+      lang: "zh-HK",
+      label: "繁體中文",
+      title: "Prism",
+      description: "適用於 Zotero 7–10 的本機優先、BYOK 多模態 AI 科研助手。",
+    },
+    {
+      lang: "ja-JP",
+      label: "日本語",
+      title: "Prism",
+      description: "Zotero 7–10 向けのローカルファースト・BYOK マルチモーダル AI 研究アシスタント。",
+    },
+    {
+      lang: "ko-KR",
+      label: "한국어",
+      title: "Prism",
+      description: "Zotero 7–10을 위한 로컬 우선 BYOK 멀티모달 AI 연구 어시스턴트.",
+    },
+  ],
+  themeConfig: {
+    darkMode: true,
+    enableContentAnimation: true,
+    enableAppearanceAnimation: true,
+    enableScrollToTop: true,
+    socialLinks: [
+      {
+        icon: "github",
+        mode: "link",
+        content: "https://github.com/lemingshen/Prism",
+      },
+    ],
+    footer: {
+      message: "MIT Licensed · Built for Zotero 7–10 Researchers",
+    },
+    editLink: {
+      docRepoBaseUrl: "https://github.com/lemingshen/Prism/tree/main/docs/docs",
+    },
+  },
+  builderConfig: {
+    source: {
+      define: {
+        __PRISM_VERSION__: JSON.stringify(prismVersion),
+        __PRISM_DOC_IMAGES__: JSON.stringify(availableImages),
+      },
+    },
+  },
+});

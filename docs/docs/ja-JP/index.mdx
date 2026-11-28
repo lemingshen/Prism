@@ -1,0 +1,41 @@
+---
+pageType: home
+title: Prism — Zotero 向けローカルファースト AI 研究アシスタント
+hero:
+  name: Prism
+  text: Zotero に溶け込むローカルファースト AI 研究ワークスペース
+  tagline: Zotero 7–10 向けのネイティブ・アカウント不要・BYOK マルチモーダル AI アシスタント。クリックで原文へジャンプする引用、研究抽出マトリクス、LaTeX/Obsidian 出力、厳格なプライバシーガードレールを搭載。
+  image:
+    src: /logo.svg
+    alt: Prism ロゴ
+  actions:
+    - theme: brand
+      text: はじめる
+      link: /ja-JP/guide/getting-started
+    - theme: alt
+      text: 最新 .xpi をダウンロード
+      link: https://github.com/lemingshen/Prism/releases/latest
+features:
+  - title: マルチプロバイダー BYOK & ローカル LLM
+    details: OpenAI、Claude、Google Gemini、DeepSeek、OpenRouter やローカル Ollama / LM Studio に直接接続。タスク別モデルルーティング、Prompt Caching、ローカル費用追跡に対応。
+    icon: 🧠
+  - title: クリックで原文へジャンプする根拠付き引用
+    details: 回答内の各主張に番号付きインラインバッジを付与。ホバーで原文抜粋をプレビューし、クリックで Zotero の PDF・EPUB・Web スナップショット該当箇所へフラッシュ強調付きで移動します。
+    icon: 🎯
+  - title: 独立した研究抽出マトリクスウィンドウ
+    details: 複数論文を専用ウィンドウで横断比較。カスタム列、引用ジャンプ付きセル、履歴保存、CSV / Excel (.xlsx) / Markdown / Word (.docx) / Zotero ノート出力に対応します。
+    icon: 📊
+  - title: カスタマイズ可能な右クリック操作 & / スキル
+    details: ライブラリの右クリックメニューから 9 種の組み込みワークフローを即実行でき、自由に編集・追加可能。/peer-review、/lit-review、/translate など 20 種以上の SKILL.md に対応。
+    icon: ✨
+  - title: 学術執筆向けワンクリックコピー形式
+    details: Overleaf でそのままコンパイル可能な LaTeX（\cite[p.~4]{key}）、Obsidian / Pandoc（[@key, p. 4]）、Better BibTeX 連携の Cited BibTeX、プレーンテキスト形式で出力できます。
+    icon: 📝
+  - title: フェイルクローズのプライバシー保護 & 安全な Undo
+    details: API キーは OS 暗号化でローカルのみ保管。機密タグ・コレクションのクラウド送信を事前遮断し、すべての Zotero 書き込みはインライン確認＋ワンクリック Undo 可能です。
+    icon: 🛡️
+---
+
+import { HomeShowcase } from "../../components/HomeShowcase";
+
+<HomeShowcase lang="ja-JP" />

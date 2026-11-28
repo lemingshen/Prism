@@ -1,0 +1,66 @@
+---
+title: Skills, Agent Tools & MCP
+description: Run reusable slash skills, control safe Zotero mutations with Undo, use zero-key academic search, and connect MCP servers.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Skills, Agent Tools & MCP
+
+Prism goes beyond passive Q&A: it can run reusable research workflows, search open academic databases, safely organize your Zotero library, and connect to external tools via **Model Context Protocol (MCP)**.
+
+## Built-In `/` Skills & Custom `SKILL.md`
+
+Type **`/`** in the Prism composer to trigger structured workflows:
+
+| Skill | Purpose |
+| --- | --- |
+| `/peer-review` | Rigorous reviewer-style critique of methodology, claims, and missing baselines |
+| `/lit-review` | Synthesize multiple papers into a coherent, cited literature review |
+| `/translate` | Faithful academic translation preserving equations and technical terms |
+| `/polish` | Academic prose editing without altering scientific meaning |
+| `/explain` | Clear, intuitive breakdown of dense theorems, proofs, or figures |
+| `/tidy-up` | Audit metadata, suggest tags, and organize library items safely |
+| `/relate` | Discover conceptual links between the current paper and your library |
+
+Open **Settings → Skills** to inspect all 20+ built-in skills, create new custom skills, or import/export portable **`SKILL.md`** files (YAML frontmatter + Markdown instructions).
+
+## Safe Zotero Mutations (`Preview → Approve → Commit` + Undo)
+
+Prism can help you maintain your library through built-in tools:
+
+- Create **PDF highlights & annotations**
+- Create or edit **Zotero Notes**
+- Update bibliographic **metadata** (cross-checked against Crossref)
+- Assign **tags** and organize **collections**
+- Import **Open-Access papers** by DOI / arXiv ID
+
+Every write action displays an inline **Approval Card** showing the exact diff before anything touches Zotero. After committing, every batch stays **atomically undoable** with one click.
+
+Under **Settings → General Settings → Agent Tool Approval Policy**, you can choose **Ask approval** or **Auto-execute** independently for each mutation type.
+
+<DocScreenshot
+  name="skills-and-approval-card"
+  title="Slash Skills & Inline Approval Card"
+  caption="Trigger reusable / skills and preview every Zotero mutation inline with one-click Approve or Undo."
+  hint="Capture either the '/' skill command menu or an inline Approval Card showing a proposed Zotero annotation/tag/metadata edit with Approve & Undo controls."
+/>
+
+## Free Zero-Key Academic & Web Search
+
+Even if your LLM has no built-in web search—or you don't want to pay for a search API—Prism includes a built-in zero-key multi-engine search layer spanning:
+
+- **Academic Indexes:** OpenAlex, arXiv, Crossref, Semantic Scholar, PubMed
+- **General Knowledge:** Wikipedia, DuckDuckGo
+
+You can also connect your own **Tavily**, **Brave Search**, or self-hosted **SearXNG** endpoint under **Settings → MCP & Web**.
+
+## Model Context Protocol (MCP)
+
+Prism supports MCP in **both directions** under **Settings → MCP & Web**:
+
+### 1. Built-In Local MCP Server (Expose Zotero to External Agents)
+Enable Prism's loopback HTTP MCP server (`127.0.0.1`) so external AI tools—such as **Claude Code**, **Cursor**, **Antigravity**, or custom scripts—can search your Zotero library, read full PDF text, inspect annotations, and propose library updates safely with origin CSRF checks and bearer token protection.
+
+### 2. External MCP Client (Give Prism New Tools)
+Connect external MCP servers via **stdio** (local CLI tools) or **Streamable HTTP** to give Prism access to Obsidian vaults, Python sandboxes, lab databases, or custom institutional tools—each with independent Read and Write approval toggles.

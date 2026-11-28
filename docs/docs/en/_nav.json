@@ -1,0 +1,15 @@
+[
+  {
+    "text": "Guide",
+    "link": "/guide/getting-started",
+    "activeMatch": "^/guide/"
+  },
+  {
+    "text": "Releases",
+    "link": "https://github.com/lemingshen/Prism/releases"
+  },
+  {
+    "text": "Changelog",
+    "link": "https://github.com/lemingshen/Prism/blob/main/CHANGELOG.md"
+  }
+]

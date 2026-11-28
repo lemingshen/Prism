@@ -1,0 +1,72 @@
+---
+title: 服务商、模型路由与成本控制
+description: 配置云端与本地大模型、按任务路由专用模型、启用 Prompt Caching 并实时监控本地花费。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 服务商、模型路由与成本控制
+
+Prism 坚持彻底的 **BYOK（自带密钥）** 架构：直接对接你选择的大模型服务商或本地推理引擎，无中间加价与代理中转。
+
+## 支持的模型服务商
+
+打开 **Prism 设置 → API 服务商** 即可添加一个或多个模型配置：
+
+| 类型 | 代表服务商 | 说明 |
+| --- | --- | --- |
+| **OpenAI** | 官方 OpenAI API（`gpt-5*`、`o3*` 等） | 支持推理强度调节、视觉识图、Prompt Caching 与原生工具 |
+| **Claude** | 官方 Anthropic API（`claude-sonnet-*`、`claude-opus-*`、`claude-haiku-*`） | 支持自适应/扩展思考、原生 PDF 传输与 `cache_control` 缓存断点 |
+| **Google Gemini** | Gemini API（`gemini-2.5-*`、`gemini-3.*`） | 支持原生 PDF 多模态解析、隐式及显式大文档上下文缓存 |
+| **其他 / 本地模型** | DeepSeek、OpenRouter、自定义 OpenAI/Claude 兼容网关、**Ollama**、**LM Studio**、**vLLM** | 本地回环地址（`127.0.0.1` / `localhost`）无需填写 API 密钥 |
+
+:::tip 实时拉取模型列表
+Prism 绝不硬编码过期模型名称。保存密钥或本地地址后，Prism 会自动从服务端拉取你账号当前可用的最新模型并按发布时间排序；也可随时通过 **+ 添加模型** 手动固定指定模型 ID。
+:::
+
+## 系统级本地加密密钥存储
+
+所有 API 密钥与 MCP 认证令牌均加密保存于本机的 Zotero **密码管理器**（`Services.logins`）中：**绝不通过 Zotero 同步**，也**绝不写入导出备份文件**。
+
+## 按任务模型路由
+
+在 **Prism 设置 → 模型路由** 中，你可以为不同科研任务指定最合适的模型：
+
+- **主对话模型（Chat）：** 深度精读、同行评审与多文综述。
+- **快速 / 低成本模型（Fast）：** 历史上下文压缩、元数据检查与轻量抽取。
+- **视觉模型（Vision）：** 解析框选图表、复杂公式与扫描版 PDF 页面。
+- **向量嵌入模型（Embeddings）：** 驱动本地语义索引（Tier 1 与 Tier 2）。
+
+开启 **自动任务路由** 后，Prism 会在包含图像输入时自动切换至视觉模型，并确保工具调用与 MCP 回合运行在支持工具调用的模型上。
+
+<DocScreenshot
+  name="providers-and-routing"
+  title="设置 — API 服务商与模型路由"
+  caption="统一管理云端与本地模型配置，并按对话、快速、视觉、嵌入角色灵活路由。"
+  hint="截图占位：Prism 设置 → API 服务商或模型路由界面。"
+/>
+
+## Prompt Caching 与本地花费仪表盘
+
+### 服务商原生 Prompt Caching
+精读一篇 30 页的论文并连续追问 15 轮时，开启缓存可显著节省 Token 费用：
+
+- **Anthropic Claude：** 自动在系统指令、工具定义、附带 PDF 与滚动对话前缀设置 `cache_control` 断点。
+- **OpenAI：** 采用确定性前缀排版并附带不含敏感信息的 `prompt_cache_key`。
+- **Google Gemini：** 自动统计隐式缓存命中（`cachedContentTokenCount`），并支持针对超大 PDF 开启显式 `cachedContents` 缓存。
+
+### 本地花费透明度
+打开 **Prism 设置 → 花费与隐私** 即可查看：
+
+- **今日 / 近 7 天 / 本月** 的预估 API 花费与 Token 用量。
+- **Prompt 缓存节省金额**与按模型拆分的消耗明细。
+- **月度软预算提醒：** 可选设置美元阈值，接近预算时给出温和且可关闭的提示。
+
+花费账本仅存储在本机，**从不记录任何提问内容或论文正文**。
+
+<DocScreenshot
+  name="spend-dashboard"
+  title="设置 — 用量与预估花费仪表盘"
+  caption="在本地清晰追踪估算花费、Prompt 缓存节省额与各模型使用占比。"
+  hint="截图占位：Prism 设置 → 花费与隐私中的用量与花费仪表盘区域。"
+/>

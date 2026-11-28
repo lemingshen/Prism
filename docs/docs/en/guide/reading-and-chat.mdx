@@ -1,0 +1,74 @@
+---
+title: Reading, Citations & Chat
+description: Master paper/collection/library scopes, click-to-jump citations, multimodal Crop-to-Chat, and queued streaming.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Reading, Citations & Chat
+
+Prism lives alongside your Zotero Library and Reader so you never have to copy-paste PDFs into an external browser tab.
+
+## Chat Scopes & `@` Mentions
+
+Switch scope directly at the top of the Prism sidebar:
+
+- **Paper Scope:** Focused deep reading of the currently open PDF, EPUB, or Web Snapshot (with full page-level grounding).
+- **Collection Scope:** Synthesize ideas across the active Zotero collection.
+- **Library Scope:** Search and reason across your entire Zotero library using Prism's local hybrid index.
+
+Type **`@`** inside the composer to attach explicit references at any time:
+
+- `@Paper` — Pin additional papers into the current conversation.
+- `@Collection` — Pull in papers from a specific collection.
+- `@Tag` — Reference items matching a Zotero tag.
+- `@Note` / `@Snapshot` — Include specific Zotero notes or web snapshots.
+
+Attached `@` mentions and invoked `/` skills appear as clean chips on your sent messages and are preserved when you **Edit & Regenerate**.
+
+## Grounded Click-to-Jump Citations
+
+When Prism references a paper, it embeds compact numbered badges (`1`, `2`, …) directly inside the response prose:
+
+- **Hover any badge** to open an anchored preview card showing the author-year, page number, and verbatim quote.
+- **Click any badge** to jump straight to that exact page in Zotero's PDF, EPUB, or Web Snapshot reader with a **multi-pulse flashing highlight** on the passage.
+
+<DocScreenshot
+  name="citations-hover-jump"
+  title="Grounded Inline Citations & Flashing PDF Jump"
+  caption="Hover an inline badge for the verbatim quote, or click to jump straight to the highlighted passage in Zotero."
+  hint="Capture a Prism response with numbered green citation badges, a hover quote card, and the corresponding highlighted PDF passage."
+/>
+
+## Multimodal Reader Tools
+
+- **Text Selection Popup:** Highlight text in Zotero's PDF, EPUB, or Web Snapshot reader and click **Ask Prism** or **Translate with Prism** right from the selection menu.
+- **Crop-to-Chat:** Click the crop icon in Prism's composer to capture figures, tables, plots, or complex equations directly from the open paper and send them to your Vision model.
+- **Drag & Drop:** Drag Zotero items or PDF annotations straight into the Prism composer.
+
+<DocScreenshot
+  name="reader-crop-and-popup"
+  title="Multimodal Reader Integration"
+  caption="Select passages to Ask or Translate, or crop figures and equations directly into your chat."
+  hint="Capture the Zotero reader selection popup or a cropped figure attached inside Prism's composer."
+/>
+
+## Streaming Modes: Queued vs. Send Now
+
+When you think of a follow-up question while Prism is still streaming an answer, choose how submissions behave from the composer split button (or **General Settings**):
+
+- **Queued Mode (Default):** Follow-up prompts collect in an interactive **Queue Tray** above the composer. You can reorder, edit, pause/resume, cancel, or force **Send now** on any queued item.
+- **Send Now Mode:** Cleanly aborts the active stream and dispatches your new prompt immediately.
+
+<DocScreenshot
+  name="queue-tray-streaming"
+  title="Queued Streaming Mode & Queue Tray"
+  caption="Queue follow-up thoughts while Prism streams—reorder, edit, pause, or send immediately anytime."
+  hint="Capture the Prism composer during streaming with the Queue Tray showing queued follow-up messages."
+/>
+
+## Tree Conversations, Compaction & Global Search
+
+- **Branching Tree History:** Edit any earlier user message or regenerate an assistant reply without losing prior branches; switch between sibling branches with the branch pager.
+- **Auto-Compaction:** Long reading sessions automatically summarize older turns while preserving Zotero item keys, multi-paper identities, and tool outcomes.
+- **Search All Chats:** Open the global chat search drawer to find past discussions across every paper and workspace conversation locally.

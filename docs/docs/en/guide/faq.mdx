@@ -1,0 +1,45 @@
+---
+title: FAQ & Troubleshooting
+description: Answers to common questions about Ollama, Better BibTeX, PDF delivery, semantic indexing, and updates.
+---
+
+# FAQ & Troubleshooting
+
+## How do I connect a local Ollama or LM Studio model?
+
+1. Start Ollama (`ollama serve`, default `http://127.0.0.1:11434/v1`) or LM Studio's local server (`http://127.0.0.1:1234/v1`).
+2. Open **Prism Settings → API Providers → Add Provider → Others**.
+3. Enter the local Base URL (leave the API Key field blank) and click **Fetch Models**.
+4. Select your pulled model (e.g., `qwen3:14b`, `llama3.3`, `deepseek-r1`) and save.
+
+If Ollama refuses connections, ensure it is bound to `127.0.0.1:11434` and not blocked by a local firewall or system proxy.
+
+## Why does Prism ask for my API key again on a second computer?
+
+By design, Prism stores API keys and MCP auth tokens exclusively in your operating system's encrypted **Zotero Login Manager** and **never syncs or exports secrets**. When setting up a second device, import your Secret-Free Settings Backup and re-enter your API keys locally.
+
+## How does Prism choose BibTeX citation keys?
+
+When you use **Copy for writing → LaTeX / Overleaf**, **Obsidian / Pandoc**, or **Cited BibTeX**, Prism checks **Better BibTeX** first across both personal and group libraries. If Better BibTeX is not installed or an item has no assigned key, Prism generates a clean deterministic fallback key (`FirstAuthorYearTitleWord`).
+
+## Should I use extracted PDF text or native PDF / Vision delivery?
+
+- **Extracted Text (Default):** Fastest, lowest token cost, and works with every text model—ideal for most text-heavy papers.
+- **Native PDF / Vision:** Best for scanned PDFs, heavy mathematical notation, multi-column tables, or complex figures (supported on Gemini, Claude, and vision-capable models). You can also use **Crop-to-Chat** on any single figure without sending the whole PDF as images.
+
+## Search across my library isn't finding newer papers
+
+Open **Prism Settings → Semantic Index** and check the index counter.
+
+- **Tier 1** indexes metadata, abstracts, notes, and annotations rapidly.
+- **Tier 2** indexes full PDF text for deeper recall (you can index the current paper, a collection, or enable automatic Tier 2 indexing on open).
+
+Click **Rebuild Index** if you recently imported a large batch of PDFs.
+
+## Check for Updates says "Could not reach GitHub Releases"
+
+This usually means your network cannot reach `github.com` directly. Verify your internet connection or Zotero proxy settings, or download the latest `.xpi` manually from [GitHub Releases](https://github.com/lemingshen/Prism/releases).
+
+## How do I report a bug or request a feature?
+
+Open **Prism Settings → Feedback** to send feedback directly to the developer from inside Zotero, or open an issue on [GitHub Issues](https://github.com/lemingshen/Prism/issues).

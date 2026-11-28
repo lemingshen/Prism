@@ -1,0 +1,64 @@
+---
+title: 技能、代理工具與 MCP 整合
+description: 使用可重用斜線技能、附帶復原保護的 Zotero 代理寫入工具、免金鑰學術搜尋與雙向 MCP 協議。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 技能、代理工具與 MCP 整合
+
+Prism 不止於問答，更能執行可重複使用的科研工作流、檢索開放學術資料庫、安全整理 Zotero 文獻庫，並透過 **Model Context Protocol（MCP）** 與外部生態接軌。
+
+## 內建 `/` 技能與自訂 `SKILL.md`
+
+在輸入框鍵入 **`/`** 即可觸發結構化科研技能：
+
+| 技能指令 | 用途說明 |
+| --- | --- |
+| `/peer-review` | 審稿人視角深入檢視研究方法、論證缺口與實驗基準 |
+| `/lit-review` | 整合多篇文獻撰寫結構清晰、附帶引用的文獻綜述 |
+| `/translate` | 忠實學術翻譯，完整保留公式與專業術語 |
+| `/polish` | 學術潤飾改寫，提升行文流暢度同時保留原意 |
+| `/explain` | 淺白拆解複雜定理、證明過程與實驗圖表 |
+| `/tidy-up` | 檢查缺失中繼資料、建議標籤並安全歸檔文獻 |
+| `/relate` | 發掘目前論文與文獻庫中既有研究的深層關聯 |
+
+前往 **Prism 設定 → 技能（Skills）** 可檢視全部 20+ 內建技能、建立自訂技能，或匯入／匯出標準 **`SKILL.md`** 檔案。
+
+## 安全的 Zotero 寫入工具（預覽 → 核准 → 執行 + 復原）
+
+Prism 內建完整的 Zotero 輔助寫入工具：
+
+- 建立 **PDF 螢光標示與標註**
+- 新增或精準修改 **Zotero 筆記**
+- 對照 Crossref 更新文獻 **中繼資料**
+- 指派 **標籤** 與整理 **分類**
+- 依 DOI / arXiv ID 一鍵匯入 **開放取用（OA）論文**
+
+每次寫入前均會以行內 **核准卡片** 呈現詳細變更差異，經確認後才執行；提交後亦可**一鍵原子復原**。於 **一般設定 → 代理工具核准策略** 中可逐項選擇 **詢問核准** 或 **自動執行**。
+
+<DocScreenshot
+  name="skills-and-approval-card"
+  title="斜線技能選單與行內核准卡片"
+  caption="觸發可重用 / 技能，並在行內核准卡片中先預覽再執行或一鍵復原 Zotero 變更。"
+  hint="截圖佔位：輸入框中的「/」技能選單或對話內的行內核准卡片（含核准與復原按鈕）。"
+/>
+
+## 免費免金鑰學術與網路搜尋
+
+即使模型本身不具聯網功能，Prism 仍內建零金鑰多引擎搜尋層：
+
+- **學術索引：** OpenAlex、arXiv、Crossref、Semantic Scholar、PubMed
+- **一般知識：** Wikipedia、DuckDuckGo
+
+亦可於 **設定 → MCP 與網路** 自行接入 **Tavily**、**Brave Search** 或自架 **SearXNG**。
+
+## 雙向 MCP（Model Context Protocol）
+
+於 **設定 → MCP 與網路** 支援雙向 MCP 整合：
+
+### 1. 內建本機 MCP 伺服器（向外部代理開放 Zotero）
+啟用僅監聽本機回環（`127.0.0.1`）的 HTTP MCP 伺服器，讓 **Claude Code**、**Cursor**、**Antigravity** 等外部工具安全搜尋 Zotero 文獻庫、讀取 PDF 全文、檢視標註並提議更新（內建 Origin CSRF 防護與 Bearer Token 驗證）。
+
+### 2. 外部 MCP 客戶端（為 Prism 擴充工具）
+透過 **stdio** 或 **Streamable HTTP** 連接外部 MCP 伺服器（如 Obsidian 筆記庫、Python 沙盒、實驗室資料庫等），每台伺服器皆設有獨立的讀取與寫入核准開關。

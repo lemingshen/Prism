@@ -5,6 +5,8 @@ node_modules/
 .scaffold/
 build/
 dist/
+docs/node_modules/
+docs/doc_build/
 *.xpi
 update.json
 update-beta.json

@@ -1,0 +1,15 @@
+[
+  {
+    "text": "가이드",
+    "link": "/ko-KR/guide/getting-started",
+    "activeMatch": "^/ko-KR/guide/"
+  },
+  {
+    "text": "릴리스",
+    "link": "https://github.com/lemingshen/Prism/releases"
+  },
+  {
+    "text": "변경 이력",
+    "link": "https://github.com/lemingshen/Prism/blob/main/CHANGELOG.md"
+  }
+]

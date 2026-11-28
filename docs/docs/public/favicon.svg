@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="prism-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4072E5" />
+      <stop offset="100%" stop-color="#2E5BC7" />
+    </linearGradient>
+    <linearGradient id="prism-face" x1="32" y1="12" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#DCE9FF" stop-opacity="0.78" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#prism-bg)" />
+  <polygon points="32,12 52,48 12,48" fill="url(#prism-face)" />
+  <polygon points="32,12 52,48 32,48" fill="#FFFFFF" fill-opacity="0.3" />
+  <path d="M12 48 L32 34 L52 48" stroke="#4072E5" stroke-opacity="0.35" stroke-width="1.5" />
+</svg>

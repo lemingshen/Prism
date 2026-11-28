@@ -1,0 +1,15 @@
+[
+  {
+    "text": "ガイド",
+    "link": "/ja-JP/guide/getting-started",
+    "activeMatch": "^/ja-JP/guide/"
+  },
+  {
+    "text": "リリース",
+    "link": "https://github.com/lemingshen/Prism/releases"
+  },
+  {
+    "text": "変更履歴",
+    "link": "https://github.com/lemingshen/Prism/blob/main/CHANGELOG.md"
+  }
+]
