@@ -2,7 +2,12 @@
   {
     "text": "Guide",
     "link": "/guide/getting-started",
-    "activeMatch": "^/guide/"
+    "activeMatch": "^/guide/(?!feedback)"
+  },
+  {
+    "text": "Feedback",
+    "link": "/guide/feedback",
+    "activeMatch": "^/guide/feedback"
   },
   {
     "text": "Releases",

@@ -45,6 +45,8 @@ jobs:
         env:
           NODE_ENV: production
           RSPRESS_BASE: /Prism/
+          PRISM_FEEDBACK_ENDPOINT: ${{ secrets.PRISM_FEEDBACK_ENDPOINT }}
+          PRISM_WEB3FORMS_KEY: ${{ secrets.PRISM_WEB3FORMS_KEY }}
         run: npm run build
 
       - name: Verify built locale pages
@@ -54,10 +56,15 @@ jobs:
             const required = [
               "docs/doc_build/index.html",
               "docs/doc_build/guide/getting-started.html",
+              "docs/doc_build/guide/feedback.html",
               "docs/doc_build/zh-CN/index.html",
+              "docs/doc_build/zh-CN/guide/feedback.html",
               "docs/doc_build/zh-HK/index.html",
+              "docs/doc_build/zh-HK/guide/feedback.html",
               "docs/doc_build/ja-JP/index.html",
+              "docs/doc_build/ja-JP/guide/feedback.html",
               "docs/doc_build/ko-KR/index.html",
+              "docs/doc_build/ko-KR/guide/feedback.html",
             ];
             for (const p of required) {
               if (!fs.existsSync(p)) {

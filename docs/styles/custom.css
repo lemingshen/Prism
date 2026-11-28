@@ -762,6 +762,326 @@ html.dark .prism-flag-svg.is-bordered,
   color: var(--prism-ink-3);
 }
 
+/* ============================================================================
+ * Docs Feedback Panel (Minimalist Light & Dark)
+ * ========================================================================== */
+
+.prism-fb-card {
+  margin: 24px 0 32px;
+  padding: 26px;
+  border-radius: 16px;
+  border: 1px solid var(--prism-line-strong);
+  background: var(--prism-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.prism-fb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--prism-line);
+}
+
+.prism-fb-recipient {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prism-fb-recipient-label {
+  font-size: 12.5px;
+  color: var(--prism-ink-3);
+}
+
+.prism-fb-email-code {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--prism-ink);
+  background: var(--prism-surface-subtle);
+  border: 1px solid var(--prism-line);
+}
+
+.prism-fb-mini-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--prism-ink-2);
+  background: var(--prism-surface-subtle);
+  border: 1px solid var(--prism-line);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.prism-fb-mini-btn:hover {
+  color: var(--prism-ink);
+  border-color: var(--prism-line-strong);
+}
+
+.prism-fb-mode-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--prism-ink-2);
+  background: var(--prism-surface-subtle);
+  border: 1px solid var(--prism-line);
+}
+
+.prism-fb-mode-pill.is-direct {
+  color: var(--prism-accent);
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-fb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.prism-fb-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--prism-ink);
+}
+
+.prism-fb-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--prism-ink-3);
+}
+
+.prism-fb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prism-fb-chip {
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--prism-ink-2);
+  background: var(--prism-surface-subtle);
+  border: 1px solid var(--prism-line);
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.prism-fb-chip:hover {
+  color: var(--prism-ink);
+  border-color: var(--prism-line-strong);
+}
+
+.prism-fb-chip.is-active {
+  color: var(--prism-bg);
+  background: var(--prism-ink);
+  border-color: var(--prism-ink);
+}
+
+.prism-fb-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prism-fb-star {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--prism-line-strong);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.prism-fb-star:hover {
+  background: var(--prism-surface-hover);
+  color: #f59e0b;
+}
+
+.prism-fb-star.is-filled {
+  color: #f59e0b;
+}
+
+.prism-fb-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-line-strong);
+  background: var(--prism-surface-subtle);
+  color: var(--prism-ink);
+  font-size: 14px;
+  font-family: inherit;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.prism-fb-input:focus {
+  outline: none;
+  border-color: var(--prism-accent);
+  box-shadow: 0 0 0 3px var(--prism-accent-soft);
+}
+
+.prism-fb-textarea {
+  resize: vertical;
+  min-height: 132px;
+  line-height: 1.6;
+}
+
+.prism-fb-diag {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-line);
+  background: var(--prism-surface-subtle);
+}
+
+.prism-fb-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.prism-fb-diag-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.prism-fb-diag-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--prism-ink);
+}
+
+.prism-fb-diag-desc {
+  font-size: 12.5px;
+  color: var(--prism-ink-2);
+}
+
+.prism-fb-diag-preview-wrap {
+  margin-top: 8px;
+}
+
+.prism-fb-diag-pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--prism-surface);
+  border: 1px solid var(--prism-line);
+  color: var(--prism-ink-2);
+  overflow-x: auto;
+}
+
+.prism-fb-privacy {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--prism-ink-3);
+}
+
+.prism-fb-status {
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.prism-fb-status.is-ok {
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  color: var(--prism-ink);
+}
+
+.prism-fb-status.is-err {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: var(--prism-ink);
+}
+
+.prism-fb-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.prism-fb-submit {
+  border: 0;
+  cursor: pointer;
+}
+
+.prism-fb-submit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.prism-fb-alt-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prism-fb-sec-btn {
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--prism-ink);
+  background: transparent;
+  border: 1px solid var(--prism-line-strong);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.prism-fb-sec-btn:hover:not(:disabled) {
+  background: var(--prism-surface-hover);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-fb-sec-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.prism-fb-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--prism-accent) !important;
+  cursor: pointer;
+  text-decoration: none !important;
+}
+
+.prism-fb-link-btn:hover {
+  text-decoration: underline !important;
+}
+
 @media (max-width: 900px) {
   .prism-hairline-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

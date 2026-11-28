@@ -2,7 +2,12 @@
   {
     "text": "가이드",
     "link": "/ko-KR/guide/getting-started",
-    "activeMatch": "^/ko-KR/guide/"
+    "activeMatch": "^/ko-KR/guide/(?!feedback)"
+  },
+  {
+    "text": "피드백",
+    "link": "/ko-KR/guide/feedback",
+    "activeMatch": "^/ko-KR/guide/feedback"
   },
   {
     "text": "릴리스",

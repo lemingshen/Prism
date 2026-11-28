@@ -11,6 +11,39 @@ const rootPkgPath = path.resolve(__dirname, "..", "package.json");
 const rootPkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8")) as { version?: string };
 const prismVersion = String(rootPkg.version ?? "1.2.3").trim();
 
+function readLocalDotEnv(filePath: string): Record<string, string> {
+  if (!fs.existsSync(filePath)) return {};
+  const out: Record<string, string> = {};
+  for (const rawLine of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1);
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+const localDotEnv = readLocalDotEnv(path.resolve(__dirname, "..", ".env"));
+const feedbackEndpoint = (
+  process.env.PRISM_FEEDBACK_ENDPOINT ??
+  localDotEnv.PRISM_FEEDBACK_ENDPOINT ??
+  ""
+).trim();
+const feedbackWeb3FormsKey = (
+  process.env.PRISM_WEB3FORMS_KEY ??
+  localDotEnv.PRISM_WEB3FORMS_KEY ??
+  ""
+).trim();
+
 const imagesDir = path.join(__dirname, "docs", "public", "images");
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
 const availableImages = fs.existsSync(imagesDir)
@@ -103,6 +136,8 @@ export default defineConfig({
       define: {
         __PRISM_VERSION__: JSON.stringify(prismVersion),
         __PRISM_DOC_IMAGES__: JSON.stringify(availableImages),
+        __PRISM_FEEDBACK_ENDPOINT__: JSON.stringify(feedbackEndpoint),
+        __PRISM_WEB3FORMS_KEY__: JSON.stringify(feedbackWeb3FormsKey),
       },
     },
   },
