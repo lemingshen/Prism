@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism은 Zotero 안에 통합된 완전한 연구 에이전트입니다. 재사용 가능한 `/` 워크플로우를 실행하고, API 키 없이 오픈 학술 색인을 검색하며, 실행 취소 가능한 안전한 Zotero 라이브러리 편집을 제안하고, **Model Context Protocol(MCP)**을 양방향으로 지원합니다.
 
----
-
 ## 1. 내장 `/` 스킬 23종 전체 디렉터리
 
 Prism 입력창에 **`/`**를 입력하면 모든 스킬을 탐색하고 실행할 수 있습니다(`↑` / `↓` 후 `Enter` 또는 `Tab`). 23가지 내장 스킬은 **Prism 설정 → 연구 스킬**에서 검색하거나 카테고리별로 필터링하고, 편집하거나 개별적으로 켜고 끌 수 있습니다.
@@ -58,8 +56,6 @@ Prism 입력창에 **`/`**를 입력하면 모든 스킬을 탐색하고 실행�
 | `/discover` | Discover Related Research Online (온라인 관련 연구 탐색) | 오픈 학술 DB에서 관련·기초 논문을 검색하고 Zotero와 중복 제거 후 원클릭 OA 가져오기 제공 |
 | `/quick` | Quick Direct Answer (도구 없음 빠른 답변) | **`도구 없음 빠른 모드`**(`disableTools: true`)로 모든 라이브러리/웹 도구 루프를 건너뛰어 최고 속도로 즉시 답변 |
 
----
-
 ## 2. 사용자 지정 `SKILL.md` 작성, 편집 및 백업
 
 **Prism 설정 → 연구 스킬**에서 워크플로우 라이브러리를 관리할 수 있습니다:
@@ -86,8 +82,6 @@ Analyze the active paper specifically for NIH/NSF grant writing:
 ```
 
 지원하는 프런트매터 필드: `name`(또는 `title`), `trigger`(또는 `slash` / `command`), `description`, `category`(`reading | annotate | write | organize | research | custom`), `allowed-tools`(`[a, b]`, 여러 줄 YAML `- a` 또는 쉼표 구분), `disable-tools`(불리언; `tools: []` 설정 시에도 도구 없음 빠른 모드 활성화), `enabled`(불리언).
-
----
 
 ## 3. 내장 Zotero 에이전트 도구 (`미리보기 → 승인 → 적용` + 실행 취소)
 
@@ -122,8 +116,6 @@ Prism은 모델에 **26가지 내장 도구**(항상 등록되는 `25`개 + 이�
   allowVideo
 />
 
----
-
 ## 4. 무료 무키 학술·웹 검색 (선택적 BYOK 포함)
 
 **Prism 설정 → MCP 및 웹 검색 → 웹 검색 및 직접 URL 가져오기**에서 온라인 탐색 기능을 설정합니다:
@@ -134,8 +126,6 @@ Prism은 모델에 **26가지 내장 도구**(항상 등록되는 `25`개 + 이�
 - **스마트 의도 라우팅 및 엔진 간 중복 제거:** 생의학 질의에는 PubMed, CS/학술 질의에는 OpenAlex·arXiv·Crossref, CJK 질의에는 중국어 Wikipedia를 자동 우선 배정하며, 여러 엔진의 검색 결과를 DOI·arXiv ID·정규 URL·제목 기준으로 중복 제거하면서 가장 풍부한 메타데이터와 OA PDF 링크를 보존합니다.
 - **선택적 전용 검색 백엔드:** **`무료 멀티 엔진 검색 (자동)`**에서 **SearXNG (자체 호스팅)**(무키, 사용자 지정 JSON URL), **Tavily**, **Brave Search**, **Serper** 또는 **비활성화**로 전환할 수 있습니다. 모든 BYOK/SearXNG 백엔드는 실패 시 무료 엔진으로 자동 폴백하며, API 키는 Zotero 로그인 관리자에 OS 암호화되어 저장됩니다.
 - **최대 검색 결과 수:** **`1`에서 `12`**까지 설정 가능(기본값 **`6`**).
-
----
 
 ## 5. 양방향 Model Context Protocol (MCP)
 

@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism follows a strict **Bring Your Own Key (BYOK)** architecture. Requests travel directly from Zotero on your computer to your chosen cloud API or local inference server—with zero middleman servers and zero markup.
 
----
-
 ## 1. Supported Provider Families
 
 Open **Prism Settings → API Providers → Add Provider Profile** and choose one of four families:
@@ -44,8 +42,6 @@ For **vLLM** or self-hosted OpenAI-compatible servers, choose **Others → OpenA
   - **Prompt Token Cap / Context Window Override:** `2,048 – 10,000,000` tokens in the editor (live `/models` responses also auto-detect `context_length` / `inputTokenLimit` / `max_model_len` / `n_ctx` and model-ID suffixes like `-32k` or `-1m` for up to `200` models per provider).
   - **Capability Overrides:** Tool Calling, Vision Input, Image Output, Embedding Model, and custom Reasoning Effort levels.
 
----
-
 ## 2. Live-Fetched Models, Quick Switcher & Reasoning Effort
 
 :::tip Fetched-Only Model Lists & Sidebar Quick Switcher
@@ -67,13 +63,9 @@ In the Prism sidebar footer, adjust **Reasoning Effort** per provider (`off`, `m
 - **Automatic Capability Self-Healing:** If a third-party gateway or API tier rejects a native server tool, external MCP schema, `cache_control`, `prompt_cache_key`, `reasoning.summary`, or Gemini explicit cache, Prism strips only the rejected field and retries cleanly without dropping built-in Zotero tools.
 - **Stream Stall Protection:** Cloud SSE streams detect silent/dead connections after **`180s`** of zero bytes; idle timeouts are disabled for local endpoints so slow local reasoning models never time out prematurely.
 
----
-
 ## 3. OS-Encrypted Local Key Storage
 
 All provider API keys, external MCP bearer tokens, and BYOK search keys are encrypted on disk using Zotero's built-in **Login Manager** (`Services.logins`). Credentials are **strictly device-local**: they are never synced via Zotero Sync / WebDAV and never written into exported Settings JSON backups.
-
----
 
 ## 4. Five-Slot Task-Based Model Routing
 
@@ -102,8 +94,6 @@ When **Automatic model selection in chat** is enabled *(default: on)*:
   hint="Capture Prism Settings → API Providers or Model Routing showing configured providers and task slots."
 />
 
----
-
 ## 5. Automatic PDF Delivery Modes & Native Server Tools
 
 - **Provider Built-In Server Tools:** Toggle **`Enable provider built-in server tools by default`** under **Settings → General Settings → Agent & Cost Guardrails** *(default: on)* to enable or disable OpenAI/Claude/Gemini provider-hosted web search, URL fetch, code execution, and image generation.
@@ -118,8 +108,6 @@ When **Automatic model selection in chat** is enabled *(default: on)*:
   3. **On-Demand Vision Page Rendering (`view_paper_pages` & Crop-to-Chat):**
      - Renders up to **4 PDF pages per call** as JPEG (`1400px`) for scanned PDFs or tiny visual details, alongside 1-click page capture and area cropping in the Reader.
 
----
-
 ## 6. Provider-Native Prompt Caching
 
 Keep **`Enable prompt caching (Claude / OpenAI / Gemini)`** on *(default: on)* under **Settings → General Settings** to unlock automatic multi-turn input discounts:
@@ -128,8 +116,6 @@ Keep **`Enable prompt caching (Claude / OpenAI / Gemini)`** on *(default: on)* u
 - **OpenAI:** Uses a deterministic prefix paired with an opaque, secret-free `prompt_cache_key` hash on the Responses API (~**75%–90% off** reads depending on model generation).
 - **Google Gemini:** Tracks automatic implicit cache hits (`cachedContentTokenCount`) on all models, **plus** creates an explicit **`cachedContents`** cache (`30 min` TTL, auto-refreshed when `< 10 min` remain, and **automatically deleted when switching papers or closing Zotero** so you aren't billed for idle storage) on **Gemini 2.5 & 3.x** whenever a PDF exceeds **`32,768` estimated tokens** (~**90% off** reads).
 - **DeepSeek:** Automatically reflects DeepSeek's **90% off** prefix cache hits in spend estimates.
-
----
 
 ## 7. Local Usage & Spend Dashboard
 

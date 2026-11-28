@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键调用可复用的 `/` 科研工作流、免 API 密钥检索开放学术数据库、以可原子化撤销的安全方式整理你的文献库，并全面支持双向 **模型上下文协议（MCP）**。
 
----
-
 ## 1. 全部 23 项内置 `/` 科研技能完整目录
 
 在 Prism 对话输入框中输入 **`/`** 即可浏览并启动任意技能（使用 `↑` / `↓` 与 `Enter` 或 `Tab` 选取）。全部 23 项内置技能均可在 **Prism 设置 → 科研技能** 中按关键词搜索、按分类筛选、编辑微调或单独开关。
@@ -58,8 +56,6 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/discover` | Discover Related Research Online（在线发现相关研究） | 检索开放学术数据库中的相关/奠基性文献，与 Zotero 现有库自动去重并提供一键开放获取导入 |
 | `/quick` | Quick Direct Answer (No Tools)（无工具极速直答） | 启用 `无工具极速模式`（`disableTools: true`），跳过全部文献库与联网工具循环，以最快速度直接作答 |
 
----
-
 ## 2. 编写、编辑与备份自定义 `SKILL.md` 技能文件
 
 打开 **Prism 设置 → 科研技能** 全面管理你的科研技能库：
@@ -86,8 +82,6 @@ Analyze the active paper specifically for NIH/NSF grant writing:
 ```
 
 支持的 YAML Frontmatter 字段：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（支持 `[a, b]`、多行 YAML `- a` 或逗号分隔）、`disable-tools`（布尔值；设置 `tools: []` 同样开启无工具极速模式）以及 `enabled`（布尔值）。
-
----
 
 ## 3. 内置 Zotero 智能体工具（`预览 → 审批 → 执行` + 原子撤销）
 
@@ -122,8 +116,6 @@ Prism 为大模型配备了 **26 项内置工具**（`25` 项常驻注册 + `1` 
   allowVideo
 />
 
----
-
 ## 4. 免费免密钥学术与网页搜索（可选接入 BYOK）
 
 打开 **Prism 设置 → MCP 与联网 → 联网搜索与直接 URL 抓取** 配置在线检索能力：
@@ -134,8 +126,6 @@ Prism 为大模型配备了 **26 项内置工具**（`25` 项常驻注册 + `1` 
 - **智能意图路由与跨引擎去重：** 自动针对生物医学提问优先调度 PubMed、针对计算机/学术提问优先调度 OpenAlex / arXiv / Crossref、针对中日韩检索词优先调度中文维基百科，随后按 DOI、arXiv ID、规范 URL 与标题跨引擎去重，保留最完整的书目元数据与开放获取 PDF 直链。
 - **可选专用搜索后端：** 可从 **`免费多引擎聚合搜索（自动）`** 切换为 **SearXNG（自托管实例）**（免密钥、填写自定义 JSON 接口地址）、**Tavily Search API**、**Brave Search API**、**Serper Google Search API** 或 **关闭**。所有 BYOK 与 SearXNG 后端在请求失败时均会自动回退至内置免费引擎，且 API 密钥由 Zotero 密码管理器本地加密保存。
 - **最大返回结果数：** 支持在 **`1` 至 `12`** 之间调节（默认 **`6`**）。
-
----
 
 ## 5. 双向模型上下文协议（MCP）
 

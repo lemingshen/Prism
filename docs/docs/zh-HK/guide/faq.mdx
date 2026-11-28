@@ -7,8 +7,6 @@ description: 針對本機大模型（Ollama／LM Studio）、API 錯誤、上下
 
 透過本指南迅速診斷並解決 Zotero Prism 中常見的設定或執行期問題。
 
----
-
 ## 本機大模型（Ollama、LM Studio、vLLM）
 
 ### 如何連接本機 Ollama 或 LM Studio 模型？
@@ -22,8 +20,6 @@ description: 針對本機大模型（Ollama／LM Studio）、API 錯誤、上下
 - 在 **`▸ 進階選項`** 中，確認當本機伺服器毋須驗證權杖時，**`無需 API 金鑰（例如本機 Ollama / LM Studio）`** 處於**已勾選**狀態。
 - 確認本機伺服器正在執行，且已下載至少一個模型（可執行 `ollama list` 檢查）。若自訂本機伺服器未開放 `/models` 端點，請使用行內的 **`+ 新增更多模型`** 手動輸入確切的模型 ID。
 - 由於 Prism 是透過 Zotero 的特權宿主執行環境發出請求而非受限網頁，瀏覽器常見的 CORS 限制並不會阻擋 Ollama——如仍出現連線被拒，請檢查本機防火牆或 Zotero 代理設定（確認已設定 `bypass localhost` 略過本機）。此外，本機串流已停用閒置逾時，較慢的本機推理模型絕不會逾時中斷。
-
----
 
 ## API 與模型錯誤
 
@@ -42,8 +38,6 @@ description: 針對本機大模型（Ollama／LM Studio）、API 錯誤、上下
 2. 確認已在 **設定 → 一般設定** 與 **模型路由** 中開啟 **`自動壓縮冗長對話`** *（達 `82%` 時自動觸發）* 及 **`對話中自動智能選擇模型`**。
 3. 若需同時對比多篇超長 PDF，建議使用獨立的 **研究擷取矩陣**（逐篇獨立擷取更穩定），或僅透過 `@` 引用附加最核心的文獻。
 
----
-
 ## PDF、引用跳轉與 Better BibTeX
 
 ### 引用跳轉顯示「頁頂定位（Page fallback）」或掃描版 PDF 無法醒目標示文字
@@ -59,8 +53,6 @@ Prism 依序查詢引用鍵：**Better BibTeX**（`KeyManager`）→ **Zotero 8+
 
 - 請確認 **Better BibTeX** 已安裝、啟用並已完成索引（特別是剛切換至群組文獻庫時）。
 - 亦可在 Zotero 的 `Citation Key` 欄位或 `Extra` 中手動釘選引用鍵（例如 `Citation Key: smith2025prism`）。Prism 的 `/tidy-up` 技能會明確保留 `Extra` 中的 `Citation Key:` 與 `tex.*` 設定行。
-
----
 
 ## 語義索引、私隱與多裝置設定
 
@@ -79,8 +71,6 @@ Prism 依序查詢引用鍵：**Better BibTeX**（`KeyManager`）→ **Zotero 8+
 ### 為何在另一部電腦上需要重新輸入 API 金鑰？
 出於嚴格的安全設計，Prism 將所有 API 金鑰、MCP Bearer 權杖與 BYOK 搜尋金鑰僅儲存於作業系統加密的 **Zotero 密碼管理員**，**絕不同步亦絕不匯出任何機密**。在新裝置上，只需匯入你的**零金鑰設定備份（`匯入設定（JSON）…`）**，再於本機補填一次金鑰即可。
 
----
-
 ## 更新與 MCP 故障排解
 
 ### 檢查更新或應用程式內安裝失敗
@@ -96,8 +86,6 @@ Prism 依序查詢引用鍵：**Better BibTeX**（`KeyManager`）→ **Zotero 8+
 ### 外部 MCP 伺服器逾時或工作階段失效
 - **Streamable HTTP / SSE：** Prism 會在工作階段過期時自動重新初始化一次並重試（逾時 `20s`）。若伺服器新增或重新命名了工具，請於 **設定 → MCP 與聯網** 點擊 **`測試並同步工具`**。
 - **本機 Stdio 子程序：** 若本機指令列伺服器逾時 `20s`，或 Gecko 的 `Subprocess.sys.mjs` 在你的系統環境無法啟動該程序，請查閱傳回的 `stderr` 訊息，或改以 **Streamable HTTP / SSE** 方式執行該伺服器。
-
----
 
 ## 仍未解決問題？
 

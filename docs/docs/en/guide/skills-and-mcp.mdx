@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism is a full research agent inside Zotero: it runs reusable `/` workflows, searches open academic indexes with zero API keys, proposes safe undoable edits to your Zotero library, and speaks **Model Context Protocol (MCP)** in both directions.
 
----
-
 ## 1. Complete Directory of All 23 Built-In `/` Skills
 
 Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`). All 23 built-in skills can be searched, filtered by category, edited, or toggled individually under **Prism Settings → Skills**.
@@ -58,8 +56,6 @@ Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `
 | `/discover` | Discover Related Research Online | Searches open academic databases for related/foundational papers, deduplicates against Zotero, and offers 1-click OA import |
 | `/quick` | Quick Direct Answer (No Tools) | Instant direct reply with `No-tools fast mode` (`disableTools: true`, skipping library/web tool loops for maximum speed) |
 
----
-
 ## 2. Authoring, Editing & Backing Up Custom `SKILL.md` Files
 
 Open **Prism Settings → Skills** to manage your workflow library:
@@ -86,8 +82,6 @@ Analyze the active paper specifically for NIH/NSF grant writing:
 ```
 
 Supported frontmatter fields: `name` (or `title`), `trigger` (or `slash` / `command`), `description`, `category` (`reading | annotate | write | organize | research | custom`), `allowed-tools` (`[a, b]`, multiline YAML `- a`, or comma-separated), `disable-tools` (boolean; setting `tools: []` also enables no-tools fast mode), and `enabled` (boolean).
-
----
 
 ## 3. Built-In Zotero Agent Tools (`Preview → Approve → Commit` + Undo)
 
@@ -122,8 +116,6 @@ Prism equips the model with **26 built-in tools** (`25` always-registered + `1` 
   allowVideo
 />
 
----
-
 ## 4. Free Zero-Key Academic & Web Search (Plus Optional BYOK)
 
 Open **Prism Settings → MCP & Web → Web Search & Direct URL Fetch** to configure online discovery:
@@ -134,8 +126,6 @@ Open **Prism Settings → MCP & Web → Web Search & Direct URL Fetch** to confi
 - **Smart Intent Routing & Cross-Engine Deduplication:** Automatically prioritizes PubMed for biomedical queries, OpenAlex/arXiv/Crossref for CS/academic queries, and Chinese Wikipedia for CJK queries, then deduplicates results across engines by DOI, arXiv ID, canonical URL, and title while retaining the richest metadata and OA PDF link.
 - **Optional Dedicated Search Backends:** Switch from **`Free Multi-Engine Search (Auto)`** to **Self-Hosted SearXNG** (zero key, custom JSON URL), **Tavily**, **Brave Search**, **Serper**, or **Disabled**. All BYOK/SearXNG backends automatically fall back to the free engines on failure, and API keys stay OS-encrypted in Zotero Login Manager.
 - **Max Search Results:** Configurable from **`1` to `12`** (default **`6`**).
-
----
 
 ## 5. Bidirectional Model Context Protocol (MCP)
 

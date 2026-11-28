@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism は Zotero の中で完結する本格的なリサーチエージェントです。再利用可能な `/` ワークフローの実行、API キー不要のオープン学術データベース検索、取り消し可能な Zotero ライブラリ編集の安全な提案、そして双方向の **Model Context Protocol（MCP）** 連携を備えています。
 
----
-
 ## 1. 全 23 種の内蔵 `/` スキル完全カタログ
 
 Prism の入力欄で **`/`** を入力すると、すべてのスキルを一覧表示して実行できます（`↑` / `↓` と `Enter` または `Tab` で選択）。内蔵 23 スキルは **Prism 設定 → リサーチスキル** で検索・カテゴリ絞り込み・編集・個別の有効 / 無効切替が可能です。
@@ -58,8 +56,6 @@ Prism の入力欄で **`/`** を入力すると、すべてのスキルを一�
 | `/discover` | 関連研究をオンライン探索 | オープン学術データベースから関連・基礎論文を検索し、Zotero 重複を除外のうえ 1 クリック OA インポートを提案 |
 | `/quick` | 高速直接回答（ツールなし） | `ツールなし高速モード`（`disableTools: true`）でライブラリ・Web ツール呼び出しをすべて省略して最速で直接回答 |
 
----
-
 ## 2. カスタム `SKILL.md` の作成・編集・バックアップ
 
 **Prism 設定 → リサーチスキル** でワークフローライブラリを一元管理できます：
@@ -86,8 +82,6 @@ Analyze the active paper specifically for NIH/NSF grant writing:
 ```
 
 対応するフロントマターフィールド：`name`（または `title`）、`trigger`（または `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（`[a, b]`、複数行 YAML `- a`、またはカンマ区切り）、`disable-tools`（真偽値。`tools: []` 指定でもツールなし高速モードを有効化）、`enabled`（真偽値）。
-
----
 
 ## 3. 内蔵 Zotero エージェントツール（`プレビュー → 承認 → 適用` ＋ 元に戻す）
 
@@ -122,8 +116,6 @@ Prism は **26 種類の内蔵ツール**（常時登録 `25` 種 ＋ 画像生�
   allowVideo
 />
 
----
-
 ## 4. 無料・API キー不要の学術＆Web 検索（BYOK にも対応）
 
 **Prism 設定 → MCP と Web 検索 → Web 検索と直接 URL 取得** でオンライン検索を構成できます：
@@ -134,8 +126,6 @@ Prism は **26 種類の内蔵ツール**（常時登録 `25` 種 ＋ 画像生�
 - **スマート意図ルーティングとエンジン横断重複排除:** 生物医学クエリでは PubMed、CS / 学術クエリでは OpenAlex・arXiv・Crossref、CJK クエリでは中国語 Wikipedia を自動優先し、複数エンジン間の結果を DOI・arXiv ID・正規 URL・タイトルで重複排除しながら、最も充実したメタデータと OA PDF リンクを保持します。
 - **任意の専用検索バックエンド:** **`無料マルチエンジン検索（自動）`** から **SearXNG（セルフホスト）**（キー不要・カスタム JSON URL）、**Tavily**、**Brave Search**、**Serper**、または **無効** へ切り替えられます。BYOK / SearXNG バックエンドが利用できない場合は自動で無料エンジンへフォールバックし、API キーは Zotero ログインマネージャーに OS 暗号化保存されます。
 - **最大検索件数:** **`1` 〜 `12`** の範囲で設定可能（既定 **`6`**）。
-
----
 
 ## 5. 双方向 Model Context Protocol（MCP）
 

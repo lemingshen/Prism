@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的 `/` 工作流程、免 API 金鑰搜尋開放學術資料庫、提出可安全復原的 Zotero 文獻庫修改建議，並支援雙向 **Model Context Protocol（MCP）**。
 
----
-
 ## 1. 全部 23 項內建 `/` 技能完整目錄
 
 在 Prism 輸入框輸入 **`/`** 即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認）。全部 23 項內建技能均可在 **Prism 設定 → 研究技能** 搜尋、按分類篩選、編輯或逐項開關。
@@ -58,8 +56,6 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
 | `/quick` | 無工具極速直答（Quick Direct Answer (No Tools)） | 啟用 **`無工具快速模式`**（`disableTools: true`，跳過文獻庫及聯網工具迴圈，以最快速度直接回應） |
 
----
-
 ## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案
 
 前往 **Prism 設定 → 研究技能** 管理你的工作流程庫：
@@ -86,8 +82,6 @@ enabled: true
 ```
 
 支援的 Frontmatter 欄位包括：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（支援 `[a, b]`、多行 YAML `- a` 或逗號分隔）、`disable-tools`（布林值；設為 `tools: []` 亦可啟用無工具快速模式）以及 `enabled`（布林值）。
-
----
 
 ## 3. 內建 Zotero 代理工具（`預覽 → 批准 → 寫入` + 一鍵復原）
 
@@ -122,8 +116,6 @@ Prism 為模型配備了 **26 項內建工具**（`25` 項常駐註冊 + 當圖�
   allowVideo
 />
 
----
-
 ## 4. 免費免金鑰學術與網頁搜尋（及選用 BYOK）
 
 前往 **Prism 設定 → MCP 與聯網 → 聯網搜尋與直接網址擷取** 設定線上探索能力：
@@ -134,8 +126,6 @@ Prism 為模型配備了 **26 項內建工具**（`25` 項常駐註冊 + 當圖�
 - **智能意圖路由與跨引擎去重：** 針對生物醫學查詢自動優先呼叫 PubMed，電腦科學／學術查詢優先呼叫 OpenAlex／arXiv／Crossref，中日韓查詢優先選用中文維基，隨後依 DOI、arXiv ID、標準網址與標題進行跨引擎去重，保留最完整的書目資訊與開放取用 PDF 連結。
 - **選用專屬搜尋後端：** 可由 **`免費多引擎搜尋（自動）`** 切換為 **自架 SearXNG**（免金鑰、自訂 JSON 端點網址）、**Tavily**、**Brave Search**、**Serper** 或 **停用**。所有 BYOK／SearXNG 後端發生故障時都會自動回退至免費引擎，且 API 金鑰皆透過 Zotero 密碼管理員在本機加密儲存。
 - **最大搜尋結果數：** 可於 **`1` 至 `12`** 之間調整（預設 **`6`**）。
-
----
 
 ## 5. 雙向 Model Context Protocol（MCP）
 

@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism is engineered for researchers managing multi-thousand-paper libraries alongside unpublished manuscripts, grant drafts, and confidential peer reviews.
 
----
-
 ## 1. Device-Local Semantic Index (Tier 1 & Tier 2 Hybrid Search)
 
 Open **Prism Settings → Semantic Index** to give Prism fast, conceptual library-wide recall—stored strictly on your local disk at `<ZoteroProfile>/prism-cache/semantic-index.v1.json` (never uploaded to WebDAV or third-party clouds).
@@ -27,8 +25,6 @@ Assign an embedding model under **Prism Settings → Model Routing → Embedding
 
 ### Hybrid Ranking & Graceful Offline Degradation
 Queries combine **dense cosine similarity (`0.72`)** and **BM25-style lexical matching (`0.28`)** via Reciprocal Rank Fusion (`k=40`), capping at `2` chunks per paper to preserve cross-paper diversity. If chunks already exist locally while your embedding API is offline, Prism degrades gracefully to **lexical-only** ranking over your indexed chunks. You can **`Cancel`** an in-progress run or click **`Clear Local Vector Index`** anytime.
-
----
 
 ## 2. Local-Only Privacy Guardrail (Fail-Closed)
 
@@ -53,8 +49,6 @@ Whenever any attached paper, collection, mention, or tool lookup touches a prote
   hint="Capture Prism Settings → Spend & Privacy showing the Local-Only Privacy Guardrail tag/collection selector."
 />
 
----
-
 ## 3. Chat History Sync Modes, Conflict-Free Merge & What Stays Local
 
 Choose how Prism persists your branching tree conversations under **Prism Settings → General Settings → Chat History Sync Mode** (or directly in Zotero's **Preferences → Prism** pane):
@@ -75,8 +69,6 @@ Even with Zotero Sync enabled, the following stay exclusively on your computer i
 - **Extraction Matrix History** (`prism-cache/extraction-history.v1.json`).
 - **Local chat search caches** (`prism-cache/stores/`, `prism-cache/media/`).
 
----
-
 ## 4. Research Persona & Empty-State Starter Prompts
 
 ### Research Persona (`Settings → General Settings`)
@@ -87,8 +79,6 @@ Tailor how Prism reads and critiques papers in your field:
 
 ### Empty-State Starter Prompts (`Settings → General Settings`)
 Prism ships with **4 paper starters** and **4 synthesis starters** localized across all 6 UI languages. Customize up to **12 quick starters** (`title <= 80` chars, `prompt <= 600` chars), reorder or delete them, click **`Pin /skill…`** to turn any slash skill into a 1-click starter card, or **`Reset defaults`**.
-
----
 
 ## 5. Secret-Free Settings Backup & Multi-Device Migration
 

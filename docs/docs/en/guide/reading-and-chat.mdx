@@ -9,8 +9,6 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism lives directly inside Zotero's right-hand pane so you can read, verify citations, crop figures, queue follow-ups, and branch discussions without copy-pasting PDFs into external browser tabs.
 
----
-
 ## 1. Automatic Context Scopes, Context Bar & Status Banners
 
 Prism automatically tracks what you are viewing in Zotero and displays it in the top **Context Bar**:
@@ -29,8 +27,6 @@ Prism automatically tracks what you are viewing in Zotero and displays it in the
 - **Pinned Store Return Banner:** When viewing a Workspace chat or a session opened from Global Search while another paper is active in Zotero, a top bar offers one-click **`Back to active paper`**.
 - **Offline Status Banner:** When Zotero goes offline, Prism displays either a green **`Offline mode · Running locally via {name}`** bar (when a local LLM is active) or an amber **`You are offline · Cloud endpoints unavailable`** bar with **`Use {localProvider}`** or **`Add Local LLM`**.
 
----
-
 ## 2. Explicit References with `@` Mentions
 
 Type **`@`** inside the composer (at line start or after whitespace—never inside email addresses) to pull exact items from Zotero into your turn.
@@ -44,8 +40,6 @@ Use the **5 filter tabs** in the `@` picker (**`All`**, **`Papers`**, **`Notes`*
 - **`@Tag`** — References items carrying a specific user tag (up to `250` user tags; internal `_ai_*` tags are hidden).
 
 Every attached `@` mention and invoked `/` skill renders as a compact chip on your sent user bubble (which also has a **`Copy message`** button) and stays **preserved and editable** during **Edit & Regenerate**.
-
----
 
 ## 3. Paper Annotations Drawer, File Picker & Drag-and-Drop
 
@@ -63,8 +57,6 @@ Click the **`+` Attach Files** button in the composer toolbar—or drag, drop, o
 - **External PDFs:** up to **`25 MB`**.
 - **Text, code, and scientific data files** (`.py`, `.r`, `.tex`, `.csv`, `.json`, `.fasta`, `.vcf`, `.slurm`, or any UTF-8 text file): up to **`2 MB`**.
 
----
-
 ## 4. Grounded Click-to-Jump Citations
 
 Whenever Prism cites a paper—using `[1]`, `[p. 4]`, `[Author 2024, p. 4]`, or natural parenthetical references like `(p. 4)`—it renders compact numbered inline badges (**`1`**, **`2`**, …) directly in the prose *(numeric `[1]` auto-grounding is intentionally disabled during `/translate` so bibliography numbers inside translated text aren't mislinked)*:
@@ -79,8 +71,6 @@ Whenever Prism cites a paper—using `[1]`, `[p. 4]`, `[Author 2024, p. 4]`, or 
   hint="Record hovering an inline citation badge and clicking it to jump and flash-highlight the exact passage in Zotero."
   allowVideo
 />
-
----
 
 ## 5. Reader Popups, One-Click Page Capture & Crop-to-Chat
 
@@ -105,8 +95,6 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
   allowVideo
 />
 
----
-
 ## 6. WYSIWYG Composer, Thinking Cards & Offline Visual Rendering
 
 ### Typora-Style Markdown Composer
@@ -119,8 +107,6 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
   - **KaTeX** math (including built-in `\RR`, `\NN`, `\ZZ`, `\EE`, `\PP` macros), **highlight.js** code blocks with **`Copy`**, GFM tables with **`Copy table`**, **13 GitHub/Obsidian Callout Admonitions** (`NOTE`, `INFO`, `ABSTRACT`, `SUMMARY`, `TIP`, `HINT`, `IMPORTANT`, `WARNING`, `CAUTION`, `DANGER`, `EXAMPLE`, `QUESTION`, `QUOTE`, including foldable `[!TYPE]+` / `[!TYPE]-`), **Markdown Footnotes** (`[^1]` with hover previews), and collapsible `<details>` blocks.
   - **Interactive Visual Cards:** Renders **10 Mermaid diagram families** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `mindmap`, `pie`, `timeline`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`), **Graphviz DOT**, sanitized **inline SVG**, **JSON charts** (`Chart.js`, `Vega-Lite`, `echarts`/`plot`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`), **CSV/TSV tables**, and ASCII box diagrams. Every card includes an inline toolbar: **`Zoom`**, **`Save to Note`**, **`Save`**, **`Source` / `Preview` toggle**, and **`Copy`**.
   - **Generated Images & Audio Output:** Assistant-generated images display a **`Generated with {model}`** badge plus inline **`Save to Note`** and **`Save`** buttons; up to the **6 most recent generated images** automatically carry forward into subsequent turns so vision models can iteratively refine figures. Models returning audio render an inline HTML5 `<audio controls>` player with optional transcript.
-
----
 
 ## 7. Streaming: Background Execution, Queue Mode & Auto-Follow Scroll
 
@@ -138,8 +124,6 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
   hint="Capture the Prism composer during streaming with the Queue Tray showing queued follow-up messages."
   allowVideo
 />
-
----
 
 ## 8. Sessions Drawer, Tree Branching, Auto-Compaction & Search
 
