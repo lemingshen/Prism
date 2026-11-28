@@ -416,7 +416,10 @@ async function sendStdioMcpRpcSequence(
     try {
       await proc.stdin?.close().catch(() => {});
       await proc.kill().catch(() => {});
-      await proc.wait().catch(() => {});
+      await Promise.race([
+        proc.wait().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
     } catch {
       // Ignore cleanup failures
     }
@@ -468,12 +471,32 @@ class McpClientManager {
     if (!clean) throw new Error("Invalid external MCP server configuration.");
     const list = readConfigs();
     const idx = list.findIndex((s) => s.id === clean.id);
+    const prev = idx >= 0 ? list[idx] : undefined;
     if (idx >= 0) list[idx] = clean;
     else list.push(clean);
     writeConfigs(list);
 
     if (typeof input.authToken === "string") {
       await credentialStore.setSecret("mcp", clean.id, input.authToken);
+    }
+
+    // Invalidate cached runtime session/tools whenever connection or auth settings change
+    const connectionChanged =
+      !prev ||
+      prev.transport !== clean.transport ||
+      prev.url !== clean.url ||
+      prev.command !== clean.command ||
+      JSON.stringify(prev.args ?? []) !== JSON.stringify(clean.args ?? []) ||
+      JSON.stringify(prev.env ?? {}) !== JSON.stringify(clean.env ?? {}) ||
+      JSON.stringify(prev.customHeaders ?? {}) !== JSON.stringify(clean.customHeaders ?? {}) ||
+      typeof input.authToken === "string";
+    if (connectionChanged) {
+      this.runtime.delete(clean.id);
+      const cached = readCachedToolsMap();
+      if (clean.id in cached) {
+        delete cached[clean.id];
+        writeCachedToolsMap(cached);
+      }
     }
     return this.listServers().find((s) => s.id === clean.id)!;
   }
@@ -529,12 +552,30 @@ class McpClientManager {
         }
         // Complete MCP handshake with `notifications/initialized` (non-fatal if server ignores notifications)
         await sendHttpMcpRpc(server, token, initializedNotification, sessionId, false).catch(() => {});
-        const listRes = await sendHttpMcpRpc(server, token, listReq, sessionId);
-        if (listRes.json?.error) {
-          throw new Error(listRes.json.error.message || "MCP tools/list failed.");
+        const rawToolsAll: unknown[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 10; page += 1) {
+          const pageReq = buildMcpJsonRpcRequest(
+            2 + page,
+            "tools/list",
+            cursor ? { cursor } : {},
+          );
+          const listRes = await sendHttpMcpRpc(server, token, pageReq, sessionId);
+          if (listRes.json?.error) {
+            throw new Error(listRes.json.error.message || "MCP tools/list failed.");
+          }
+          const resultObj = listRes.json?.result as
+            | { tools?: unknown; nextCursor?: unknown }
+            | undefined;
+          if (Array.isArray(resultObj?.tools)) {
+            rawToolsAll.push(...resultObj.tools);
+          }
+          const nextCursor =
+            typeof resultObj?.nextCursor === "string" ? resultObj.nextCursor.trim() : "";
+          if (!nextCursor || nextCursor === cursor) break;
+          cursor = nextCursor;
         }
-        const resultObj = listRes.json?.result as { tools?: unknown } | undefined;
-        tools = normalizeDiscoveredMcpTools(server.id, resultObj?.tools);
+        tools = normalizeDiscoveredMcpTools(server.id, rawToolsAll);
       } else {
         const responses = await sendStdioMcpRpcSequence(
           server,
@@ -637,8 +678,7 @@ class McpClientManager {
     try {
       if (server.transport === "http") {
         const token = credentialStore.getSecret("mcp", server.id);
-        let rt = this.runtime.get(server.id);
-        if (!rt?.sessionId) {
+        const initializeHttpSession = async (): Promise<RuntimeServerState | undefined> => {
           const initRes = await sendHttpMcpRpc(
             server,
             token,
@@ -654,18 +694,41 @@ class McpClientManager {
           await sendHttpMcpRpc(server, token, initializedNotification, initRes.sessionId, false).catch(
             () => {},
           );
-          if (initRes.sessionId) {
-            rt = {
-              health: "connected",
-              tools: rt?.tools ?? [],
-              sessionId: initRes.sessionId,
-            };
-            this.runtime.set(server.id, rt);
+          const nextRt: RuntimeServerState = {
+            health: "connected",
+            tools: this.runtime.get(server.id)?.tools ?? [],
+            sessionId: initRes.sessionId,
+          };
+          this.runtime.set(server.id, nextRt);
+          return nextRt;
+        };
+
+        let rt = this.runtime.get(server.id);
+        const hadPriorSession = Boolean(rt?.sessionId);
+        if (!rt?.sessionId) {
+          rt = await initializeHttpSession();
+        }
+        let res: Awaited<ReturnType<typeof sendHttpMcpRpc>>;
+        try {
+          res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // Auto-recover once if the remote MCP server invalidated a stale session ID (HTTP 404/400)
+          if (hadPriorSession && /\b(?:404|400)\b|session/i.test(msg)) {
+            rt = await initializeHttpSession();
+            res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+          } else {
+            throw err;
           }
         }
-        const res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
         if (res.json?.error) {
-          return { text: redactSecrets(res.json.error.message || "MCP tool call failed."), isError: true };
+          if (hadPriorSession && /session|not initialized|expired/i.test(res.json.error.message || "")) {
+            rt = await initializeHttpSession();
+            res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+          }
+          if (res.json?.error) {
+            return { text: redactSecrets(res.json.error.message || "MCP tool call failed."), isError: true };
+          }
         }
         return extractMcpToolCallText(res.json?.result);
       }

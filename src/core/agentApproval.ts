@@ -56,9 +56,11 @@ export const BUILTIN_READ_TOOL_OPERATION_MAP: Readonly<Record<string, AgentReadA
     list_library_taxonomy: "read_library",
     inspect_library_metadata_issues: "read_library",
     read_note_content: "read_library",
+    load_skill: "read_library",
     fetch_web_url: "web_lookup",
     web_search: "web_lookup",
     search_academic_papers: "web_lookup",
+    generate_image: "web_lookup",
   };
 
 export const DEFAULT_AGENT_APPROVAL_POLICY: AgentApprovalPolicyConfig = {
@@ -87,7 +89,11 @@ export interface ReadWriteApprovalModes {
 
 export function getBuiltinReadOperationForTool(
   toolName: string,
+  args?: Record<string, unknown>,
 ): AgentReadApprovalOperation | null {
+  if (toolName === "inspect_library_metadata_issues" && args?.lookupExternal === true) {
+    return "web_lookup";
+  }
   return BUILTIN_READ_TOOL_OPERATION_MAP[toolName] ?? null;
 }
 

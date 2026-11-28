@@ -2575,6 +2575,13 @@ class LibraryMutationManager {
       onProgress?: (proposal: ApprovalProposal) => void;
     },
   ): Promise<ApprovalProposal | null> {
+    if (this.inFlightProposalIds.has(proposalId)) {
+      return this.proposals.get(proposalId) ?? options.fallbackProposal ?? null;
+    }
+    const preCheck = this.proposals.get(proposalId) ?? options.fallbackProposal;
+    if (preCheck && preCheck.status === "committed") {
+      return preCheck;
+    }
     this.inFlightProposalIds.add(proposalId);
     try {
       return await this.commitProposalInternal(proposalId, options);
@@ -3338,6 +3345,13 @@ class LibraryMutationManager {
     fallbackProposal?: ApprovalProposal,
     libraryIDOverride?: number,
   ): Promise<ApprovalProposal | null> {
+    if (this.inFlightProposalIds.has(proposalId)) {
+      return this.proposals.get(proposalId) ?? fallbackProposal ?? null;
+    }
+    const preCheck = this.proposals.get(proposalId) ?? fallbackProposal;
+    if (preCheck && preCheck.status !== "committed") {
+      return preCheck;
+    }
     this.inFlightProposalIds.add(proposalId);
     try {
       return await this.undoProposalInternal(proposalId, fallbackProposal, libraryIDOverride);

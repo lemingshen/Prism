@@ -3432,6 +3432,10 @@ export function App(): JSX.Element {
     const { mentions, totalSelected, cappedAt, suggestedPrompt } = pendingCompareLaunch;
     setPendingCompareLaunch(null);
 
+    if (isStreamingRef.current) {
+      stopStreaming();
+    }
+
     const compareTitle = `Compare ${mentions.length} Papers`;
     const now = Date.now();
     const currentSess = activeSession;
@@ -3449,7 +3453,9 @@ export function App(): JSX.Element {
         [nextSess.id]: nextSess,
       },
     };
+    storeRef.current = nextStore;
     setChatStore(nextStore);
+    persistStore(nextStore, false);
     setAttachedMentions(mentions);
     setComposerText(suggestedPrompt);
     setTimeout(() => composerFocusRef.current?.focus(), 60);
@@ -3470,6 +3476,8 @@ export function App(): JSX.Element {
     storeReady,
     chatStore,
     activeSession,
+    persistStore,
+    stopStreaming,
     setComposerText,
     showTransientNotice,
     tr,
@@ -3481,7 +3489,8 @@ export function App(): JSX.Element {
       !pendingLibraryActionLaunch ||
       !storeReady ||
       chatStore.paperItemKey !== pendingLibraryActionLaunch.targetStoreKey ||
-      !activeSession
+      !activeSession ||
+      (Boolean(pendingLibraryActionLaunch.skillId) && !ecosystemState)
     ) {
       return;
     }
@@ -3495,14 +3504,23 @@ export function App(): JSX.Element {
       : undefined;
     const linkedCommands = linkedSkillCmd ? [linkedSkillCmd] : [];
 
+    // Ensure single-paper Library Actions targeting the active paper include it even if previously toggled off
+    if (launch.targetStoreKey !== WORKSPACE_STORE_KEY && launch.mentions.length === 0) {
+      setIncludeActivePaper(true);
+    }
+
     let targetSessionId = activeSession.id;
+    let switchedToFreshWorkspaceSession = false;
     if (launch.targetStoreKey === WORKSPACE_STORE_KEY) {
+      const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+      if (shouldCreateFresh && isStreamingRef.current) {
+        stopStreaming();
+      }
       const now = Date.now();
       const sessionTitle =
         launch.mentions.length >= 2
           ? `${launch.label} (${launch.mentions.length})`
           : launch.label;
-      const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
       const nextSess = shouldCreateFresh
         ? createEmptySession("library", sessionTitle, now)
         : { ...activeSession, title: sessionTitle, updatedAt: now };
@@ -3517,7 +3535,9 @@ export function App(): JSX.Element {
       };
       storeRef.current = nextStore;
       setChatStore(nextStore);
+      persistStore(nextStore, false);
       targetSessionId = nextSess.id;
+      switchedToFreshWorkspaceSession = shouldCreateFresh;
     }
 
     if (launch.totalSelected > launch.cappedAt) {
@@ -3531,19 +3551,16 @@ export function App(): JSX.Element {
     }
 
     if (!activeProvider) {
-      if (launch.mentions.length > 0) {
-        setAttachedMentions(launch.mentions);
-      }
-      if (linkedCommands.length > 0) {
-        setActiveSlashCommands(linkedCommands);
-      }
+      setAttachedMentions(launch.mentions);
+      setActiveSlashCommands(linkedCommands);
+      setAttachedSelections([]);
       setComposerText(launch.prompt);
       openSettingsWindow();
       return;
     }
 
     if (launch.sendImmediately && !isCompacting) {
-      const wasStreaming = isStreamingRef.current;
+      const wasStreaming = !switchedToFreshWorkspaceSession && isStreamingRef.current;
       handleSendRef.current(launch.prompt, [], {
         overrideMentions: launch.mentions,
         overrideSlashCommands: linkedCommands,
@@ -3555,12 +3572,9 @@ export function App(): JSX.Element {
       return;
     }
 
-    if (launch.mentions.length > 0) {
-      setAttachedMentions(launch.mentions);
-    }
-    if (linkedCommands.length > 0) {
-      setActiveSlashCommands(linkedCommands);
-    }
+    setAttachedMentions(launch.mentions);
+    setActiveSlashCommands(linkedCommands);
+    setAttachedSelections([]);
     setComposerText(launch.prompt, { focusEnd: true });
     setTimeout(() => composerFocusRef.current?.focus(), 60);
   }, [
@@ -3571,6 +3585,8 @@ export function App(): JSX.Element {
     activeProvider,
     ecosystemState,
     isCompacting,
+    persistStore,
+    stopStreaming,
     sendWhileStreamingMode,
     openSettingsWindow,
     setComposerText,
@@ -5029,7 +5045,20 @@ export function App(): JSX.Element {
                       key={item.id}
                       type="button"
                       class="prism-starter-card"
-                      onClick={() => handleSend(item.prompt)}
+                      onClick={() => {
+                        const linkedSkillCmd = item.skillId
+                          ? ecosystemState?.slashCommands?.find(
+                              (c) => c.kind === "skill" && c.skillId === item.skillId,
+                            )
+                          : undefined;
+                        handleSend(
+                          item.prompt,
+                          undefined,
+                          linkedSkillCmd
+                            ? { overrideSlashCommands: [linkedSkillCmd] }
+                            : undefined,
+                        );
+                      }}
                     >
                       <SparklesIcon size={13} class="prism-starter-icon" />
                       <span>{item.title}</span>

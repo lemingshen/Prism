@@ -23,8 +23,8 @@ export const DEFAULT_STARTER_PROMPTS_EN: StarterPromptItem[] = [
     id: "default-critique",
     title: "Critique methods & limitations",
     prompt:
-      "/critique Critically evaluate the methodology, assumptions, experimental controls, and limitations of this study.",
-    skillId: "builtin-critique",
+      "/peer-review Critically evaluate the methodology, assumptions, experimental controls, and limitations of this study.",
+    skillId: "builtin-peer-review",
   },
   {
     id: "default-results",
@@ -64,8 +64,8 @@ export const DEFAULT_STARTER_PROMPTS_ZH: StarterPromptItem[] = [
     id: "default-critique",
     title: "评估方法局限与不足",
     prompt:
-      "/critique 请批判性评估这篇论文的方法假设、实验对照设置及主要局限性。",
-    skillId: "builtin-critique",
+      "/peer-review 请批判性评估这篇论文的方法假设、实验对照设置及主要局限性。",
+    skillId: "builtin-peer-review",
   },
   {
     id: "default-results",
@@ -92,8 +92,8 @@ export const DEFAULT_STARTER_PROMPTS_ZH_HK: StarterPromptItem[] = [
     id: "default-critique",
     title: "評估方法局限與不足",
     prompt:
-      "/critique 請批判性評估這篇論文的方法假設、實驗對照設置及主要局限性。",
-    skillId: "builtin-critique",
+      "/peer-review 請批判性評估這篇論文的方法假設、實驗對照設置及主要局限性。",
+    skillId: "builtin-peer-review",
   },
   {
     id: "default-results",
@@ -120,8 +120,8 @@ export const DEFAULT_STARTER_PROMPTS_JA: StarterPromptItem[] = [
     id: "default-critique",
     title: "手法と限界を批判的に評価",
     prompt:
-      "/critique この研究の方法論・前提仮定・実験統制・主な限界点を批判的に評価してください。",
-    skillId: "builtin-critique",
+      "/peer-review この研究の方法論・前提仮定・実験統制・主な限界点を批判的に評価してください。",
+    skillId: "builtin-peer-review",
   },
   {
     id: "default-results",
@@ -150,8 +150,8 @@ export const DEFAULT_STARTER_PROMPTS_KO: StarterPromptItem[] = [
     id: "default-critique",
     title: "방법론 및 한계점 비평",
     prompt:
-      "/critique 이 연구의 방법론, 가정, 실험 대조군 설계 및 주요 한계점을 비판적으로 평가해 주세요.",
-    skillId: "builtin-critique",
+      "/peer-review 이 연구의 방법론, 가정, 실험 대조군 설계 및 주요 한계점을 비판적으로 평가해 주세요.",
+    skillId: "builtin-peer-review",
   },
   {
     id: "default-results",
@@ -186,8 +186,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_EN: StarterPromptItem[] = [
     id: "synth-findings",
     title: "Synthesize key findings",
     prompt:
-      "/synthesize Synthesize the main empirical findings and open research gaps across these papers with clickable per-paper citations.",
-    skillId: "builtin-synthesize",
+      "/lit-review Synthesize the main empirical findings and open research gaps across these papers with clickable per-paper citations.",
+    skillId: "builtin-lit-review",
   },
   {
     id: "synth-verify",
@@ -203,8 +203,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_EN_GB: StarterPromptItem[] = [
     id: "synth-findings",
     title: "Synthesise key findings",
     prompt:
-      "/synthesize Synthesise the main empirical findings and open research gaps across these papers with clickable per-paper citations.",
-    skillId: "builtin-synthesize",
+      "/lit-review Synthesise the main empirical findings and open research gaps across these papers with clickable per-paper citations.",
+    skillId: "builtin-lit-review",
   },
   DEFAULT_SYNTHESIS_STARTERS_EN[3]!,
 ];
@@ -226,8 +226,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_ZH: StarterPromptItem[] = [
     id: "synth-findings",
     title: "综合主要发现与研究空白",
     prompt:
-      "/synthesize 请综合这些文献的核心实证发现与尚未解决的研究空白，并附可点击的逐篇引用。",
-    skillId: "builtin-synthesize",
+      "/lit-review 请综合这些文献的核心实证发现与尚未解决的研究空白，并附可点击的逐篇引用。",
+    skillId: "builtin-lit-review",
   },
   {
     id: "synth-verify",
@@ -253,8 +253,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_ZH_HK: StarterPromptItem[] = [
     id: "synth-findings",
     title: "綜合主要發現與研究空白",
     prompt:
-      "/synthesize 請綜合這些文獻的核心實證發現與尚未解決的研究空白，並附可點擊的逐篇引用。",
-    skillId: "builtin-synthesize",
+      "/lit-review 請綜合這些文獻的核心實證發現與尚未解決的研究空白，並附可點擊的逐篇引用。",
+    skillId: "builtin-lit-review",
   },
   {
     id: "synth-verify",
@@ -281,8 +281,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_JA: StarterPromptItem[] = [
     id: "synth-findings",
     title: "主要な知見と研究課題を統合",
     prompt:
-      "/synthesize これらの論文の主要な実証的知見と残された研究ギャップを、論文別の引用リンク付きで統合してください。",
-    skillId: "builtin-synthesize",
+      "/lit-review これらの論文の主要な実証的知見と残された研究ギャップを、論文別の引用リンク付きで統合してください。",
+    skillId: "builtin-lit-review",
   },
   {
     id: "synth-verify",
@@ -310,8 +310,8 @@ export const DEFAULT_SYNTHESIS_STARTERS_KO: StarterPromptItem[] = [
     id: "synth-findings",
     title: "핵심 발견 및 연구 공백 종합",
     prompt:
-      "/synthesize 이 논문들의 주요 실증적 발견과 미해결 연구 공백을 논문별 클릭 가능한 인용과 함께 종합해 주세요.",
-    skillId: "builtin-synthesize",
+      "/lit-review 이 논문들의 주요 실증적 발견과 미해결 연구 공백을 논문별 클릭 가능한 인용과 함께 종합해 주세요.",
+    skillId: "builtin-lit-review",
   },
   {
     id: "synth-verify",

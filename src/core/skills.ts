@@ -74,7 +74,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     description:
       "Produce a structured, citation-grounded full-paper summary (question, method, quantitative results, limitations).",
     instructions: [
-      "Read the full text of the target paper (not just its abstract) using `get_active_paper_metadata` and `read_paper_pages` (and `view_paper_pages` if key results live in a dense table or architecture figure).",
+      "Read the full text of the target paper(s) (not just abstracts): read directly from the attached native PDF when already provided, or call `get_active_paper_metadata` and `read_paper_pages` (for each target `itemKey` when multiple papers are attached; use `view_paper_pages` if key results live in a dense table or architecture figure).",
       "Structure the summary with:",
       "- **Research Question & Motivation**",
       "- **Core Hypothesis / Thesis**",
@@ -99,8 +99,8 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Compare two or more attached or library papers across research questions, methods, benchmarks, evidence, and limitations.",
     instructions: [
       "Deliver an evidence-backed comparative analysis across 2+ papers:",
-      "1. Verify at least two papers are attached via `@` or located via `search_library_metadata` / `semantic_search_library`; if only one paper is in scope, ask the user which papers to compare.",
-      "2. Read the relevant sections of each paper via `read_paper_pages` (and `view_paper_pages` for key result tables/plots) — never rely on titles/abstracts alone when full text is available.",
+      "1. Verify at least two papers are attached via `@` or located via `search_library_metadata` / `semantic_search_library`; if only one paper is in scope, call `ask_user_questions` to confirm which papers to compare.",
+      "2. Read the relevant sections of each paper from the attached native PDF if already provided or via `read_paper_pages` (and `view_paper_pages` for key result tables/plots) — never rely on titles/abstracts alone when full text is available.",
       "3. Produce a compact **Markdown comparison table** covering: Research Question, Approach/Method, Data/Benchmarks, Core Evidence/Results, and Limitations (plus any user-specified axes).",
       "4. Follow with a concise **Synthesis of Agreements, Contradictions, and Open Gaps**, citing exact papers and pages and marking `Not reported` for missing details.",
     ].join("\n"),
@@ -125,8 +125,8 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Unpack a dense passage, mathematical derivation, table, or figure in the context of the paper.",
     instructions: [
       "Clarify the selected passage, equation, table, or figure directly in context:",
-      "1. Inspect the active paper context via `get_active_paper_metadata` and read surrounding sections via `read_paper_pages` to resolve every symbol definition, notation convention, and prior term.",
-      "2. Whenever the user asks about a figure, diagram, chart, multi-column table, or complex equation without pasting an image crop, call `view_paper_pages` on the relevant page(s) to visually inspect it directly.",
+      "1. Inspect the active paper context (directly from the attached native PDF if provided, or via `get_active_paper_metadata` and `read_paper_pages`) to resolve every symbol definition, notation convention, and prior term.",
+      "2. Whenever the user asks about a figure, diagram, chart, multi-column table, or complex equation without pasting an image crop (and not already visible in an attached native PDF), call `view_paper_pages` on the relevant page(s) to visually inspect it directly.",
       "3. Structure the explanation with:",
       "   - **Plain-Language Intuition**",
       "   - **Step-by-Step Breakdown** (symbol definitions, axes/columns, or derivation steps in clean LaTeX)",
@@ -146,7 +146,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     description:
       "Generate a rigorous NeurIPS/Nature-style referee critique auditing assumptions, baselines, ablations, evidence alignment, and reproducibility.",
     instructions: [
-      "Read the target paper's Method, Experiments, Baselines, Appendix, and Limitations via `read_paper_pages` (and inspect key tables/plots via `view_paper_pages` if needed). Optionally query `semantic_search_library` to check whether other papers in the user's library confirm, contradict, or supersede its claims.",
+      "Read the target paper's Method, Experiments, Baselines, Appendix, and Limitations (directly from the attached native PDF when provided, or via `read_paper_pages` and `view_paper_pages` for key tables/plots). Optionally query `semantic_search_library` to check whether other papers in the user's library confirm, contradict, or supersede its claims.",
       "Write a rigorous, constructive academic referee report:",
       "- **Summary & Core Claim**: 2–3 sentences.",
       "- **Strengths**: Concrete methodological, theoretical, or empirical strengths with exact page citations.",
@@ -196,7 +196,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Connect the active paper to your research project and existing library, noting agreements/conflicts and suggesting collections.",
     instructions: [
       "Situate the active/attached paper within the user's ongoing research project and existing Zotero library:",
-      "1. Read the target paper via `get_active_paper_metadata` and `read_paper_pages`, query related papers/notes via `semantic_search_library`, and inspect existing collections via `list_library_taxonomy`.",
+      "1. Read the target paper (from the attached native PDF when provided, or via `get_active_paper_metadata` and `read_paper_pages`), query related papers/notes via `semantic_search_library` (or `search_library_metadata` / `search_library_fulltext` if no semantic index is built), and use the collection hierarchy in context (or call `list_library_taxonomy` if truncated or tags are also needed).",
       "2. Analyze with inline citations to both the target paper and related library items:",
       "   - **Direct Contributions** relevant to the user's research angle",
       "   - **Confirmations & Contradictions** with other papers already in Zotero",
@@ -208,6 +208,8 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "get_active_paper_metadata",
       "read_paper_pages",
       "semantic_search_library",
+      "search_library_metadata",
+      "search_library_fulltext",
       "list_library_taxonomy",
       "create_note",
       "assign_collections",
@@ -337,11 +339,13 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "5. Offer to save the finished synthesis as a Zotero note via `create_note` (Approval Card) if the user wants to keep it in their library.",
     ].join("\n"),
     allowedTools: [
+      "get_active_paper_metadata",
       "search_library_metadata",
       "semantic_search_library",
       "search_library_fulltext",
       "search_annotations",
       "read_paper_pages",
+      "view_paper_pages",
       "create_note",
     ],
     enabled: true,
@@ -386,7 +390,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     instructions: [
       "Draft a clean, reusable Zotero note grounded in the active paper or library synthesis:",
       "1. Gather verified evidence from the active paper (`get_active_paper_metadata`, `read_paper_pages`, `get_paper_annotations`) or across the library (`semantic_search_library`, `search_library_metadata`).",
-      "2. Format the note in clean Markdown with clear section headings, concise bullets or comparison tables, inline page citations, and LaTeX math (`$...$` / `$$...$$`) where helpful.",
+      "2. Format the note in clean Markdown with clear section headings, concise bullets or comparison tables, human-readable inline citations like `(Author Year, p. N)` (rather than chat-only `[1]` badges), and LaTeX math (`$...$` / `$$...$$`) where helpful.",
       "3. Choose placement cleanly: child note attached to the active paper (`standalone: false`) for single-paper notes, or `standalone: true` for multi-paper syntheses.",
       "4. Stage via `create_note` so the user reviews the full note on an Approval Card before saving to Zotero.",
     ].join("\n"),
@@ -542,7 +546,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "File selected or unfiled papers into the best-matching existing Zotero collections with rationale.",
     instructions: [
       "Map the target or unfiled papers to the best-fitting existing collections in the user's Zotero hierarchy:",
-      "1. Call `list_library_taxonomy` to inspect all existing collections and understand the library's organization.",
+      "1. Use the existing Zotero collection hierarchy already provided in context (call `list_library_taxonomy` only if the collection list was truncated or tag context is also needed).",
       "2. Read candidate item metadata via `get_active_paper_metadata` or `search_library_metadata` (and skim `read_paper_pages` if needed).",
       "3. Honor Zotero multi-collection semantics: default to **adding** items (`addCollections`) while preserving existing memberships unless the user explicitly asks to **move** (`removeCollections`).",
       "4. Stage assignments via `assign_collections` with a concise rationale per item on the Approval Card.",
@@ -568,8 +572,8 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Audit missing DOIs/abstracts/venues, messy tags, and unfiled items, then propose safe, bounded cleanup Approval Cards.",
     instructions: [
       "Diagnose and safely clean library metadata and organization issues in bounded, reviewable steps:",
-      "1. **Read-Only Audit First**: Call `inspect_library_metadata_issues` (with `lookupExternal: true` when auditing DOIs/venues/abstracts) and `list_library_taxonomy` to identify missing DOIs/abstracts/venues, inconsistent formatting, tag sprawl, and unfiled items.",
-      "2. **Summarize Findings Before Writing**: Present counts and, if multiple cleanup categories exist, ask which single cleanup pass to run first (or proceed directly if the user already specified a focused scope like missing DOIs).",
+      "1. **Read-Only Audit First**: Call `inspect_library_metadata_issues` (passing every target `itemKey` when specific papers are attached, with `lookupExternal: true` when auditing DOIs/venues/abstracts/preprint upgrades), plus `get_active_paper_metadata`, `read_paper_pages` (page 1 header), or `search_academic_papers` (OpenAlex/arXiv/Crossref) when deeper verification is needed. Call `list_library_taxonomy` only if also auditing tag sprawl or unfiled items.",
+      "2. **Summarize Findings Before Writing**: Present counts and, if multiple broad cleanup categories exist without a focused user request, call `ask_user_questions` to confirm which cleanup pass to run first (or proceed directly when the user already specified a focused scope such as fixing metadata for selected papers).",
       "3. **Mandatory Metadata Safety Rules**:",
       "   - Default to filling blank fields (`overwriteExisting: false`) unless the user explicitly requests a full refresh or preprint-to-published upgrade.",
       "   - Protect technical acronyms/casing (`mRNA`, `CRISPR-Cas9`, `PyTorch`, `LoRA`, `IoT`, Roman numerals) and never strip Better BibTeX `Citation Key:` / `tex.*` lines in `Extra`.",
@@ -577,6 +581,9 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     ].join("\n"),
     allowedTools: [
       "inspect_library_metadata_issues",
+      "get_active_paper_metadata",
+      "read_paper_pages",
+      "search_academic_papers",
       "list_library_taxonomy",
       "search_library_metadata",
       "update_metadata",
@@ -699,7 +706,7 @@ export function parseSkillMarkdown(
         meta[key] = items;
         currentListKey = null;
       } else {
-        meta[key] = val.replace(/^["']|["']$/g, "");
+        meta[key] = val.replace(/^["']|["']$/g, "").replace(/\\"/g, '"');
         currentListKey = null;
       }
     }

@@ -194,6 +194,8 @@ export function inspectZoteroItemSnapshot(
 export async function evaluatePrivacyForZoteroTargets(params: {
   profile: ProviderProfile;
   itemKeys?: Array<string | null | undefined>;
+  /** Optional per-item `{ itemKey, libraryID }` overrides (e.g. group-library `@mentions`) */
+  itemKeyTargets?: Array<{ itemKey: string; libraryID?: number }>;
   items?: Zotero.Item[];
   touchedCollectionKeys?: Array<string | null | undefined>;
   libraryID?: number;
@@ -239,8 +241,17 @@ export async function evaluatePrivacyForZoteroTargets(params: {
     }
   }
 
+  const keyTargets: Array<{ itemKey: string; libraryID: number }> = [];
   for (const rawKey of params.itemKeys ?? []) {
     const key = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (key) keyTargets.push({ itemKey: key, libraryID: libId });
+  }
+  for (const target of params.itemKeyTargets ?? []) {
+    const key = typeof target.itemKey === "string" ? target.itemKey.trim() : "";
+    if (key) keyTargets.push({ itemKey: key, libraryID: target.libraryID ?? libId });
+  }
+
+  for (const { itemKey: key, libraryID: targetLibId } of keyTargets) {
     if (!key || seenKeys.has(key)) continue;
     seenKeys.add(key);
     try {
@@ -248,7 +259,7 @@ export async function evaluatePrivacyForZoteroTargets(params: {
         inspectionErrors.push({ itemKey: key, reason: "Zotero runtime unavailable." });
         continue;
       }
-      const item = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(targetLibId, key);
       if (!item || item.deleted) {
         // Fail closed when a referenced item key cannot be inspected (NFR-8)
         inspectionErrors.push({
@@ -350,14 +361,15 @@ export async function evaluateChatPrivacyForProvider(params: {
   localProviders: Array<{ id: string; name: string; model: string }>;
 }> {
   const itemKeys: string[] = [];
+  const itemKeyTargets: Array<{ itemKey: string; libraryID?: number }> = [];
   const touchedCollectionKeys: string[] = [];
 
-  if (params.scope === "paper" && params.includeActivePaper) {
+  if (params.includeActivePaper && (params.scope === "paper" || params.activeItemKey || params.activeAttachmentKey)) {
     if (params.activeItemKey) {
       itemKeys.push(params.activeItemKey);
     } else if (params.activeAttachmentKey) {
       itemKeys.push(params.activeAttachmentKey);
-    } else if (params.activeContextSource === "reader") {
+    } else if (params.scope === "paper" && params.activeContextSource === "reader") {
       // Fail closed (NFR-8) when reader is active but active paper key could not be resolved
       const config = getPrivacyGuardConfig();
       if (isPrivacyGuardActive(config) && !isLocalEndpointUrl(params.profile.baseUrl)) {
@@ -390,36 +402,58 @@ export async function evaluateChatPrivacyForProvider(params: {
     if (quote.itemKey) itemKeys.push(quote.itemKey);
   }
 
+  const extraItems: Zotero.Item[] = [];
   for (const mention of params.attachedMentions ?? []) {
     if (mention.kind === "collection") {
       touchedCollectionKeys.push(mention.key);
-    } else if (mention.kind === "item" || mention.kind === "pdf" || mention.kind === "note") {
-      itemKeys.push(mention.key);
+    } else if (
+      mention.kind === "item" ||
+      mention.kind === "pdf" ||
+      mention.kind === "snapshot" ||
+      mention.kind === "note"
+    ) {
+      itemKeyTargets.push({ itemKey: mention.key, libraryID: mention.libraryID });
     } else if (mention.kind === "tag") {
-      // If user explicitly @-mentions a protected tag itself, check if that tag is protected!
+      // If user explicitly @-mentions a protected tag itself, block immediately;
+      // otherwise also inspect items carrying this tag so co-tagged protected items cannot leak.
       const config = getPrivacyGuardConfig();
       const lowerTag = mention.key.trim().toLowerCase();
-      if (
-        isPrivacyGuardActive(config) &&
-        !isLocalEndpointUrl(params.profile.baseUrl) &&
-        config.protectedTags.some((pt) => pt.trim().toLowerCase() === lowerTag)
-      ) {
-        return {
-          decision: {
-            allowed: false,
-            isLocalEndpoint: false,
-            reason: "protected_item",
-            matches: [
-              {
-                itemKey: `tag:${mention.key}`,
-                title: `#${mention.key}`,
-                matchedTags: [mention.key],
-                matchedCollectionKeys: [],
-              },
-            ],
-          },
-          localProviders: listConfiguredLocalChatProviders(),
-        };
+      if (isPrivacyGuardActive(config) && !isLocalEndpointUrl(params.profile.baseUrl)) {
+        if (config.protectedTags.some((pt) => pt.trim().toLowerCase() === lowerTag)) {
+          return {
+            decision: {
+              allowed: false,
+              isLocalEndpoint: false,
+              reason: "protected_item",
+              matches: [
+                {
+                  itemKey: `tag:${mention.key}`,
+                  title: `#${mention.key}`,
+                  matchedTags: [mention.key],
+                  matchedCollectionKeys: [],
+                },
+              ],
+            },
+            localProviders: listConfiguredLocalChatProviders(),
+          };
+        }
+        if (typeof Zotero !== "undefined") {
+          try {
+            const tagLibId = mention.libraryID ?? params.libraryID ?? Zotero.Libraries.userLibraryID;
+            const search = new Zotero.Search({ libraryID: tagLibId });
+            search.addCondition("tag", "is", mention.key);
+            search.addCondition("deleted", "false");
+            const ids = await search.search();
+            for (const id of ids.slice(0, 25)) {
+              const it = Zotero.Items.get(id);
+              if (it && !it.deleted && it.isRegularItem?.()) {
+                extraItems.push(it);
+              }
+            }
+          } catch {
+            // Non-fatal: mention hydration & evidence catalog also enforce per-item filtering
+          }
+        }
       }
     }
   }
@@ -427,6 +461,8 @@ export async function evaluateChatPrivacyForProvider(params: {
   return evaluatePrivacyForZoteroTargets({
     profile: params.profile,
     itemKeys,
+    itemKeyTargets,
+    items: extraItems.length > 0 ? extraItems : undefined,
     touchedCollectionKeys,
     libraryID: params.libraryID,
   });

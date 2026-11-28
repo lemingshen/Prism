@@ -225,42 +225,110 @@ export function safeParseToolArguments(rawJson: string): Record<string, unknown>
   return {};
 }
 
-const UNSUPPORTED_SCHEMA_META_KEYS = new Set(["$schema", "$id", "$comment", "$vocabulary"]);
+const UNSUPPORTED_SCHEMA_META_KEYS = new Set([
+  "$schema",
+  "$id",
+  "$comment",
+  "$vocabulary",
+  "$defs",
+  "definitions",
+]);
 
-function sanitizeSchemaNode(node: unknown, isRoot: boolean): Record<string, unknown> {
+function resolveLocalSchemaRef(
+  ref: string,
+  defs: Record<string, unknown>,
+  seenRefs: Set<string>,
+): unknown {
+  const match = ref.match(/^#\/(?:\$defs|definitions)\/(.+)$/);
+  if (!match?.[1] || seenRefs.has(ref)) return null;
+  const key = match[1].replace(/~1/g, "/").replace(/~0/g, "~");
+  return defs[key] ?? null;
+}
+
+function sanitizeSchemaNode(
+  node: unknown,
+  isRoot: boolean,
+  defs: Record<string, unknown> = {},
+  seenRefs: Set<string> = new Set(),
+): Record<string, unknown> {
   if (!node || typeof node !== "object" || Array.isArray(node)) {
     return isRoot ? { type: "object", properties: {} } : {};
   }
 
   const source = node as Record<string, unknown>;
+
+  // Collect local `$defs` / `definitions` at root or nested nodes so `$ref` can be inlined safely
+  let activeDefs = defs;
+  const rawDefs =
+    (source.$defs && typeof source.$defs === "object" && !Array.isArray(source.$defs)
+      ? (source.$defs as Record<string, unknown>)
+      : null) ??
+    (source.definitions && typeof source.definitions === "object" && !Array.isArray(source.definitions)
+      ? (source.definitions as Record<string, unknown>)
+      : null);
+  if (rawDefs) {
+    activeDefs = { ...defs, ...rawDefs };
+  }
+
+  // Inline local `$ref` pointers (common in FastMCP / Pydantic MCP servers)
+  if (typeof source.$ref === "string") {
+    const resolved = resolveLocalSchemaRef(source.$ref, activeDefs, seenRefs);
+    if (resolved && typeof resolved === "object") {
+      const nextSeen = new Set(seenRefs);
+      nextSeen.add(source.$ref);
+      const merged: Record<string, unknown> = { ...(resolved as Record<string, unknown>) };
+      for (const [k, v] of Object.entries(source)) {
+        if (k !== "$ref" && v !== undefined) merged[k] = v;
+      }
+      return sanitizeSchemaNode(merged, isRoot, activeDefs, nextSeen);
+    }
+  }
+
   const out: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(source)) {
-    if (UNSUPPORTED_SCHEMA_META_KEYS.has(key) || value === undefined) {
+    if (UNSUPPORTED_SCHEMA_META_KEYS.has(key) || key === "$ref" || value === undefined) {
       continue;
     }
-    if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+    if (key === "type" && Array.isArray(value)) {
+      // Normalize JSON Schema union arrays like `type: ["string", "null"]` -> `type: "string"`
+      const nonNull = value.filter((t): t is string => typeof t === "string" && t !== "null");
+      if (nonNull.length === 1) {
+        out.type = nonNull[0];
+      } else if (nonNull.length > 1) {
+        out.anyOf = nonNull.map((t) => ({ type: t }));
+      }
+    } else if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
       const nextProps: Record<string, unknown> = {};
       for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
         if (propName) {
-          nextProps[propName] = sanitizeSchemaNode(propSchema, false);
+          nextProps[propName] = sanitizeSchemaNode(propSchema, false, activeDefs, seenRefs);
         }
       }
       out.properties = nextProps;
     } else if (key === "items") {
       if (Array.isArray(value)) {
-        out.items = value.map((entry) => sanitizeSchemaNode(entry, false));
+        // Collapse draft-07 tuple array `items: [...]` into a single valid schema object
+        const sanitizedEntries = value
+          .map((entry) => sanitizeSchemaNode(entry, false, activeDefs, seenRefs))
+          .filter((entry) => Object.keys(entry).length > 0);
+        out.items =
+          sanitizedEntries.length === 0
+            ? { type: "string" }
+            : sanitizedEntries.length === 1
+              ? sanitizedEntries[0]
+              : { anyOf: sanitizedEntries };
       } else if (value && typeof value === "object") {
-        out.items = sanitizeSchemaNode(value, false);
+        out.items = sanitizeSchemaNode(value, false, activeDefs, seenRefs);
       }
     } else if (key === "additionalProperties") {
       if (typeof value === "boolean") {
         out.additionalProperties = value;
       } else if (value && typeof value === "object" && !Array.isArray(value)) {
-        out.additionalProperties = sanitizeSchemaNode(value, false);
+        out.additionalProperties = sanitizeSchemaNode(value, false, activeDefs, seenRefs);
       }
     } else if ((key === "anyOf" || key === "oneOf" || key === "allOf") && Array.isArray(value)) {
-      out[key] = value.map((entry) => sanitizeSchemaNode(entry, false));
+      out[key] = value.map((entry) => sanitizeSchemaNode(entry, false, activeDefs, seenRefs));
     } else if (key === "required" && Array.isArray(value)) {
       const deduped = Array.from(
         new Set(value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)),
@@ -271,6 +339,11 @@ function sanitizeSchemaNode(node: unknown, isRoot: boolean): Record<string, unkn
     } else {
       out[key] = value;
     }
+  }
+
+  // Ensure every `type: "array"` node defines an `items` schema (required by OpenAI & Gemini)
+  if (out.type === "array" && (!out.items || typeof out.items !== "object" || Array.isArray(out.items))) {
+    out.items = { type: "string" };
   }
 
   if (isRoot) {
@@ -284,6 +357,22 @@ function sanitizeSchemaNode(node: unknown, isRoot: boolean): Record<string, unkn
     out.additionalProperties === undefined
   ) {
     out.properties = {};
+  }
+
+  // Prune orphan `required` entries absent from `properties` when `properties` is present
+  if (
+    Array.isArray(out.required) &&
+    out.properties &&
+    typeof out.properties === "object" &&
+    !Array.isArray(out.properties)
+  ) {
+    const propKeys = new Set(Object.keys(out.properties as Record<string, unknown>));
+    const validRequired = (out.required as string[]).filter((k) => propKeys.has(k));
+    if (validRequired.length > 0) {
+      out.required = validRequired;
+    } else {
+      delete out.required;
+    }
   }
 
   return out;
@@ -969,6 +1058,7 @@ function buildGeminiPayload(
     }
 
     const parts: Array<Record<string, unknown>> = [];
+    const deferredToolResultImages: Array<Record<string, unknown>> = [];
     for (const part of msg.parts) {
       if (part.type === "raw_gemini_part") {
         parts.push(part.part);
@@ -1039,18 +1129,35 @@ function buildGeminiPayload(
         if (part.toolResult.toolCallId && !part.toolResult.toolCallId.startsWith("gemini-call-")) {
           functionResponse.id = part.toolResult.toolCallId;
         }
-        parts.push({ functionResponse });
         if (part.toolResult.images && part.toolResult.images.length > 0) {
+          const validInlineImages: Array<Record<string, unknown>> = [];
           for (const img of part.toolResult.images) {
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType,
-                data: img.dataBase64,
-              },
-            });
+            const rasterMime = normalizeRasterImageMime(img.mimeType);
+            if (rasterMime) {
+              validInlineImages.push({
+                inlineData: {
+                  mimeType: rasterMime,
+                  data: img.dataBase64,
+                },
+              });
+            }
+          }
+          // Gemini 3+ (`gemini-3-*` / thinkingLevel models) supports multimodal `functionResponse.parts`;
+          // for older Gemini models emit all `functionResponse` parts first, then trailing `inlineData` parts
+          // so parallel tool calls never interleave images between `functionResponse` entries.
+          if (validInlineImages.length > 0) {
+            if (caps.thinkingStrategy === "gemini-level") {
+              functionResponse.parts = validInlineImages;
+            } else {
+              deferredToolResultImages.push(...validInlineImages);
+            }
           }
         }
+        parts.push({ functionResponse });
       }
+    }
+    if (deferredToolResultImages.length > 0) {
+      parts.push(...deferredToolResultImages);
     }
 
     if (parts.length > 0) {

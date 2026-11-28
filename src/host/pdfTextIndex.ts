@@ -17,6 +17,7 @@ import type {
 } from "../core/types";
 import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
+import { isZoteroItemBlockedForCloudProvider } from "./privacyGuardHost";
 import {
   clonePdfTextItems,
   extractReaderDomDocumentPages,
@@ -928,6 +929,8 @@ export async function buildTurnEvidenceCatalog(
     attachedQuotes: Array<{ text: string; pageNumber?: number }>;
     attachedMentions?: AttachedMentionContext[];
     userQuery: string;
+    /** Active provider base URL used to enforce Local-Only Privacy Guardrails on library/tag scans */
+    providerBaseUrl?: string;
   },
 ): Promise<{
   sources: EvidenceSource[];
@@ -941,13 +944,22 @@ export async function buildTurnEvidenceCatalog(
 
   const libraryID = options.context.libraryID ?? Zotero.Libraries.userLibraryID;
   const targetItems = new Map<string, Zotero.Item>();
+  const pinnedItemKeys = new Set<string>();
   const mentions = options.attachedMentions ?? [];
 
-  const addItem = (item: Zotero.Item | false | null | undefined) => {
+  const addItem = (item: Zotero.Item | false | null | undefined, pinned = false) => {
     if (!item || item.deleted || isPrismInternal(item)) return;
     const { paper } = resolvePrimaryAttachment(item);
-    if (!paper.deleted && !isPrismInternal(paper)) {
-      targetItems.set(paper.key, paper);
+    if (paper.deleted || isPrismInternal(paper)) return;
+    if (
+      options.providerBaseUrl &&
+      isZoteroItemBlockedForCloudProvider(paper, options.providerBaseUrl)
+    ) {
+      return;
+    }
+    targetItems.set(paper.key, paper);
+    if (pinned) {
+      pinnedItemKeys.add(paper.key);
     }
   };
 
@@ -960,7 +972,7 @@ export async function buildTurnEvidenceCatalog(
   ) {
     try {
       const active = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, options.context.itemKey);
-      addItem(active);
+      addItem(active, true);
     } catch {
       // Non-fatal
     }
@@ -1002,7 +1014,7 @@ export async function buildTurnEvidenceCatalog(
     try {
       if (m.kind === "item" || m.kind === "pdf") {
         const it = await Zotero.Items.getByLibraryAndKeyAsync(mentionLibId, m.key);
-        addItem(it);
+        addItem(it, true);
       } else if (m.kind === "collection") {
         const { items: childItems, path } = collectSubtreeRegularItems(mentionLibId, m.key);
         scopeLabel = scopeLabel ?? `Collection: ${path || m.label}`;
@@ -1050,7 +1062,12 @@ export async function buildTurnEvidenceCatalog(
   }
 
   // 4. Library scope (`scope === "library"`): rank top query-matching papers in the library
-  if (options.scope === "library" && targetItems.size < 8) {
+  //    ONLY when no explicit `@item`/`@pdf`/`@collection`/`@tag` mentions already narrow the turn
+  //    (prevents unrelated library papers from polluting multi-paper Library Actions / Compare).
+  const hasExplicitPaperOrScopeMentions = mentions.some(
+    (m) => m.kind === "item" || m.kind === "pdf" || m.kind === "collection" || m.kind === "tag",
+  );
+  if (options.scope === "library" && targetItems.size === 0 && !hasExplicitPaperOrScopeMentions) {
     scopeLabel = scopeLabel ?? "Entire Zotero Library";
     try {
       const itemsApi = Zotero.Items as unknown as {
@@ -1094,12 +1111,15 @@ export async function buildTurnEvidenceCatalog(
     allPapers.length > 1 ||
     mentions.some((m) => m.kind === "collection" || m.kind === "tag");
 
-  // Cap papers cleanly for synthesis prompt budget (rank by title/abstract match when > 8 papers)
+  // Cap papers cleanly for synthesis prompt budget: always keep explicitly attached/pinned papers first
   let selectedPapers = allPapers;
   if (allPapers.length > 8) {
     const queryTerms = tokenizeQuery(options.userQuery);
     selectedPapers = [...allPapers]
       .sort((a, b) => {
+        const aPinned = pinnedItemKeys.has(a.key) ? 1 : 0;
+        const bPinned = pinnedItemKeys.has(b.key) ? 1 : 0;
+        if (aPinned !== bPinned) return bPinned - aPinned;
         const hayA = `${String(a.getField?.("title") ?? "")} ${String(a.getField?.("abstractNote") ?? "")}`;
         const hayB = `${String(b.getField?.("title") ?? "")} ${String(b.getField?.("abstractNote") ?? "")}`;
         return scoreTextForQuery(hayB, queryTerms) - scoreTextForQuery(hayA, queryTerms);

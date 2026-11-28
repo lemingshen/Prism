@@ -336,10 +336,10 @@ const GENERAL_ACTION_VERB_RE =
   /(?:\b(?:create|add|make|new|schedule|book|plan|set\s+up|remind|update|edit|modify|change|move|delete|remove|send|post|publish|submit|log|record|save|sync|export|import|annotate|highlight|underline|mark\s*up|assign|file|tag|label|organize|reorganize|clean\s*up|tidy|sort|categorize|classify|restructure|audit)\b|创建|新建|建立|添加|加一个|安排|预约|设置|提醒|更新|修改|编辑|移动|删除|移除|发送|发布|提交|记录|保存|同步|导出|导入|批注|标注|高亮|划重点|分配|归类|整理|清理|规范|重排|重构|作成|追加|登録|予定|更新|編集|移動|削除|送信|投稿|保存|同期|整理|注釈|ハイライト|생성|만들|추가|등록|예약|업데이트|수정|이동|삭제|전송|게시|저장|동기화|정리|주석|하이라이트)/i;
 
 const ORGANIZATION_VERB_RE =
-  /(?:\b(?:organize|reorganize|clean\s*up|tidy|sort|categorize|classify|restructure|audit)\b|整理|清理|归类|规范|重排|重构|整理|分類|정리|분류)/i;
+  /(?:\b(?:organize|reorganize|clean\s*up|tidy|sort|categorize|classify|restructure|audit)\b|清理|归类|歸類|规范|規範|重排|重构|重構|(?:整理|分類|정리|분류)(?=[^\n]{0,16}(?:文献|文獻|论文|論文|标签|標籤|分类|分類|文件夹|資料夾|库|庫|ライブラリ|コレクション|タグ|라이브러리|컬렉션|태그|논문)))/i;
 
 const DELIVERABLE_RE =
-  /(?:\b(?:write|draft|create|generate|prepare|compose|make|build)\b.*\b(?:literature\s+review|related\s+work|survey|research\s+note|reading\s+note|synthesis|report|outline|study\s+plan|reading\s+plan|proposal|summary\s+note)\b|(?:写|撰写|生成|起草|做|整理).*(?:文献综述|综述|相关工作|研究笔记|阅读笔记|报告|大纲|阅读计划|学习计划)|(?:文献レビュー|サーベイ|研究ノート|読書計画).*(?:書|作成)|(?:문헌\s*고찰|리뷰|서베이|연구\s*노트|독서\s*계획).*(?:작성|써|만들))/i;
+  /(?:\b(?:write|draft|create|generate|prepare|compose|make|build)\b.*\b(?:literature\s+review|related\s+work|survey|research\s+note|reading\s+note|synthesis|report|outline|study\s+plan|reading\s+plan|proposal|summary\s+note)\b|(?:写|寫|撰写|撰寫|生成|起草|做|整理).*(?:文献综述|文獻綜述|综述|綜述|相关工作|相關工作|研究笔记|研究筆記|阅读笔记|閱讀筆記|报告|報告|大纲|大綱|阅读计划|閱讀計劃|学习计划|學習計劃)|(?:文献レビュー|サーベイ|研究ノート|読書計画).*(?:書|作成)|(?:문헌\s*고찰|리뷰|서베이|연구\s*노트|독서\s*계획).*(?:작성|써|만들))/i;
 
 const BROAD_COMPARE_RE =
   /(?:\b(?:compare|contrast|benchmark)\b.*\b(?:related|other|similar)\s+(?:papers?|works?|methods?|studies)\b|(?:对比|比较).*(?:相关|其他|类似).*(?:论文|文献|方法|工作))/i;
@@ -419,12 +419,25 @@ export function detectProactiveClarificationCue(
   options?: {
     hasAttachedMentions?: boolean;
     hasDisablingSkill?: boolean;
+    hasExplicitSkill?: boolean;
     hasExplicitMcpServer?: boolean;
   },
 ): ProactiveClarificationCue | null {
   if (options?.hasDisablingSkill) return null;
-  const trimmed = promptText.trim();
-  if (!trimmed || trimmed.length > 260) return null;
+  const rawTrimmed = promptText.trim();
+  if (!rawTrimmed || rawTrimmed.length > 260) return null;
+
+  // Strip leading `/skill-slug` triggers so structured one-click skills/actions aren't
+  // misclassified by keywords inside the slash trigger itself (e.g. `/sort-collections`, `/tidy-up`).
+  const trimmed = rawTrimmed.replace(/^(?:\/[a-z0-9][a-z0-9_-]*\s+)+/i, "").trim();
+  if (!trimmed) return null;
+
+  // When an explicit workflow skill (e.g. Library Action or slash command) is invoked with
+  // substantive instructions and no external MCP server, execute the skill directly instead
+  // of blocking one-click actions with redundant clarification cards.
+  if (options?.hasExplicitSkill && !options?.hasExplicitMcpServer && trimmed.length >= 24) {
+    return null;
+  }
 
   // Multi-line bullet/numbered specifications already express the user's criteria
   const constraintLines = trimmed.split("\n").filter((l) => /^\s*(?:[-*•]|\d+[.)])\s+/.test(l));

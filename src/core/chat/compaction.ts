@@ -226,10 +226,11 @@ export function chunkCompactionTurns(
  */
 export function buildNativeCompactionInstructions(targetWords: number): string {
   const cap = Math.max(80, Math.round(targetWords));
+  const cjkCap = Math.round(cap * 1.6);
   return [
-    `Compact this academic paper Q&A into a dense working-memory state block (HARD LIMIT: <= ${cap} words).`,
-    "The paper itself remains attached on future turns—do NOT re-summarize general paper background.",
-    "Preserve ONLY conversation-specific state using terse bullets: (1) topics/sections/equations/figures discussed with (p. N) citations, (2) verified conclusions, derivations, or user corrections, and (3) open questions or next steps.",
+    `Compact this academic research conversation into a dense working-memory state block (HARD LIMIT: <= ${cap} words or ~${cjkCap} CJK chars).`,
+    "The active paper (if any) stays attached on future turns, but other discussed papers, notes, or tool results do NOT—do NOT re-summarize general background of the active paper.",
+    "Preserve ONLY durable conversation state using terse bullets: (1) papers/items/notes/collections discussed with exact Zotero IDs (`itemKey`, `noteKey`, `collectionKey`) and (Author Year, p. N) refs, (2) verified conclusions, derivations, numbers, user corrections, and preferences/format constraints, (3) completed, rejected, or undone Zotero Approval Card actions & user clarification answers (so rejected proposals are never re-suggested), and (4) open questions or next steps.",
     "No preamble, no filler prose, no repetition.",
   ].join(" ");
 }
@@ -244,14 +245,16 @@ export function buildOptimizedCompactionSystemPrompt(options: {
   isChunkStep?: boolean;
 }): string {
   const cap = Math.max(70, Math.round(options.targetWords));
+  const cjkCap = Math.round(cap * 1.6);
   const lines = [
-    `You are a high-compression academic context compactor. HARD LIMIT: <= ${cap} words.`,
-    "The active paper remains attached on future turns, so NEVER re-summarize general paper background.",
-    "Record ONLY conversation-specific working memory in telegraphic bullets using at most 3 short sections:",
-    "**Discussed:** topics, figures, equations, and page refs (p. N) already covered.",
-    "**Established:** terse 1-line findings, derivations, numbers, and user corrections already resolved.",
+    `You are a high-compression academic context compactor. HARD LIMIT: <= ${cap} words (or ~${cjkCap} CJK chars).`,
+    "The active paper (if any) stays attached on future turns, but other discussed papers, notes, and tool results do NOT—skip general background of the active paper.",
+    "Record ONLY conversation-specific working memory in telegraphic bullets using at most 4 short sections:",
+    "**Discussed:** papers/topics/figures/equations with exact Zotero IDs (`itemKey`/`noteKey`/`collectionKey`) and `(Author Year, p. N)` refs.",
+    "**Established:** terse 1-line findings, derivations, numbers, user corrections, and user preferences/constraints.",
+    "**Actions & Decisions:** committed/rejected/undone Zotero Approval Cards and user clarification answers (omit if none).",
     "**Open:** unanswered questions or active next steps (omit section if none).",
-    "Rules: zero prose filler, zero greetings, zero meta-commentary; prefer symbols/notation over long explanations.",
+    "Rules: zero prose filler, zero greetings, zero meta-commentary; prefer symbols/notation and exact IDs over long explanations.",
   ];
   if (options.hasPriorCheckpoint) {
     lines.push(
@@ -259,7 +262,7 @@ export function buildOptimizedCompactionSystemPrompt(options: {
     );
   }
   if (options.isChunkStep) {
-    lines.push("This is one segment of a longer thread; keep only durable facts and citations.");
+    lines.push("This is one segment of a longer thread; keep only durable facts, IDs, decisions, and citations.");
   }
   return lines.join("\n");
 }
@@ -270,9 +273,10 @@ export function buildOptimizedCompactionSystemPrompt(options: {
  */
 export function buildCondensationPrompt(draftSummary: string, targetWords: number): string {
   const cap = Math.max(70, Math.round(targetWords));
+  const cjkCap = Math.round(cap * 1.6);
   return [
-    `Tighten the following conversation checkpoint to STRICTLY <= ${cap} words (aim for ~${Math.round(cap * 0.8)} words).`,
-    "Keep exact equations, numbers, page refs (p. N), user corrections, and open questions; cut all prose padding and general paper background.",
+    `Tighten the following conversation checkpoint to STRICTLY <= ${cap} words (or ~${cjkCap} CJK chars; aim for ~${Math.round(cap * 0.8)} words).`,
+    "Keep exact equations, numbers, Zotero IDs (`itemKey`/`noteKey`/`collectionKey`), page refs `(p. N)`, user corrections/decisions, Approval Card outcomes, and open questions; cut all prose padding and general paper background.",
     "Output ONLY the condensed checkpoint:",
     "",
     draftSummary,

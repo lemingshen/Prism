@@ -766,8 +766,8 @@ export class SidebarHost {
 
     const resolvedPrompt = renderLibraryActionPrompt(action.prompt, {
       title: items.length === 1 ? firstTitle : `${items.length} selected papers`,
-      authors: firstAuthors,
-      year: firstYear,
+      authors: items.length === 1 ? firstAuthors : "",
+      year: items.length === 1 ? firstYear : "",
       count: items.length,
     });
     if (!resolvedPrompt) return;
@@ -2378,6 +2378,31 @@ export class SidebarHost {
               libraryID: data.libraryID,
             };
             try {
+              const targetKind =
+                libraryMutationManager.getProposal(data.proposalId)?.kind ?? data.proposal?.kind;
+              if (
+                targetKind === "read_tool_call" &&
+                !this.pendingProposalApprovals.has(data.proposalId)
+              ) {
+                const expiredProposal: ApprovalProposal | null = data.proposal
+                  ? {
+                      ...data.proposal,
+                      status: "rejected",
+                      applyingProgress: undefined,
+                      error: "This read approval request has expired because the turn already ended.",
+                      updatedAt: Date.now(),
+                    }
+                  : null;
+                if (expiredProposal) {
+                  this.persistProposalResultToStore(replyWin, expiredProposal, originTarget);
+                  this.broadcastStreamMessage(replyWin, {
+                    channel: BRIDGE_CHANNEL,
+                    type: "host:proposalUpdated",
+                    proposal: expiredProposal,
+                  });
+                }
+                return;
+              }
               const updated = await libraryMutationManager.commitProposal(data.proposalId, {
                 selectedItemIds: data.selectedItemIds,
                 selectedOccurrenceIndex: data.selectedOccurrenceIndex,
@@ -2490,6 +2515,7 @@ export class SidebarHost {
                     }
                   : null);
               if (finalProposal) {
+                this.syncProposalIntoActiveStreams(finalProposal);
                 this.persistProposalResultToStore(replyWin, finalProposal, originTarget);
                 this.broadcastStreamMessage(replyWin, {
                   channel: BRIDGE_CHANNEL,
@@ -3767,6 +3793,7 @@ export class SidebarHost {
     precomputed?: {
       context?: ReadingContextSnapshot;
       enabledSkills?: import("../core/types").PrismSkill[];
+      providerBaseUrl?: string;
     },
   ): Promise<{ staticText: string; dynamicText: string; collectionCount: number }> {
     const context = precomputed?.context ?? detectReadingContext(this.win);
@@ -3777,12 +3804,12 @@ export class SidebarHost {
       "Each chat session is bound to the user's active paper for history & sync, AND in every chat you have full agent capabilities across the active paper, its collections, the entire Zotero library, and external literature/web discovery.",
       "Local Document Access & Verbatim Quoting: All PDFs, passages, and notes shown in context or returned by `read_paper_pages` are read directly from files the user already owns and has open locally in their personal Zotero library (often including the user's own manuscripts or study materials). When the user asks you to repeat, quote, copy, translate, proofread, or extract a sentence, paragraph, table, or equation from their locally opened paper, directly and faithfully reproduce the requested text from the extracted page text (call `read_paper_pages` first if the target paragraph is not in the initial excerpt) rather than refusing or unnecessarily paraphrasing.",
       "Format all responses in clean Markdown (using LaTeX `$...$` / `$$...$$` for mathematical expressions when helpful).",
-      "Ground factual claims about the paper in its actual text, and if a section isn't yet in context, call `read_paper_pages` to read the full page before answering. Whenever citing passages from Zotero papers (from context or `read_paper_pages`), embed compact numbered inline citations (`[1]`, `[2]`, ...) directly after the relevant sentences in your prose—never as a separate References list at the bottom—and include the hidden `<!--prism-citations [...] -->` JSON manifest at the very end with each citation's `id`, `itemKey`, `pageNumber`, `authorYear`, and 10–35 word verbatim `quoteSnippet`.",
+      "Ground factual claims about the paper in its actual text, and if a section isn't yet in context, call `read_paper_pages` to read the full page before answering. Whenever citing passages from Zotero papers (from context or `read_paper_pages`), embed compact numbered inline citations (`[1]`, `[2]`, ...) directly after the relevant sentences in your prose—never as a separate References list at the bottom—and include the hidden `<!--prism-citations [...] -->` JSON manifest at the very end with each citation's `id`, `itemKey`, `pageNumber`, `authorYear`, and 8–20 word verbatim `quoteSnippet`.",
       "For questions about the user's own library, collections, annotations, or notes, use hybrid multi-step retrieval freely from any chat: combine `get_active_paper_metadata` (full bibliographic fields, tags, and collections of the active paper or any `itemKey`), `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), `get_paper_annotations` / `search_annotations` (PDF highlights & comments), and `read_paper_pages` to inspect exact pages before citing.",
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray).",
       "You can also organize papers, collections, notes, and metadata across the Zotero library (`update_metadata`, `manage_tags`, `assign_collections`, `create_note`, `edit_note`): `itemKey` defaults to the active paper in both Reader and Library views; `assign_collections` accepts collection keys, names, or hierarchical `'Parent / Child'` paths (set `createIfMissing: true` when creating a new collection or subcollection); only inspect tags/metadata issues (`list_library_taxonomy`, `inspect_library_metadata_issues`, `get_paper_notes`, `read_note_content`) when actually organizing or editing them—existing collections are already listed below—and invoke the mutating tool.",
       "General Agent Execution Model — Discover → Clarify → Act & Autonomous Continuity: Across EVERY tool in your toolset (built-in Zotero read/write tools, PDF annotations, notes, paper imports, web/academic search, skills, and any external MCP servers), operate as an intelligent, autonomous multi-step collaborator. (1) **Discover first (Read before Write):** Before performing any create, update, schedule, organize, annotate, send, or external-write action, call relevant read-only inspection tools first so you base decisions on real existing context (existing items, collections, notes, tags, containers, groups, calendars, schemas) rather than guessing or inventing values. (2) **Clarify missing parameters via `ask_user_questions` BEFORE acting or staging Approval Cards:** Whenever meaningful parameters, destination/containers, timing/schedule, categorization, candidate disambiguation, or deliverable scope/structure are unspecified, proactively call `ask_user_questions` with 1–4 concise multiple-choice questions populated with the real options you discovered (mark the best default `recommended: true`, include brief `description`s, use `multiSelect: true` where multiple choices apply, and never add a manual 'Other' option since the UI always adds one). Approval Cards only confirm execution of an already-complete action—NEVER use an Approval Card as a substitute for `ask_user_questions`, NEVER leave important fields blank with 'tell me later', and NEVER write clarifying questions as plain text instead of calling `ask_user_questions`. Skip `ask_user_questions` only for pure reading/factual/translation/explanation questions, read-only lookups, or requests where the user already specified all key parameters. (3) **Continue automatically after every human checkpoint:** Whenever ANY tool pauses for user input (`ask_user_questions`) or user permission (an inline Approval Card), Prism waits inline for the user's response and returns the settled outcome directly to you in the same turn (`approved_and_applied` / `auto_applied` with applied counts, item keys, or skipped items; live external tool output; `rejected_by_user`; or user answers). IMMEDIATELY continue executing any remaining steps of the user's request using that real outcome—NEVER stop mid-workflow to ask the user to say 'continue', NEVER repeat already-answered questions, respect partial selections (operate only on approved items), and if a user rejects an action (`rejected_by_user`), do not blindly retry it—adapt gracefully or confirm what remains. Never claim a change succeeded unless the tool result confirms `auto_applied`, `approved_and_applied`, or a successful execution output.",
-      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources, go DIRECTLY to your built-in Web Search tool (or `web_search` / `fetch_web_url` if needed) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), ALWAYS classify each paper into appropriate collection(s) based on its actual content (research topic, methodology, and domain): first match the best existing collection(s) or subcollections from the hierarchical list below (a paper bridging two topics can be assigned to multiple collections via `collections`), and ONLY propose a new reusable collection name (optionally nested as `'Existing Parent / New Subcategory'`) when no existing collection genuinely fits—never invent overly narrow one-off collection names when an existing category fits. Also ALWAYS include `openAccessPdfUrl` whenever a direct full-text research paper PDF link (e.g. arXiv `/pdf/...`, OpenReview `/pdf?id=...`, ACL/CVF/PMLR/publisher OA paper PDF — NEVER presentation slides, posters, or talk decks) is found so Prism verifies, downloads, and attaches the actual paper PDF upon user approval.",
+      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources (unless running `/discover` to contrast external results against local holdings), go DIRECTLY to your available external search tools (built-in Web Search, `search_academic_papers`, `web_search`, or `fetch_web_url`) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), ALWAYS classify each paper into appropriate collection(s) based on its actual content (research topic, methodology, and domain): first match the best existing collection(s) or subcollections from the hierarchical list below (a paper bridging two topics can be assigned to multiple collections via `collections`), and ONLY propose a new reusable collection name (optionally nested as `'Existing Parent / New Subcategory'`) when no existing collection genuinely fits—never invent overly narrow one-off collection names when an existing category fits. Also ALWAYS include `openAccessPdfUrl` whenever a direct full-text research paper PDF link (e.g. arXiv `/pdf/...`, OpenReview `/pdf?id=...`, ACL/CVF/PMLR/publisher OA paper PDF — NEVER presentation slides, posters, or talk decks) is found so Prism verifies, downloads, and attaches the actual paper PDF upon user approval.",
     ];
     const dynamicLines: string[] = [];
 
@@ -3857,7 +3884,7 @@ export class SidebarHost {
       staticLines.push("", personaPromptBlock);
     }
 
-    if (request.includeActivePaper && context.title) {
+    if (request.scope === "paper" && request.includeActivePaper && context.title) {
       staticLines.push("", "## Active Paper Metadata");
       staticLines.push(`- Title: ${context.title}`);
       if (context.itemKey) staticLines.push(`- Zotero Item Key: ${context.itemKey}`);
@@ -4006,6 +4033,7 @@ export class SidebarHost {
     const mentionBlock = await hydrateMentionsForSystemPrompt(
       request.attachedMentions,
       context.libraryID,
+      precomputed?.providerBaseUrl,
     );
     if (mentionBlock) {
       dynamicLines.push(mentionBlock);
@@ -4047,6 +4075,16 @@ export class SidebarHost {
       ...explicit.matchedMcpServerIds,
     ]);
 
+    const externalWebSearchDisabled = !hasNativeWebSearch && webCfgForPrompt.provider === "none";
+    const isToolAvailableInPrompt = (toolName: string): boolean => {
+      if (toolName === "view_paper_pages" && !supportsVision) return false;
+      if (toolName === "web_search" && (externalWebSearchDisabled || (hasNativeWebSearch && webCfgForPrompt.provider === "free"))) {
+        return false;
+      }
+      if (toolName === "search_academic_papers" && externalWebSearchDisabled) return false;
+      return true;
+    };
+
     if (activeSkillIdSet.size > 0) {
       const resolvedTranslationLang = resolveTargetTranslationLanguage(this.getResearchPersona());
       dynamicLines.push("", "## Active Research Skills Invoked by User");
@@ -4054,18 +4092,24 @@ export class SidebarHost {
         if (!activeSkillIdSet.has(skill.id)) continue;
         dynamicLines.push(`### Skill: ${skill.name} (${skill.trigger})`);
         if (
-          (skill.id === "builtin-translate" || skill.slug === "translate") &&
+          (skill.id === "builtin-translate" ||
+            skill.slug === "translate" ||
+            skill.id === "builtin-polish" ||
+            skill.slug === "polish") &&
           !resolvedTranslationLang.isAuto &&
           resolvedTranslationLang.promptLanguageName
         ) {
           dynamicLines.push(
-            `Configured Target Translation Language: **${resolvedTranslationLang.promptLanguageName}** (translate into this target language unless the user explicitly specifies a different target language in this turn).`,
+            `Configured Target Translation Language: **${resolvedTranslationLang.promptLanguageName}** — for this ${skill.trigger} request, translate into **${resolvedTranslationLang.promptLanguageName}**; this explicitly overrides the Preferred Response Language setting above unless the user names a different target language in this turn.`,
           );
         }
         if (skill.disableTools) {
           dynamicLines.push("Tools: disabled (answer directly without invoking any tools)");
         } else if (skill.allowedTools && skill.allowedTools.length > 0) {
-          dynamicLines.push(`Recommended tools: ${skill.allowedTools.join(", ")}`);
+          const filteredAllowed = skill.allowedTools.filter(isToolAvailableInPrompt);
+          if (filteredAllowed.length > 0) {
+            dynamicLines.push(`Recommended tools: ${filteredAllowed.join(", ")}`);
+          }
         }
         dynamicLines.push(skill.instructions);
       }
@@ -4137,9 +4181,11 @@ export class SidebarHost {
       dynamicLines.push(
         "",
         "## Direct Internet / External Search Instruction",
-        hasNativeWebSearch
-          ? "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with your built-in Web Search tool (or `search_academic_papers` / `fetch_web_url`)—or if the request is a broad open-ended discovery/import with unspecified criteria, you may either confirm criteria first via `ask_user_questions` or run a quick web search first and present the top discovered candidate papers via `ask_user_questions` before importing. Do NOT call local Zotero library search or taxonomy tools (`list_library_taxonomy`, `search_library_papers`, `search_library_metadata`, `semantic_search_library`, `search_library_fulltext`) before searching online—the active paper's metadata and the user's collections are already provided above, and `propose_import_paper` automatically skips duplicates already in the library."
-          : "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with `search_academic_papers` (for research papers, DOIs & OA PDFs) or `web_search` (for general web / Wikipedia / mixed queries) and `fetch_web_url` if needed—or if the request is a broad open-ended discovery/import with unspecified criteria, you may either confirm criteria first via `ask_user_questions` or run a quick search first and present the top discovered candidate papers via `ask_user_questions` before importing. Do NOT call local Zotero library search or taxonomy tools before searching online—the active paper's metadata and collections are already provided above, and `propose_import_paper` automatically skips duplicates.",
+        externalWebSearchDisabled
+          ? "External web search is currently disabled in Prism Settings → MCP & Web Search (and the active model has no built-in web search). Inform the user concisely that external web search is turned off in Settings if online search is required; you can still read any user-pasted URL via `fetch_web_url`."
+          : hasNativeWebSearch
+            ? "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with your built-in Web Search tool (or `search_academic_papers` / `fetch_web_url`)—or if the request is a broad open-ended discovery/import with unspecified criteria, you may either confirm criteria first via `ask_user_questions` or run a quick web search first and present the top discovered candidate papers via `ask_user_questions` before importing. Do NOT call local Zotero library search or taxonomy tools (`list_library_taxonomy`, `search_library_papers`, `search_library_metadata`, `semantic_search_library`, `search_library_fulltext`) before searching online—the active paper's metadata and the user's collections are already provided above, and `propose_import_paper` automatically skips duplicates already in the library."
+            : "The user explicitly asked to search the Internet / external literature. Start IMMEDIATELY with `search_academic_papers` (for research papers, DOIs & OA PDFs) or `web_search` (for general web / Wikipedia / mixed queries) and `fetch_web_url` if needed—or if the request is a broad open-ended discovery/import with unspecified criteria, you may either confirm criteria first via `ask_user_questions` or run a quick search first and present the top discovered candidate papers via `ask_user_questions` before importing. Do NOT call local Zotero library search or taxonomy tools before searching online—the active paper's metadata and collections are already provided above, and `propose_import_paper` automatically skips duplicates.",
       );
     }
 
@@ -4149,6 +4195,7 @@ export class SidebarHost {
     const clarificationCue = detectProactiveClarificationCue(lastUserText, {
       hasAttachedMentions: Boolean(request.attachedMentions && request.attachedMentions.length > 0),
       hasDisablingSkill,
+      hasExplicitSkill: activeSkillsList.length > 0,
       hasExplicitMcpServer: requestedMcpServers.length > 0 || preferredToolNameSet.size > 0,
     });
     if (clarificationCue) {
@@ -4165,12 +4212,25 @@ export class SidebarHost {
     }
 
     // Place a concise, high-salience inline citation contract at the VERY END of dynamic context
-    // (highest-attention recency position) whenever any paper context is present in this turn.
+    // (highest-attention recency position) whenever any paper context is present in this turn,
+    // except on pure translation/polishing/no-tool/organization skill turns where inline `[1]` badges pollute output.
+    const NON_CITATION_SKILL_IDS = new Set([
+      "builtin-translate",
+      "builtin-polish",
+      "builtin-quick",
+      "builtin-auto-tag",
+      "builtin-sort-collections",
+      "builtin-tidy-up",
+    ]);
+    const suppressClosingCitations =
+      activeSkillsList.length > 0 &&
+      activeSkillsList.every((s) => NON_CITATION_SKILL_IDS.has(s.id));
     const hasPaperContextForCitations = Boolean(
-      nativePdfPaper ||
-        (request.includeActivePaper && context.itemKey) ||
-        (evidenceContext && evidenceContext.sources.length > 0) ||
-        (request.attachedMentions && request.attachedMentions.length > 0),
+      !suppressClosingCitations &&
+        (nativePdfPaper ||
+          (request.scope === "paper" && request.includeActivePaper && context.itemKey) ||
+          (evidenceContext && evidenceContext.sources.length > 0) ||
+          (request.attachedMentions && request.attachedMentions.length > 0)),
     );
     if (hasPaperContextForCitations) {
       const closingPaperAnchor: DefaultActivePaperAnchor | undefined =
@@ -4256,6 +4316,10 @@ export class SidebarHost {
       messages: request.messages,
       userPromptText: lastUserPromptText,
       activeSkillIds: request.activeSkillIds,
+      hasExplicitMcpOrToolRequest: Boolean(
+        (request.preferredMcpServerIds && request.preferredMcpServerIds.length > 0) ||
+          (request.preferredToolNames && request.preferredToolNames.length > 0),
+      ),
       attachedMentionsCount: request.attachedMentions?.length ?? 0,
       estimatedContextTokens: roughEstimatedContextTokens,
       scope: request.scope,
@@ -5043,6 +5107,7 @@ export class SidebarHost {
         attachedQuotes: request.attachedQuotes,
         attachedMentions: request.attachedMentions,
         userQuery: userQueryText,
+        providerBaseUrl: profile.baseUrl,
       });
       const evidenceMs = Date.now() - evidenceStartedAt;
       const evidenceCatalog: EvidenceSource[] = [...evidenceBundle.sources];
@@ -5069,6 +5134,7 @@ export class SidebarHost {
         {
           context: activeContext,
           enabledSkills: enabledSkillsForTurn,
+          providerBaseUrl: profile.baseUrl,
         },
       );
       const sysPromptMs = Date.now() - sysPromptStartedAt;
@@ -5824,6 +5890,7 @@ export class SidebarHost {
               attachedQuotes: request.attachedQuotes,
               attachedMentions: request.attachedMentions,
               userQuery: userQueryText,
+              providerBaseUrl: profile.baseUrl,
             });
             evidenceCatalog.length = 0;
             evidenceCatalog.push(...evidenceBundle.sources);
@@ -5845,6 +5912,7 @@ export class SidebarHost {
               {
                 context: activeContext,
                 enabledSkills: enabledSkillsForTurn,
+                providerBaseUrl: profile.baseUrl,
               },
             );
             systemMessage = this.buildSystemMessageFromSegments(systemSegments);
@@ -5877,11 +5945,19 @@ export class SidebarHost {
         }
       }
 
+      const isTranslationOrPolishTurn =
+        Boolean(
+          request.activeSkillIds?.some(
+            (id) => id === "builtin-translate" || id === "builtin-polish",
+          ),
+        ) || /^\/(?:translate|polish)\b/i.test(lastUserPromptText);
+
       const { cleanMarkdown, citations } = extractStructuredCitations(
         result.text,
         evidenceCatalog,
         {
           crossPaper: evidenceBundle.crossPaper,
+          disableNumericFallback: isTranslationOrPolishTurn,
           defaultActivePaper:
             nativePdfPaper ??
             (activeContext.itemKey
@@ -5902,9 +5978,11 @@ export class SidebarHost {
       // `[N]` manifest entries in Native-PDF mode (`quoteSnippet === ""`) by matching their surrounding
       // claim text against the local PDF pages so every badge has an accurate page & hover quote!
       const genericQuoteRe = /^Cited passage on page \d+\.?$/i;
-      const citationsNeedingQuotes = citations.filter(
-        (c) => (!c.quoteSnippet || genericQuoteRe.test(c.quoteSnippet.trim())) && c.itemKey,
-      );
+      const citationsNeedingQuotes = result.aborted
+        ? []
+        : citations.filter(
+            (c) => (!c.quoteSnippet || genericQuoteRe.test(c.quoteSnippet.trim())) && c.itemKey,
+          );
       if (citationsNeedingQuotes.length > 0 && typeof Zotero !== "undefined") {
         try {
           const pagesByItem = new Map<string, Set<number>>();
@@ -6114,6 +6192,16 @@ export class SidebarHost {
     } finally {
       this.activeRequests.delete(request.requestId);
       this.activeStreams.delete(request.requestId);
+      for (const [clarId, entry] of Array.from(this.pendingClarifications.entries())) {
+        if (entry.request.requestId === request.requestId) {
+          this.resolvePendingClarification(clarId, "cancelled", []);
+        }
+      }
+      for (const [propId, entry] of Array.from(this.pendingProposalApprovals.entries())) {
+        if (entry.requestId === request.requestId) {
+          this.resolvePendingProposalApproval(propId, null);
+        }
+      }
     }
   }
 
@@ -8694,7 +8782,7 @@ export class SidebarHost {
     store: PaperChatStore,
     mediaDataUrls: Record<string, string>,
   ): void {
-    const activeStream = this.activeStreams.get(store.paperItemKey);
+    const activeStream = this.findActiveStreamByStoreKey(store.paperItemKey);
     const overlaidStore = activeStream
       ? overlayActiveStreamOnStore(store, activeStream)
       : store;

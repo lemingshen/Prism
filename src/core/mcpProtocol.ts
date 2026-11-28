@@ -174,6 +174,7 @@ export function normalizeDiscoveredMcpTools(
 ): McpDiscoveredTool[] {
   if (!Array.isArray(rawTools)) return [];
   const out: McpDiscoveredTool[] = [];
+  const usedQualified = new Set<string>();
   for (const raw of rawTools) {
     if (!raw || typeof raw !== "object") continue;
     const obj = raw as {
@@ -188,9 +189,18 @@ export function normalizeDiscoveredMcpTools(
       obj.inputSchema && typeof obj.inputSchema === "object"
         ? (obj.inputSchema as Record<string, unknown>)
         : { type: "object", properties: {} };
+    const baseQualified = qualifyMcpToolName(serverId, name);
+    let qualifiedName = baseQualified;
+    let suffix = 2;
+    while (usedQualified.has(qualifiedName)) {
+      const tag = `_${suffix}`;
+      qualifiedName = `${baseQualified.slice(0, Math.max(1, 64 - tag.length))}${tag}`;
+      suffix += 1;
+    }
+    usedQualified.add(qualifiedName);
     out.push({
       name,
-      qualifiedName: qualifyMcpToolName(serverId, name),
+      qualifiedName,
       description: typeof obj.description === "string" ? obj.description.trim() : name,
       inputSchema,
       readOnlyHint: isMcpToolReadOnly({ name, annotations: obj.annotations }),

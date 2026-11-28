@@ -543,6 +543,15 @@ export function detectImageGenerationIntent(prompt: string): boolean {
     return false;
   }
 
+  // Never hijack explicit text/code diagram formats (Prism natively renders Mermaid, DOT, SVG, charts)
+  if (
+    /\b(?:mermaid|graphviz|dot\s+graph|svg|ascii|tikz|latex|plantuml|chart\s+json|markdown\s+table)\b/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+
   // English image generation intent
   if (
     /\b(?:generate|create|draw|render|paint|sketch|illustrate|produce|make|design)\s+(?:a|an|me\s+a|me\s+an|the|some|new|clean|high[- ]resolution|scientific|visual)?\s*(?:[\w-]+\s+){0,3}(?:image|picture|photo|photograph|illustration|diagram|schematic|blueprint|flowchart|mind[- ]?map|mockup|architecture\s+diagram|graphical\s+abstract|figure|infographic|poster|artwork|visual(?:ization)?|icon|logo|chart)\b/i.test(
@@ -600,7 +609,7 @@ export function detectVisualInspectionIntent(prompt: string): boolean {
     return true;
   }
   if (
-    /(?:看|查看|检查|檢查|分析|解读|解讀|解释|解釋)[^\n。！？!?]{0,10}(?:图\s*\d+|圖\s*\d+|figure\s*\d+|fig\.?\s*\d+|图表|圖表|截图|截圖|公式图|架构图|架構圖)/i.test(
+    /(?:看|查看|检查|檢查|分析|解读|解讀|解释|解釋)[^\n。！？!?]{0,10}(?:图\s*\d+|圖\s*\d+|表\s*\d+|公式\s*\d+|figure\s*\d+|fig\.?\s*\d+|图表|圖表|截图|截圖|公式图|架构图|架構圖)/i.test(
       text,
     )
   ) {
@@ -635,15 +644,20 @@ export function isLightweightRoutineChatTurn(input: {
   userPromptText: string;
   attachedCommands?: AttachedSlashCommand[];
   activeSkillIds?: string[];
+  hasExplicitMcpOrToolRequest?: boolean;
   hasImages: boolean;
   attachedMentionsCount?: number;
   scope: ChatScope;
 }): boolean {
   if (input.hasImages) return false;
+  if (input.hasExplicitMcpOrToolRequest) return false;
   if ((input.attachedMentionsCount ?? 0) > 1) return false;
 
   const commands = input.attachedCommands ?? [];
   const skillIds = input.activeSkillIds ?? [];
+  if (commands.some((c) => c.kind === "mcp" || c.kind === "tool")) {
+    return false;
+  }
   const hasTranslateCmd =
     commands.some(
       (c) => c.trigger.toLowerCase() === "/translate" || c.id === "builtin-translate",
@@ -653,7 +667,7 @@ export function isLightweightRoutineChatTurn(input: {
   if (hasTranslateCmd) {
     return true;
   }
-  // Other slash commands (/compare, /critique, /review, /annotate, custom skills, MCP tools) need primary Chat model
+  // Other slash commands (/compare, /peer-review, /lit-review, /annotate-guide, custom skills, MCP tools) need primary Chat model
   if (commands.length > 0 || skillIds.length > 0) {
     return false;
   }
@@ -694,6 +708,7 @@ export interface ChatTurnAutoRouteInput {
   userPromptText: string;
   attachedCommands?: AttachedSlashCommand[];
   activeSkillIds?: string[];
+  hasExplicitMcpOrToolRequest?: boolean;
   attachedMentionsCount?: number;
   estimatedContextTokens?: number;
   scope: ChatScope;
@@ -738,6 +753,7 @@ export function selectAutoRouteForChatTurn(
     userPromptText,
     attachedCommands,
     activeSkillIds,
+    hasExplicitMcpOrToolRequest = false,
     attachedMentionsCount = 0,
     estimatedContextTokens = 0,
     scope,
@@ -905,6 +921,7 @@ export function selectAutoRouteForChatTurn(
       userPromptText,
       attachedCommands,
       activeSkillIds,
+      hasExplicitMcpOrToolRequest,
       hasImages,
       attachedMentionsCount,
       scope,
@@ -917,10 +934,14 @@ export function selectAutoRouteForChatTurn(
       routing,
       modelsByProvider,
     );
+    const likelyNeedsZoteroTools =
+      /\b(?:suggest\s+tags|clean\s+up\s+(?:metadata|title)|bibtex)\b/i.test(userPromptText) ||
+      /(?:推荐标签|推薦標籤|生成\s*bibtex)/i.test(userPromptText);
     if (
       fastResolved.profile &&
       !fastResolved.profile.capabilities.isEmbeddingModel &&
-      !isDedicatedImageGenerationModel(fastResolved.profile.model)
+      !isDedicatedImageGenerationModel(fastResolved.profile.model) &&
+      (!likelyNeedsZoteroTools || fastResolved.profile.capabilities.supportsTools)
     ) {
       const fitsContext =
         estimatedContextTokens <= 0 ||

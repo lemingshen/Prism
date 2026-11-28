@@ -16,6 +16,7 @@ import {
   resolveCollectionReferences,
 } from "../core/libraryMutations";
 import { isLocalEndpointUrl, isPrivacyGuardActive } from "../core/privacyGuard";
+import { parseResearchPersonaPref, resolveTargetTranslationLanguage } from "../core/persona";
 import type {
   AgentApprovalOperation,
   AgentApprovalPolicyConfig,
@@ -1305,13 +1306,16 @@ export async function executeBuiltinZoteroTool(
     };
   }
 
-  const readOp = getBuiltinReadOperationForTool(call.name);
+  const readOp = getBuiltinReadOperationForTool(call.name, call.parsedArguments);
   if (readOp) {
     const effectivePolicy =
       options?.agentApprovalPolicy ??
       parseAgentApprovalPolicyPref(getPref<string>("agentApprovalPolicy", ""));
     if (!shouldAutoExecuteOperation(effectivePolicy, readOp)) {
-      const toolDef = BUILTIN_ZOTERO_TOOLS.find((t) => t.name === call.name);
+      const toolDef =
+        call.name === GENERATE_IMAGE_TOOL.name
+          ? GENERATE_IMAGE_TOOL
+          : BUILTIN_ZOTERO_TOOLS.find((t) => t.name === call.name);
       const proposal = libraryMutationManager.proposeReadToolCall({
         operation: readOp,
         toolName: call.name,
@@ -1986,6 +1990,14 @@ async function runBuiltinZoteroToolBody(
         isError: true,
       };
     }
+    if (await isItemKeyProtected(targetKey)) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
 
     const rawList = Array.isArray(call.parsedArguments.annotations)
       ? (call.parsedArguments.annotations as ProposeAnnotationSpec[])
@@ -2419,6 +2431,17 @@ async function runBuiltinZoteroToolBody(
       }))
       .filter((u) => Boolean(u.itemKey));
 
+    for (const u of normalizedUpdates) {
+      if (await isItemKeyProtected(u.itemKey)) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+          isError: true,
+        };
+      }
+    }
+
     const proposed = await libraryMutationManager.proposeUpdateMetadata({
       summary: typeof args.summary === "string" ? args.summary : undefined,
       libraryID: libraryId,
@@ -2504,6 +2527,17 @@ async function runBuiltinZoteroToolBody(
         reason: typeof c.reason === "string" ? c.reason : undefined,
       }))
       .filter((c) => Boolean(c.itemKey));
+
+    for (const c of normalized) {
+      if (await isItemKeyProtected(c.itemKey)) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+          isError: true,
+        };
+      }
+    }
 
     const proposed = await libraryMutationManager.proposeManageTags({
       summary: typeof args.summary === "string" ? args.summary : undefined,
@@ -2592,6 +2626,17 @@ async function runBuiltinZoteroToolBody(
       }))
       .filter((a) => Boolean(a.itemKey));
 
+    for (const a of normalized) {
+      if (await isItemKeyProtected(a.itemKey)) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+          isError: true,
+        };
+      }
+    }
+
     const proposed = await libraryMutationManager.proposeAssignCollections({
       summary: typeof args.summary === "string" ? args.summary : undefined,
       libraryID: libraryId,
@@ -2663,6 +2708,14 @@ async function runBuiltinZoteroToolBody(
           call.parsedArguments.parentItemKey.trim()) ||
         context.itemKey ||
         undefined;
+    if (parentItemKey && (await isItemKeyProtected(parentItemKey))) {
+      return {
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+        isError: true,
+      };
+    }
     const proposed = await libraryMutationManager.proposeCreateNote({
       title: String(call.parsedArguments.title ?? "Prism Note"),
       markdown: String(call.parsedArguments.markdown ?? ""),
@@ -2755,9 +2808,24 @@ async function runBuiltinZoteroToolBody(
 
   if (call.name === "edit_note") {
     const occurrenceIndex = parseEditNoteOccurrenceIndex(call.parsedArguments.occurrenceIndex);
+    const targetNoteKey = String(call.parsedArguments.noteKey ?? "").trim();
+    if (enforceCloudPrivacy && targetNoteKey) {
+      const noteInfo = await libraryMutationManager.readNoteByKey(targetNoteKey, libraryId);
+      if (
+        (await isItemKeyProtected(targetNoteKey)) ||
+        (noteInfo?.parentItemKey && (await isItemKeyProtected(noteInfo.parentItemKey)))
+      ) {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+          isError: true,
+        };
+      }
+    }
 
     const proposed = await libraryMutationManager.proposeEditNote({
-      noteKey: String(call.parsedArguments.noteKey ?? "").trim(),
+      noteKey: targetNoteKey,
       findText: String(call.parsedArguments.findText ?? ""),
       replaceText: String(call.parsedArguments.replaceText ?? ""),
       occurrenceIndex,
@@ -2972,6 +3040,19 @@ async function runBuiltinZoteroToolBody(
         isError: true,
       };
     }
+    let configuredTargetTranslationLanguage: string | undefined;
+    if (
+      matched.id === "builtin-translate" ||
+      matched.slug === "translate" ||
+      matched.id === "builtin-polish" ||
+      matched.slug === "polish"
+    ) {
+      const personaCfg = parseResearchPersonaPref(getPref<string>("researchPersona", ""));
+      const resolvedLang = resolveTargetTranslationLanguage(personaCfg);
+      if (!resolvedLang.isAuto && resolvedLang.promptLanguageName) {
+        configuredTargetTranslationLanguage = resolvedLang.promptLanguageName;
+      }
+    }
     return {
       toolCallId: call.id,
       name: call.name,
@@ -2980,6 +3061,9 @@ async function runBuiltinZoteroToolBody(
         trigger: matched.trigger,
         description: matched.description,
         allowedTools: matched.allowedTools,
+        ...(configuredTargetTranslationLanguage
+          ? { configuredTargetTranslationLanguage }
+          : {}),
         instructions: matched.instructions,
       }),
     };
@@ -2989,6 +3073,42 @@ async function runBuiltinZoteroToolBody(
   const externalMcp = mcpClientManager.resolveQualifiedTool(call.name);
   if (externalMcp) {
     const { server, tool } = externalMcp;
+    // Local-Only Privacy Guardrail: block non-local remote HTTP MCP calls when the active paper is protected
+    if (
+      server.transport === "http" &&
+      server.url &&
+      !isLocalEndpointUrl(server.url) &&
+      isPrivacyGuardActive(privacyConfig) &&
+      context.itemKey
+    ) {
+      try {
+        const activeIt = await Zotero.Items.getByLibraryAndKeyAsync(libraryId, context.itemKey);
+        const h = getHierarchy();
+        if (
+          isZoteroItemBlockedForCloudProvider(activeIt || null, server.url, {
+            config: privacyConfig,
+            allCollections: h.collections,
+            hierarchyFailed: h.failed,
+          })
+        ) {
+          return {
+            toolCallId: call.id,
+            name: call.name,
+            content: JSON.stringify({
+              error: `Blocked remote MCP server "${server.name}" because the active Zotero item is protected by Local-Only Privacy rules.`,
+            }),
+            isError: true,
+          };
+        }
+      } catch {
+        return {
+          toolCallId: call.id,
+          name: call.name,
+          content: JSON.stringify({ error: PRIVACY_TOOL_BLOCK_MESSAGE }),
+          isError: true,
+        };
+      }
+    }
     if (mcpClientManager.requiresUserApproval(server, tool)) {
       const proposal = libraryMutationManager.proposeMcpToolCall({
         serverId: server.id,

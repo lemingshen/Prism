@@ -824,6 +824,12 @@ class ExtractionManager {
     if (resolvedAttachmentKey) {
       row.attachmentKey = resolvedAttachmentKey;
     }
+    if (relevantPages.length === 0) {
+      row.status = "error";
+      row.error = "No readable text pages were extracted from this paper.";
+      return;
+    }
+    const validPages = new Set(relevantPages.map((p) => p.pageNumber));
 
     const runAttempt = async (strictRetry: boolean) => {
       const prompt = buildExtractionPromptForPaper({
@@ -871,12 +877,16 @@ class ExtractionManager {
     let parsed = parseExtractionModelResponseDetailed(res.text, columns, {
       itemKey: row.itemKey,
       attachmentKey: resolvedAttachmentKey,
+      validPages,
     });
 
-    // Automatic 1-shot corrective retry if the model emitted empty output or non-JSON prose
-    if (!parsed.parsedOk && !signal.aborted) {
+    // Automatic 1-shot corrective retry if JSON parsing failed OR truncated partial recovery dropped columns
+    if (
+      (!parsed.parsedOk || (parsed.recoveredFromPartial && parsed.matchedColumns < columns.length)) &&
+      !signal.aborted
+    ) {
       logger.debug(
-        `Matrix extraction parse miss for "${row.paperTitle}" (${profile.model}; empty=${parsed.emptyResponse}, stop=${res.stopReason ?? "none"}) — retrying once with strict JSON reminder.`,
+        `Matrix extraction parse miss for "${row.paperTitle}" (${profile.model}; empty=${parsed.emptyResponse}, partial=${parsed.recoveredFromPartial}, matched=${parsed.matchedColumns}/${columns.length}, stop=${res.stopReason ?? "none"}) — retrying once with strict JSON reminder.`,
       );
       const retryRes = await runAttempt(true);
       if (retryRes.aborted || signal.aborted) {
@@ -884,11 +894,21 @@ class ExtractionManager {
         row.error = "Cancelled";
         return;
       }
-      res = retryRes;
-      parsed = parseExtractionModelResponseDetailed(res.text, columns, {
+      const retryParsed = parseExtractionModelResponseDetailed(retryRes.text, columns, {
         itemKey: row.itemKey,
         attachmentKey: resolvedAttachmentKey,
+        validPages,
       });
+      // Keep whichever attempt successfully parsed more columns (prefer non-partial full parse on tie)
+      if (
+        !parsed.parsedOk ||
+        (retryParsed.parsedOk &&
+          (retryParsed.matchedColumns > parsed.matchedColumns ||
+            (retryParsed.matchedColumns === parsed.matchedColumns && !retryParsed.recoveredFromPartial)))
+      ) {
+        res = retryRes;
+        parsed = retryParsed;
+      }
     }
 
     if (parsed.parsedOk) {

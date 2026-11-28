@@ -601,7 +601,7 @@ describe("Off-the-shelf @opendocsg/pdf2md processor for non-native-PDF providers
       ],
     });
 
-    // 4. Google Gemini: functionResponse + inlineData image in user turn
+    // 4a. Google Gemini 3.x: multimodal inlineData nested inside `functionResponse.parts`
     const gemReq = buildProviderRequest({
       profile: {
         id: "g",
@@ -616,8 +616,31 @@ describe("Off-the-shelf @opendocsg/pdf2md processor for non-native-PDF providers
       messages: [sampleToolMsg],
     });
     const gemParts = (gemReq.body.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0]!.parts;
-    expect(gemParts).toHaveLength(2);
-    expect(gemParts[0]).toHaveProperty("functionResponse");
-    expect(gemParts[1]).toEqual({ inlineData: { mimeType: "image/jpeg", data: "AAAA" } });
+    expect(gemParts).toHaveLength(1);
+    expect(gemParts[0]).toMatchObject({
+      functionResponse: {
+        name: "view_paper_pages",
+        parts: [{ inlineData: { mimeType: "image/jpeg", data: "AAAA" } }],
+      },
+    });
+
+    // 4b. Legacy Gemini 2.5: functionResponse first followed by trailing inlineData part
+    const gem25Req = buildProviderRequest({
+      profile: {
+        id: "g25",
+        name: "Google Gemini 2.5",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-2.5-flash",
+      },
+      apiKey: "AIza-1",
+      stream: true,
+      messages: [sampleToolMsg],
+    });
+    const gem25Parts = (gem25Req.body.contents as Array<{ parts: Array<Record<string, unknown>> }>)[0]!.parts;
+    expect(gem25Parts).toHaveLength(2);
+    expect(gem25Parts[0]).toHaveProperty("functionResponse");
+    expect(gem25Parts[1]).toEqual({ inlineData: { mimeType: "image/jpeg", data: "AAAA" } });
   });
 });

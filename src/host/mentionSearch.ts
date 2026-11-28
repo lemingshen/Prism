@@ -9,6 +9,7 @@ import type { AttachedMentionContext, MentionCandidate } from "../core/types";
 import { estimateTokens } from "../core/uiHelpers";
 import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { logger } from "./logger";
+import { isZoteroItemBlockedForCloudProvider } from "./privacyGuardHost";
 
 function stripHtml(html: string): string {
   return html
@@ -398,6 +399,7 @@ async function readAttachmentTextExcerpt(att: Zotero.Item, maxChars = 4200): Pro
 export async function hydrateMentionsForSystemPrompt(
   mentions: AttachedMentionContext[] | undefined,
   defaultLibraryID?: number,
+  providerBaseUrl?: string,
 ): Promise<string> {
   if (!mentions || mentions.length === 0 || typeof Zotero === "undefined") {
     return "";
@@ -405,13 +407,59 @@ export async function hydrateMentionsForSystemPrompt(
 
   const fallbackLibraryID = defaultLibraryID ?? Zotero.Libraries.userLibraryID;
   const sections: string[] = [];
+  const isBlocked = (item: Zotero.Item | null | undefined): boolean =>
+    Boolean(providerBaseUrl && isZoteroItemBlockedForCloudProvider(item, providerBaseUrl));
+
+  const formatItemTagsAndCollections = (item: Zotero.Item, libId: number): string[] => {
+    const extra: string[] = [];
+    try {
+      const tags = (item.getTags?.() ?? [])
+        .map((t) => (typeof t === "string" ? t : t.tag))
+        .filter((t) => Boolean(t && !t.startsWith("_ai_")));
+      if (tags.length > 0) {
+        extra.push(`- Existing Tags: ${tags.slice(0, 20).join(", ")}`);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const colIds = item.getCollections?.() ?? [];
+      if (colIds.length > 0) {
+        const allCols = (Zotero.Collections.getByLibrary(libId, true) ?? [])
+          .filter((c) => Boolean(c && !c.deleted))
+          .map((c) => {
+            const p = c.parentID ? Zotero.Collections.get(c.parentID) : false;
+            return {
+              id: c.id,
+              key: c.key,
+              name: c.name,
+              parentKey: p && typeof p === "object" ? p.key : undefined,
+            };
+          });
+        const built = buildCollectionPaths(allCols);
+        const byId = new Map(allCols.map((c) => [c.id, built.find((b) => b.key === c.key)]));
+        const labels = colIds
+          .map((id) => {
+            const info = byId.get(id);
+            return info ? `${info.path} [key: ${info.key}]` : null;
+          })
+          .filter((s): s is string => Boolean(s));
+        if (labels.length > 0) {
+          extra.push(`- Existing Collections: ${labels.slice(0, 12).join("; ")}`);
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return extra;
+  };
 
   for (const mention of mentions) {
     const libraryID = mention.libraryID ?? fallbackLibraryID;
     try {
       if (mention.kind === "item") {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
-        if (!item) continue;
+        if (!item || isBlocked(item)) continue;
         const lines: string[] = [
           `### @Paper: ${String(item.getField?.("title") ?? mention.label)} (itemKey: ${item.key})`,
         ];
@@ -421,6 +469,7 @@ export async function hydrateMentionsForSystemPrompt(
         if (venue) lines.push(`- Venue: ${venue}`);
         const doi = String(item.getField?.("DOI") ?? "").trim();
         if (doi) lines.push(`- DOI: ${doi}`);
+        lines.push(...formatItemTagsAndCollections(item, libraryID));
         const abs = String(item.getField?.("abstractNote") ?? "").trim();
         if (abs) lines.push(`- Abstract: ${abs.slice(0, 2200)}`);
 
@@ -441,7 +490,9 @@ export async function hydrateMentionsForSystemPrompt(
 
       if (mention.kind === "pdf" || mention.kind === "snapshot") {
         const att = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
-        if (!att) continue;
+        if (!att || isBlocked(att)) continue;
+        const parent = att.parentItem && att.parentItem.isRegularItem?.() ? att.parentItem : null;
+        if (parent && isBlocked(parent)) continue;
         const mime = String(att.attachmentContentType ?? "").toLowerCase();
         const filename = String(att.attachmentFilename ?? "");
         const isImageFile = mime.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg)$/i.test(filename);
@@ -455,7 +506,6 @@ export async function hydrateMentionsForSystemPrompt(
               : isHtml
                 ? "HTML Snapshot"
                 : "File Attachment";
-        const parent = att.parentItem && att.parentItem.isRegularItem?.() ? att.parentItem : null;
         const parentMeta = parent ? summarizeItemMeta(parent) : "";
         const parentLine = parent
           ? `- Parent Paper: ${String(parent.getField?.("title") ?? "").trim()}${parentMeta ? ` (${parentMeta})` : ""} (itemKey: ${parent.key})`
@@ -476,7 +526,7 @@ export async function hydrateMentionsForSystemPrompt(
 
       if (mention.kind === "note") {
         const note = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
-        if (!note) continue;
+        if (!note || isBlocked(note) || (note.parentItem && isBlocked(note.parentItem))) continue;
         const text = stripHtml(String(note.getNote?.() ?? "")).slice(0, 4200);
         sections.push(`### @Note: ${mention.label} (key: ${note.key})\n${text || "(Empty note)"}`);
         continue;
@@ -515,6 +565,7 @@ export async function hydrateMentionsForSystemPrompt(
               !it.deleted &&
               it.isRegularItem?.() &&
               !isPrismInternalItem(it) &&
+              !isBlocked(it) &&
               !seenItemKeys.has(it.key)
             ) {
               seenItemKeys.add(it.key);
@@ -547,7 +598,7 @@ export async function hydrateMentionsForSystemPrompt(
         const listLines: string[] = [];
         for (const id of ids.slice(0, 25)) {
           const it = Zotero.Items.get(id);
-          if (!it || !it.isRegularItem?.() || isPrismInternalItem(it)) continue;
+          if (!it || !it.isRegularItem?.() || isPrismInternalItem(it) || isBlocked(it)) continue;
           const meta = summarizeItemMeta(it);
           listLines.push(
             `- [${it.key}] ${String(it.getField?.("title") ?? "Untitled")}${meta ? ` (${meta})` : ""}`,

@@ -740,6 +740,7 @@ function getPaperCollectionKeys(paper: Zotero.Item): string[] {
 
 class AnnotationManager {
   private readonly proposals = new Map<string, ApprovalProposal>();
+  private readonly inFlightProposalIds = new Set<string>();
 
   public getProposal(proposalId: string): ApprovalProposal | undefined {
     return this.proposals.get(proposalId);
@@ -971,10 +972,28 @@ class AnnotationManager {
     selectedItemIds?: string[],
     fallbackProposal?: ApprovalProposal,
   ): Promise<ApprovalProposal | null> {
+    if (this.inFlightProposalIds.has(proposalId)) {
+      return this.proposals.get(proposalId) ?? fallbackProposal ?? null;
+    }
     const existing = this.proposals.get(proposalId) ?? fallbackProposal;
     if (!existing) {
       return null;
     }
+    if (existing.status === "committed") {
+      return existing;
+    }
+    this.inFlightProposalIds.add(proposalId);
+    try {
+      return await this.commitAnnotationProposalInternal(existing, selectedItemIds);
+    } finally {
+      this.inFlightProposalIds.delete(proposalId);
+    }
+  }
+
+  private async commitAnnotationProposalInternal(
+    existing: ApprovalProposal,
+    selectedItemIds?: string[],
+  ): Promise<ApprovalProposal | null> {
 
     const selectedSet = selectedItemIds ? new Set(selectedItemIds) : null;
     const toCreate = existing.items.filter((it) =>
@@ -1086,7 +1105,7 @@ class AnnotationManager {
       logger.debug(`Committed Prism annotation batch ${updated.id} (${createdIds.length} items)`);
       return updated;
     } catch (err) {
-      logger.error(err, `Failed committing annotation proposal ${proposalId}`);
+      logger.error(err, `Failed committing annotation proposal ${existing.id}`);
       const failed: ApprovalProposal = {
         ...existing,
         status: "pending",
@@ -1122,9 +1141,28 @@ class AnnotationManager {
     proposalId: string,
     fallbackProposal?: ApprovalProposal,
   ): Promise<ApprovalProposal | null> {
+    if (this.inFlightProposalIds.has(proposalId)) {
+      return this.proposals.get(proposalId) ?? fallbackProposal ?? null;
+    }
     const inMemory = this.proposals.get(proposalId);
     const existing = inMemory ?? fallbackProposal;
     if (!existing) return null;
+    if (existing.status !== "committed") {
+      return existing;
+    }
+    this.inFlightProposalIds.add(proposalId);
+    try {
+      return await this.undoAnnotationProposalInternal(inMemory, existing, fallbackProposal);
+    } finally {
+      this.inFlightProposalIds.delete(proposalId);
+    }
+  }
+
+  private async undoAnnotationProposalInternal(
+    inMemory: ApprovalProposal | undefined,
+    existing: ApprovalProposal,
+    fallbackProposal?: ApprovalProposal,
+  ): Promise<ApprovalProposal | null> {
 
     const candidateKeys = new Set<string>([
       ...(inMemory?.createdAnnotationKeys ?? []),
@@ -1289,7 +1327,7 @@ class AnnotationManager {
       logger.debug(`Undid Prism annotation batch ${updated.id} (${eraseList.length} permanently erased)`);
       return updated;
     } catch (err) {
-      logger.error(err, `Failed undoing annotation proposal ${proposalId}`);
+      logger.error(err, `Failed undoing annotation proposal ${existing.id}`);
       const errored: ApprovalProposal = {
         ...existing,
         error: formatZoteroError(err),

@@ -580,7 +580,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen({
                   ...crop,
-                  autoPrompt: "Explain this figure, table, or equation in detail.",
+                  autoPrompt: t(locale, "host.readerExplainFigurePrompt"),
                   sendImmediately: false,
                 });
               }
@@ -738,7 +738,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               if (crop) {
                 getActiveSidebarHost()?.attachMediaAndOpen({
                   ...crop,
-                  autoPrompt: "Explain this cropped figure, table, or equation in detail.",
+                  autoPrompt: t(locale, "host.readerExplainCropPrompt"),
                   sendImmediately: false,
                 });
               }
@@ -840,7 +840,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           if (crop) {
             getActiveSidebarHost()?.attachMediaAndOpen({
               ...crop,
-              autoPrompt: "Explain the key figure, table, or equation on this page.",
+              autoPrompt: t(locale, "host.readerCapturePagePrompt"),
               sendImmediately: false,
             });
           } else {

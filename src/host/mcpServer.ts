@@ -474,7 +474,7 @@ class InboundMcpServer {
       prototype: Record<string, unknown>;
     };
     EndpointCtor.prototype.supportedMethods = ["POST", "GET", "OPTIONS"];
-    EndpointCtor.prototype.supportedDataTypes = ["application/json", "text/plain"];
+    EndpointCtor.prototype.supportedDataTypes = ["application/json"];
     EndpointCtor.prototype.permitBookmarklet = false;
     EndpointCtor.prototype.init = async function (requestData: Record<string, unknown>) {
       return handleRpc(requestData);
@@ -511,9 +511,10 @@ class InboundMcpServer {
       ];
     }
 
-    // Strict loopback guard (FR-8.3)
+    // Strict loopback & anti-CSRF Origin guard (FR-8.3)
     const headers = (req.headers as Record<string, string> | undefined) ?? {};
     const hostHeader = headers.host ?? headers.Host ?? "";
+    const originHeader = (headers.origin ?? headers.Origin ?? "").trim();
     const remoteAddr = typeof req.remoteAddress === "string" ? req.remoteAddress : "";
     if ((remoteAddr && !isLoopbackAddress(remoteAddr)) || (hostHeader && !isLoopbackAddress(hostHeader))) {
       return [
@@ -521,6 +522,21 @@ class InboundMcpServer {
         "application/json",
         JSON.stringify(buildMcpJsonRpcError(null, -32001, "Only loopback (127.0.0.1) access is allowed.")),
       ];
+    }
+    if (originHeader) {
+      let originHost: string;
+      try {
+        originHost = new URL(originHeader).hostname;
+      } catch {
+        originHost = originHeader;
+      }
+      if (!isLoopbackAddress(originHost)) {
+        return [
+          403,
+          "application/json",
+          JSON.stringify(buildMcpJsonRpcError(null, -32001, "Cross-origin browser requests are blocked.")),
+        ];
+      }
     }
 
     const method = String(req.method ?? "POST").toUpperCase();

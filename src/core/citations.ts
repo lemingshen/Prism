@@ -125,6 +125,34 @@ interface RawCitationJson {
   label?: string;
 }
 
+function parsePositivePageField(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+    return Math.round(val);
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return null;
+}
+
+function parseNonNegativeIndexField(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+    return Math.round(val);
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number.parseInt(trimmed, 10);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return null;
+}
+
 function findMatchingSource(
   raw: RawCitationJson,
   sources: EvidenceSource[],
@@ -136,14 +164,11 @@ function findMatchingSource(
     if (byId) return byId;
   }
 
+  const parsedPageIndex = parseNonNegativeIndexField(raw.pageIndex);
   const pageNum =
-    typeof raw.pageNumber === "number" && raw.pageNumber > 0
-      ? Math.round(raw.pageNumber)
-      : typeof raw.page === "number" && raw.page > 0
-        ? Math.round(raw.page)
-        : typeof raw.pageIndex === "number" && raw.pageIndex >= 0
-          ? Math.round(raw.pageIndex) + 1
-          : null;
+    parsePositivePageField(raw.pageNumber) ??
+    parsePositivePageField(raw.page) ??
+    (parsedPageIndex !== null ? parsedPageIndex + 1 : null);
 
   if (raw.itemKey && pageNum) {
     const exact = sources.find((s) => s.itemKey === raw.itemKey && s.pageNumber === pageNum);
@@ -443,10 +468,16 @@ function parseCitationJsonList(rawBlock: string): RawCitationJson[] {
 export function extractStructuredCitations(
   rawMarkdown: string,
   evidenceCatalog: EvidenceSource[],
-  options?: { crossPaper?: boolean; defaultActivePaper?: DefaultActivePaperAnchor },
+  options?: {
+    crossPaper?: boolean;
+    defaultActivePaper?: DefaultActivePaperAnchor;
+    /** Skip numeric-only `[1]` / `[1, 2]` fallback grounding (e.g. on `/translate` turns to avoid hijacking original bibliography numbers) */
+    disableNumericFallback?: boolean;
+  },
 ): { cleanMarkdown: string; citations: CitationAnchor[] } {
   const crossPaper = Boolean(options?.crossPaper);
   const defaultPaper = options?.defaultActivePaper;
+  const disableNumericFallback = Boolean(options?.disableNumericFallback);
   const manifestBlocks: string[] = [];
   for (const m of rawMarkdown.matchAll(CITATION_COMMENT_GLOBAL_RE)) {
     if (m[1]?.trim()) manifestBlocks.push(m[1]);
@@ -485,14 +516,13 @@ export function extractStructuredCitations(
       ).trim();
       if (!itemKey) return;
 
+      const parsedPageIdx = parseNonNegativeIndexField(raw.pageIndex);
       const pageNumber =
-        typeof raw.pageNumber === "number" && raw.pageNumber > 0
-          ? Math.round(raw.pageNumber)
-          : typeof raw.page === "number" && raw.page > 0
-            ? Math.round(raw.page)
-            : typeof raw.pageIndex === "number" && raw.pageIndex >= 0
-              ? Math.round(raw.pageIndex) + 1
-              : (matchedSource?.pageNumber ?? 1);
+        parsePositivePageField(raw.pageNumber) ??
+        parsePositivePageField(raw.page) ??
+        (parsedPageIdx !== null ? parsedPageIdx + 1 : null) ??
+        matchedSource?.pageNumber ??
+        1;
       const pageIndex = Math.max(0, pageNumber - 1);
 
       const id =
@@ -683,50 +713,59 @@ export function extractStructuredCitations(
         continue;
       }
 
-      // 4. Plain numeric `[1]`..`[99]` omitted/truncated from the manifest:
-      //    Skip `[0]` and identifier-attached array subscripts like `arr[1]`.
-      if (/^\d{1,2}$/.test(inner)) {
-        const num = Number(inner);
+      // 4. Plain numeric `[1]`..`[99]` or multi-numeric `[1, 2]` / `[1; 2]` omitted/truncated from the manifest:
+      //    Skip `[0]`, identifier-attached array subscripts like `arr[1]`, and disabled numeric fallback turns (e.g. `/translate`).
+      if (!disableNumericFallback && /^\d{1,2}(?:\s*[,;]\s*\d{1,2})*$/.test(inner)) {
         const charBefore = pos > 0 ? cleanMarkdown[pos - 1] ?? "" : "";
         const looksLikeSubscript = /[A-Za-z0-9_$]/.test(charBefore);
-        if (num >= 1 && !looksLikeSubscript) {
-          if (evidenceCatalog.length > 0) {
-            const bestByClaim = findBestEvidenceSourceForClaim(evidenceCatalog, claimContext);
-            const src =
-              bestByClaim ??
-              evidenceCatalog[num - 1] ??
-              (anchors.length > 0 ? evidenceCatalog[0] : undefined);
-            if (src) {
+        if (!looksLikeSubscript) {
+          const numTokens = inner
+            .split(/[,;]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const numToken of numTokens) {
+            const num = Number(numToken);
+            const numLower = numToken.toLowerCase();
+            if (num < 1 || existingIds.has(numLower)) continue;
+            if (evidenceCatalog.length > 0) {
+              const bestByClaim = findBestEvidenceSourceForClaim(evidenceCatalog, claimContext);
+              const src =
+                bestByClaim ??
+                evidenceCatalog[num - 1] ??
+                (anchors.length > 0 ? evidenceCatalog[0] : undefined);
+              if (src) {
+                pushAnchor({
+                  id: numToken,
+                  itemKey: src.itemKey,
+                  attachmentKey: src.attachmentKey,
+                  pageNumber: src.pageNumber,
+                  pageIndex: src.pageIndex,
+                  quoteSnippet: pickBestSentenceFromExcerpt(src.excerpt, claimContext),
+                  paperTitle: src.paperTitle,
+                  authorYear: src.authorYear,
+                  label:
+                    crossPaper && src.authorYear ? `${src.authorYear}, p. ${src.pageNumber}` : numToken,
+                });
+                existingIds.add(numLower);
+              }
+            } else if (defaultPaper?.itemKey && anchors.length > 0) {
+              // Native-PDF mode: the model already emitted numbered citations in this reply,
+              // so create a provisional anchor (`quoteSnippet: ""`) that `sidebarHost.ts`
+              // resolves to the exact PDF page & verbatim sentence via claim matching!
+              const fallbackPage = anchors[anchors.length - 1]?.pageNumber ?? 1;
               pushAnchor({
-                id: inner,
-                itemKey: src.itemKey,
-                attachmentKey: src.attachmentKey,
-                pageNumber: src.pageNumber,
-                pageIndex: src.pageIndex,
-                quoteSnippet: pickBestSentenceFromExcerpt(src.excerpt, claimContext),
-                paperTitle: src.paperTitle,
-                authorYear: src.authorYear,
-                label: crossPaper && src.authorYear ? `${src.authorYear}, p. ${src.pageNumber}` : inner,
+                id: numToken,
+                itemKey: defaultPaper.itemKey,
+                attachmentKey: defaultPaper.attachmentKey,
+                pageNumber: fallbackPage,
+                pageIndex: Math.max(0, fallbackPage - 1),
+                quoteSnippet: "",
+                paperTitle: defaultPaper.paperTitle,
+                authorYear: defaultPaper.authorYear,
+                label: numToken,
               });
-              existingIds.add(lower);
+              existingIds.add(numLower);
             }
-          } else if (defaultPaper?.itemKey && anchors.length > 0) {
-            // Native-PDF mode: the model already emitted numbered citations in this reply,
-            // so create a provisional anchor (`quoteSnippet: ""`) that `sidebarHost.ts`
-            // resolves to the exact PDF page & verbatim sentence via claim matching!
-            const fallbackPage = anchors[anchors.length - 1]?.pageNumber ?? 1;
-            pushAnchor({
-              id: inner,
-              itemKey: defaultPaper.itemKey,
-              attachmentKey: defaultPaper.attachmentKey,
-              pageNumber: fallbackPage,
-              pageIndex: Math.max(0, fallbackPage - 1),
-              quoteSnippet: "",
-              paperTitle: defaultPaper.paperTitle,
-              authorYear: defaultPaper.authorYear,
-              label: inner,
-            });
-            existingIds.add(lower);
           }
         }
       }
@@ -988,7 +1027,7 @@ export function buildCitationGroundingPrompt(
 
   if (options.crossPaper) {
     lines.push(
-      "You are in **Cross-Paper Synthesis Mode**: explicitly compare methodologies, findings, agreements, and contradictions across papers, anchoring every paper-specific claim directly in your prose with compact numbered inline markers `[1]`, `[2]`, `[3]`, ... right after the sentence or clause it supports.",
+      "You are in **Cross-Paper Synthesis Mode**: explicitly compare methodologies, findings, agreements, and contradictions across papers, anchoring every paper-specific claim directly in your prose with compact numbered inline markers `[1]`, `[2]`, `[3]`, ... right after the sentence or clause it supports. Do NOT add a separate 'References' or 'Citations' list at the bottom of your visible response.",
     );
   } else {
     lines.push(
@@ -1030,7 +1069,15 @@ export function buildCitationGroundingPrompt(
  * natively via the provider's Files / Document API (zero text pre-processing).
  */
 export function buildNativePdfCitationPrompt(paper: DefaultActivePaperAnchor): string {
-  const authorYearPart = paper.authorYear ? `,"authorYear":"${paper.authorYear}"` : "";
+  const sampleEntry = JSON.stringify([
+    {
+      id: "1",
+      itemKey: paper.itemKey,
+      ...(paper.authorYear ? { authorYear: paper.authorYear } : {}),
+      pageNumber: 4,
+      quoteSnippet: "exact verbatim sentence from the attached PDF",
+    },
+  ]);
   return [
     "",
     "## Native Attached PDF Document (Full Unprocessed PDF)",
@@ -1038,7 +1085,7 @@ export function buildNativePdfCitationPrompt(paper: DefaultActivePaperAnchor): s
     "Read text, paragraphs, figures, tables, equations, and page numbers directly from the attached PDF—you do NOT need to call `read_paper_pages` for this paper.",
     "Embed compact numbered inline citations (`[1]`, `[2]`, `[3]`, ...) directly inside your response prose right after every supported claim, sentence, or figure explanation (do NOT append a separate References list at the bottom), and append the hidden citation manifest at the VERY END so Prism shows hover previews and click-to-jump flash highlights in Zotero's PDF reader:",
     "<!--prism-citations",
-    `[{"id":"1","itemKey":"${paper.itemKey}"${authorYearPart},"pageNumber":4,"quoteSnippet":"exact verbatim sentence from the attached PDF"}]`,
+    sampleEntry,
     "-->",
     "Rules: always place `[1]`, `[2]`, ... inline in your visible prose where each claim is made, and include a matching `\"id\":\"N\"` entry in the manifest for EVERY `[N]` you used (never truncate or omit higher numbers). Keep each `quoteSnippet` to 8–20 verbatim words from the PDF page (escaping inner double quotes as `\\\"`). Never fabricate quotes or page numbers.",
   ].join("\n");
@@ -1074,7 +1121,22 @@ export function buildInlineCitationClosingPrompt(options: {
     "Example format (mirror this exact structure):",
     "The first $d$ actions remain frozen while intermediate actions receive decaying guidance weights [1]. Across the overlap region, the mask decays smoothly from 1 to 0 [2].",
     "<!--prism-citations",
-    `[{"id":"1","itemKey":"${sampleKey}","authorYear":"${sampleAuthor}","pageNumber":4,"quoteSnippet":"exact 10-35 word verbatim quote from page 4 supporting claim 1"},{"id":"2","itemKey":"${sampleKey}","authorYear":"${sampleAuthor}","pageNumber":4,"quoteSnippet":"exact 10-35 word verbatim quote from page 4 supporting claim 2"}]`,
+    JSON.stringify([
+      {
+        id: "1",
+        itemKey: sampleKey,
+        authorYear: sampleAuthor,
+        pageNumber: 4,
+        quoteSnippet: "exact 8-20 word verbatim quote from page 4 supporting claim 1",
+      },
+      {
+        id: "2",
+        itemKey: sampleKey,
+        authorYear: sampleAuthor,
+        pageNumber: 4,
+        quoteSnippet: "exact 8-20 word verbatim quote from page 4 supporting claim 2",
+      },
+    ]),
     "-->",
   ].join("\n");
 }

@@ -1573,9 +1573,10 @@ export async function runChatWithTools(options: {
       },
     };
 
-    let stepResult!: StreamResult;
+    let stepResult: StreamResult | undefined;
+    let lastAttemptErr: unknown;
     let nativeFallbackRetries = 0;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    for (let attempt = 0; attempt < 12; attempt += 1) {
       const attemptStartAt = Date.now();
       const logRetry = (reason: string) => {
         callbacks?.onDiagnostic?.({
@@ -1607,6 +1608,7 @@ export async function runChatWithTools(options: {
         });
         break;
       } catch (err) {
+        lastAttemptErr = err;
         // 0a. Graceful fallback if an explicit Gemini CachedContent expired or was rejected
         if (
           activeGeminiCachedContent &&
@@ -1750,6 +1752,12 @@ export async function runChatWithTools(options: {
 
         throw err;
       }
+    }
+
+    if (!stepResult) {
+      throw lastAttemptErr instanceof Error
+        ? lastAttemptErr
+        : new Error("Chat tool step failed after exhausting fallback retries.");
     }
 
     if (stepResult.reasoning) {
@@ -2107,11 +2115,12 @@ export async function runChatWithTools(options: {
       try {
         synthResult = await runSynthPass(keepToolsWithChoiceNone);
       } catch (err) {
-        if (
+        const canRetryWithoutTools =
           keepToolsWithChoiceNone &&
+          apiStyle !== "claude" &&
           err instanceof ProviderRequestError &&
-          err.code === "bad_request"
-        ) {
+          err.code === "bad_request";
+        if (canRetryWithoutTools) {
           synthResult = await runSynthPass(false);
         } else {
           throw err;

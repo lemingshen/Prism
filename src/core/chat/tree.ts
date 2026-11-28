@@ -879,7 +879,9 @@ export function buildLlmHistoryFromPath(
         }
       }
       if (node.attachedMentions && node.attachedMentions.length > 0) {
-        const mentionLabels = node.attachedMentions.map((m) => `@${m.label}`).join(", ");
+        const mentionLabels = node.attachedMentions
+          .map((m) => (m.key ? `@${m.label} (${m.kind}:${m.key})` : `@${m.label}`))
+          .join(", ");
         parts.push({ type: "text", text: `[Referenced context: ${mentionLabels}]` });
       }
     }

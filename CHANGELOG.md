@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-28
+
+### Added
+- **Dedicated Research Extraction Matrix Window:**
+  - Upgraded the Research Extraction Matrix from an inline drawer into a full standalone Zotero window (`extraction.html`) with library-wide paper picker, saved matrix history, side-by-side comparison, click-to-jump page citations, and CSV / Excel (`.xlsx`) / Markdown / Word (`.docx`) / Zotero Note exports.
+- **Queued (Default) & Send Now Streaming Modes:**
+  - Submit follow-up messages while a response is still streaming using **Queue** mode (default, with an interactive Queue Tray supporting reorder, edit, send-now, pause/resume, and cancel) or **Send now** mode (cleanly interrupts the current stream and dispatches immediately), configurable from both the composer split button and Settings → General.
+- **Customizable Library Right-Click `Prism Actions ▸` Submenu:**
+  - Added a Beaver-inspired **Prism Actions ▸** submenu on Zotero Library item right-clicks with 9 localized built-in workflows (*Summarize*, *How does this fit into my library?*, *Find similar papers*, *Auto-tag*, *Sort into collections*, *Fix metadata*, *Write a literature review*, *Create a research table*, and *Compare selected papers*) plus full Add / Edit / Remove / Reorder / Enable / Reset management in Settings → General.
+
+### Changed
+- **Authentic Academic Copy Formats (LaTeX / Overleaf, Obsidian / Pandoc, BibTeX & Plain Text):**
+  - **LaTeX / Overleaf** now converts full Markdown structure and inline formatting into Overleaf-compilable LaTeX (`\section`–`\subparagraph`, `\textbf`, `\emph`, `\sout`, `\texttt`, nested `\begin{itemize}`/`\begin{enumerate}`, aligned `\begin{tabular}`, `\begin{quote}`, `\begin{verbatim}`, `\href`/`\url`, preserved math with `$$...$$` → `\[...\]`, prose special-character escaping, and `\cite[p.~N]{key}`).
+  - **Obsidian / Pandoc** now reliably converts all Prism inline citation formats (`[1]`, `[14]`, `[1, 2]`, `[1][2]`, `[p. 4]`, `[Page 4]`, `[Fig. 2, p. 8]`, `[Author 2025, p. 4]`, `(p. 4)`) into `[@citekey, p. N]`, normalizes MathJax delimiters (`\(...\)` → `$...$`, `\[...\]` → `$$...$$`), converts `<details>` into Obsidian foldable callouts (`> [!note]- ...`), and resolves Zotero items across all personal & group libraries (including attachment-key citations).
+  - **Copy plain text** cleanly strips Markdown tables (to tab-separated rows), callouts, and formatting without corrupting `snake_case` identifiers.
+
+### Fixed
+- **Prompts, Skills & Starter Reliability:**
+  - Fixed broken `/critique` and `/synthesize` references in default starter prompts across all 6 locales (updated to `/peer-review` and `/lit-review`), and wired starter-card clicks to pass linked skills explicitly.
+  - Prevented multi-paper Library Actions (2–7 selected papers) from polluting context with unrelated library papers or evicting explicitly selected papers.
+  - Prevented one-click Library Actions and slash workflows from false-triggering `ask_user_questions` clarification cues; fixed `/translate` target language precedence over general response language (including via `load_skill`) and stopped bibliography `[1]` numbers in translations from being hijacked into PDF jump chips.
+  - Hardened extraction JSON parsing (`validPages` enforcement, safe `\n`/`\t` escape preservation during LaTeX repair, CJK custom column matching, and partial-recovery retries), citation string `pageNumber` & `[1, 2]` fallback parsing, compaction state preservation (Zotero keys, multi-paper context, Approval Card outcomes), localized Reader popup explain prompts, and auto-routing (preventing Mermaid/SVG requests from triggering raster image generation or downgrading MCP turns to fast models).
+- **Agent Workflow, Approval, MCP & Local-Only Privacy Hardening:**
+  - Closed Local-Only Privacy Guardrail gaps across library evidence scans, `@snapshot`/`@tag`/group-library mentions, all 6 built-in Zotero write tools (including external Crossref lookup in `update_metadata`), and remote HTTP MCP calls; added loopback `Origin` CSRF validation on the inbound MCP server.
+  - Eliminated concurrent double-commit/double-undo races in `LibraryMutationManager` and `AnnotationManager`, fixed live-stream UI disconnection on history actions (`broadcastUpdatedStoreToSlots`), synced mid-stream Undo into active streams, cleaned up pending approval/clarification waiters on turn exit, and hardened cold-start & active-stream Library Action launches.
+  - Hardened tool JSON Schema sanitization (`$defs`/`$ref`, nullable `type` arrays, tuple `items`, missing array `items`, orphan `required`), MCP qualified tool name deduplication, HTTP MCP session expiry recovery, `tools/list` pagination, stdio cleanup timeouts, Gemini 3.x multimodal `functionResponse.parts` serialization, and `runChatWithTools` retry/synthesis fallbacks.
+
 ## [1.1.0] - 2026-11-27
 
 ### Added

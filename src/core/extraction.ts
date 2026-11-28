@@ -840,12 +840,22 @@ export function buildExtractionPromptForPaper(input: {
   columns: ExtractionColumn[];
   maxCharsPerPage?: number;
   strictRetry?: boolean;
+  responseLanguageInstruction?: string;
 }): { system: string; user: string } {
   const perPageCap = input.maxCharsPerPage ?? 6000;
   const colSpecs = input.columns
     .map((c) => `- "${c.id}" (${c.name}): ${c.instruction || c.name}`)
     .join("\n");
   const sampleColId = input.columns[0]?.id || "dataset";
+  const schemaExample = JSON.stringify({
+    cells: {
+      [sampleColId]: {
+        value: "concise factual summary",
+        pageNumber: 1,
+        quoteSnippet: "verbatim supporting quote",
+      },
+    },
+  });
 
   const system = [
     "You are a meticulous systematic-review data extraction assistant.",
@@ -854,8 +864,9 @@ export function buildExtractionPromptForPaper(input: {
     'If a field is genuinely not reported anywhere in the provided excerpts, set `value` to "Not reported" and omit `pageNumber` and `quoteSnippet`.',
     "Keep reasoning brief and return ONLY a single valid JSON object (no prose before or after, no trailing commas).",
     "Use valid JSON string escaping (double any backslash in math/LaTeX, e.g., \\\\pi_0).",
-    `Required JSON schema (use the exact column IDs listed in the user message):`,
-    `{"cells":{"${sampleColId}":{"value":"concise factual summary","pageNumber":1,"quoteSnippet":"verbatim supporting quote"}}}`,
+    input.responseLanguageInstruction ? input.responseLanguageInstruction : "",
+    "Required JSON schema (use the exact column IDs listed in the user message):",
+    schemaExample,
     input.strictRetry
       ? "IMPORTANT: Your previous attempt did not yield valid JSON. Output ONLY the compact raw JSON object starting with `{` and ending with `}` immediately."
       : "",
@@ -889,7 +900,7 @@ function normalizeColumnKey(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/[^\p{L}\p{N}]+/gu, "_")
     .replace(/^_+|_+$/g, "");
 }
 
@@ -971,11 +982,13 @@ export function repairExtractionJson(raw: string): string {
         next === "t";
       const isValidUnicode =
         next === "u" && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 2, i + 6));
-      // Guard against LaTeX macros that start with valid JSON escape letters like `\beta`, `\frac`, `\nabla`, `\rho`, `\tau`, `\text`
-      const nextAfter = raw[i + 2] ?? "";
+      // Guard against LaTeX macros that start with valid JSON escape letters (`\beta`, `\frac`, `\nabla`, `\rho`, `\tau`, `\text`, etc.)
+      // without corrupting valid JSON string escapes like `\nLine` or `\tValue`.
       const looksLikeLatexWord =
         (next === "b" || next === "f" || next === "n" || next === "r" || next === "t") &&
-        /[a-zA-Z]/.test(nextAfter);
+        /^\\(?:beta|binom|bm|bf|boldsymbol|bar|begin|big|Big|frac|forall|flat|nabla|neq|ne|nu|norm|not|ni|rho|rightarrow|Rightarrow|rangle|rceil|rfloor|rm|ref|tau|text|texttt|textbf|textit|textrm|theta|Theta|times|tilde|to|top|triangle)\b/.test(
+          raw.slice(i, i + 16),
+        );
 
       if ((isSimpleValid && !looksLikeLatexWord) || isValidUnicode) {
         out += ch + next;
@@ -1106,8 +1119,12 @@ export function parseExtractionModelResponseDetailed(
   meta: { itemKey: string; attachmentKey?: string; validPages?: ReadonlySet<number> },
 ): ParsedExtractionResponseResult {
   const out: Record<string, ExtractionCell> = {};
-  // Strip any leaked `<think>...</think>` blocks emitted inline by third-party proxies
-  const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  // Strip any leaked `<think>...</think>`, `<thought>...</thought>`, or `<reasoning>...</reasoning>` blocks
+  // (including unclosed trailing blocks from truncated reasoning models)
+  const stripped = rawText
+    .replace(/<(?:think|thought|reasoning)>[\s\S]*?<\/(?:think|thought|reasoning)>/gi, "")
+    .replace(/<(?:think|thought|reasoning)>[\s\S]*$/gi, "")
+    .trim();
 
   if (!stripped) {
     for (const col of columns) {
@@ -1202,9 +1219,11 @@ export function parseExtractionModelResponseDetailed(
       const pageNum = typeof rawPage === "string"
         ? Number(rawPage.replace(/[^\d]/g, ""))
         : Number(rawPage);
+      const roundedPage =
+        !notReported && Number.isFinite(pageNum) && pageNum > 0 ? Math.round(pageNum) : undefined;
       const validPageNum =
-        !notReported && Number.isFinite(pageNum) && pageNum > 0
-          ? Math.round(pageNum)
+        roundedPage !== undefined && (!meta.validPages || meta.validPages.has(roundedPage))
+          ? roundedPage
           : undefined;
       const rawQuote =
         typeof obj.quoteSnippet === "string"
