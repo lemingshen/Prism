@@ -1,6 +1,6 @@
 import { withBase } from "@rspress/core/runtime";
 import type { JSX } from "react";
-import { DOC_LOCALES, DocFlagIcon, type DocLang } from "./DocFlagIcons";
+import type { DocLang } from "./DocFlagIcons";
 import { DocScreenshot } from "./DocScreenshot";
 
 declare const __PRISM_VERSION__: string;
@@ -686,34 +686,12 @@ export function HomeShowcase({ lang = "en" }: { lang?: HomeLang }): JSX.Element 
 
   return (
     <div className="prism-home-wrap">
-      {/* Whisper-quiet metadata line & Flag Language Switcher */}
+      {/* Whisper-quiet metadata line */}
       <div className="prism-home-meta-block">
         <div className="prism-home-meta-line">
           <span className="prism-home-ver-tag">v{version}</span>
           <span>{c.metaLine}</span>
         </div>
-
-        <nav className="prism-lang-bar" aria-label={c.langBarLabel}>
-          {DOC_LOCALES.map((item) => {
-            const isActive = item.lang === lang;
-            return isActive ? (
-              <span key={item.lang} className="prism-lang-pill is-active" aria-current="page">
-                <DocFlagIcon lang={item.lang} width={16} height={11} />
-                <span>{item.shortLabel}</span>
-              </span>
-            ) : (
-              <a
-                key={item.lang}
-                className="prism-lang-pill"
-                href={withBase(item.path)}
-                hrefLang={item.lang}
-              >
-                <DocFlagIcon lang={item.lang} width={16} height={11} />
-                <span>{item.shortLabel}</span>
-              </a>
-            );
-          })}
-        </nav>
       </div>
 
       {/* Hero Product Showcase */}
