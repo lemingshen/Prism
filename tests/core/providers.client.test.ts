@@ -23,7 +23,13 @@ import {
   type FetchLike,
 } from "../../src/core/providers/client";
 import { detectImageMimeTypeFromBytes } from "../../src/core/providers/fileUpload";
-import type { GeneratedImageOutput, LlmChatMessage, ProviderProfile } from "../../src/core/types";
+import type {
+  GeneratedFileOutput,
+  GeneratedImageOutput,
+  LlmChatMessage,
+  ProviderProfile,
+  ToolActivityRecord,
+} from "../../src/core/types";
 
 function makeStreamResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
@@ -1035,7 +1041,10 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       },
     });
     expect(oaiOrdRound).toBe(2);
-    expect(oaiOrderedBodies[0]?.include).toEqual(["reasoning.encrypted_content"]);
+    expect(oaiOrderedBodies[0]?.include).toEqual([
+      "reasoning.encrypted_content",
+      "code_interpreter_call.outputs",
+    ]);
     expect(oaiOrderedBodies[1]?.input?.map((i) => i.type ?? i.role)).toEqual([
       "user",
       "reasoning",
@@ -1698,7 +1707,7 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(detectImageMimeTypeFromBytes(samplePdf, "image/png")).toBeNull();
     expect(detectImageMimeTypeFromBytes(sampleCsv, "text/csv")).toBeNull();
 
-    // 1. Anthropic Claude `bash_code_execution_tool_result` -> downloads PNG via `/v1/files/{id}/content`, skips CSV
+    // 1. Anthropic Claude `bash_code_execution_tool_result` -> downloads PNG & CSV via `/v1/files/{id}/content`, captures code & stdout
     const claudeProfile: ProviderProfile = {
       id: "p-claude-plot",
       name: "Claude",
@@ -1708,6 +1717,8 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       model: "claude-sonnet-5-5",
     };
     const claudeStreamedImages: GeneratedImageOutput[] = [];
+    const claudeStreamedFiles: GeneratedFileOutput[] = [];
+    const claudeActivities: ToolActivityRecord[] = [];
     const claudeFileRequests: Array<{ url: string; headers: Record<string, string> }> = [];
     const claudeRes = await streamChatCompletion({
       profile: claudeProfile,
@@ -1716,6 +1727,8 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       enableNativeTools: true,
       callbacks: {
         onImageOutput: (img) => claudeStreamedImages.push(img),
+        onFileOutput: (file) => claudeStreamedFiles.push(file),
+        onServerToolActivity: (act) => claudeActivities.push(act),
       },
       fetchImpl: async (url, init) => {
         if (url.endsWith("/messages")) {
@@ -1729,6 +1742,18 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
                 name: "bash_code_execution",
                 input: {},
               },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: {
+                type: "input_json_delta",
+                partial_json: '{"command":"python3 plot_table4.py"}',
+              },
+            })}\n\n`,
+            `event: content_block_stop\ndata: ${JSON.stringify({
+              type: "content_block_stop",
+              index: 0,
             })}\n\n`,
             `event: content_block_start\ndata: ${JSON.stringify({
               type: "content_block_start",
@@ -1778,6 +1803,12 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
             headers: { "Content-Type": "text/csv" },
           });
         }
+        if (url.endsWith("/files/file_data_csv_2")) {
+          return new Response(JSON.stringify({ id: "file_data_csv_2", filename: "table4_data.csv" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         return new Response("Not Found", { status: 404 });
       },
     });
@@ -1788,10 +1819,26 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(claudeRes.images[0]?.caption).toBe("table4_bar.png");
     expect(claudeRes.images[0]?.dataBase64.length).toBeGreaterThan(0);
     expect(claudeStreamedImages).toHaveLength(1);
+    expect(claudeRes.files).toHaveLength(1);
+    expect(claudeRes.files?.[0]).toMatchObject({
+      name: "table4_data.csv",
+      mimeType: "text/csv",
+      kind: "text",
+      textContent: "Setting,pi0,XR-1\nNovel Objects,15,65\n",
+    });
+    expect(claudeStreamedFiles).toHaveLength(1);
+    expect(
+      claudeActivities.some((a) => a.codeExecution?.code === "python3 plot_table4.py"),
+    ).toBe(true);
+    expect(
+      claudeActivities.some(
+        (a) => a.codeExecution?.stdout === "Saved table4_bar.png" && a.codeExecution?.exitCode === 0,
+      ),
+    ).toBe(true);
     expect(claudeFileRequests[0]?.headers["anthropic-beta"]).toBe("files-api-2025-04-14");
     expect(claudeFileRequests[0]?.headers["x-api-key"]).toBe("sk-ant-plot");
 
-    // 2. OpenAI Responses API `container_file_citation` -> downloads PNG, skips `.csv` without fetching
+    // 2. OpenAI Responses API `container_file_citation` -> downloads both PNG image and `.csv` file
     const openAiProfile: ProviderProfile = {
       id: "p-oai-plot",
       name: "OpenAI",
@@ -1802,6 +1849,7 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     };
     const oaiFetchedUrls: string[] = [];
     const oaiStreamedImages: GeneratedImageOutput[] = [];
+    const oaiStreamedFiles: GeneratedFileOutput[] = [];
     const oaiRes = await streamChatCompletion({
       profile: openAiProfile,
       apiKey: "sk-oai-plot",
@@ -1809,6 +1857,7 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       enableNativeTools: true,
       callbacks: {
         onImageOutput: (img) => oaiStreamedImages.push(img),
+        onFileOutput: (file) => oaiStreamedFiles.push(file),
       },
       fetchImpl: async (url) => {
         if (url.endsWith("/responses")) {
@@ -1845,6 +1894,9 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
         if (url.endsWith("/containers/cntr_table4/files/cfile_bar_1/content")) {
           return new Response(samplePng, { status: 200, headers: { "Content-Type": "image/png" } });
         }
+        if (url.endsWith("/containers/cntr_table4/files/cfile_raw_csv/content")) {
+          return new Response(sampleCsv, { status: 200, headers: { "Content-Type": "text/csv" } });
+        }
         return new Response("Not Found", { status: 404 });
       },
     });
@@ -1853,12 +1905,24 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(oaiRes.images[0]?.mimeType).toBe("image/png");
     expect(oaiRes.images[0]?.caption).toBe("table4_bar.png");
     expect(oaiStreamedImages).toHaveLength(1);
+    expect(oaiRes.files).toHaveLength(1);
+    expect(oaiRes.files?.[0]).toMatchObject({
+      name: "table4.csv",
+      mimeType: "text/csv",
+      kind: "text",
+      textContent: "Setting,pi0,XR-1\nNovel Objects,15,65\n",
+    });
+    expect(oaiStreamedFiles).toHaveLength(1);
     expect(oaiFetchedUrls).toEqual([
       "https://api.openai.com/v1/containers/cntr_table4/files/cfile_bar_1/content",
+      "https://api.openai.com/v1/containers/cntr_table4/files/cfile_raw_csv/content",
     ]);
 
-    // 3. OpenAI Responses API fallback container file listing when no citation annotation was emitted
+    // 3. OpenAI Responses API container file listing + code_interpreter_call code/logs capture
     const fallbackImages: GeneratedImageOutput[] = [];
+    const fallbackFiles: GeneratedFileOutput[] = [];
+    const fallbackActivities: ToolActivityRecord[] = [];
+    const samplePy = new TextEncoder().encode("import matplotlib.pyplot as plt\nprint('ok')\n");
     const oaiFallbackRes = await streamChatCompletion({
       profile: openAiProfile,
       apiKey: "sk-oai-plot",
@@ -1866,6 +1930,8 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       enableNativeTools: true,
       callbacks: {
         onImageOutput: (img) => fallbackImages.push(img),
+        onFileOutput: (file) => fallbackFiles.push(file),
+        onServerToolActivity: (act) => fallbackActivities.push(act),
       },
       fetchImpl: async (url) => {
         if (url.endsWith("/responses")) {
@@ -1878,6 +1944,7 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
                 id: "ci_1",
                 status: "completed",
                 container_id: "cntr_uncited",
+                code: "import matplotlib.pyplot as plt\nplt.savefig('chart.png')",
                 outputs: [{ type: "logs", logs: "Saved chart.png" }],
               },
             })}\n\n`,
@@ -1906,6 +1973,9 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
         if (url.endsWith("/containers/cntr_uncited/files/cfile_chart_1/content")) {
           return new Response(samplePng, { status: 200, headers: { "Content-Type": "image/png" } });
         }
+        if (url.endsWith("/containers/cntr_uncited/files/cfile_py_1/content")) {
+          return new Response(samplePy, { status: 200, headers: { "Content-Type": "text/x-python" } });
+        }
         return new Response("Not Found", { status: 404 });
       },
     });
@@ -1913,5 +1983,81 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(oaiFallbackRes.images).toHaveLength(1);
     expect(oaiFallbackRes.images[0]?.caption).toBe("chart.png");
     expect(fallbackImages).toHaveLength(1);
+    expect(oaiFallbackRes.files).toHaveLength(1);
+    expect(oaiFallbackRes.files?.[0]).toMatchObject({
+      name: "plot.py",
+      kind: "text",
+      textContent: "import matplotlib.pyplot as plt\nprint('ok')\n",
+    });
+    expect(fallbackFiles).toHaveLength(1);
+    expect(fallbackActivities[0]?.codeExecution).toMatchObject({
+      language: "python",
+      code: "import matplotlib.pyplot as plt\nplt.savefig('chart.png')",
+      stdout: "Saved chart.png",
+    });
+
+    // 4. Google Gemini executableCode + codeExecutionResult + multiple inlineData images + non-image CSV file
+    const geminiProfile: ProviderProfile = {
+      id: "p-gemini-code",
+      name: "Google Gemini",
+      category: "google",
+      apiStyle: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      model: "gemini-3.8-flash",
+    };
+    const gemImages: GeneratedImageOutput[] = [];
+    const gemFiles: GeneratedFileOutput[] = [];
+    const gemActivities: ToolActivityRecord[] = [];
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const csvBase64 = "YSxiCjEsMgo="; // "a,b\n1,2\n"
+    const gemRes = await streamChatCompletion({
+      profile: geminiProfile,
+      apiKey: "AIzaTest",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Plot two charts and export CSV" }] }],
+      enableNativeTools: true,
+      callbacks: {
+        onImageOutput: (img) => gemImages.push(img),
+        onFileOutput: (file) => gemFiles.push(file),
+        onServerToolActivity: (act) => gemActivities.push(act),
+      },
+      fetchImpl: async () =>
+        makeStreamResponse([
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { executableCode: { id: "g1", language: "PYTHON", code: "print('ready')" } },
+                    { codeExecutionResult: { id: "g1", outcome: "OUTCOME_OK", output: "ready\n" } },
+                    { inlineData: { mimeType: "image/png", data: pngBase64 } },
+                    { inlineData: { mimeType: "image/png", data: pngBase64 } },
+                    { inlineData: { mimeType: "text/csv", data: csvBase64 } },
+                    { text: "Generated two plots and CSV data." },
+                  ],
+                },
+              },
+            ],
+          })}\n\n`,
+        ]),
+    });
+
+    expect(gemRes.text).toBe("Generated two plots and CSV data.");
+    expect(gemRes.images).toHaveLength(2);
+    expect(gemImages).toHaveLength(2);
+    expect(gemRes.files).toHaveLength(1);
+    expect(gemRes.files?.[0]).toMatchObject({
+      mimeType: "text/csv",
+      kind: "text",
+      textContent: "a,b\n1,2\n",
+    });
+    expect(gemFiles).toHaveLength(1);
+    expect(gemActivities[0]?.codeExecution).toMatchObject({
+      language: "python",
+      code: "print('ready')",
+    });
+    expect(gemActivities[1]?.codeExecution).toMatchObject({
+      outcome: "OUTCOME_OK",
+      stdout: "ready\n",
+    });
   });
 });

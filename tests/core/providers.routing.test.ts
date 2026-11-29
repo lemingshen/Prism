@@ -565,4 +565,48 @@ describe("task-based model routing & smart chat auto-routing (FR-1.3)", () => {
     expect(parsedSnake.images[0]?.mimeType).toBe("image/png");
     expect(parsedSnake.images[0]?.dataBase64).toBe("QUJDRA==");
   });
+
+  it("excludes hiddenModels from Model Routing options unless already assigned or primary", () => {
+    const curatedOpenai = makeSummary(
+      "p-openai-curated",
+      "openai",
+      "openai",
+      "gpt-6.2-sol",
+      "https://api.openai.com/v1",
+      {
+        addedModels: ["o3"],
+        hiddenModels: ["gpt-live-1.1", "gpt-6.2-sol-healthcare"],
+      },
+    );
+    const live = {
+      "p-openai-curated": [
+        "gpt-live-1.1",
+        "gpt-6.2-sol",
+        "gpt-6.2-sol-healthcare",
+        "gpt-6.2-astra",
+        "gpt-5.4-mini",
+        "o3",
+        "gpt-5.4",
+      ],
+    };
+
+    const chatOptions = collectActiveModelsForRouting("chat", [curatedOpenai], live);
+    const chatModelIds = chatOptions.map((o) => o.model);
+    expect(chatModelIds).toContain("gpt-6.2-sol");
+    expect(chatModelIds).toContain("gpt-6.2-astra");
+    expect(chatModelIds).toContain("o3");
+    expect(chatModelIds).not.toContain("gpt-live-1.1");
+    expect(chatModelIds).not.toContain("gpt-6.2-sol-healthcare");
+    // Does not backfill non-added older model `gpt-5.4` into the top-5 chat lineup
+    expect(chatModelIds).not.toContain("gpt-5.4");
+
+    // Still preserves an already-assigned route value even if the user later hid that model
+    const assignedOptions = collectActiveModelsForRouting(
+      "chat",
+      [curatedOpenai],
+      live,
+      "p-openai-curated::gpt-live-1.1",
+    );
+    expect(assignedOptions.map((o) => o.model)).toContain("gpt-live-1.1");
+  });
 });

@@ -250,6 +250,46 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
     lines.push("");
   }
 
+  const codeExecActivities = (node.toolActivities ?? []).filter((act) =>
+    Boolean(
+      act.codeExecution &&
+        (act.codeExecution.code?.trim() ||
+          act.codeExecution.stdout?.trim() ||
+          act.codeExecution.stderr?.trim()),
+    ),
+  );
+  for (const act of codeExecActivities) {
+    const ce = act.codeExecution!;
+    const lang = ce.language || "text";
+    const statusSuffix =
+      typeof ce.exitCode === "number" && ce.exitCode !== 0 ? ` (exit ${ce.exitCode})` : "";
+    lines.push(`<details>`);
+    lines.push(`<summary>${act.name || "Code Execution"}${statusSuffix}</summary>`);
+    lines.push("");
+    if (ce.code?.trim()) {
+      lines.push(`\`\`\`${lang}`);
+      lines.push(ce.code.trim());
+      lines.push("```");
+      lines.push("");
+    }
+    if (ce.stdout?.trim()) {
+      lines.push("**Output:**");
+      lines.push("```text");
+      lines.push(ce.stdout.trim());
+      lines.push("```");
+      lines.push("");
+    }
+    if (ce.stderr?.trim()) {
+      lines.push("**Error:**");
+      lines.push("```text");
+      lines.push(ce.stderr.trim());
+      lines.push("```");
+      lines.push("");
+    }
+    lines.push("</details>");
+    lines.push("");
+  }
+
   if (text) {
     lines.push(text);
   }
@@ -266,7 +306,11 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
     } else if (mp.type === "pdf_crop_ref") {
       lines.push("", `*[PDF figure crop: p. ${mp.pageIndex + 1}${mp.caption ? ` — ${mp.caption}` : ""}]*`);
     } else if (mp.type === "file_ref") {
-      lines.push("", `*[Attached file: ${mp.name} (${mp.mimeType})]*`);
+      const label = mp.source === "assistant" ? "Generated file" : "Attached file";
+      const modelTag = mp.model
+        ? ` — generated with ${mp.provider ? `${mp.provider} · ` : ""}${mp.model}`
+        : "";
+      lines.push("", `*[${label}: ${mp.name} (${mp.mimeType})${modelTag}]*`);
     }
   }
 

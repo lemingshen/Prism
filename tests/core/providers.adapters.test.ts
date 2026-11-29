@@ -821,6 +821,7 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
         parameters: SAMPLE_TOOL.parameters,
       },
     ]);
+    expect(openaiReq.body.include).toContain("code_interpreter_call.outputs");
 
     // 3. Official Google Gemini: merged into a SINGLE unified Tool object with googleSearch, urlContext, codeExecution & functionDeclarations
     const geminiReq = buildProviderRequest({
@@ -1024,7 +1025,12 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
     ]);
 
     // 3. Google Gemini executableCode + codeExecutionResult + groundingMetadata + urlContextMetadata
-    const gemActivities: Array<{ id: string; name: string; status: string }> = [];
+    const gemActivities: Array<{
+      id: string;
+      name: string;
+      status: string;
+      codeExecution?: { language?: string; code?: string; stdout?: string; outcome?: string };
+    }> = [];
     const gemRes = await streamChatCompletion({
       profile: {
         id: "p-gm",
@@ -1074,6 +1080,14 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
       "Google Search:done",
       "URL Context:done",
     ]);
+    expect(gemActivities[0]?.codeExecution).toEqual({
+      language: "python",
+      code: "print(2+2)",
+    });
+    expect(gemActivities[1]?.codeExecution).toEqual({
+      outcome: "OUTCOME_OK",
+      stdout: "4",
+    });
     expect(gemRes.webSources).toEqual([
       { title: "MathWorld", url: "https://mathworld.wolfram.com/Addition.html" },
       { title: "example.org", url: "https://example.org/spec" },

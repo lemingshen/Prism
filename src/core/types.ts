@@ -106,6 +106,8 @@ export interface ProviderProfile {
   modelContextWindows?: Record<string, number>;
   /** Additional model IDs explicitly added by the user in Settings beyond the top 5 most recent fetched models */
   addedModels?: string[];
+  /** Fetched model IDs explicitly removed/hidden by the user in Settings */
+  hiddenModels?: string[];
 }
 
 export interface EmbeddingResult {
@@ -579,10 +581,10 @@ export interface AttachedExternalFile {
   id: string;
   name: string;
   mimeType: string;
-  kind: "pdf" | "text";
+  kind: "pdf" | "text" | "binary";
   byteSize: number;
   estimatedTokens: number;
-  /** Raw base64 bytes for external PDFs (uploaded natively on Claude/OpenAI/Gemini or converted via pdf2md) */
+  /** Raw base64 bytes preserved for synced `_ai_chat_media` storage (all PDFs, binary files, and full-fidelity text files) */
   dataBase64?: string;
   /** UTF-8 text content for external text, Markdown, code, CSV, JSON, LaTeX, or BibTeX files */
   textContent?: string;
@@ -1358,11 +1360,22 @@ export interface SemanticSearchHit {
   hybridScore: number;
 }
 
+export interface CodeExecutionDetail {
+  language?: string;
+  code?: string;
+  stdout?: string;
+  stderr?: string;
+  exitCode?: number;
+  outcome?: string;
+}
+
 export interface ToolActivityRecord {
   id: string;
   name: string;
   status: "running" | "done" | "error";
   summary?: string;
+  /** Structured code & console output captured from server-side Code Execution / Code Interpreter runs */
+  codeExecution?: CodeExecutionDetail;
 }
 
 export type LlmMessagePart =
@@ -1424,6 +1437,20 @@ export interface GeneratedAudioOutput {
   transcript?: string;
 }
 
+export interface GeneratedFileOutput {
+  /** Stable asset ID assigned by host so UI & background saves produce identical `file_ref` entries */
+  assetId?: string;
+  name: string;
+  mimeType: string;
+  kind: "pdf" | "text" | "binary";
+  dataBase64: string;
+  byteSize: number;
+  /** Optional UTF-8 preview text for text/code/CSV/JSON files */
+  textContent?: string;
+  provider?: string;
+  model?: string;
+}
+
 export interface PendingMediaBlob {
   assetId: string;
   mimeType: string;
@@ -1463,10 +1490,16 @@ export type ContentPart =
       assetId: string;
       name: string;
       mimeType: string;
-      kind: "pdf" | "text";
+      kind: "pdf" | "text" | "binary";
       byteSize?: number;
       /** Persisted UTF-8 text content for text/code/data attachments (capped for Zotero sync safety) */
       textContent?: string;
+      /** Provider profile name for assistant/code-execution-generated files */
+      provider?: string;
+      /** Exact model ID for assistant/code-execution-generated files */
+      model?: string;
+      /** Distinguishes user-attached files from assistant/code-execution outputs */
+      source?: "user" | "assistant";
     };
 
 /**
@@ -1516,6 +1549,8 @@ export interface ChatNode {
   ephemeralImages?: GeneratedImageOutput[];
   /** Ephemeral UI-only hydrated audio clips (stripped before writing JSON; stored as media_ref files) */
   ephemeralAudios?: GeneratedAudioOutput[];
+  /** Ephemeral UI-only hydrated generated files (stripped before writing JSON; stored as file_ref + synced attachments) */
+  ephemeralFiles?: GeneratedFileOutput[];
   toolActivities?: ToolActivityRecord[];
   /** Preview-first mutating tool proposals rendered inline as Approval Cards (FR-5.1 & FR-7.1) */
   proposals?: ApprovalProposal[];
@@ -1779,6 +1814,7 @@ export type HostToUiMessage =
       reasoningEnded?: boolean;
       image?: GeneratedImageOutput;
       audio?: GeneratedAudioOutput;
+      file?: GeneratedFileOutput;
       toolActivity?: ToolActivityRecord;
       proposal?: ApprovalProposal;
       clarification?: ClarificationRequest;
@@ -1880,6 +1916,13 @@ export type HostToUiMessage =
   | {
       channel: typeof BRIDGE_CHANNEL;
       type: "host:downloadImageResult";
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:downloadFileResult";
       ok: boolean;
       cancelled?: boolean;
       message: string;
@@ -2122,7 +2165,7 @@ export type HostToUiMessage =
       type: "host:openInChatFind";
     };
 
-export interface VisualPreviewPayload {
+export interface VisualPreviewItem {
   src: string;
   title: string;
   rawSvg?: string;
@@ -2130,6 +2173,13 @@ export interface VisualPreviewPayload {
   model?: string;
   provider?: string;
   itemKey?: string | null;
+}
+
+export interface VisualPreviewPayload extends VisualPreviewItem {
+  /** Ordered list of all previewable visual items in the source chat/composer gallery. */
+  items?: VisualPreviewItem[];
+  /** 0-based index of the initially focused item within `items`. */
+  activeIndex?: number;
 }
 
 export type UiSourceKind =
@@ -2228,6 +2278,13 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:capturePdfViewport"; prompt?: string }
     | { type: "ui:saveImageToNote"; dataUrl: string; caption?: string; itemKey?: string | null }
     | { type: "ui:downloadImage"; src: string; filenameHint?: string }
+    | {
+        type: "ui:downloadFile";
+        filename: string;
+        mimeType?: string;
+        dataUrl?: string;
+        textContent?: string;
+      }
     | {
         type: "ui:approveProposal";
         proposalId: string;

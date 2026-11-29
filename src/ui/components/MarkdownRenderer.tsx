@@ -68,7 +68,13 @@ export interface MarkdownRendererProps {
   onOpenImage?: (
     src: string,
     alt: string,
-    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+    meta?: {
+      model?: string;
+      provider?: string;
+      rawSvg?: string;
+      kind?: "svg" | "diagram" | "image";
+      sourceElement?: HTMLElement | null;
+    },
   ) => void;
   onDownloadImage?: (src: string, alt: string) => void;
   onSaveImageToNote?: (src: string, alt: string) => void;
@@ -304,6 +310,7 @@ function MarkdownRendererImpl({
       onOpenImage(
         img.getAttribute("data-prism-img-src") || img.getAttribute("src") || img.src,
         img.getAttribute("data-prism-img-alt") || img.getAttribute("alt") || img.alt || "Image",
+        { sourceElement: img },
       );
     }
   };

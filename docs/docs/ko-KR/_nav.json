@@ -1,12 +1,12 @@
 [
   {
     "text": "가이드",
-    "link": "/ko-KR/guide/getting-started",
+    "link": "/guide/getting-started",
     "activeMatch": "^/ko-KR/guide/(?!feedback)"
   },
   {
     "text": "피드백",
-    "link": "/ko-KR/guide/feedback",
+    "link": "/guide/feedback",
     "activeMatch": "^/ko-KR/guide/feedback"
   },
   {

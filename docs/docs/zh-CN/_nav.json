@@ -1,12 +1,12 @@
 [
   {
     "text": "使用指南",
-    "link": "/zh-CN/guide/getting-started",
+    "link": "/guide/getting-started",
     "activeMatch": "^/zh-CN/guide/(?!feedback)"
   },
   {
     "text": "意见反馈",
-    "link": "/zh-CN/guide/feedback",
+    "link": "/guide/feedback",
     "activeMatch": "^/zh-CN/guide/feedback"
   },
   {

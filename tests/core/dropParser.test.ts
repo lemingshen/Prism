@@ -71,7 +71,21 @@ describe("dropParser — external PC file classification & file:// path decoding
       category: "text",
       resolvedMime: "text/plain",
     });
-    expect(classifyExternalFile("archive.zip", "application/zip").category).toBe("unsupported");
+    expect(classifyExternalFile("archive.zip", "application/zip")).toEqual({
+      category: "binary",
+      resolvedMime: "application/zip",
+    });
+    expect(classifyExternalFile("metrics.xlsx", "")).toEqual({
+      category: "binary",
+      resolvedMime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    expect(classifyExternalFile("dataset.parquet", "")).toEqual({
+      category: "binary",
+      resolvedMime: "application/vnd.apache.parquet",
+    });
+    expect(classifyExternalFile("installer.exe", "application/octet-stream").category).toBe(
+      "unsupported",
+    );
     expect(isLikelyTextBytes(new TextEncoder().encode("x,y\n1.0,2.5\n"))).toBe(true);
     expect(isLikelyTextBytes(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x14]))).toBe(false);
   });

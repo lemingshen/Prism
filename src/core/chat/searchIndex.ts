@@ -187,7 +187,37 @@ export function buildIndexedChatStore(
       const quoteTexts = (node.attachedQuotes ?? [])
         .map((q) => q.text.trim())
         .filter(Boolean);
-      const combined = [bodyText, ...commandTexts, ...mentionTexts, ...quoteTexts]
+      const attachmentTexts: string[] = [];
+      for (const part of node.parts) {
+        if (part.type === "file_ref") {
+          const name = part.name.trim();
+          if (name) attachmentTexts.push(name);
+          if (!bodyText && part.textContent?.trim()) {
+            attachmentTexts.push(part.textContent.trim().slice(0, 600));
+          }
+        } else if (part.type === "media_ref" && part.caption?.trim()) {
+          attachmentTexts.push(part.caption.trim());
+        } else if (part.type === "pdf_crop_ref" && part.caption?.trim()) {
+          attachmentTexts.push(part.caption.trim());
+        }
+      }
+      const codeExecTexts = (node.toolActivities ?? [])
+        .map((act) => {
+          const ce = act.codeExecution;
+          if (!ce) return "";
+          return [ce.stdout?.trim().slice(0, 400), ce.stderr?.trim().slice(0, 200)]
+            .filter(Boolean)
+            .join(" ");
+        })
+        .filter(Boolean);
+      const combined = [
+        bodyText,
+        ...commandTexts,
+        ...mentionTexts,
+        ...quoteTexts,
+        ...attachmentTexts,
+        ...codeExecTexts,
+      ]
         .filter(Boolean)
         .join("\n")
         .trim();

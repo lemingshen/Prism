@@ -14,6 +14,7 @@ import type {
   ConnectionTestResult,
   EmbeddingResult,
   GeneratedAudioOutput,
+  GeneratedFileOutput,
   GeneratedImageOutput,
   LlmChatMessage,
   ModelsListResult,
@@ -49,7 +50,7 @@ import {
   safeParseToolArguments,
   type ProviderGeneratedFileRef,
 } from "./adapters";
-import { downloadProviderGeneratedImages } from "./fileUpload";
+import { downloadProviderGeneratedArtifacts } from "./fileUpload";
 import {
   clampMaxToolSteps,
   estimateUsageCostUsd,
@@ -102,6 +103,7 @@ export interface StreamCallbacks {
   onDiagnostic?: (event: StreamDiagnosticEvent) => void;
   onImageOutput?: (image: GeneratedImageOutput) => void;
   onAudioOutput?: (audio: GeneratedAudioOutput) => void;
+  onFileOutput?: (file: GeneratedFileOutput) => void;
   onServerToolActivity?: (activity: ToolActivityRecord) => void;
 }
 
@@ -126,6 +128,7 @@ export interface StreamResult {
   };
   images: GeneratedImageOutput[];
   audios?: GeneratedAudioOutput[];
+  files?: GeneratedFileOutput[];
   toolCalls: ToolCall[];
   webSources?: ProviderWebSource[];
   stopReason?: string;
@@ -728,6 +731,7 @@ export async function streamChatCompletion(options: {
   reasoningEffort?: ReasoningEffort;
   includeReasoningSummary?: boolean;
   includeEncryptedReasoning?: boolean;
+  includeCodeInterpreterOutputs?: boolean;
   tools?: ToolDefinition[];
   enableNativeTools?: boolean;
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
@@ -752,6 +756,7 @@ export async function streamChatCompletion(options: {
     reasoningEffort,
     includeReasoningSummary,
     includeEncryptedReasoning = true,
+    includeCodeInterpreterOutputs = true,
     tools,
     enableNativeTools = false,
     disabledNativeTools,
@@ -777,6 +782,7 @@ export async function streamChatCompletion(options: {
     reasoningEffort,
     includeReasoningSummary,
     includeEncryptedReasoning,
+    includeCodeInterpreterOutputs,
     tools,
     enableNativeTools,
     disabledNativeTools,
@@ -827,6 +833,7 @@ export async function streamChatCompletion(options: {
   };
   const images: GeneratedImageOutput[] = [];
   const audios: GeneratedAudioOutput[] = [];
+  const files: GeneratedFileOutput[] = [];
   const pendingGeneratedFiles: ProviderGeneratedFileRef[] = [];
   const openAiCodeInterpreterContainerIds = new Set<string>();
   const webSources: ProviderWebSource[] = [];
@@ -1094,6 +1101,49 @@ export async function streamChatCompletion(options: {
         activeReasoningBlockIndices.delete(chunk.stoppedBlockIndex);
         closeReasoningSegment();
       }
+      if (
+        apiStyle === "claude" &&
+        typeof chunk.stoppedBlockIndex === "number" &&
+        serverToolIndices.has(chunk.stoppedBlockIndex)
+      ) {
+        const blk = rawAnthropicBlocks.get(chunk.stoppedBlockIndex);
+        const rawJson = rawAnthropicInputJson.get(chunk.stoppedBlockIndex);
+        if (blk && blk.type === "server_tool_use" && rawJson?.trim()) {
+          const toolName = String(blk.name ?? "").toLowerCase();
+          if (
+            toolName.includes("code_execution") ||
+            toolName.includes("bash") ||
+            toolName.includes("text_editor")
+          ) {
+            const parsedInput = safeParseToolArguments(rawJson);
+            const codeStr =
+              typeof parsedInput.command === "string" && parsedInput.command.trim()
+                ? parsedInput.command
+                : typeof parsedInput.code === "string" && parsedInput.code.trim()
+                  ? parsedInput.code
+                  : typeof parsedInput.file_text === "string" && parsedInput.file_text.trim()
+                    ? parsedInput.file_text
+                    : undefined;
+            if (codeStr) {
+              const lang = toolName.includes("bash")
+                ? "bash"
+                : toolName.includes("text_editor")
+                  ? "text"
+                  : "python";
+              callbacks?.onServerToolActivity?.({
+                id: String(blk.id || `claude-srv-${chunk.stoppedBlockIndex}`),
+                name: "Code Execution",
+                status: "running",
+                summary: codeStr.trim().slice(0, 140),
+                codeExecution: {
+                  language: lang,
+                  code: codeStr.slice(0, 24_000),
+                },
+              });
+            }
+          }
+        }
+      }
       if (chunk.reasoningSignatureDelta) {
         if (typeof chunk.reasoningBlockIndex === "number") {
           const entry = thinkingBlocksMap.get(chunk.reasoningBlockIndex) ?? {
@@ -1129,6 +1179,12 @@ export async function streamChatCompletion(options: {
       if (chunk.audio) {
         audios.push(chunk.audio);
         callbacks?.onAudioOutput?.(chunk.audio);
+      }
+      if (chunk.files && chunk.files.length > 0) {
+        for (const f of chunk.files) {
+          files.push(f);
+          callbacks?.onFileOutput?.(f);
+        }
       }
       if (chunk.completedToolCalls) {
         closeReasoningSegment();
@@ -1381,14 +1437,14 @@ export async function streamChatCompletion(options: {
     }
 
     const containersToProbe =
-      profile.category === "openai" && images.length === 0
+      profile.category === "openai"
         ? Array.from(openAiCodeInterpreterContainerIds)
         : [];
     if (
       !signal?.aborted &&
       (pendingGeneratedFiles.length > 0 || containersToProbe.length > 0)
     ) {
-      const downloadedImages = await downloadProviderGeneratedImages({
+      const downloaded = await downloadProviderGeneratedArtifacts({
         profile,
         apiKey,
         files: pendingGeneratedFiles,
@@ -1397,9 +1453,13 @@ export async function streamChatCompletion(options: {
         signal,
         abortControllerCtor: AbortCtor,
       });
-      for (const img of downloadedImages) {
+      for (const img of downloaded.images) {
         images.push(img);
         callbacks?.onImageOutput?.(img);
+      }
+      for (const file of downloaded.files) {
+        files.push(file);
+        callbacks?.onFileOutput?.(file);
       }
     }
 
@@ -1437,6 +1497,7 @@ export async function streamChatCompletion(options: {
         : undefined,
       images,
       audios: audios.length > 0 ? audios : undefined,
+      files: files.length > 0 ? files : undefined,
       toolCalls: assembledToolCalls,
       webSources: webSources.length > 0 ? webSources : undefined,
       ...(stopReason ? { stopReason } : {}),
@@ -1549,6 +1610,7 @@ export async function runChatWithTools(options: {
   let totalReasoningDurationMs = 0;
   const totalImages: GeneratedImageOutput[] = [];
   const totalAudios: GeneratedAudioOutput[] = [];
+  const totalFiles: GeneratedFileOutput[] = [];
   const totalWebSources: ProviderWebSource[] = [];
   let totalInput = 0;
   let totalOutput = 0;
@@ -1572,6 +1634,7 @@ export async function runChatWithTools(options: {
   let activeGeminiCachedContent = enablePromptCaching ? geminiCachedContent : undefined;
   let includeReasoningSummary = true;
   let includeEncryptedReasoning = true;
+  let includeCodeInterpreterOutputs = true;
   let effectiveReasoningEffort: ReasoningEffort | undefined = reasoningEffort;
 
   const buildFinalUsage = (): TokenUsage | undefined =>
@@ -1622,6 +1685,7 @@ export async function runChatWithTools(options: {
       },
       onImageOutput: callbacks?.onImageOutput,
       onAudioOutput: callbacks?.onAudioOutput,
+      onFileOutput: callbacks?.onFileOutput,
       onServerToolActivity: callbacks?.onServerToolActivity,
       onTextDelta: (delta) => {
         if (!delta) return;
@@ -1663,6 +1727,7 @@ export async function runChatWithTools(options: {
           reasoningEffort: effectiveReasoningEffort,
           includeReasoningSummary,
           includeEncryptedReasoning,
+          includeCodeInterpreterOutputs,
           tools: getActiveTools(),
           enableNativeTools: nativeToolsEnabled,
           disabledNativeTools,
@@ -1718,7 +1783,18 @@ export async function runChatWithTools(options: {
           continue;
         }
 
-        // 1a. Graceful fallback if an endpoint/tier rejects `include: ["reasoning.encrypted_content"]`
+        // 1a. Graceful fallback if an endpoint/tier rejects `include: ["reasoning.encrypted_content"]` or `code_interpreter_call.outputs`
+        if (
+          includeCodeInterpreterOutputs &&
+          profile.category === "openai" &&
+          err instanceof ProviderRequestError &&
+          err.code === "bad_request" &&
+          /code_interpreter_call\.outputs/i.test(err.message)
+        ) {
+          logRetry("openai_code_interpreter_outputs_include_rejected");
+          includeCodeInterpreterOutputs = false;
+          continue;
+        }
         if (
           includeEncryptedReasoning &&
           effectiveReasoningEffort &&
@@ -1841,6 +1917,9 @@ export async function runChatWithTools(options: {
     if (stepResult.audios) {
       totalAudios.push(...stepResult.audios);
     }
+    if (stepResult.files) {
+      totalFiles.push(...stepResult.files);
+    }
     if (stepResult.webSources) {
       appendUniqueWebSources(totalWebSources, stepResult.webSources);
     }
@@ -1860,6 +1939,7 @@ export async function runChatWithTools(options: {
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         audios: totalAudios.length > 0 ? totalAudios : undefined,
+        files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -1927,6 +2007,7 @@ export async function runChatWithTools(options: {
           },
           onImageOutput: callbacks?.onImageOutput,
           onAudioOutput: callbacks?.onAudioOutput,
+          onFileOutput: callbacks?.onFileOutput,
           onTextDelta: (delta) => {
             if (!delta) return;
             if (
@@ -1957,6 +2038,9 @@ export async function runChatWithTools(options: {
       if (synthResult.audios) {
         totalAudios.push(...synthResult.audios);
       }
+      if (synthResult.files) {
+        totalFiles.push(...synthResult.files);
+      }
       if (synthResult.webSources) {
         appendUniqueWebSources(totalWebSources, synthResult.webSources);
       }
@@ -1974,6 +2058,7 @@ export async function runChatWithTools(options: {
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         audios: totalAudios.length > 0 ? totalAudios : undefined,
+        files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
@@ -1988,6 +2073,7 @@ export async function runChatWithTools(options: {
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         audios: totalAudios.length > 0 ? totalAudios : undefined,
+        files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: stepResult.toolCalls,
         usage: buildFinalUsage(),
@@ -2162,6 +2248,7 @@ export async function runChatWithTools(options: {
             },
             onImageOutput: callbacks?.onImageOutput,
             onAudioOutput: callbacks?.onAudioOutput,
+            onFileOutput: callbacks?.onFileOutput,
             onTextDelta: (delta) => {
               if (!delta) return;
               if (
@@ -2207,6 +2294,9 @@ export async function runChatWithTools(options: {
       if (synthResult.audios) {
         totalAudios.push(...synthResult.audios);
       }
+      if (synthResult.files) {
+        totalFiles.push(...synthResult.files);
+      }
       if (synthResult.webSources) {
         appendUniqueWebSources(totalWebSources, synthResult.webSources);
       }
@@ -2224,6 +2314,7 @@ export async function runChatWithTools(options: {
         reasoningDurationMs: totalReasoningDurationMs || undefined,
         images: totalImages,
         audios: totalAudios.length > 0 ? totalAudios : undefined,
+        files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),

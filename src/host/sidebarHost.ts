@@ -2531,6 +2531,15 @@ export class SidebarHost {
           void this.handleDownloadImage(replyWin, data.src, data.filenameHint);
           break;
         }
+        case "ui:downloadFile": {
+          void this.handleDownloadFile(replyWin, {
+            filename: data.filename,
+            mimeType: data.mimeType,
+            dataUrl: data.dataUrl,
+            textContent: data.textContent,
+          });
+          break;
+        }
         case "ui:approveProposal": {
           void (async () => {
             const originTarget = {
@@ -3973,6 +3982,94 @@ export class SidebarHost {
     }
   }
 
+  private async handleDownloadFile(
+    replyWin: Window,
+    payload: {
+      filename: string;
+      mimeType?: string;
+      dataUrl?: string;
+      textContent?: string;
+    },
+  ): Promise<void> {
+    try {
+      let bytes: Uint8Array | null = null;
+      const rawDataUrl = payload.dataUrl?.trim() ?? "";
+      if (rawDataUrl.startsWith("data:")) {
+        const commaIdx = rawDataUrl.indexOf(",");
+        if (commaIdx > 0) {
+          const header = rawDataUrl.slice(0, commaIdx).toLowerCase();
+          const body = rawDataUrl.slice(commaIdx + 1);
+          if (header.includes(";base64")) {
+            bytes = decodeBase64ToUint8Array(body);
+          } else {
+            bytes = new TextEncoder().encode(decodeURIComponent(body));
+          }
+        }
+      } else if (typeof payload.textContent === "string") {
+        bytes = new TextEncoder().encode(payload.textContent);
+      }
+
+      if (!bytes || bytes.byteLength === 0) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:downloadFileResult",
+          ok: false,
+          message: "File content is unavailable.",
+        });
+        return;
+      }
+
+      const rawBase =
+        Array.from(payload.filename.trim().split(/[\\/]/).pop() ?? "")
+          .map((ch) => (ch.charCodeAt(0) <= 0x1f ? "_" : ch))
+          .join("")
+          .replace(/[<>:"|?*]+/g, "_")
+          .trim() || "prism-output.txt";
+      const dotIdx = rawBase.lastIndexOf(".");
+      const ext =
+        dotIdx > 0 && dotIdx < rawBase.length - 1
+          ? rawBase.slice(dotIdx + 1).toLowerCase().slice(0, 12)
+          : "txt";
+      const defaultFileName = dotIdx > 0 ? rawBase : `${rawBase}.${ext}`;
+      const filterLabel = `${ext.toUpperCase()} File`;
+      const filterPattern = `*.${ext}`;
+
+      const pickerWin = (() => {
+        try {
+          return replyWin && replyWin.top === replyWin ? replyWin : this.win;
+        } catch {
+          return this.win;
+        }
+      })();
+
+      const saved = await promptSaveFileCrossVersion(pickerWin, {
+        title: "Save File",
+        defaultFileName,
+        defaultExtension: ext,
+        filterLabel,
+        filterPattern,
+        data: bytes,
+      });
+
+      const savedBaseName = saved.filePath?.split(/[\\/]/).pop() ?? defaultFileName;
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:downloadFileResult",
+        ok: saved.ok,
+        cancelled: saved.cancelled,
+        message: saved.ok ? `Saved file to ${savedBaseName}.` : saved.message,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to save chat file via FilePicker");
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:downloadFileResult",
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
   private async buildSystemPromptSegments(
     request: ChatStreamRequest,
     evidenceContext?: {
@@ -3998,7 +4095,7 @@ export class SidebarHost {
       "Each chat session is bound to the user's active paper for history & sync, AND in every chat you have full agent capabilities across the active paper, its collections, the entire Zotero library, and external literature/web discovery.",
       "Local Document Access & Verbatim Quoting: All PDFs, passages, and notes shown in context or returned by `read_paper_pages` are read directly from files the user already owns and has open locally in their personal Zotero library (often including the user's own manuscripts or study materials). When the user asks you to repeat, quote, copy, translate, proofread, or extract a sentence, paragraph, table, or equation from their locally opened paper, directly and faithfully reproduce the requested text from the extracted page text (call `read_paper_pages` first if the target paragraph is not in the initial excerpt) rather than refusing or unnecessarily paraphrasing.",
       "Format all responses in clean Markdown (using LaTeX `$...$` / `$$...$$` for mathematical expressions when helpful).",
-      "Charts, Plots & Multimodal Visuals: Prism natively renders interactive, theme-aware visual cards inline inside the chat (with zoom preview, SVG/PNG export, and Save to Zotero Note). Whenever the user asks for a bar plot, line plot, area chart, scatter plot, pie/donut chart, flowchart, or diagram: (1) For quantitative data charts/plots (such as plotting a paper's results table), ALWAYS emit a fenced ```chart JSON block directly in your response using `{\"type\":\"bar\"|\"line\"|\"area\"|\"pie\"|\"doughnut\"|\"scatter\",\"title\":\"...\",\"xLabel\":\"...\",\"yLabel\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"Series A\",\"data\":[...]}]}` — this renders instantaneously in both Light and Dark themes on every model without relying on remote sandbox files. (2) For flowcharts, pipelines, architectures, or custom scientific visuals not covered by ```chart (e.g., heatmaps, error bars, box plots, multi-panel diagrams), emit fenced ```mermaid, ```dot, or clean self-contained ```svg (with an explicit `viewBox`), or call `generate_image` (when available) for photorealistic/illustrative artwork. (3) Only use server-side Code Execution / Code Interpreter to plot images when Python numerical computation is genuinely needed; if you do write an image file inside Claude's Code Execution sandbox, ALWAYS save or copy the final PNG into `\"$OUTPUT_DIR\"` so Prism can fetch and display it inline, and in OpenAI Code Interpreter cite/link the generated container file. NEVER tell the user to open a saved file like `plot.png` from tool output without rendering an inline ```chart / ```svg block or returning an exported image artifact.",
+      "Charts, Plots, Code Execution & File Outputs: Prism natively renders interactive theme-aware visual cards, executed code & console output cards, inline images, and downloadable file cards (CSV, Excel, PDF, DOCX, JSON, scripts, ZIP, etc.) directly inside the chat window. (1) For lightweight data charts from paper tables, you may emit a fenced ```chart JSON block (`{\"type\":\"bar\"|\"line\"|\"area\"|\"pie\"|\"doughnut\"|\"scatter\",\"title\":\"...\",\"xLabel\":\"...\",\"yLabel\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"Series A\",\"data\":[...]}]}`) or ```mermaid / ```dot / self-contained ```svg (with `viewBox`) for instant rendering, or call `generate_image` (when available) for illustrative artwork. (2) Whenever the user asks to run code, compute statistics/math/simulations, analyze or transform datasets, generate downloadable files (CSV, XLSX, PDF, DOCX, JSON, Python/R scripts, archives, etc.), or create scientific matplotlib/seaborn plots, proactively invoke your provider's built-in Code Execution / Code Interpreter tool when available: print concise numerical/text results to stdout (displayed directly in chat), save final output files/plots in Claude's sandbox to `\"$OUTPUT_DIR\"` (or write them to `/mnt/data/` and cite them in OpenAI Code Interpreter; display/save plots cleanly in Gemini Code Execution) so Prism automatically fetches and renders every generated image and downloadable file right inside the chat window.",
       "Ground factual claims about the paper in its actual text, and if a section isn't yet in context, call `read_paper_pages` to read the full page before answering. Whenever citing passages from Zotero papers (from context or `read_paper_pages`), embed compact numbered inline citations (`[1]`, `[2]`, ...) directly after the relevant sentences in your prose—never as a separate References list at the bottom—and include the hidden `<!--prism-citations [...] -->` JSON manifest at the very end with each citation's `id`, `itemKey`, `pageNumber`, `authorYear`, and 8–20 word verbatim `quoteSnippet`.",
       "For questions about the user's own library, collections, annotations, or notes, use hybrid multi-step retrieval freely from any chat: combine `get_active_paper_metadata` (full bibliographic fields, tags, and collections of the active paper or any `itemKey`), `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), `get_paper_annotations` / `search_annotations` (PDF highlights & comments), and `read_paper_pages` to inspect exact pages before citing.",
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray).",
@@ -4010,8 +4107,15 @@ export class SidebarHost {
 
     if (activeNativeServerTools && activeNativeServerTools.length > 0) {
       const labels = activeNativeServerTools.map((k) => NATIVE_SERVER_TOOL_LABELS[k]).join(", ");
+      const hasNativeCodeExec =
+        activeNativeServerTools.includes("code_execution") ||
+        activeNativeServerTools.includes("code_interpreter");
       staticLines.push(
-        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—use built-in Web Search directly when the user asks to search the Internet or web (and \`search_academic_papers\` when you want structured OpenAlex/arXiv/Crossref/Semantic Scholar/PubMed metadata & open-access PDF links), and use Zotero tools when reading or organizing the user's own papers and library.`,
+        `Your provider's built-in tools (${labels}) are enabled alongside Zotero tools—use built-in Web Search directly when the user asks to search the Internet or web (and \`search_academic_papers\` when you want structured OpenAlex/arXiv/Crossref/Semantic Scholar/PubMed metadata & open-access PDF links)${
+          hasNativeCodeExec
+            ? ", use built-in Code Execution / Code Interpreter whenever running Python/Bash, statistical computations, data transforms, scientific plots, or generating downloadable files (Prism displays stdout, generated images, and downloadable files inline in the chat)"
+            : ""
+        }, and use Zotero tools when reading or organizing the user's own papers and library.`,
       );
     }
 
@@ -4835,6 +4939,7 @@ export class SidebarHost {
             clarifications: [],
             ephemeralImages: [],
             ephemeralAudios: [],
+            ephemeralFiles: [],
           }
         : null;
     if (streamRun) {
@@ -5289,6 +5394,14 @@ export class SidebarHost {
               `### External File: ${extFile.name} (${extFile.mimeType})\n\`\`\`\n${clipped}\n\`\`\``,
             );
           }
+        } else if (extFile.kind === "binary") {
+          if (embeddedHistoryTextNames.has(extFile.name)) {
+            continue;
+          }
+          const kb = Math.max(1, Math.round(extFile.byteSize / 1024));
+          externalFilePromptSections.push(
+            `### External File: ${extFile.name} (${extFile.mimeType}, ${kb} KB binary attachment stored in chat history)`,
+          );
         }
       }
 
@@ -5898,6 +6011,23 @@ export class SidebarHost {
                 type: "host:streamDelta",
                 requestId: request.requestId,
                 audio,
+              });
+            },
+            onFileOutput: (rawFile) => {
+              const file = {
+                ...rawFile,
+                assetId: rawFile.assetId || `file-${createUuid().slice(0, 12)}`,
+                provider: rawFile.provider ?? profile.name,
+                model: rawFile.model ?? profile.model,
+              };
+              if (streamRun) {
+                streamRun.ephemeralFiles = [...(streamRun.ephemeralFiles ?? []), file];
+              }
+              this.broadcastStreamMessage(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:streamDelta",
+                requestId: request.requestId,
+                file,
               });
             },
             onServerToolActivity: (toolActivity) => {
@@ -6561,6 +6691,7 @@ export class SidebarHost {
     const MAX_IMG = 4 * 1024 * 1024;
     const MAX_PDF = 25 * 1024 * 1024;
     const MAX_TXT = 2 * 1024 * 1024;
+    const MAX_BIN = 15 * 1024 * 1024;
     const skipped: string[] = [];
     const oversized: string[] = [];
     let attachedCount = 0;
@@ -6586,6 +6717,7 @@ export class SidebarHost {
           typeof stat?.size === "number" &&
           ((category === "image" && stat.size > MAX_IMG) ||
             (category === "pdf" && stat.size > MAX_PDF) ||
+            (category === "binary" && stat.size > MAX_BIN) ||
             ((category === "text" || category === "unsupported") && stat.size > MAX_TXT))
         ) {
           if (category === "unsupported") {
@@ -6662,9 +6794,30 @@ export class SidebarHost {
               kind: "text",
               byteSize: bytes.byteLength,
               estimatedTokens: Math.max(20, estimateTokens(textContent)),
+              dataBase64: encodeBase64(bytes),
               textContent,
             },
             notice: `Attached external file "${fileName}".`,
+          });
+          attachedCount += 1;
+        } else if (effectiveCategory === "binary") {
+          if (bytes.byteLength > MAX_BIN) {
+            oversized.push(fileName);
+            continue;
+          }
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:attachExternalFile",
+            file: {
+              id: `file-${createUuid().slice(0, 12)}`,
+              name: fileName,
+              mimeType: resolvedMime,
+              kind: "binary",
+              byteSize: bytes.byteLength,
+              estimatedTokens: 250,
+              dataBase64: encodeBase64(bytes),
+            },
+            notice: `Attached file "${fileName}".`,
           });
           attachedCount += 1;
         }

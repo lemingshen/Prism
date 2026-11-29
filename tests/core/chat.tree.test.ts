@@ -19,6 +19,7 @@ import {
   renameSessionInStore,
   replaceProposalInStore,
   resolveAutoCompactContextTokens,
+  resolveChatMediaExt,
   sanitizeStoreForPersistence,
   shouldAutoCompactBranch,
   sortChatSessions,
@@ -1175,5 +1176,152 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
       "PAPER_RENAME",
     )!;
     expect(reparsed.sessions["sess-1"]?.titleUpdatedAt).toBe(2_000);
+  });
+
+  it("persists file_ref metadata and capped codeExecution outputs cleanly and formats binary/assistant files for LLM history", () => {
+    let session = createEmptySession("paper", "Code Exec Files", 9_000, "sess-code");
+    session = appendNode(session, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Compute stats from dataset.csv and export workbook" },
+        {
+          type: "file_ref",
+          assetId: "file-in-1",
+          name: "dataset.csv",
+          mimeType: "text/csv",
+          kind: "text",
+          byteSize: 12,
+          textContent: "x,y\n1,2\n",
+          source: "user",
+        },
+      ],
+      now: 9_001,
+    }).session;
+    session = appendNode(session, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      parts: [
+        { type: "markdown", text: "Exported results.xlsx." },
+        {
+          type: "file_ref",
+          assetId: "file-out-1",
+          name: "results.xlsx",
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          kind: "binary",
+          byteSize: 4096,
+          provider: "OpenAI",
+          model: "gpt-6.2-sol",
+          source: "assistant",
+        },
+      ],
+      now: 9_002,
+    }).session;
+    session.nodes["a1"]!.toolActivities = [
+      {
+        id: "ci-1",
+        name: "Code Execution",
+        status: "done",
+        codeExecution: {
+          language: "python",
+          code: "x = 1\n".repeat(10_000),
+          stdout: "ok\n".repeat(10_000),
+          stderr: "warn\n".repeat(5_000),
+          exitCode: 0,
+        },
+      },
+    ];
+    session.nodes["a1"]!.ephemeralFiles = [
+      {
+        name: "temp.bin",
+        mimeType: "application/octet-stream",
+        kind: "binary",
+        dataBase64: "AAAA",
+        byteSize: 3,
+      },
+    ];
+
+    const store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: "PAPER_CODE",
+      updatedAt: 9_002,
+      activeSessionId: "sess-code",
+      sessions: { "sess-code": session },
+    };
+
+    const sanitized = sanitizeStoreForPersistence(store);
+    const persistedNode = sanitized.sessions["sess-code"]!.nodes["a1"]!;
+    expect(persistedNode.ephemeralFiles).toBeUndefined();
+    expect(persistedNode.toolActivities?.[0]?.codeExecution?.code?.length).toBeLessThanOrEqual(24_000);
+    expect(persistedNode.toolActivities?.[0]?.codeExecution?.stdout?.length).toBeLessThanOrEqual(24_000);
+    expect(persistedNode.toolActivities?.[0]?.codeExecution?.stderr?.length).toBeLessThanOrEqual(12_000);
+    expect(persistedNode.parts[1]).toMatchObject({
+      type: "file_ref",
+      assetId: "file-out-1",
+      name: "results.xlsx",
+      kind: "binary",
+      provider: "OpenAI",
+      model: "gpt-6.2-sol",
+      source: "assistant",
+    });
+
+    const referencedIds = Array.from(collectReferencedMediaAssetIds(sanitized)).sort();
+    expect(referencedIds).toEqual(["file-in-1", "file-out-1"]);
+
+    const history = buildLlmHistoryFromPath(getActivePath(sanitized.sessions["sess-code"]!));
+    expect(
+      history[0]?.parts.some((p) => p.type === "text" && p.text.includes("dataset.csv")),
+    ).toBe(true);
+    expect(
+      history[1]?.parts.some(
+        (p) => p.type === "text" && p.text.includes("Generated file: results.xlsx"),
+      ),
+    ).toBe(true);
+
+    // Verify reasoningTokens, errorCode/errorAction, pdf_crop_ref merge, toolActivities merge, and extension resolution
+    expect(resolveChatMediaExt("image/png", "Figure 1.2")).toBe("png");
+    expect(resolveChatMediaExt("application/octet-stream", "metrics.parquet")).toBe("parquet");
+    expect(resolveChatMediaExt("text/x-bibtex", "refs.bib")).toBe("bib");
+
+    const nA = sanitized.sessions["sess-code"]!.nodes["a1"]!;
+    nA.usage = { inputTokens: 500, outputTokens: 200, reasoningTokens: 1200, estimatedCostUsd: 0.01 };
+    nA.error = "Rate limit";
+    nA.errorCode = "rate_limit";
+    nA.errorAction = "retry";
+    const reparsedFull = parsePaperChatStore(
+      JSON.parse(JSON.stringify(sanitizeStoreForPersistence(sanitized))),
+      "PAPER_CODE",
+    )!;
+    const reparsedA = reparsedFull.sessions["sess-code"]!.nodes["a1"]!;
+    expect(reparsedA.usage?.reasoningTokens).toBe(1200);
+    expect(reparsedA.errorCode).toBe("rate_limit");
+    expect(reparsedA.errorAction).toBe("retry");
+
+    // Cross-device merge preserves pdf_crop_ref and merges codeExecution toolActivities
+    const localWithCrop: PaperChatStore = JSON.parse(JSON.stringify(reparsedFull));
+    const remoteWithCrop: PaperChatStore = JSON.parse(JSON.stringify(reparsedFull));
+    localWithCrop.sessions["sess-code"]!.nodes["u1"]!.parts.push({
+      type: "pdf_crop_ref",
+      attachmentKey: "ATT_PDF",
+      pageIndex: 2,
+      rect: [10, 20, 100, 200],
+      caption: "Figure 3",
+    });
+    remoteWithCrop.sessions["sess-code"]!.nodes["u1"]!.updatedAt = 9_500;
+    remoteWithCrop.sessions["sess-code"]!.nodes["a1"]!.toolActivities = [
+      { id: "ci-1", name: "Code Execution", status: "done", codeExecution: { stderr: "minor warn" } },
+    ];
+    remoteWithCrop.sessions["sess-code"]!.nodes["a1"]!.updatedAt = 9_500;
+    const mergedBoth = mergePaperChatStores(localWithCrop, remoteWithCrop);
+    expect(
+      mergedBoth.sessions["sess-code"]!.nodes["u1"]!.parts.some((p) => p.type === "pdf_crop_ref"),
+    ).toBe(true);
+    expect(mergedBoth.sessions["sess-code"]!.nodes["a1"]!.toolActivities?.[0]?.codeExecution).toMatchObject({
+      language: "python",
+      stderr: "minor warn",
+      exitCode: 0,
+    });
   });
 });

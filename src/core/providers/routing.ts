@@ -231,6 +231,9 @@ export function collectActiveModelsForRouting(
   for (const profile of profiles) {
     const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
     const liveModels = modelsByProvider?.[profile.id] ?? [];
+    const hiddenSet = new Set(
+      (profile.hiddenModels ?? []).map((m) => m.trim()).filter(Boolean),
+    );
     const seen = new Set<string>();
     const modelIds: string[] = [];
 
@@ -244,27 +247,35 @@ export function collectActiveModelsForRouting(
     // 1. Always include the provider's configured primary model
     pushModel(profile.model);
 
-    // 2. Include explicitly user-added models (`+ Add model`)
+    // 2. Include explicitly user-added models (`+ Add model`) unless hidden
     for (const added of profile.addedModels ?? []) {
-      pushModel(added);
+      const trimmed = added.trim();
+      if (trimmed && !hiddenSet.has(trimmed)) {
+        pushModel(trimmed);
+      }
     }
 
-    // 3. Include the top recent live-fetched non-embedding models (the active selector lineup)
-    let recentChatAdded = 0;
+    // 3. Include the top recent live-fetched non-embedding models (honoring user removals)
+    let recentChatConsidered = 0;
+    const liveChatSeen = new Set<string>();
     for (const liveId of liveModels) {
       const id = liveId.trim();
-      if (!id) continue;
-      if (!isLikelyEmbeddingModel(id) && recentChatAdded < MAX_RECENT_FETCHED_MODELS) {
+      if (!id || liveChatSeen.has(id) || isLikelyEmbeddingModel(id)) continue;
+      liveChatSeen.add(id);
+      recentChatConsidered += 1;
+      if (!hiddenSet.has(id)) {
         pushModel(id);
-        recentChatAdded += 1;
+      }
+      if (recentChatConsidered >= MAX_RECENT_FETCHED_MODELS) {
+        break;
       }
     }
 
     // 4. For specialized roles, also surface matching live-fetched models from this provider's
-    //    live `/models` catalog even if they fall outside the top-5 chat lineup!
+    //    live `/models` catalog even if they fall outside the top-5 chat lineup (unless hidden)!
     for (const liveId of liveModels) {
       const id = liveId.trim();
-      if (!id || seen.has(id)) continue;
+      if (!id || seen.has(id) || hiddenSet.has(id)) continue;
       if (role === "embedding" && isLikelyEmbeddingModel(id)) {
         pushModel(id);
       } else if (role === "image_generation") {

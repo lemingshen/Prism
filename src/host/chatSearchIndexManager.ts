@@ -19,6 +19,7 @@ import {
   type ChatStoreIndexMeta,
 } from "../core/chat/searchIndex";
 import {
+  CHAT_MEDIA_EXTS,
   collectReferencedMediaAssetIds,
   mergePaperChatStores,
   parsePaperChatStore,
@@ -39,18 +40,6 @@ import { getLocalProfileDir } from "./zoteroDbHelpers";
 const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
 const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
 const PRISM_CHAT_FILENAME = "prism-chat-history.json";
-const ALL_MEDIA_EXTS = [
-  "png",
-  "jpg",
-  "webp",
-  "gif",
-  "svg",
-  "pdf",
-  "mp3",
-  "wav",
-  "txt",
-  "bin",
-] as const;
 
 interface GlobalIoUtils {
   readUTF8: (path: string) => Promise<string>;
@@ -366,10 +355,33 @@ class ChatSearchIndexManager {
   ): Promise<void> {
     if (!io.remove) return;
     const mediaDir = pathUtils.join(profileDir, "prism-cache", "media");
+    const safeIds = new Set<string>();
     for (const assetId of assetIds) {
       const safeId = assetId.replace(/[^a-zA-Z0-9_-]/g, "");
-      if (!safeId) continue;
-      for (const ext of ALL_MEDIA_EXTS) {
+      if (safeId) safeIds.add(safeId);
+    }
+    if (safeIds.size === 0) return;
+
+    if (typeof io.getChildren === "function") {
+      try {
+        if (await io.exists(mediaDir)) {
+          const children = await io.getChildren(mediaDir);
+          for (const childPath of children) {
+            const base = childPath.split(/[\\/]/).pop() ?? "";
+            const stem = base.replace(/\.[^.]+$/, "");
+            if (stem && safeIds.has(stem)) {
+              await io.remove(childPath, { ignoreAbsent: true }).catch(() => {});
+            }
+          }
+          return;
+        }
+      } catch {
+        // Fall through to known extensions
+      }
+    }
+
+    for (const safeId of safeIds) {
+      for (const ext of CHAT_MEDIA_EXTS) {
         await io.remove(pathUtils.join(mediaDir, `${safeId}.${ext}`), { ignoreAbsent: true }).catch(() => {});
       }
     }

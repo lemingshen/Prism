@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addModelToProviderCuration,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
@@ -11,11 +12,15 @@ import {
   MAX_RECENT_FETCHED_MODELS,
   normalizeBaseUrl,
   parseModelReleaseTimestampMs,
+  removeModelFromProviderCuration,
+  resetProviderModelCuration,
   resolveApiStyle,
   resolveEffectiveContextTokens,
   resolveModelCapabilities,
+  resolveProviderEditorModels,
   resolveSelectorModelsForProfile,
   sanitizeAddedModels,
+  sanitizeHiddenModels,
   sortModelsByReleaseRecency,
 } from "../../src/core/providers/catalog";
 
@@ -318,6 +323,116 @@ describe("provider catalog & model capabilities (4-category model)", () => {
       "o3-mini",
     ]);
     expect(sanitizeAddedModels(["   "])).toBeUndefined();
+    expect(sanitizeHiddenModels(["  gpt-live-1.1 ", "", "gpt-live-1.1", "m2"])).toEqual([
+      "gpt-live-1.1",
+      "m2",
+    ]);
+    expect(sanitizeHiddenModels(["   "])).toBeUndefined();
+  });
+
+  it("lets users freely remove fetched top-5 models, add models without hijacking active selection, and restore defaults", () => {
+    const live = [
+      "gpt-live-1.1",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol-healthcare",
+      "gpt-6.2-astra-healthcare",
+      "gpt-6.2-astra",
+      "o3",
+      "gpt-5.4",
+    ];
+
+    // Default uncustomized state shows latest 5 and puts remaining fetched models into availableToAddModels
+    const initial = resolveProviderEditorModels(live, [], []);
+    expect(initial.visibleModels).toEqual([
+      "gpt-live-1.1",
+      "gpt-6.2-sol",
+      "gpt-6.2-sol-healthcare",
+      "gpt-6.2-astra-healthcare",
+      "gpt-6.2-astra",
+    ]);
+    expect(initial.availableToAddModels).toEqual(["o3", "gpt-5.4"]);
+    expect(initial.isCustomized).toBe(false);
+
+    // Removing unwanted fetched top-5 models hides them WITHOUT backfilling older models (`o3` does not pop in)
+    let state = removeModelFromProviderCuration("gpt-live-1.1", {
+      liveModels: live,
+      addedModels: [],
+      hiddenModels: [],
+      currentModel: "gpt-6.2-sol",
+    });
+    expect(state.hiddenModels).toEqual(["gpt-live-1.1"]);
+    expect(state.model).toBe("gpt-6.2-sol");
+
+    state = removeModelFromProviderCuration("gpt-6.2-sol-healthcare", {
+      liveModels: live,
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      currentModel: state.model,
+    });
+    state = removeModelFromProviderCuration("gpt-6.2-astra-healthcare", {
+      liveModels: live,
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      currentModel: state.model,
+    });
+
+    const afterRemove = resolveProviderEditorModels(live, state.addedModels, state.hiddenModels);
+    expect(afterRemove.visibleModels).toEqual(["gpt-6.2-sol", "gpt-6.2-astra"]);
+    expect(afterRemove.isCustomized).toBe(true);
+    // Removed fetched models return to availableToAddModels so they can be re-added anytime
+    expect(afterRemove.availableToAddModels).toEqual([
+      "gpt-live-1.1",
+      "gpt-6.2-sol-healthcare",
+      "gpt-6.2-astra-healthcare",
+      "o3",
+      "gpt-5.4",
+    ]);
+
+    // Adding a remaining fetched model keeps active `currentModel` intact when already set
+    state = addModelToProviderCuration("o3", {
+      liveModels: live,
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      currentModel: state.model,
+    });
+    expect(state.model).toBe("gpt-6.2-sol");
+    expect(state.addedModels).toEqual(["o3"]);
+
+    // Re-adding a previously hidden top-5 model un-hides it cleanly without duplicating in addedModels
+    state = addModelToProviderCuration("gpt-live-1.1", {
+      liveModels: live,
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      currentModel: state.model,
+    });
+    expect(state.hiddenModels).toEqual(["gpt-6.2-sol-healthcare", "gpt-6.2-astra-healthcare"]);
+    expect(state.addedModels).toEqual(["o3"]);
+
+    // Removing the currently active model smoothly falls back to the neighboring visible chip
+    const afterRemoveActive = removeModelFromProviderCuration("gpt-6.2-sol", {
+      liveModels: live,
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      currentModel: "gpt-6.2-sol",
+    });
+    expect(afterRemoveActive.model).toBe("gpt-6.2-astra");
+
+    // Sidebar selector honors hiddenModels without backfilling older fetched models
+    const sidebarModels = resolveSelectorModelsForProfile(
+      {
+        category: "openai",
+        apiStyle: "openai",
+        model: "gpt-6.2-sol",
+        addedModels: ["o3"],
+        hiddenModels: ["gpt-live-1.1", "gpt-6.2-sol-healthcare", "gpt-6.2-astra-healthcare"],
+      },
+      live,
+    );
+    expect(sidebarModels).toEqual(["gpt-6.2-sol", "gpt-6.2-astra", "o3"]);
+
+    // Reset restores default latest 5 and clears customizations
+    const reset = resetProviderModelCuration(live, "");
+    expect(reset).toEqual({ addedModels: [], hiddenModels: [], model: "gpt-live-1.1" });
   });
 
   it("matches API-accurate default context windows across DeepSeek V4/Flash, frontier families, and live API overrides", () => {

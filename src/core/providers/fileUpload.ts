@@ -12,7 +12,12 @@
  *   with automatic fallback to native `inlineData` (`application/pdf`).
  */
 
-import type { GeneratedImageOutput, PdfUploadStrategy, ProviderProfile } from "../types";
+import type {
+  GeneratedFileOutput,
+  GeneratedImageOutput,
+  PdfUploadStrategy,
+  ProviderProfile,
+} from "../types";
 import type { ProviderGeneratedFileRef } from "./adapters";
 import { normalizeBaseUrl } from "./catalog";
 import type { FetchLike } from "./client";
@@ -754,9 +759,9 @@ export async function prepareProviderPdfDocument(options: {
   return null;
 }
 
-const MAX_GENERATED_IMAGE_BYTES = 10 * 1024 * 1024;
-const MAX_GENERATED_FILES_PER_TURN = 6;
-const NON_IMAGE_EXTENSIONS = new Set([
+const MAX_GENERATED_ARTIFACT_BYTES = 15 * 1024 * 1024;
+const MAX_GENERATED_FILES_PER_TURN = 12;
+const TEXT_FILE_EXTENSIONS = new Set([
   "csv",
   "tsv",
   "json",
@@ -774,28 +779,162 @@ const NON_IMAGE_EXTENSIONS = new Set([
   "xml",
   "yaml",
   "yml",
-  "pdf",
-  "doc",
-  "docx",
-  "xls",
-  "xlsx",
-  "ppt",
-  "pptx",
-  "zip",
-  "tar",
-  "gz",
-  "7z",
-  "rar",
-  "mp3",
-  "wav",
-  "mp4",
-  "mov",
-  "parquet",
-  "pkl",
-  "npy",
-  "npz",
+  "tex",
+  "bib",
+  "sql",
+  "r",
+  "sh",
+  "css",
+  "log",
+  "ini",
+  "toml",
 ]);
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg"]);
+const EXT_TO_MIME: Record<string, string> = {
+  pdf: "application/pdf",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  jsonl: "application/x-ndjson",
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  py: "text/x-python",
+  js: "application/javascript",
+  ts: "text/typescript",
+  tsx: "text/typescript",
+  jsx: "application/javascript",
+  html: "text/html",
+  htm: "text/html",
+  xml: "application/xml",
+  yaml: "application/x-yaml",
+  yml: "application/x-yaml",
+  tex: "application/x-tex",
+  bib: "application/x-bibtex",
+  sql: "application/sql",
+  r: "text/x-r",
+  sh: "application/x-sh",
+  css: "text/css",
+  log: "text/plain",
+  ini: "text/plain",
+  toml: "application/toml",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xls: "application/vnd.ms-excel",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  doc: "application/msword",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ppt: "application/vnd.ms-powerpoint",
+  zip: "application/zip",
+  tar: "application/x-tar",
+  gz: "application/gzip",
+  parquet: "application/octet-stream",
+  npy: "application/octet-stream",
+  npz: "application/octet-stream",
+  sqlite: "application/x-sqlite3",
+};
+
+function mimeToDefaultExtension(mimeType: string): string {
+  const lower = mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
+  if (lower === "application/pdf") return "pdf";
+  if (lower === "text/csv") return "csv";
+  if (lower === "text/tab-separated-values") return "tsv";
+  if (lower === "application/json" || lower.endsWith("+json")) return "json";
+  if (lower === "text/markdown") return "md";
+  if (lower === "text/html") return "html";
+  if (lower === "application/xml" || lower === "text/xml") return "xml";
+  if (lower === "text/x-python" || lower === "application/x-python-code") return "py";
+  if (lower.includes("spreadsheetml")) return "xlsx";
+  if (lower.includes("wordprocessingml")) return "docx";
+  if (lower.includes("presentationml")) return "pptx";
+  if (lower.includes("zip")) return "zip";
+  if (lower.startsWith("text/")) return "txt";
+  return "bin";
+}
+
+function isLikelyTextBytes(bytes: Uint8Array): boolean {
+  const sampleLen = Math.min(bytes.byteLength, 2048);
+  if (sampleLen === 0) return true;
+  let suspicious = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const b = bytes[i]!;
+    if (b === 0) return false;
+    if (b < 0x09 || (b > 0x0d && b < 0x20)) {
+      suspicious += 1;
+    }
+  }
+  return suspicious / sampleLen < 0.05;
+}
+
+export function classifyDownloadedArtifact(
+  bytes: Uint8Array,
+  contentType?: string | null,
+  filename?: string,
+  fallbackIndex = 1,
+):
+  | { isImage: true; mimeType: string; filename?: string }
+  | {
+      isImage: false;
+      name: string;
+      mimeType: string;
+      kind: "pdf" | "text" | "binary";
+      textContent?: string;
+    } {
+  const imgMime = detectImageMimeTypeFromBytes(bytes, contentType);
+  if (imgMime) {
+    return { isImage: true, mimeType: imgMime, filename };
+  }
+
+  const ext = getFileExtension(filename);
+  const rawCt = (contentType ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const isPdfMagic =
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46;
+  const isZipMagic = bytes.byteLength >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+  const isGzipMagic = bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+
+  const isPdf = isPdfMagic || ext === "pdf" || rawCt === "application/pdf";
+  const isTextByMeta =
+    !isPdf &&
+    !isZipMagic &&
+    !isGzipMagic &&
+    (TEXT_FILE_EXTENSIONS.has(ext) ||
+      rawCt.startsWith("text/") ||
+      rawCt === "application/json" ||
+      rawCt === "application/xml" ||
+      rawCt === "application/javascript" ||
+      rawCt.endsWith("+json") ||
+      rawCt.endsWith("+xml"));
+  const isText = isTextByMeta || (!isPdf && !isZipMagic && !isGzipMagic && !ext && (!rawCt || rawCt === "application/octet-stream") && isLikelyTextBytes(bytes));
+
+  const resolvedMime = isPdf
+    ? "application/pdf"
+    : (ext && EXT_TO_MIME[ext]) ||
+      (rawCt && rawCt !== "application/octet-stream" ? rawCt : isText ? "text/plain" : "application/octet-stream");
+
+  const resolvedExt = ext || mimeToDefaultExtension(resolvedMime);
+  const cleanName = filename?.trim() || `output-${fallbackIndex}.${resolvedExt}`;
+
+  let textContent: string | undefined;
+  if (isText) {
+    try {
+      textContent = new TextDecoder("utf-8", { fatal: false })
+        .decode(bytes.subarray(0, Math.min(bytes.byteLength, 64_000)))
+        .slice(0, 32_000);
+    } catch {
+      // Non-fatal UTF-8 decode fallback
+    }
+  }
+
+  return {
+    isImage: false,
+    name: cleanName,
+    mimeType: resolvedMime,
+    kind: isPdf ? "pdf" : isText ? "text" : "binary",
+    ...(textContent !== undefined ? { textContent } : {}),
+  };
+}
 
 function getFileExtension(filename?: string): string {
   if (!filename) return "";
@@ -918,14 +1057,15 @@ export function detectImageMimeTypeFromBytes(
 }
 
 /**
- * Downloads image files created inside Anthropic Code Execution (`GET /v1/files/{file_id}/content`)
+ * Downloads BOTH image and non-image artifacts (PNG/JPEG/SVG plots, CSV, JSON, PDF, XLSX, DOCX,
+ * scripts, ZIPs, etc.) created inside Anthropic Code Execution (`GET /v1/files/{file_id}/content`)
  * or OpenAI Responses Code Interpreter containers (`GET /v1/containers/{container_id}/files/{file_id}/content`)
- * so plots like matplotlib PNGs render directly inline in the chat bubble.
+ * so images render inline and files appear as previewable/downloadable file cards in chat.
  *
- * Non-image artifacts (CSVs, scripts, PDFs), oversized files (>10 MB), or unsupported proxy endpoints
- * are skipped silently so the assistant's text response is never disrupted.
+ * Oversized files (>15 MB) or unsupported proxy endpoints are skipped silently so the assistant's
+ * text response is never disrupted.
  */
-export async function downloadProviderGeneratedImages(options: {
+export async function downloadProviderGeneratedArtifacts(options: {
   profile: ProviderProfile;
   apiKey: string;
   files: ReadonlyArray<ProviderGeneratedFileRef>;
@@ -934,7 +1074,7 @@ export async function downloadProviderGeneratedImages(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   abortControllerCtor?: typeof AbortController;
-}): Promise<GeneratedImageOutput[]> {
+}): Promise<{ images: GeneratedImageOutput[]; files: GeneratedFileOutput[] }> {
   const {
     profile,
     apiKey,
@@ -947,7 +1087,7 @@ export async function downloadProviderGeneratedImages(options: {
   } = options;
 
   if (signal?.aborted) {
-    return [];
+    return { images: [], files: [] };
   }
 
   const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
@@ -959,8 +1099,6 @@ export async function downloadProviderGeneratedImages(options: {
     const containerId = ref.containerId?.trim() ?? "";
     if (!fileId) return;
     if (ref.provider === "openai" && !containerId) return;
-    const ext = getFileExtension(ref.filename);
-    if (ext && NON_IMAGE_EXTENSIONS.has(ext)) return;
     const key = `${ref.provider}:${containerId}:${fileId}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
@@ -976,15 +1114,14 @@ export async function downloadProviderGeneratedImages(options: {
     enqueue(ref);
   }
 
-  // Fallback for OpenAI Code Interpreter when the model saved an image into `/mnt/data`
-  // without emitting a `container_file_citation` annotation in the assistant text.
+  // Probe OpenAI Code Interpreter containers so both cited AND uncited assistant-created
+  // artifacts (images, CSVs, PDFs, spreadsheets, scripts, etc.) in `/mnt/data` are retrieved.
   if (profile.category === "openai" && openAiContainerIdsToProbe.length > 0 && !signal?.aborted) {
-    const citedContainers = new Set(
-      queue.filter((r) => r.provider === "openai" && r.containerId).map((r) => r.containerId!),
-    );
+    const probedContainers = new Set<string>();
     for (const rawCid of openAiContainerIdsToProbe) {
       const cid = rawCid.trim();
-      if (!cid || citedContainers.has(cid) || signal?.aborted) continue;
+      if (!cid || probedContainers.has(cid) || signal?.aborted) continue;
+      probedContainers.add(cid);
       const baseHeaders: Record<string, string> = {};
       if (apiKey.trim()) {
         baseHeaders.Authorization = `Bearer ${apiKey.trim()}`;
@@ -1010,15 +1147,19 @@ export async function downloadProviderGeneratedImages(options: {
           const source = typeof entry.source === "string" ? entry.source.trim().toLowerCase() : "";
           if (!fid || source === "user") continue;
           const basename = pathStr.split(/[\\/]/).pop()?.trim() || undefined;
-          const ext = getFileExtension(basename);
-          if (ext && IMAGE_EXTENSIONS.has(ext)) {
-            enqueue({
-              provider: "openai",
-              containerId: cid,
-              fileId: fid,
-              filename: basename,
-            });
+          // Skip hidden dotfiles or Python cache internals
+          if (
+            basename &&
+            (basename.startsWith(".") || pathStr.includes("__pycache__"))
+          ) {
+            continue;
           }
+          enqueue({
+            provider: "openai",
+            containerId: cid,
+            fileId: fid,
+            filename: basename,
+          });
         }
       } catch {
         // Non-fatal container listing failure
@@ -1029,10 +1170,13 @@ export async function downloadProviderGeneratedImages(options: {
   }
 
   if (queue.length === 0) {
-    return [];
+    return { images: [], files: [] };
   }
 
-  const out: GeneratedImageOutput[] = [];
+  const outImages: GeneratedImageOutput[] = [];
+  const outFiles: GeneratedFileOutput[] = [];
+  let fileSeq = 0;
+
   for (const ref of queue.slice(0, MAX_GENERATED_FILES_PER_TURN)) {
     if (signal?.aborted) break;
 
@@ -1063,30 +1207,73 @@ export async function downloadProviderGeneratedImages(options: {
 
       const contentLenRaw = res.headers?.get?.("content-length");
       const declaredLen = contentLenRaw ? Number.parseInt(contentLenRaw, 10) : NaN;
-      if (Number.isFinite(declaredLen) && declaredLen > MAX_GENERATED_IMAGE_BYTES) {
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_GENERATED_ARTIFACT_BYTES) {
         continue;
       }
 
       const buf = await res.arrayBuffer();
-      if (buf.byteLength === 0 || buf.byteLength > MAX_GENERATED_IMAGE_BYTES) {
+      if (buf.byteLength === 0 || buf.byteLength > MAX_GENERATED_ARTIFACT_BYTES) {
         continue;
       }
 
       const bytes = new Uint8Array(buf);
-      const mimeType = detectImageMimeTypeFromBytes(bytes, res.headers?.get?.("content-type"));
-      if (!mimeType) {
-        continue;
-      }
-
       const dispositionName = parseContentDispositionFilename(
         res.headers?.get?.("content-disposition"),
       );
-      const caption = ref.filename || dispositionName || undefined;
-      out.push({
-        mimeType,
-        dataBase64: encodeUint8ArrayToBase64(bytes),
-        ...(caption ? { caption } : {}),
-      });
+      let resolvedName = ref.filename || dispositionName || undefined;
+
+      // Best-effort Anthropic file metadata lookup when neither tool_result nor Content-Disposition had a filename
+      if (!resolvedName && ref.provider === "claude" && !signal?.aborted) {
+        const metaLinked = createLinkedTimeout(Math.min(timeoutMs, 8_000), signal, abortControllerCtor);
+        try {
+          const metaRes = await fetchImpl(`${baseUrl}/files/${encodeURIComponent(ref.fileId)}`, {
+            method: "GET",
+            headers: mergeProfileHeaders(baseHeaders, profile.customHeaders),
+            signal: metaLinked.signal,
+          });
+          if (metaRes.ok) {
+            const metaJson = (await metaRes.json().catch(() => null)) as {
+              filename?: string;
+            } | null;
+            const metaName =
+              typeof metaJson?.filename === "string"
+                ? metaJson.filename.split(/[\\/]/).pop()?.trim()
+                : "";
+            if (metaName) {
+              resolvedName = metaName;
+            }
+          }
+        } catch {
+          // Non-fatal metadata lookup failure
+        } finally {
+          metaLinked.cleanup();
+        }
+      }
+
+      fileSeq += 1;
+      const classified = classifyDownloadedArtifact(
+        bytes,
+        res.headers?.get?.("content-type"),
+        resolvedName,
+        fileSeq,
+      );
+
+      if (classified.isImage) {
+        outImages.push({
+          mimeType: classified.mimeType,
+          dataBase64: encodeUint8ArrayToBase64(bytes),
+          ...(classified.filename ? { caption: classified.filename } : {}),
+        });
+      } else {
+        outFiles.push({
+          name: classified.name,
+          mimeType: classified.mimeType,
+          kind: classified.kind,
+          dataBase64: encodeUint8ArrayToBase64(bytes),
+          byteSize: bytes.byteLength,
+          ...(classified.textContent !== undefined ? { textContent: classified.textContent } : {}),
+        });
+      }
     } catch {
       // Non-fatal download failure: never break the chat turn
     } finally {
@@ -1094,5 +1281,22 @@ export async function downloadProviderGeneratedImages(options: {
     }
   }
 
-  return out;
+  return { images: outImages, files: outFiles };
+}
+
+/**
+ * Backward-compatible wrapper returning only downloaded image artifacts.
+ */
+export async function downloadProviderGeneratedImages(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  files: ReadonlyArray<ProviderGeneratedFileRef>;
+  openAiContainerIdsToProbe?: ReadonlyArray<string>;
+  fetchImpl: FetchLike;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<GeneratedImageOutput[]> {
+  const { images } = await downloadProviderGeneratedArtifacts(options);
+  return images;
 }

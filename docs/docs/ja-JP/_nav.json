@@ -1,12 +1,12 @@
 [
   {
     "text": "ガイド",
-    "link": "/ja-JP/guide/getting-started",
+    "link": "/guide/getting-started",
     "activeMatch": "^/ja-JP/guide/(?!feedback)"
   },
   {
     "text": "フィードバック",
-    "link": "/ja-JP/guide/feedback",
+    "link": "/guide/feedback",
     "activeMatch": "^/ja-JP/guide/feedback"
   },
   {

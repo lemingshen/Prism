@@ -1852,7 +1852,13 @@ export function InteractiveVisualBlock({
   onOpenImage?: (
     src: string,
     alt: string,
-    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+    meta?: {
+      model?: string;
+      provider?: string;
+      rawSvg?: string;
+      kind?: "svg" | "diagram" | "image";
+      sourceElement?: HTMLElement | null;
+    },
   ) => void;
   onDownloadImage?: (src: string, alt: string) => void;
   onSaveImageToNote?: (src: string, alt: string) => void;
@@ -1884,6 +1890,7 @@ export function InteractiveVisualBlock({
       onOpenImage(exported.dataUrl, visualTitle, {
         rawSvg: exported.xml,
         kind: entry.sanitizedSvg ? "svg" : "diagram",
+        sourceElement: stageRef.current,
       });
     }
   };
@@ -1983,6 +1990,9 @@ export function InteractiveVisualBlock({
         <div
           ref={stageRef}
           class={`prism-diagram-stage ${entry.table ? "is-table" : ""} ${entry.isAsciiDiagram ? "is-ascii" : ""} ${canClickZoomStage ? "is-zoomable" : ""}`}
+          data-prism-visual-title={canClickZoomStage ? visualTitle : undefined}
+          data-prism-visual-kind={canClickZoomStage ? (entry.sanitizedSvg ? "svg" : "diagram") : undefined}
+          data-prism-preserve-backdrop={canClickZoomStage ? (entry.sanitizedSvg ? "1" : "0") : undefined}
           role={canClickZoomStage ? "button" : undefined}
           tabIndex={canClickZoomStage ? 0 : undefined}
           title={canClickZoomStage ? t("preview.clickToZoom") : undefined}

@@ -5,11 +5,13 @@ import {
   exportSessionToZoteroNoteHtml,
 } from "../core/chat/serialization";
 import {
+  CHAT_MEDIA_EXTS,
   collectReferencedMediaAssetIds,
   createEmptyStore,
   mergePaperChatStores,
   parsePaperChatStore,
   preserveExistingMediaRefsInStore,
+  resolveChatMediaExt,
   sanitizeStoreForPersistence,
 } from "../core/chat/tree";
 import {
@@ -41,18 +43,6 @@ export const PRISM_CHAT_MEDIA_PREFIX = "prism-media-";
 const PRISM_WORKSPACE_TITLE = "[Prism AI Research Workspace]";
 const DEFAULT_FLUSH_DEBOUNCE_MS = 1_200;
 const SELF_WRITE_SUPPRESS_TTL_MS = 4_000;
-const ALL_MEDIA_EXTS = [
-  "png",
-  "jpg",
-  "webp",
-  "gif",
-  "svg",
-  "pdf",
-  "mp3",
-  "wav",
-  "txt",
-  "bin",
-] as const;
 
 interface PendingFlushEntry {
   store: PaperChatStore;
@@ -89,18 +79,8 @@ function getPathUtils(): GlobalPathUtils | null {
   return g.PathUtils ?? null;
 }
 
-function mimeToExt(mimeType: string): string {
-  const lower = mimeType.toLowerCase();
-  if (lower.includes("png")) return "png";
-  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
-  if (lower.includes("webp")) return "webp";
-  if (lower.includes("gif")) return "gif";
-  if (lower.includes("svg")) return "svg";
-  if (lower.includes("pdf")) return "pdf";
-  if (lower.includes("audio/mpeg")) return "mp3";
-  if (lower.includes("audio/wav")) return "wav";
-  if (lower.startsWith("text/") || lower.includes("json")) return "txt";
-  return "bin";
+function mimeToExt(mimeType: string, filename?: string): string {
+  return resolveChatMediaExt(mimeType, filename);
 }
 
 function sanitizeFileSlug(raw: string): string {
@@ -136,6 +116,12 @@ export class ChatStoreManager {
   private readonly pendingFlushes = new Map<string, PendingFlushEntry>();
   private readonly inFlightWrites = new Map<string, Promise<void>>();
   private readonly recentSelfWrittenItemIds = new Map<number, number>();
+  /**
+   * In-memory buffer of pending user/assistant media blobs recorded during `localOnly` mid-stream
+   * saves so fast completions/errors never race with `writeLocalMediaCache` disk I/O and ALWAYS
+   * upload every uploaded/generated file as a synced Zotero `_ai_chat_media` attachment.
+   */
+  private readonly bufferedLocalMedia = new Map<string, Map<string, PendingMediaBlob>>();
 
   private markItemSelfWritten(itemId: number | undefined): void {
     if (typeof itemId !== "number" || !Number.isInteger(itemId) || itemId <= 0) return;
@@ -543,9 +529,33 @@ export class ChatStoreManager {
     const pathUtils = getPathUtils();
     const localMediaDir = this.getLocalMediaCacheDir();
     if (!io || !pathUtils || !localMediaDir) return;
+    const idSet = new Set<string>();
     for (const assetId of assetIds) {
-      if (!assetId) continue;
-      for (const ext of ALL_MEDIA_EXTS) {
+      if (assetId) idSet.add(assetId);
+    }
+    if (idSet.size === 0) return;
+
+    // When directory listing is available, delete EVERY file matching `<assetId>.*` regardless of extension
+    if (typeof io.getChildren === "function") {
+      try {
+        if (await io.exists(localMediaDir)) {
+          const children = await io.getChildren(localMediaDir);
+          for (const childPath of children) {
+            const base = childPath.split(/[\\/]/).pop() ?? "";
+            const stem = base.replace(/\.[^.]+$/, "");
+            if (stem && idSet.has(stem)) {
+              await io.remove(childPath, { ignoreAbsent: true }).catch(() => {});
+            }
+          }
+          return;
+        }
+      } catch {
+        // Fall through to known-extension probing
+      }
+    }
+
+    for (const assetId of idSet) {
+      for (const ext of CHAT_MEDIA_EXTS) {
         await io
           .remove(pathUtils.join(localMediaDir, `${assetId}.${ext}`), { ignoreAbsent: true })
           .catch(() => {});
@@ -553,17 +563,73 @@ export class ChatStoreManager {
     }
   }
 
-  private async readLocalOrLegacyMediaBytes(
+  private async readMediaBytesFromDir(
+    dir: string,
     assetId: string,
     mimeType: string,
-    legacyStorageDirs: string[],
-  ): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+    filename?: string,
+  ): Promise<Uint8Array | null> {
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     if (!io || !pathUtils) return null;
 
-    const preferredExt = mimeToExt(mimeType);
-    const extsToTry = [preferredExt, ...ALL_MEDIA_EXTS.filter((e) => e !== preferredExt)];
+    const preferredExt = mimeToExt(mimeType, filename);
+    const fallbackMimeExt = mimeToExt(mimeType);
+    const tried = new Set<string>();
+    const tryExt = async (ext: string): Promise<Uint8Array | null> => {
+      if (!ext || tried.has(ext)) return null;
+      tried.add(ext);
+      const candidate = pathUtils.join(dir, `${assetId}.${ext}`);
+      try {
+        if (await io.exists(candidate)) {
+          const bytes = await io.read(candidate);
+          if (bytes.byteLength > 0) return bytes;
+        }
+      } catch {
+        // Continue probing
+      }
+      return null;
+    };
+
+    const direct = (await tryExt(preferredExt)) ?? (await tryExt(fallbackMimeExt));
+    if (direct) return direct;
+
+    // Scan directory for any arbitrary extension matching `<assetId>.*`
+    if (typeof io.getChildren === "function") {
+      try {
+        if (await io.exists(dir)) {
+          const children = await io.getChildren(dir);
+          for (const childPath of children) {
+            const base = childPath.split(/[\\/]/).pop() ?? "";
+            const stem = base.replace(/\.[^.]+$/, "");
+            if (stem === assetId) {
+              const bytes = await io.read(childPath);
+              if (bytes.byteLength > 0) return bytes;
+            }
+          }
+          return null;
+        }
+      } catch {
+        // Fall through to known extensions
+      }
+    }
+
+    for (const ext of CHAT_MEDIA_EXTS) {
+      const bytes = await tryExt(ext);
+      if (bytes) return bytes;
+    }
+    return null;
+  }
+
+  private async readLocalOrLegacyMediaBytes(
+    assetId: string,
+    mimeType: string,
+    legacyStorageDirs: string[],
+    filename?: string,
+  ): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+    const pathUtils = getPathUtils();
+    if (!pathUtils) return null;
+
     const dirsToTry: string[] = [];
     const localMediaDir = this.getLocalMediaCacheDir();
     if (localMediaDir) dirsToTry.push(localMediaDir);
@@ -572,18 +638,9 @@ export class ChatStoreManager {
     }
 
     for (const dir of dirsToTry) {
-      for (const ext of extsToTry) {
-        const candidate = pathUtils.join(dir, `${assetId}.${ext}`);
-        try {
-          if (await io.exists(candidate)) {
-            const bytes = await io.read(candidate);
-            if (bytes.byteLength > 0) {
-              return { bytes, mimeType };
-            }
-          }
-        } catch {
-          // Try next location
-        }
+      const bytes = await this.readMediaBytesFromDir(dir, assetId, mimeType, filename);
+      if (bytes) {
+        return { bytes, mimeType };
       }
     }
     return null;
@@ -605,7 +662,7 @@ export class ChatStoreManager {
     try {
       await io.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
       for (const blob of blobs) {
-        const ext = mimeToExt(blob.mimeType);
+        const ext = mimeToExt(blob.mimeType, blob.caption);
         const filePath = pathUtils.join(dir, `${blob.assetId}.${ext}`);
         await io.write(filePath, decodeBase64(blob.dataBase64));
       }
@@ -774,10 +831,11 @@ export class ChatStoreManager {
     }
 
     // Collect metadata for all referenced assets in the store so self-healing can recover any
-    // missing synced Zotero media attachment from local cache, legacy media dir, or duplicate workspace items.
+    // missing synced Zotero media attachment from local cache, legacy media dir, duplicate workspace items,
+    // or inline UTF-8 `textContent` on `file_ref` parts.
     const referencedMeta = new Map<
       string,
-      { mimeType: string; caption?: string; model?: string }
+      { mimeType: string; caption?: string; model?: string; textContent?: string }
     >();
     for (const session of Object.values(store.sessions)) {
       for (const node of Object.values(session.nodes)) {
@@ -788,10 +846,18 @@ export class ChatStoreManager {
               caption: part.caption,
               model: part.model,
             });
-          } else if (part.type === "file_ref" && part.kind === "pdf" && part.assetId) {
+          } else if (part.type === "file_ref" && part.assetId) {
             referencedMeta.set(part.assetId, {
-              mimeType: part.mimeType || "application/pdf",
+              mimeType:
+                part.mimeType ||
+                (part.kind === "pdf"
+                  ? "application/pdf"
+                  : part.kind === "text"
+                    ? "text/plain"
+                    : "application/octet-stream"),
               caption: part.name,
+              model: part.model,
+              textContent: part.kind === "text" ? part.textContent : undefined,
             });
           }
         }
@@ -857,6 +923,7 @@ export class ChatStoreManager {
         assetId,
         meta.mimeType,
         legacyStorageDirs,
+        meta.caption,
       );
       if (recovered) {
         uploadQueue.set(assetId, {
@@ -866,16 +933,34 @@ export class ChatStoreManager {
           caption: meta.caption,
           model: meta.model,
         });
+      } else if (typeof meta.textContent === "string" && meta.textContent.length > 0) {
+        // Self-heal legacy or inline-only text `file_ref`s into synced Zotero attachments
+        uploadQueue.set(assetId, {
+          assetId,
+          mimeType: meta.mimeType,
+          bytes: new TextEncoder().encode(meta.textContent),
+          caption: meta.caption,
+          model: meta.model,
+        });
       }
     }
 
+    const storeBuffer = this.bufferedLocalMedia.get(store.paperItemKey);
     if (uploadQueue.size === 0) {
+      if (storeBuffer) {
+        for (const id of existingByAssetId.keys()) {
+          storeBuffer.delete(id);
+        }
+        if (storeBuffer.size === 0) {
+          this.bufferedLocalMedia.delete(store.paperItemKey);
+        }
+      }
       return;
     }
 
     const tempDir = Zotero.getTempDirectory();
     for (const item of uploadQueue.values()) {
-      const ext = mimeToExt(item.mimeType);
+      const ext = mimeToExt(item.mimeType, item.caption);
       const baseName = `${PRISM_CHAT_MEDIA_PREFIX}${item.assetId}`;
       // Place inside a unique subdirectory so the actual temp filename IS exact (`prism-media-<id>.<ext>`)
       // regardless of whether the Zotero version honors `fileBaseName` or derives the name from `file`.
@@ -887,11 +972,25 @@ export class ChatStoreManager {
       try {
         await io.makeDirectory(stageSubDir, { ignoreExisting: true, createAncestors: true });
         await io.write(tempPath, item.bytes);
-        const title = item.model
-          ? `Prism Image (${item.model})`
-          : item.caption?.trim()
-            ? `Prism Media · ${item.caption.trim().slice(0, 60)}`
-            : "Prism Chat Media";
+        const lowerMime = item.mimeType.toLowerCase();
+        const isImg = lowerMime.startsWith("image/");
+        const isAudio = lowerMime.startsWith("audio/");
+        const cleanCaption = item.caption?.trim().slice(0, 60);
+        const title = isImg
+          ? item.model
+            ? `Prism Image (${item.model})`
+            : cleanCaption
+              ? `Prism Image · ${cleanCaption}`
+              : "Prism Chat Image"
+          : isAudio
+            ? cleanCaption
+              ? `Prism Audio · ${cleanCaption}`
+              : "Prism Chat Audio"
+            : cleanCaption
+              ? item.model
+                ? `Prism File · ${cleanCaption} (${item.model})`
+                : `Prism File · ${cleanCaption}`
+              : "Prism Chat File";
         const mediaAtt = await Zotero.Attachments.importFromFile({
           file: tempPath,
           parentItemID: parentItem.id,
@@ -906,11 +1005,21 @@ export class ChatStoreManager {
           }
           await this.markAttachmentDirtyForSync(mediaAtt, true);
           existingByAssetId.set(item.assetId, mediaAtt);
+          storeBuffer?.delete(item.assetId);
         }
       } catch (err) {
         logger.error(err, `Failed saving synced Zotero media attachment ${item.assetId}`);
       } finally {
         await io.remove(stageSubDir, { ignoreAbsent: true, recursive: true }).catch(() => {});
+      }
+    }
+
+    if (storeBuffer) {
+      for (const id of existingByAssetId.keys()) {
+        storeBuffer.delete(id);
+      }
+      if (storeBuffer.size === 0) {
+        this.bufferedLocalMedia.delete(store.paperItemKey);
       }
     }
   }
@@ -1109,14 +1218,23 @@ export class ChatStoreManager {
     const pathUtils = getPathUtils();
     const result: Record<string, string> = {};
 
-    const mediaRefs = new Map<string, string>();
+    const mediaRefs = new Map<string, { mimeType: string; filename?: string }>();
     for (const session of Object.values(store.sessions)) {
       for (const node of Object.values(session.nodes)) {
         for (const part of node.parts) {
           if (part.type === "media_ref") {
-            mediaRefs.set(part.assetId, part.mimeType);
-          } else if (part.type === "file_ref" && part.kind === "pdf" && part.assetId) {
-            mediaRefs.set(part.assetId, part.mimeType || "application/pdf");
+            mediaRefs.set(part.assetId, { mimeType: part.mimeType, filename: part.caption });
+          } else if (part.type === "file_ref" && part.assetId) {
+            mediaRefs.set(part.assetId, {
+              mimeType:
+                part.mimeType ||
+                (part.kind === "pdf"
+                  ? "application/pdf"
+                  : part.kind === "text"
+                    ? "text/plain"
+                    : "application/octet-stream"),
+              filename: part.name,
+            });
           }
         }
       }
@@ -1125,7 +1243,7 @@ export class ChatStoreManager {
       return result;
     }
 
-    // 1. Hydrate from any in-memory pending media blobs first (instant during debounce/flush)
+    // 1. Hydrate from any in-memory pending media blobs first (instant during debounce/flush/localOnly)
     if (pendingMedia && pendingMedia.length > 0) {
       for (const blob of pendingMedia) {
         if (mediaRefs.has(blob.assetId) && blob.dataBase64) {
@@ -1151,19 +1269,19 @@ export class ChatStoreManager {
         }
       }
 
-      for (const [assetId, mimeType] of mediaRefs.entries()) {
+      for (const [assetId, info] of mediaRefs.entries()) {
         if (result[assetId]) continue;
         const att = attByAssetId.get(assetId);
         if (!att) continue;
         try {
-          const ext = mimeToExt(mimeType);
+          const ext = mimeToExt(info.mimeType, info.filename);
           const filePath = await this.ensureAttachmentFileDownloaded(
             att,
             `${PRISM_CHAT_MEDIA_PREFIX}${assetId}.${ext}`,
           );
           if (filePath) {
             const bytes = await io.read(filePath);
-            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
+            result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
           }
         } catch {
           // Non-fatal: fall through to legacy/cache recovery
@@ -1173,17 +1291,17 @@ export class ChatStoreManager {
 
     // 3. Fallback to legacy `storage/<CHAT_ATT_KEY>/media/` directories (pre-existing chats)
     for (const legacyStorageDirPath of legacyStorageDirPaths) {
-      for (const [assetId, mimeType] of mediaRefs.entries()) {
+      const legacyMediaDir = pathUtils.join(legacyStorageDirPath, "media");
+      for (const [assetId, info] of mediaRefs.entries()) {
         if (result[assetId]) continue;
-        try {
-          const ext = mimeToExt(mimeType);
-          const filePath = pathUtils.join(legacyStorageDirPath, "media", `${assetId}.${ext}`);
-          if (await io.exists(filePath)) {
-            const bytes = await io.read(filePath);
-            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
-          }
-        } catch {
-          // Non-fatal
+        const bytes = await this.readMediaBytesFromDir(
+          legacyMediaDir,
+          assetId,
+          info.mimeType,
+          info.filename,
+        );
+        if (bytes) {
+          result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
         }
       }
     }
@@ -1191,17 +1309,16 @@ export class ChatStoreManager {
     // 4. Fallback to device-local profile media cache (guards against abrupt plugin reload)
     const localMediaDir = this.getLocalMediaCacheDir();
     if (localMediaDir) {
-      for (const [assetId, mimeType] of mediaRefs.entries()) {
+      for (const [assetId, info] of mediaRefs.entries()) {
         if (result[assetId]) continue;
-        try {
-          const ext = mimeToExt(mimeType);
-          const filePath = pathUtils.join(localMediaDir, `${assetId}.${ext}`);
-          if (await io.exists(filePath)) {
-            const bytes = await io.read(filePath);
-            result[assetId] = `data:${mimeType};base64,${encodeBase64(bytes)}`;
-          }
-        } catch {
-          // Non-fatal
+        const bytes = await this.readMediaBytesFromDir(
+          localMediaDir,
+          assetId,
+          info.mimeType,
+          info.filename,
+        );
+        if (bytes) {
+          result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
         }
       }
     }
@@ -1329,11 +1446,16 @@ export class ChatStoreManager {
       void chatSearchIndexManager.indexStore(finalStore, libraryID);
     }
 
+    const bufferedForKey = this.bufferedLocalMedia.get(storeKey);
+    const inMemoryPendingMedia: PendingMediaBlob[] = [
+      ...(pending?.pendingMedia ?? []),
+      ...(bufferedForKey ? Array.from(bufferedForKey.values()) : []),
+    ];
     const mediaDataUrls = await this.hydrateMediaAssets(
       parentItems,
       legacyStorageDirs,
       finalStore,
-      pending?.pendingMedia,
+      inMemoryPendingMedia,
     );
 
     return { store: finalStore, mergedConflict, mediaDataUrls };
@@ -1343,7 +1465,7 @@ export class ChatStoreManager {
    * Writes local cache immediately for instant responsiveness, then debounces writing to
    * Zotero's synced stored attachment or child note to protect WebDAV quotas (FR-2.4).
    * Whenever new media blobs (`pendingMedia`) are included, flushes immediately so generated
-   * images are committed as synced Zotero child attachments without waiting for the debounce.
+   * images and files are committed as synced Zotero child attachments without waiting for the debounce.
    */
   public scheduleSave(
     store: PaperChatStore,
@@ -1360,6 +1482,21 @@ export class ChatStoreManager {
       : store;
     const cleanStore = sanitizeStoreForPersistence(mergedIncoming);
     const storeKey = cleanStore.paperItemKey;
+
+    // Retain all newly attached/generated media blobs in memory until Zotero sync commits them
+    // so a `localOnly: true` mid-stream draft never races with disk cache I/O on completion/error.
+    if (pendingMedia.length > 0) {
+      let storeBuf = this.bufferedLocalMedia.get(storeKey);
+      if (!storeBuf) {
+        storeBuf = new Map<string, PendingMediaBlob>();
+        this.bufferedLocalMedia.set(storeKey, storeBuf);
+      }
+      for (const blob of pendingMedia) {
+        if (blob.assetId && blob.dataBase64) {
+          storeBuf.set(blob.assetId, blob);
+        }
+      }
+    }
 
     // Fast non-synced local cache updates right away (marked unsynced until Zotero write completes)
     void this.writeLocalCache(cleanStore, false);
@@ -1386,6 +1523,12 @@ export class ChatStoreManager {
     }
 
     const mediaById = new Map<string, PendingMediaBlob>();
+    const buffered = this.bufferedLocalMedia.get(storeKey);
+    if (buffered) {
+      for (const blob of buffered.values()) {
+        mediaById.set(blob.assetId, blob);
+      }
+    }
     for (const blob of existing?.pendingMedia ?? []) {
       mediaById.set(blob.assetId, blob);
     }
@@ -1837,6 +1980,7 @@ export class ChatStoreManager {
     const hasRemaining = hasStoreMeaningfulContent(cleanStore);
 
     if (!hasRemaining) {
+      this.bufferedLocalMedia.delete(storeKey);
       // Remove local non-synced profile cache JSON and all local cached media blobs
       const cachePath = this.getLocalCacheFilePath(storeKey);
       if (io && cachePath) {
@@ -1908,6 +2052,17 @@ export class ChatStoreManager {
 
     try {
       const referencedIds = collectReferencedMediaAssetIds(finalStore);
+      const storeBuf = this.bufferedLocalMedia.get(storeKey);
+      if (storeBuf) {
+        for (const id of Array.from(storeBuf.keys())) {
+          if (!referencedIds.has(id)) {
+            storeBuf.delete(id);
+          }
+        }
+        if (storeBuf.size === 0) {
+          this.bufferedLocalMedia.delete(storeKey);
+        }
+      }
       await this.pruneOrphanedMedia(parentItems, referencedIds, priorAssetIds);
     } catch (err) {
       logger.debug(`Non-fatal media cleanup warning after session deletion: ${String(err)}`);
@@ -1923,6 +2078,7 @@ export class ChatStoreManager {
     chatSearchIndexManager.destroy();
     void this.flushAll().finally(() => {
       this.inFlightWrites.clear();
+      this.bufferedLocalMedia.clear();
     });
   }
 

@@ -1,7 +1,9 @@
 import type {
   ApiWireStyle,
+  CodeExecutionDetail,
   EmbeddingResult,
   GeneratedAudioOutput,
+  GeneratedFileOutput,
   GeneratedImageOutput,
   LlmChatMessage,
   ModelCapabilities,
@@ -77,6 +79,8 @@ export interface ParsedStreamChunk {
   image?: GeneratedImageOutput;
   extraImages?: GeneratedImageOutput[];
   audio?: GeneratedAudioOutput;
+  /** Non-image inline file artifacts returned directly in stream chunks (e.g. Gemini inlineData CSV/JSON/PDF) */
+  files?: GeneratedFileOutput[];
   /** Container/sandbox file references emitted by server-side Code Execution / Code Interpreter tools */
   generatedFiles?: ProviderGeneratedFileRef[];
   /** OpenAI Code Interpreter container ID seen in `code_interpreter_call` items (for fallback file discovery) */
@@ -154,6 +158,81 @@ function parseDataImageUri(uri: unknown): GeneratedImageOutput | null {
   return {
     mimeType: match[1].toLowerCase(),
     dataBase64: match[2].replace(/\s+/g, ""),
+  };
+}
+
+function decodeBase64ToBytesSafe(dataBase64: string): Uint8Array | null {
+  try {
+    const clean = dataBase64.replace(/\s+/g, "");
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function buildInlineGeneratedFile(
+  mimeType: string,
+  dataBase64: string,
+  fallbackIndex: number,
+): GeneratedFileOutput {
+  const cleanMime = mimeType.split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
+  const cleanB64 = dataBase64.replace(/\s+/g, "");
+  const bytes = decodeBase64ToBytesSafe(cleanB64);
+  const byteSize = bytes ? bytes.byteLength : Math.floor((cleanB64.length * 3) / 4);
+  const isPdf = cleanMime === "application/pdf";
+  const isText =
+    cleanMime.startsWith("text/") ||
+    cleanMime === "application/json" ||
+    cleanMime === "application/xml" ||
+    cleanMime === "application/javascript" ||
+    cleanMime === "application/x-python-code" ||
+    cleanMime.endsWith("+json") ||
+    cleanMime.endsWith("+xml");
+  const ext = isPdf
+    ? "pdf"
+    : cleanMime === "text/csv"
+      ? "csv"
+      : cleanMime === "text/tab-separated-values"
+        ? "tsv"
+        : cleanMime === "application/json" || cleanMime.endsWith("+json")
+          ? "json"
+          : cleanMime === "text/markdown"
+            ? "md"
+            : cleanMime === "text/html"
+              ? "html"
+              : cleanMime === "text/x-python" || cleanMime === "application/x-python-code"
+                ? "py"
+                : cleanMime.includes("spreadsheetml")
+                  ? "xlsx"
+                  : cleanMime.includes("wordprocessingml")
+                    ? "docx"
+                    : cleanMime.includes("zip")
+                      ? "zip"
+                      : isText
+                        ? "txt"
+                        : "bin";
+  let textContent: string | undefined;
+  if (isText && bytes && bytes.byteLength > 0) {
+    try {
+      textContent = new TextDecoder("utf-8", { fatal: false })
+        .decode(bytes.subarray(0, Math.min(bytes.byteLength, 64_000)))
+        .slice(0, 32_000);
+    } catch {
+      // Ignore decode failure
+    }
+  }
+  return {
+    name: `execution-output-${fallbackIndex}.${ext}`,
+    mimeType: cleanMime,
+    kind: isPdf ? "pdf" : isText ? "text" : "binary",
+    dataBase64: cleanB64,
+    byteSize,
+    ...(textContent ? { textContent } : {}),
   };
 }
 
@@ -1430,6 +1509,8 @@ export function buildProviderRequest(options: {
   includeReasoningSummary?: boolean;
   /** When true on OpenAI Responses API (`store: false`), requests `include: ["reasoning.encrypted_content"]` for lossless multi-turn tool continuation. */
   includeEncryptedReasoning?: boolean;
+  /** When true on OpenAI Responses API with `code_interpreter`, requests `include: ["code_interpreter_call.outputs"]` so stdout logs and inline plots are returned. */
+  includeCodeInterpreterOutputs?: boolean;
   tools?: ToolDefinition[];
   enableNativeTools?: boolean;
   disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
@@ -1451,6 +1532,7 @@ export function buildProviderRequest(options: {
     reasoningEffort,
     includeReasoningSummary = stream,
     includeEncryptedReasoning = true,
+    includeCodeInterpreterOutputs = true,
     tools,
     enableNativeTools = false,
     disabledNativeTools,
@@ -1755,6 +1837,7 @@ export function buildProviderRequest(options: {
     if (maxOutputTokens) {
       body.max_output_tokens = maxOutputTokens;
     }
+    const openAiIncludeFields: string[] = [];
     if (reasoningEffort && caps.thinkingStrategy === "openai-effort") {
       const lowerModel = profile.model.toLowerCase();
       const supportsMaxEffort = /^gpt-[6-9]/.test(lowerModel) || /^gpt-5\.[6-9]/.test(lowerModel);
@@ -1772,9 +1855,15 @@ export function buildProviderRequest(options: {
           ? { effort: mapped, summary: "auto" }
           : { effort: mapped };
         if (includeEncryptedReasoning) {
-          body.include = ["reasoning.encrypted_content"];
+          openAiIncludeFields.push("reasoning.encrypted_content");
         }
       }
+    }
+    if (includeCodeInterpreterOutputs && activeNativeTools.includes("code_interpreter")) {
+      openAiIncludeFields.push("code_interpreter_call.outputs");
+    }
+    if (openAiIncludeFields.length > 0) {
+      body.include = openAiIncludeFields;
     }
 
     const baseHeaders: Record<string, string> = {
@@ -1968,7 +2057,27 @@ export function parseProviderSseEvent(
             ? block.input.query.trim()
             : typeof block.input?.url === "string"
               ? block.input.url.trim()
+              : typeof block.input?.command === "string"
+                ? block.input.command.trim()
+                : typeof block.input?.code === "string"
+                  ? block.input.code.trim()
+                  : undefined;
+        const rawCode =
+          typeof block.input?.command === "string" && block.input.command.trim()
+            ? block.input.command
+            : typeof block.input?.code === "string" && block.input.code.trim()
+              ? block.input.code
               : undefined;
+        const isCodeTool = label === "Code Execution";
+        const codeExecution: CodeExecutionDetail | undefined =
+          isCodeTool && rawCode
+            ? {
+                language: String(block.name ?? "").toLowerCase().includes("bash")
+                  ? "bash"
+                  : "python",
+                code: rawCode.slice(0, 24_000),
+              }
+            : undefined;
         return {
           serverToolBlockIndex: idx,
           serverToolActivities: [
@@ -1977,6 +2086,7 @@ export function parseProviderSseEvent(
               name: label,
               status: "running",
               ...(query ? { summary: query.slice(0, 140) } : {}),
+              ...(codeExecution ? { codeExecution } : {}),
             },
           ],
           anthropicBlockStart,
@@ -1991,6 +2101,7 @@ export function parseProviderSseEvent(
         const webSources: ProviderWebSource[] = [];
         let isError = false;
         let summary: string | undefined;
+        let codeExecution: CodeExecutionDetail | undefined;
 
         if (Array.isArray(block.content)) {
           for (const entry of block.content) {
@@ -2013,7 +2124,7 @@ export function parseProviderSseEvent(
             stdout?: string;
             stderr?: string;
             return_code?: number;
-            content?: { title?: string };
+            content?: { title?: string } | string;
           };
           if (
             (typeof rec.type === "string" && rec.type.endsWith("_error")) ||
@@ -2022,7 +2133,10 @@ export function parseProviderSseEvent(
           ) {
             isError = true;
           }
-          const src = normalizeWebSource(rec.url, rec.content?.title);
+          const src = normalizeWebSource(
+            rec.url,
+            rec.content && typeof rec.content === "object" ? rec.content.title : undefined,
+          );
           if (src) {
             webSources.push(src);
             summary = src.title;
@@ -2030,6 +2144,27 @@ export function parseProviderSseEvent(
             summary = rec.stdout.trim().slice(0, 120);
           } else if (typeof rec.stderr === "string" && rec.stderr.trim()) {
             summary = rec.stderr.trim().slice(0, 120);
+          }
+          if (label === "Code Execution") {
+            const stdoutStr =
+              typeof rec.stdout === "string" && rec.stdout.trim()
+                ? rec.stdout.slice(0, 24_000)
+                : typeof rec.content === "string" && rec.content.trim()
+                  ? rec.content.slice(0, 24_000)
+                  : undefined;
+            const stderrStr =
+              typeof rec.stderr === "string" && rec.stderr.trim()
+                ? rec.stderr.slice(0, 12_000)
+                : rec.error_code
+                  ? String(rec.error_code)
+                  : undefined;
+            if (stdoutStr || stderrStr || typeof rec.return_code === "number") {
+              codeExecution = {
+                ...(stdoutStr ? { stdout: stdoutStr } : {}),
+                ...(stderrStr ? { stderr: stderrStr } : {}),
+                ...(typeof rec.return_code === "number" ? { exitCode: rec.return_code } : {}),
+              };
+            }
           }
         }
 
@@ -2045,6 +2180,7 @@ export function parseProviderSseEvent(
               name: label,
               status: isError ? "error" : "done",
               ...(summary ? { summary } : {}),
+              ...(codeExecution ? { codeExecution } : {}),
             },
           ],
           ...(webSources.length > 0 ? { webSources } : {}),
@@ -2211,35 +2347,69 @@ export function parseProviderSseEvent(
         };
         out.completedToolCalls = [...(out.completedToolCalls ?? []), call];
       } else if (part.executableCode) {
+        const lang = (part.executableCode.language || "PYTHON").trim();
+        const code =
+          typeof part.executableCode.code === "string" && part.executableCode.code.trim()
+            ? part.executableCode.code.slice(0, 24_000)
+            : undefined;
         serverToolActivities.push({
           id: part.executableCode.id || "gemini-code-execution",
           name: "Code Execution",
           status: "running",
-          summary: part.executableCode.language || "PYTHON",
+          summary: lang || "PYTHON",
+          codeExecution: {
+            language: (lang || "python").toLowerCase(),
+            ...(code ? { code } : {}),
+          },
         });
       } else if (part.codeExecutionResult) {
         const isErr = Boolean(
           part.codeExecutionResult.outcome && part.codeExecutionResult.outcome !== "OUTCOME_OK",
         );
+        const rawOutput =
+          typeof part.codeExecutionResult.output === "string" &&
+          part.codeExecutionResult.output.trim()
+            ? part.codeExecutionResult.output
+            : undefined;
         serverToolActivities.push({
           id: part.codeExecutionResult.id || "gemini-code-execution",
           name: "Code Execution",
           status: isErr ? "error" : "done",
-          ...(part.codeExecutionResult.output
-            ? { summary: part.codeExecutionResult.output.trim().slice(0, 120) }
-            : {}),
+          ...(rawOutput ? { summary: rawOutput.trim().slice(0, 120) } : {}),
+          codeExecution: {
+            ...(part.codeExecutionResult.outcome
+              ? { outcome: part.codeExecutionResult.outcome }
+              : {}),
+            ...(rawOutput
+              ? isErr
+                ? { stderr: rawOutput.slice(0, 12_000) }
+                : { stdout: rawOutput.slice(0, 24_000) }
+              : {}),
+          },
         });
       } else if (part.inlineData?.data && part.inlineData.mimeType) {
-        if (part.inlineData.mimeType.toLowerCase().startsWith("audio/")) {
+        const lowerMime = part.inlineData.mimeType.toLowerCase();
+        if (lowerMime.startsWith("audio/")) {
           out.audio = {
             mimeType: part.inlineData.mimeType,
             dataBase64: part.inlineData.data,
           };
-        } else {
-          out.image = {
+        } else if (lowerMime.startsWith("image/")) {
+          const imgObj: GeneratedImageOutput = {
             mimeType: part.inlineData.mimeType,
             dataBase64: part.inlineData.data,
           };
+          if (!out.image) {
+            out.image = imgObj;
+          } else {
+            out.extraImages = [...(out.extraImages ?? []), imgObj];
+          }
+        } else {
+          const nextFileIdx = (out.files?.length ?? 0) + 1;
+          out.files = [
+            ...(out.files ?? []),
+            buildInlineGeneratedFile(part.inlineData.mimeType, part.inlineData.data, nextFileIdx),
+          ];
         }
       } else if (typeof part.text === "string" && part.text.length > 0) {
         if (part.thought) {
@@ -2339,7 +2509,9 @@ export function parseProviderSseEvent(
       out.reasoningDelta ||
       out.geminiRawParts ||
       out.image ||
+      out.extraImages ||
       out.audio ||
+      out.files ||
       out.completedToolCalls ||
       out.serverToolActivities ||
       out.webSources ||
@@ -2555,10 +2727,15 @@ export function parseProviderSseEvent(
       }
       if (item?.type === "code_interpreter_call") {
         const parsedImages: GeneratedImageOutput[] = [];
+        const logChunks: string[] = [];
         let summary: string | undefined;
         const containerId =
           typeof (rawItem as { container_id?: unknown } | undefined)?.container_id === "string"
             ? String((rawItem as { container_id?: string }).container_id).trim()
+            : "";
+        const rawCode =
+          typeof (rawItem as { code?: unknown } | undefined)?.code === "string"
+            ? String((rawItem as { code?: string }).code)
             : "";
         const extracted = rawItem ? extractOpenAiContainerFiles([rawItem]) : { files: [], containerIds: [] };
         if (Array.isArray(item.outputs)) {
@@ -2567,10 +2744,27 @@ export function parseProviderSseEvent(
               const parsedImg = parseDataImageUri(output.url);
               if (parsedImg) parsedImages.push(parsedImg);
             } else if (output.type === "logs" && typeof output.logs === "string" && output.logs.trim()) {
-              summary = output.logs.trim().slice(0, 120);
+              logChunks.push(output.logs);
+              if (!summary) {
+                summary = output.logs.trim().slice(0, 120);
+              }
             }
           }
         }
+        const joinedLogs = logChunks.join("\n").trim();
+        const codeExecution: CodeExecutionDetail | undefined =
+          rawCode.trim() || joinedLogs || item.status
+            ? {
+                language: "python",
+                ...(rawCode.trim() ? { code: rawCode.slice(0, 24_000) } : {}),
+                ...(joinedLogs
+                  ? item.status === "failed"
+                    ? { stderr: joinedLogs.slice(0, 12_000) }
+                    : { stdout: joinedLogs.slice(0, 24_000) }
+                  : {}),
+                ...(item.status ? { outcome: item.status } : {}),
+              }
+            : undefined;
         return {
           serverToolActivities: [
             {
@@ -2578,6 +2772,7 @@ export function parseProviderSseEvent(
               name: "Code Interpreter",
               status: item.status === "failed" ? "error" : "done",
               ...(summary ? { summary } : {}),
+              ...(codeExecution ? { codeExecution } : {}),
             },
           ],
           ...(parsedImages.length > 0 ? { image: parsedImages[0] } : {}),

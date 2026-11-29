@@ -5,7 +5,7 @@ import {
   deleteSessionsFromStore,
   renameSessionInStore,
 } from "../../src/core/chat/tree";
-import { WORKSPACE_STORE_KEY, type PaperChatStore } from "../../src/core/types";
+import { WORKSPACE_STORE_KEY, type ChatSession, type PaperChatStore } from "../../src/core/types";
 import { chatSearchIndexManager } from "../../src/host/chatSearchIndexManager";
 import {
   chatStoreManager,
@@ -1277,5 +1277,362 @@ describe("Multi-device chat history sync & attachment lifecycle (ChatStoreManage
       .map((id) => env.items.get(id)!.attachmentFilename)
       .sort();
     expect(attNames).toEqual([PRISM_CHAT_FILENAME, `${PRISM_CHAT_MEDIA_PREFIX}userCrop1.png`]);
+  });
+
+  it("stores and syncs ALL user-uploaded files, generated files, media, and chat objects across devices in both Attachment and Note modes", async () => {
+    const paper = env.createItem({
+      itemType: "journalArticle",
+      key: "PAPER_ALL_OBJECTS",
+      title: "Multimodal Code Execution Paper",
+    });
+
+    const userImgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const userPdfBytes = new TextEncoder().encode("%PDF-1.7\nuser supplementary doc");
+    // > 32 KB CSV to prove full original file bytes sync in `_ai_chat_media` beyond the JSON preview cap!
+    const largeCsvText = `id,value\n${Array.from({ length: 4000 }, (_, i) => `${i},${i * 2}`).join("\n")}\n`;
+    expect(largeCsvText.length).toBeGreaterThan(33_000);
+    const largeCsvBytes = new TextEncoder().encode(largeCsvText);
+    const userXlsxBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+    const userParquetBytes = new Uint8Array([0x50, 0x41, 0x52, 0x31, 0x00, 0x01, 0x02, 0x03]);
+    const genImgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 9, 8, 7, 6]);
+    const genAudioBytes = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00]);
+    const genPyBytes = new TextEncoder().encode("import pandas as pd\nprint('ok')\n");
+    const genZipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x0a, 0x00, 0x99, 0x88]);
+
+    const toB64 = (bytes: Uint8Array): string => {
+      let s = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        s += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+      }
+      return btoa(s);
+    };
+
+    let sess = createEmptySession("paper", "Full Objects Sync", 10_000, "sess-all");
+    sess = appendNode(sess, {
+      id: "u1",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Analyze all uploaded files and generate plots + archives." },
+        { type: "media_ref", assetId: "u-img", mimeType: "image/png", caption: "Figure 1.2", byteSize: userImgBytes.byteLength },
+        { type: "pdf_crop_ref", attachmentKey: "ATT_MAIN", pageIndex: 3, rect: [12, 24, 300, 400], caption: "Table 2 crop" },
+        { type: "file_ref", assetId: "u-pdf", name: "supp.pdf", mimeType: "application/pdf", kind: "pdf", byteSize: userPdfBytes.byteLength, source: "user" },
+        {
+          type: "file_ref",
+          assetId: "u-csv",
+          name: "measurements.csv",
+          mimeType: "text/csv",
+          kind: "text",
+          byteSize: largeCsvBytes.byteLength,
+          textContent: largeCsvText.slice(0, 32_000),
+          source: "user",
+        },
+        {
+          type: "file_ref",
+          assetId: "u-xlsx",
+          name: "lab_sheet.xlsx",
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          kind: "binary",
+          byteSize: userXlsxBytes.byteLength,
+          source: "user",
+        },
+        {
+          type: "file_ref",
+          assetId: "u-pq",
+          name: "embeddings.parquet",
+          mimeType: "application/vnd.apache.parquet",
+          kind: "binary",
+          byteSize: userParquetBytes.byteLength,
+          source: "user",
+        },
+      ],
+      attachedQuotes: [{ text: "Key ablation claim", pageNumber: 4 }],
+      attachedMentions: [{ id: "item:REF1", kind: "item", key: "REF1", label: "Baseline Paper", estimatedTokens: 1200 }],
+      attachedCommands: [{ id: "skill:summarize", kind: "skill", trigger: "/summarize", label: "Summarize", skillId: "summarize" }],
+      now: 10_001,
+    }).session;
+
+    sess = appendNode(sess, {
+      id: "a1",
+      parentId: "u1",
+      role: "assistant",
+      parts: [{ type: "markdown", text: "" }],
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+      now: 10_002,
+    }).session;
+
+    const draftStore: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: paper.key,
+      updatedAt: 10_002,
+      activeSessionId: "sess-all",
+      sessions: { "sess-all": sess },
+    };
+
+    // 1. Mid-stream localOnly save buffers ALL 5 user uploads without touching Zotero sync DB
+    chatStoreManager.scheduleSave(
+      draftStore,
+      "attachment",
+      [
+        { assetId: "u-img", mimeType: "image/png", dataBase64: toB64(userImgBytes), caption: "Figure 1.2" },
+        { assetId: "u-pdf", mimeType: "application/pdf", dataBase64: toB64(userPdfBytes), caption: "supp.pdf" },
+        { assetId: "u-csv", mimeType: "text/csv", dataBase64: toB64(largeCsvBytes), caption: "measurements.csv" },
+        {
+          assetId: "u-xlsx",
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          dataBase64: toB64(userXlsxBytes),
+          caption: "lab_sheet.xlsx",
+        },
+        {
+          assetId: "u-pq",
+          mimeType: "application/vnd.apache.parquet",
+          dataBase64: toB64(userParquetBytes),
+          caption: "embeddings.parquet",
+        },
+      ],
+      false,
+      undefined,
+      1,
+      { localOnly: true },
+    );
+    await chatStoreManager.flushAll();
+    expect(paper.getAttachments()).toHaveLength(0);
+
+    // 2. Stream completes with assistant code execution, generated image/audio/py/zip, reasoningTokens, citations, proposals, clarifications, plus an errored sibling branch
+    let completedSess: ChatSession = {
+      ...sess,
+      updatedAt: 20_000,
+      nodes: {
+        ...sess.nodes,
+        a1: {
+          ...sess.nodes["a1"]!,
+          parts: [
+            { type: "markdown" as const, text: "Completed analysis and exported files [1]." },
+            { type: "media_ref" as const, assetId: "g-img", mimeType: "image/png", caption: "squares.png", provider: "OpenAI", model: "gpt-6.2-sol", byteSize: genImgBytes.byteLength },
+            { type: "media_ref" as const, assetId: "g-aud", mimeType: "audio/mpeg", caption: "Audio overview", byteSize: genAudioBytes.byteLength },
+            {
+              type: "file_ref" as const,
+              assetId: "g-py",
+              name: "analysis.py",
+              mimeType: "text/x-python",
+              kind: "text" as const,
+              byteSize: genPyBytes.byteLength,
+              textContent: "import pandas as pd\nprint('ok')\n",
+              provider: "OpenAI",
+              model: "gpt-6.2-sol",
+              source: "assistant" as const,
+            },
+            {
+              type: "file_ref" as const,
+              assetId: "g-zip",
+              name: "bundle.zip",
+              mimeType: "application/zip",
+              kind: "binary" as const,
+              byteSize: genZipBytes.byteLength,
+              provider: "OpenAI",
+              model: "gpt-6.2-sol",
+              source: "assistant" as const,
+            },
+          ],
+          reasoning: "Verified all columns and ran regression.",
+          reasoningDurationMs: 4_320,
+          usage: { inputTokens: 2_500, outputTokens: 800, reasoningTokens: 1_100, estimatedCostUsd: 0.042 },
+          toolActivities: [
+            {
+              id: "ci-run-1",
+              name: "Code Interpreter",
+              status: "done" as const,
+              codeExecution: {
+                language: "python",
+                code: "print('mean=42.5')",
+                stdout: "mean=42.5\n",
+                exitCode: 0,
+              },
+            },
+          ],
+          citations: [
+            {
+              id: "cit-1",
+              itemKey: paper.key,
+              pageNumber: 4,
+              pageIndex: 3,
+              quoteSnippet: "Key ablation claim",
+            },
+          ],
+          proposals: [
+            {
+              id: "prop-all-1",
+              kind: "manage_tags" as const,
+              title: "Add tags",
+              summary: "Add #verified",
+              status: "committed" as const,
+              items: [],
+              createdAt: 19_000,
+              updatedAt: 19_500,
+            },
+          ],
+          clarifications: [
+            {
+              id: "clar-all-1",
+              requestId: "r-clar",
+              title: "Output format",
+              questions: [],
+              status: "answered" as const,
+              answers: [{ questionId: "q1", selectedLabels: ["CSV + ZIP"] }],
+              createdAt: 18_000,
+              updatedAt: 18_500,
+            },
+          ],
+          updatedAt: 20_000,
+        },
+      },
+    };
+    completedSess = appendNode(completedSess, {
+      id: "a2-err",
+      parentId: "u1",
+      role: "assistant",
+      text: "Partial",
+      error: "Context window exceeded",
+      now: 20_500,
+    }).session;
+    completedSess.nodes["a2-err"]!.errorCode = "context_length";
+    completedSess.nodes["a2-err"]!.errorAction = "compact";
+
+    const doneStore: PaperChatStore = {
+      ...draftStore,
+      updatedAt: 20_500,
+      sessions: { "sess-all": completedSess },
+    };
+
+    // Only pass the NEW assistant pending blobs; buffered user blobs MUST also upload automatically!
+    chatStoreManager.scheduleSave(
+      doneStore,
+      "attachment",
+      [
+        { assetId: "g-img", mimeType: "image/png", dataBase64: toB64(genImgBytes), caption: "squares.png", provider: "OpenAI", model: "gpt-6.2-sol" },
+        { assetId: "g-aud", mimeType: "audio/mpeg", dataBase64: toB64(genAudioBytes), caption: "Audio overview" },
+        { assetId: "g-py", mimeType: "text/x-python", dataBase64: toB64(genPyBytes), caption: "analysis.py", provider: "OpenAI", model: "gpt-6.2-sol" },
+        { assetId: "g-zip", mimeType: "application/zip", dataBase64: toB64(genZipBytes), caption: "bundle.zip", provider: "OpenAI", model: "gpt-6.2-sol" },
+      ],
+      true,
+      undefined,
+      1,
+    );
+    await chatStoreManager.flushAll();
+
+    // Verify ALL 10 attachments exist (1 chat JSON + 5 user uploads + 4 generated outputs) with exact extensions & dbSyncState = 0
+    const allAtts = paper.getAttachments().map((id) => env.items.get(id)!);
+    expect(allAtts.map((a) => a.attachmentFilename).sort()).toEqual([
+      PRISM_CHAT_FILENAME,
+      `${PRISM_CHAT_MEDIA_PREFIX}g-aud.mp3`,
+      `${PRISM_CHAT_MEDIA_PREFIX}g-img.png`,
+      `${PRISM_CHAT_MEDIA_PREFIX}g-py.py`,
+      `${PRISM_CHAT_MEDIA_PREFIX}g-zip.zip`,
+      `${PRISM_CHAT_MEDIA_PREFIX}u-csv.csv`,
+      `${PRISM_CHAT_MEDIA_PREFIX}u-img.png`,
+      `${PRISM_CHAT_MEDIA_PREFIX}u-pdf.pdf`,
+      `${PRISM_CHAT_MEDIA_PREFIX}u-pq.parquet`,
+      `${PRISM_CHAT_MEDIA_PREFIX}u-xlsx.xlsx`,
+    ]);
+    for (const att of allAtts) {
+      expect(att.dbSyncState).toBe(0);
+    }
+
+    // 3. Upload to simulated cloud, wipe local files + switch to Device B (on-demand download mode)
+    const uploadedKeys = await env.simulateZoteroUploadSync();
+    expect(uploadedKeys).toHaveLength(10);
+    for (const att of allAtts) {
+      const storagePath = env.fs.join(env.dataDir, "storage", att.key, att.attachmentFilename!);
+      await env.fs.remove(storagePath, { ignoreAbsent: true });
+      att._attachmentSyncState = 1; // SYNC_STATE_TO_DOWNLOAD
+      att.dbSyncState = 1;
+    }
+    env.profileDir = "/profile-device-b";
+    env.downloadCalls = [];
+
+    const loadedB = await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1);
+    expect(env.downloadCalls).toHaveLength(10);
+
+    // Every single uploaded & generated file hydrates with 100% exact bytes (including full >32KB CSV!)
+    expect(loadedB.mediaDataUrls["u-img"]).toBe(`data:image/png;base64,${toB64(userImgBytes)}`);
+    expect(loadedB.mediaDataUrls["u-pdf"]).toBe(`data:application/pdf;base64,${toB64(userPdfBytes)}`);
+    expect(loadedB.mediaDataUrls["u-csv"]).toBe(`data:text/csv;base64,${toB64(largeCsvBytes)}`);
+    expect(loadedB.mediaDataUrls["u-xlsx"]).toBe(
+      `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${toB64(userXlsxBytes)}`,
+    );
+    expect(loadedB.mediaDataUrls["u-pq"]).toBe(
+      `data:application/vnd.apache.parquet;base64,${toB64(userParquetBytes)}`,
+    );
+    expect(loadedB.mediaDataUrls["g-img"]).toBe(`data:image/png;base64,${toB64(genImgBytes)}`);
+    expect(loadedB.mediaDataUrls["g-aud"]).toBe(`data:audio/mpeg;base64,${toB64(genAudioBytes)}`);
+    expect(loadedB.mediaDataUrls["g-py"]).toBe(`data:text/x-python;base64,${toB64(genPyBytes)}`);
+    expect(loadedB.mediaDataUrls["g-zip"]).toBe(`data:application/zip;base64,${toB64(genZipBytes)}`);
+
+    // Every single structured chat object round-trips losslessly!
+    const sessB = loadedB.store.sessions["sess-all"]!;
+    const u1B = sessB.nodes["u1"]!;
+    const a1B = sessB.nodes["a1"]!;
+    const a2B = sessB.nodes["a2-err"]!;
+    expect(u1B.parts.some((p) => p.type === "pdf_crop_ref" && p.caption === "Table 2 crop")).toBe(true);
+    expect(u1B.attachedQuotes).toEqual([{ text: "Key ablation claim", pageNumber: 4 }]);
+    expect(u1B.attachedMentions?.[0]?.key).toBe("REF1");
+    expect(u1B.attachedCommands?.[0]?.trigger).toBe("/summarize");
+    expect(a1B.reasoning).toBe("Verified all columns and ran regression.");
+    expect(a1B.reasoningDurationMs).toBe(4_320);
+    expect(a1B.usage?.reasoningTokens).toBe(1_100);
+    expect(a1B.toolActivities?.[0]?.codeExecution).toEqual({
+      language: "python",
+      code: "print('mean=42.5')",
+      stdout: "mean=42.5\n",
+      exitCode: 0,
+    });
+    expect(a1B.citations?.[0]?.quoteSnippet).toBe("Key ablation claim");
+    expect(a1B.proposals?.[0]?.status).toBe("committed");
+    expect(a1B.clarifications?.[0]?.status).toBe("answered");
+    expect(a2B.errorCode).toBe("context_length");
+    expect(a2B.errorAction).toBe("compact");
+
+    // 4. Switch to Note storage mode: JSON moves into chained Zotero Note(s) while ALL 9 media/file attachments stay synced!
+    chatStoreManager.scheduleSave(loadedB.store, "note", [], true, undefined, 1);
+    await chatStoreManager.flushAll();
+    expect(paper.getNotes().length).toBeGreaterThanOrEqual(1);
+    expect(paper.getAttachments()).toHaveLength(9);
+
+    env.profileDir = "/profile-device-c";
+    const loadedC = await chatStoreManager.loadStore(paper.key, "paper", "note", 1);
+    expect(Object.keys(loadedC.mediaDataUrls).sort()).toEqual([
+      "g-aud",
+      "g-img",
+      "g-py",
+      "g-zip",
+      "u-csv",
+      "u-img",
+      "u-pdf",
+      "u-pq",
+      "u-xlsx",
+    ]);
+    expect(loadedC.store.sessions["sess-all"]?.nodes["a1"]?.usage?.reasoningTokens).toBe(1_100);
+    expect(loadedC.store.sessions["sess-all"]?.nodes["a1"]?.toolActivities?.[0]?.codeExecution?.stdout).toBe(
+      "mean=42.5\n",
+    );
+
+    // 5. Deleting the session cleanly purges the note AND all 9 synced media/file attachments!
+    const deleted = deleteSessionsFromStore(loadedC.store, {
+      sessionId: "sess-all",
+      defaultScope: "paper",
+      now: 30_000,
+    });
+    const purgeRes = await chatStoreManager.deleteSessionAndSync(
+      deleted.store,
+      "note",
+      undefined,
+      1,
+      { deletedSessionId: "sess-all" },
+    );
+    expect(purgeRes.purgedItem).toBe(true);
+    expect(paper.getNotes()).toHaveLength(0);
+    expect(paper.getAttachments()).toHaveLength(0);
   });
 });

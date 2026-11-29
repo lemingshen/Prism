@@ -6,6 +6,7 @@ import {
   resolveApiStyle,
   resolveModelCapabilities,
   sanitizeAddedModels,
+  sanitizeHiddenModels,
   sanitizeModelContextWindows,
 } from "../core/providers/catalog";
 import { encodeTaskRouteValue, parseTaskRouteValue } from "../core/providers/routing";
@@ -141,6 +142,7 @@ function sanitizeProfile(raw: LegacyRawProfile): ProviderProfile | null {
     capabilitiesOverride: sanitizeCapabilityOverrides(raw.capabilitiesOverride),
     modelContextWindows: sanitizeModelContextWindows(raw.modelContextWindows),
     addedModels: sanitizeAddedModels(raw.addedModels),
+    hiddenModels: sanitizeHiddenModels(raw.hiddenModels),
   };
 }
 
@@ -194,6 +196,7 @@ function writeRawProfiles(profiles: ProviderProfile[]): void {
     capabilitiesOverride: p.capabilitiesOverride,
     modelContextWindows: sanitizeModelContextWindows(p.modelContextWindows),
     addedModels: sanitizeAddedModels(p.addedModels),
+    hiddenModels: sanitizeHiddenModels(p.hiddenModels),
   }));
   setPref("providers", JSON.stringify(clean));
 }

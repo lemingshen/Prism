@@ -31,6 +31,7 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
           model: "claude-sonnet-5-5",
           apiKeyRequired: true,
           addedModels: ["claude-haiku-4-5", "claude-opus-4-6"],
+          hiddenModels: ["claude-3-5-sonnet"],
           customHeaders: {
             Authorization: "Bearer sk-ant-super-secret-1234567890",
             "x-api-key": "sk-ant-another-secret-9999999",
@@ -130,6 +131,7 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
         "claude-haiku-4-5",
         "claude-opus-4-6",
       ]);
+      expect(reparsed.backup.providers[0]!.hiddenModels).toEqual(["claude-3-5-sonnet"]);
       expect(reparsed.backup.researchPersona.globalInstructions).toBe("Focus on theoretical proofs.");
       expect(reparsed.backup.agentApprovalPolicy).toEqual({
         read_library: "ask",

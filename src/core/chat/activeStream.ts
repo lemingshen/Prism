@@ -7,6 +7,7 @@ import type {
   CitationAnchor,
   ClarificationRequest,
   GeneratedAudioOutput,
+  GeneratedFileOutput,
   GeneratedImageOutput,
   PaperChatStore,
   PendingMediaBlob,
@@ -40,6 +41,7 @@ export interface ActiveStreamState {
   clarifications?: ClarificationRequest[];
   ephemeralImages: GeneratedImageOutput[];
   ephemeralAudios: GeneratedAudioOutput[];
+  ephemeralFiles?: GeneratedFileOutput[];
 }
 
 export function upsertToolActivity(
@@ -54,7 +56,22 @@ export function upsertToolActivity(
   if (idx === -1) {
     return [...list, incoming];
   }
-  return list.map((item, i) => (i === idx ? { ...item, ...incoming, id: item.id } : item));
+  return list.map((item, i) => {
+    if (i !== idx) return item;
+    const mergedCodeExec =
+      item.codeExecution || incoming.codeExecution
+        ? {
+            ...(item.codeExecution ?? {}),
+            ...(incoming.codeExecution ?? {}),
+          }
+        : undefined;
+    return {
+      ...item,
+      ...incoming,
+      id: item.id,
+      ...(mergedCodeExec ? { codeExecution: mergedCodeExec } : {}),
+    };
+  });
 }
 
 export function finalizeRunningTools(
@@ -200,6 +217,10 @@ export function overlayActiveStreamOnStore(
         stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
       ephemeralAudios:
         stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
+      ephemeralFiles:
+        stream.ephemeralFiles && stream.ephemeralFiles.length > 0
+          ? [...stream.ephemeralFiles]
+          : node.ephemeralFiles,
       updatedAt: now,
     }),
     false,
@@ -270,6 +291,10 @@ export function applyCompletedStreamToStore(
       stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
     ephemeralAudios:
       stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
+    ephemeralFiles:
+      stream.ephemeralFiles && stream.ephemeralFiles.length > 0
+        ? [...stream.ephemeralFiles]
+        : node.ephemeralFiles,
     updatedAt: now,
   }));
 
@@ -326,6 +351,10 @@ export function applyFailedStreamToStore(
       stream.ephemeralImages.length > 0 ? [...stream.ephemeralImages] : node.ephemeralImages,
     ephemeralAudios:
       stream.ephemeralAudios.length > 0 ? [...stream.ephemeralAudios] : node.ephemeralAudios,
+    ephemeralFiles:
+      stream.ephemeralFiles && stream.ephemeralFiles.length > 0
+        ? [...stream.ephemeralFiles]
+        : node.ephemeralFiles,
     updatedAt: now,
   }));
 
@@ -368,13 +397,19 @@ export function materializeEphemeralMediaOnStore(
     for (const [nid, node] of Object.entries(session.nodes)) {
       const hasImages = Boolean(node.ephemeralImages && node.ephemeralImages.length > 0);
       const hasAudios = Boolean(node.ephemeralAudios && node.ephemeralAudios.length > 0);
-      if (hasImages || hasAudios) {
+      const hasFiles = Boolean(node.ephemeralFiles && node.ephemeralFiles.length > 0);
+      if (hasImages || hasAudios || hasFiles) {
         sessionChanged = true;
         mutated = true;
         const nextParts = [...node.parts];
         const existingAssetIds = new Set(
           nextParts
-            .filter((p): p is Extract<ChatNode["parts"][number], { type: "media_ref" }> => p.type === "media_ref")
+            .filter(
+              (
+                p,
+              ): p is Extract<ChatNode["parts"][number], { type: "media_ref" | "file_ref" }> =>
+                p.type === "media_ref" || p.type === "file_ref",
+            )
             .map((p) => p.assetId),
         );
 
@@ -428,9 +463,44 @@ export function materializeEphemeralMediaOnStore(
           }
         }
 
+        for (const file of node.ephemeralFiles ?? []) {
+          const assetId = file.assetId?.trim() || `file-${createUuid().slice(0, 12)}`;
+          const name = file.name.trim() || "output-file";
+          const mimeType = file.mimeType || "application/octet-stream";
+          if (!pendingMediaById.has(assetId) && file.dataBase64) {
+            pendingMediaById.set(assetId, {
+              assetId,
+              mimeType,
+              dataBase64: file.dataBase64,
+              caption: name,
+              ...(file.provider ? { provider: file.provider } : {}),
+              ...(file.model ? { model: file.model } : {}),
+            });
+          }
+          if (file.dataBase64) {
+            newDataUrls[assetId] = `data:${mimeType};base64,${file.dataBase64}`;
+          }
+          if (!existingAssetIds.has(assetId)) {
+            existingAssetIds.add(assetId);
+            nextParts.push({
+              type: "file_ref",
+              assetId,
+              name,
+              mimeType,
+              kind: file.kind,
+              byteSize: file.byteSize,
+              ...(file.textContent ? { textContent: file.textContent.slice(0, 32_000) } : {}),
+              ...(file.provider ? { provider: file.provider } : {}),
+              ...(file.model ? { model: file.model } : {}),
+              source: "assistant",
+            });
+          }
+        }
+
         const copy: ChatNode = { ...node, parts: nextParts };
         delete copy.ephemeralImages;
         delete copy.ephemeralAudios;
+        delete copy.ephemeralFiles;
         updatedNodes[nid] = copy;
       } else {
         updatedNodes[nid] = node;

@@ -246,4 +246,121 @@ describe("Background active stream persistence and re-attachment", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("merges codeExecution details in toolActivities and materializes ephemeralFiles into synced file_ref parts without duplication", () => {
+    const { store, sessionId, assistantNodeId } = setupStoreWithPendingTurn();
+
+    let activities = upsertToolActivity([], {
+      id: "ci-1",
+      name: "Code Execution",
+      status: "running",
+      codeExecution: { language: "python", code: "print(42)" },
+    });
+    activities = upsertToolActivity(activities, {
+      id: "ci-1",
+      name: "Code Execution",
+      status: "done",
+      codeExecution: { stdout: "42\n", exitCode: 0 },
+    });
+    expect(activities).toEqual([
+      {
+        id: "ci-1",
+        name: "Code Execution",
+        status: "done",
+        codeExecution: {
+          language: "python",
+          code: "print(42)",
+          stdout: "42\n",
+          exitCode: 0,
+        },
+      },
+    ]);
+
+    const csvFile = {
+      assetId: "file-csv-1",
+      name: "summary.csv",
+      mimeType: "text/csv",
+      kind: "text" as const,
+      dataBase64: "YSxiCjEsMgo=",
+      byteSize: 8,
+      textContent: "a,b\n1,2\n",
+      provider: "OpenAI",
+      model: "gpt-6.2-sol",
+    };
+    const xlsxFile = {
+      assetId: "file-xlsx-2",
+      name: "results.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      kind: "binary" as const,
+      dataBase64: "UEsDBAoAAAAAA",
+      byteSize: 10,
+      provider: "OpenAI",
+      model: "gpt-6.2-sol",
+    };
+
+    const activeRun: ActiveStreamState = {
+      requestId: "req-file-1",
+      storeKey: "PAPER_A",
+      sessionId,
+      assistantNodeId,
+      scope: "paper",
+      model: "gpt-6.2-sol",
+      text: "Exported summary.csv and results.xlsx.",
+      reasoning: "",
+      isReasoningActive: false,
+      accumulatedReasoningMs: 0,
+      activeReasoningSegmentStartAt: null,
+      toolActivities: activities,
+      proposals: [],
+      ephemeralImages: [],
+      ephemeralFiles: [csvFile, xlsxFile],
+      ephemeralAudios: [],
+    };
+
+    const overlaid = overlayActiveStreamOnStore(store, activeRun, 5_000);
+    expect(overlaid.sessions[sessionId]!.nodes[assistantNodeId]!.ephemeralFiles).toHaveLength(2);
+
+    const completed = applyCompletedStreamToStore(store, activeRun, {
+      finalText: "Exported summary.csv and results.xlsx.",
+      model: "gpt-6.2-sol",
+    })!;
+    const mat1 = materializeEphemeralMediaOnStore(completed);
+    expect(mat1.mutated).toBe(true);
+    expect(mat1.pendingMedia).toHaveLength(2);
+    expect(mat1.newDataUrls["file-csv-1"]).toBe("data:text/csv;base64,YSxiCjEsMgo=");
+    expect(mat1.newDataUrls["file-xlsx-2"]).toBe(
+      "data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,UEsDBAoAAAAAA",
+    );
+
+    // Second pass after host background save must not duplicate file_ref entries
+    const completed2 = applyCompletedStreamToStore(mat1.store, activeRun, {
+      finalText: "Exported summary.csv and results.xlsx.",
+      model: "gpt-6.2-sol",
+    })!;
+    const mat2 = materializeEphemeralMediaOnStore(completed2);
+    const sanitized = sanitizeStoreForPersistence(mat2.store, { stripMediaBinaryMeta: true });
+    const finalNode = sanitized.sessions[sessionId]!.nodes[assistantNodeId]!;
+
+    expect(finalNode.ephemeralFiles).toBeUndefined();
+    const fileRefs = finalNode.parts.filter((p) => p.type === "file_ref");
+    expect(fileRefs).toHaveLength(2);
+    expect(fileRefs[0]).toMatchObject({
+      type: "file_ref",
+      assetId: "file-csv-1",
+      name: "summary.csv",
+      mimeType: "text/csv",
+      kind: "text",
+      textContent: "a,b\n1,2\n",
+      provider: "OpenAI",
+      model: "gpt-6.2-sol",
+      source: "assistant",
+    });
+    expect(fileRefs[1]).toMatchObject({
+      type: "file_ref",
+      assetId: "file-xlsx-2",
+      name: "results.xlsx",
+      kind: "binary",
+      source: "assistant",
+    });
+  });
 });

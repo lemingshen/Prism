@@ -31,6 +31,7 @@ import {
   CopyIcon,
   DownloadIcon,
   EditIcon,
+  EyeIcon,
   FileTextIcon,
   FolderIcon,
   GlobeIcon,
@@ -64,10 +65,22 @@ interface MessageBubbleProps {
   onOpenImage?: (
     src: string,
     alt: string,
-    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+    meta?: {
+      model?: string;
+      provider?: string;
+      rawSvg?: string;
+      kind?: "svg" | "diagram" | "image";
+      sourceElement?: HTMLElement | null;
+    },
   ) => void;
   onSaveImageToNote?: (src: string, alt: string) => void;
   onDownloadImage?: (src: string, alt: string) => void;
+  onDownloadFile?: (file: {
+    filename: string;
+    mimeType: string;
+    dataUrl?: string;
+    textContent?: string;
+  }) => void;
   onSwitchBranch: (delta: -1 | 1) => void;
   onEditUserMessage?: (
     newText: string,
@@ -237,7 +250,13 @@ function ThinkingDisclosure({
   onOpenImage?: (
     src: string,
     alt: string,
-    meta?: { model?: string; provider?: string; rawSvg?: string; kind?: "svg" | "diagram" | "image" },
+    meta?: {
+      model?: string;
+      provider?: string;
+      rawSvg?: string;
+      kind?: "svg" | "diagram" | "image";
+      sourceElement?: HTMLElement | null;
+    },
   ) => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
 }): JSX.Element {
@@ -534,6 +553,390 @@ function formatCost(usd?: number): string | null {
   return `$${usd.toFixed(3)}`;
 }
 
+interface DisplayFileItem {
+  key: string;
+  name: string;
+  mimeType: string;
+  kind: "pdf" | "text" | "binary";
+  byteSize?: number;
+  dataUrl?: string;
+  textContent?: string;
+  model?: string;
+  provider?: string;
+  source?: "user" | "assistant";
+}
+
+function formatFileByteSize(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) {
+    const kb = bytes / 1024;
+    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function getFileBadgeInfo(
+  name: string,
+  mimeType: string,
+  kind: "pdf" | "text" | "binary",
+): { label: string; tone: "pdf" | "data" | "code" | "archive" | "default" } {
+  const dotMatch = name.trim().match(/\.([a-zA-Z0-9]{1,8})$/);
+  let ext = dotMatch?.[1]?.toLowerCase() ?? "";
+  const lowerMime = mimeType.toLowerCase();
+  if (!ext) {
+    if (lowerMime.includes("pdf") || kind === "pdf") ext = "pdf";
+    else if (lowerMime.includes("csv")) ext = "csv";
+    else if (lowerMime.includes("tab-separated")) ext = "tsv";
+    else if (lowerMime.includes("json")) ext = "json";
+    else if (lowerMime.includes("markdown")) ext = "md";
+    else if (lowerMime.includes("python")) ext = "py";
+    else if (lowerMime.includes("html")) ext = "html";
+    else if (lowerMime.includes("xml")) ext = "xml";
+    else if (lowerMime.includes("spreadsheet") || lowerMime.includes("excel")) ext = "xlsx";
+    else if (lowerMime.includes("wordprocessingml") || lowerMime.includes("msword")) ext = "docx";
+    else if (lowerMime.includes("presentationml") || lowerMime.includes("powerpoint")) ext = "pptx";
+    else if (lowerMime.includes("zip")) ext = "zip";
+    else if (lowerMime.startsWith("text/")) ext = "txt";
+  }
+
+  let tone: "pdf" | "data" | "code" | "archive" | "default" = "default";
+  if (ext === "pdf" || kind === "pdf") {
+    tone = "pdf";
+  } else if (
+    ["csv", "tsv", "xls", "xlsx", "ods", "parquet", "feather", "h5", "hdf5", "npy", "npz"].includes(
+      ext,
+    )
+  ) {
+    tone = "data";
+  } else if (
+    [
+      "py",
+      "js",
+      "ts",
+      "tsx",
+      "jsx",
+      "json",
+      "jsonl",
+      "html",
+      "htm",
+      "xml",
+      "yaml",
+      "yml",
+      "toml",
+      "tex",
+      "bib",
+      "sql",
+      "r",
+      "sh",
+      "bash",
+      "css",
+      "scss",
+      "md",
+      "txt",
+      "log",
+      "c",
+      "cpp",
+      "h",
+      "rs",
+      "go",
+      "java",
+      "ipynb",
+    ].includes(ext)
+  ) {
+    tone = "code";
+  } else if (["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].includes(ext)) {
+    tone = "archive";
+  }
+
+  const label = (ext || (kind === "pdf" ? "pdf" : kind === "text" ? "txt" : "file"))
+    .toUpperCase()
+    .slice(0, 5);
+  return { label, tone };
+}
+
+function decodeTextFromDataUrl(dataUrl?: string): string | undefined {
+  if (!dataUrl || !dataUrl.startsWith("data:")) return undefined;
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return undefined;
+  const header = dataUrl.slice(5, commaIdx).toLowerCase();
+  const body = dataUrl.slice(commaIdx + 1);
+  if (!body) return undefined;
+  if (!header.includes(";base64")) {
+    try {
+      return decodeURIComponent(body);
+    } catch {
+      return undefined;
+    }
+  }
+  // Guard UI thread against decoding multi-megabyte text blobs synchronously
+  if (body.length > 350_000) return undefined;
+  try {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function CodeExecutionCard({
+  activity,
+  onCopy,
+}: {
+  activity: ToolActivityRecord;
+  onCopy: (text: string) => void;
+}): JSX.Element | null {
+  const { t } = useI18n();
+  const detail = activity.codeExecution;
+  const codeText = detail?.code?.trim() ?? "";
+  const stdoutText = detail?.stdout?.trim() ?? "";
+  const stderrText = detail?.stderr?.trim() ?? "";
+  const hasCode = codeText.length > 0;
+  const hasStdout = stdoutText.length > 0;
+  const hasStderr = stderrText.length > 0;
+  const [showCode, setShowCode] = useState(!hasStdout && !hasStderr && hasCode);
+  const [copiedKey, setCopiedKey] = useState<"code" | "stdout" | "stderr" | null>(null);
+
+  if (!detail || (!hasCode && !hasStdout && !hasStderr)) {
+    return null;
+  }
+
+  const isError =
+    activity.status === "error" ||
+    (typeof detail.exitCode === "number" && detail.exitCode !== 0) ||
+    Boolean(detail.outcome && detail.outcome !== "OUTCOME_OK");
+
+  const statusClass =
+    activity.status === "running" ? "is-running" : isError ? "is-error" : "is-done";
+  const statusLabel =
+    activity.status === "running"
+      ? "…"
+      : typeof detail.exitCode === "number"
+        ? detail.exitCode === 0
+          ? "✓"
+          : t("msg.codeExecExitCode", { code: detail.exitCode })
+        : isError
+          ? "✕"
+          : "✓";
+
+  const hasVisibleBody = (showCode && hasCode) || hasStdout || hasStderr;
+
+  const handleCopyText = (section: "code" | "stdout" | "stderr", value: string) => {
+    onCopy(value);
+    setCopiedKey(section);
+    setTimeout(() => setCopiedKey((prev) => (prev === section ? null : prev)), 1400);
+  };
+
+  return (
+    <div
+      class={`prism-code-exec-card status-${isError ? "error" : activity.status} ${
+        hasVisibleBody ? "has-body" : ""
+      }`}
+    >
+      <div class="prism-code-exec-head">
+        <div class="prism-code-exec-title-group">
+          <span class="prism-code-exec-icon" aria-hidden="true">
+            <CodeIcon size={12} />
+          </span>
+          <span class="prism-code-exec-title">{activity.name || t("msg.codeExecTitle")}</span>
+          {detail.language && <span class="prism-code-exec-lang">{detail.language}</span>}
+          <span class={`prism-code-exec-status ${statusClass}`}>{statusLabel}</span>
+        </div>
+        {hasCode && (
+          <div class="prism-code-exec-actions">
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              onClick={() => setShowCode((v) => !v)}
+            >
+              <span>{showCode ? t("msg.codeExecHideCode") : t("msg.codeExecShowCode")}</span>
+            </button>
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={t("common.copy")}
+              onClick={() => handleCopyText("code", detail.code!)}
+            >
+              {copiedKey === "code" ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {showCode && hasCode && (
+        <div class="prism-code-exec-section">
+          <pre class="prism-code-exec-pre">
+            <code>{detail.code}</code>
+          </pre>
+        </div>
+      )}
+
+      {hasStdout && (
+        <div class="prism-code-exec-section">
+          <div class="prism-code-exec-subbar">
+            <span>{t("msg.codeExecOutput")}</span>
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={t("common.copy")}
+              onClick={() => handleCopyText("stdout", detail.stdout!)}
+            >
+              {copiedKey === "stdout" ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+          </div>
+          <pre class="prism-code-exec-pre">{detail.stdout}</pre>
+        </div>
+      )}
+
+      {hasStderr && (
+        <div class="prism-code-exec-section">
+          <div class="prism-code-exec-subbar is-error">
+            <span>{t("msg.codeExecError")}</span>
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={t("common.copy")}
+              onClick={() => handleCopyText("stderr", detail.stderr!)}
+            >
+              {copiedKey === "stderr" ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+          </div>
+          <pre class="prism-code-exec-pre is-stderr">{detail.stderr}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChatFileCard({
+  file,
+  onCopy,
+  onDownloadFile,
+}: {
+  file: DisplayFileItem;
+  onCopy: (text: string) => void;
+  onDownloadFile?: MessageBubbleProps["onDownloadFile"];
+}): JSX.Element {
+  const { t } = useI18n();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [copiedFile, setCopiedFile] = useState(false);
+
+  const previewText =
+    file.textContent !== undefined
+      ? file.textContent
+      : file.kind === "text"
+        ? decodeTextFromDataUrl(file.dataUrl)
+        : undefined;
+  const canPreview = Boolean(previewText && previewText.length > 0);
+  const canSave = Boolean(file.dataUrl || previewText !== undefined);
+  const badge = getFileBadgeInfo(file.name, file.mimeType, file.kind);
+  const sizeLabel = formatFileByteSize(file.byteSize);
+  const modelLabel = file.model
+    ? file.provider
+      ? `${file.provider} · ${file.model}`
+      : file.model
+    : "";
+
+  const handleSave = () => {
+    if (!canSave) return;
+    if (onDownloadFile) {
+      onDownloadFile({
+        filename: file.name,
+        mimeType: file.mimeType,
+        dataUrl: file.dataUrl,
+        textContent: previewText,
+      });
+      return;
+    }
+    const href =
+      file.dataUrl ||
+      (previewText !== undefined
+        ? `data:${file.mimeType || "text/plain"};charset=utf-8,${encodeURIComponent(previewText)}`
+        : "");
+    if (!href) return;
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = file.name || "prism-output.txt";
+    a.click();
+  };
+
+  return (
+    <div class="prism-file-card">
+      <div class="prism-file-card-head">
+        <span class={`prism-file-ext-badge tone-${badge.tone}`} aria-hidden="true">
+          {badge.label}
+        </span>
+        <div class="prism-file-card-meta">
+          <span class="prism-file-card-name" title={file.name}>
+            {file.name}
+          </span>
+          <div class="prism-file-card-sub">
+            {sizeLabel ? <span>{sizeLabel}</span> : file.mimeType ? <span>{file.mimeType}</span> : null}
+            {modelLabel && (
+              <span class="prism-file-card-model" title={modelLabel}>
+                <SparklesIcon size={10} />
+                <span>{t("msg.generatedWithModel", { model: modelLabel })}</span>
+              </span>
+            )}
+          </div>
+        </div>
+        <div class="prism-file-card-actions">
+          {canPreview && (
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}
+              onClick={() => setPreviewOpen((v) => !v)}
+            >
+              <EyeIcon size={11} />
+              <span>{previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}</span>
+            </button>
+          )}
+          {canPreview && (
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={t("msg.copyFileContent")}
+              onClick={() => {
+                onCopy(previewText!);
+                setCopiedFile(true);
+                setTimeout(() => setCopiedFile(false), 1400);
+              }}
+            >
+              {copiedFile ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+            </button>
+          )}
+          {canSave && (
+            <button
+              type="button"
+              class="prism-img-bar-btn"
+              title={t("msg.downloadFile")}
+              onClick={handleSave}
+            >
+              <DownloadIcon size={11} />
+              <span>{t("common.save")}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {previewOpen && canPreview && (
+        <div class="prism-file-preview-wrap">
+          <pre class="prism-file-preview-pre">
+            {previewText!.length > 24_000
+              ? `${previewText!.slice(0, 24_000)}\n…`
+              : previewText}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MessageBubble({
   node,
   siblingInfo,
@@ -549,6 +952,7 @@ export function MessageBubble({
   onOpenImage,
   onSaveImageToNote,
   onDownloadImage,
+  onDownloadFile,
   onSwitchBranch,
   onEditUserMessage,
   mentionCandidates = [],
@@ -813,6 +1217,8 @@ export function MessageBubble({
     provider?: string;
   }> = [];
   const displayAudioUrls: Array<{ src: string; label: string; transcript?: string }> = [];
+  const displayFiles: DisplayFileItem[] = [];
+  const seenFileAssetIds = new Set<string>();
   if (node.ephemeralImages) {
     node.ephemeralImages.forEach((img, idx) => {
       displayImageUrls.push({
@@ -820,6 +1226,23 @@ export function MessageBubble({
         alt: img.caption?.trim() || `Generated output ${idx + 1}`,
         model: img.model ?? fallbackImageAttribution.model,
         provider: img.provider ?? (img.model ? undefined : fallbackImageAttribution.provider),
+      });
+    });
+  }
+  if (node.ephemeralFiles) {
+    node.ephemeralFiles.forEach((file, idx) => {
+      if (file.assetId) seenFileAssetIds.add(file.assetId);
+      displayFiles.push({
+        key: file.assetId ?? `ephem-file-${idx}-${file.name}`,
+        name: file.name,
+        mimeType: file.mimeType,
+        kind: file.kind,
+        byteSize: file.byteSize,
+        dataUrl: file.dataBase64 ? `data:${file.mimeType};base64,${file.dataBase64}` : undefined,
+        textContent: file.textContent,
+        model: file.model,
+        provider: file.provider,
+        source: node.role === "assistant" ? "assistant" : "user",
       });
     });
   }
@@ -850,13 +1273,38 @@ export function MessageBubble({
           });
         }
       }
+    } else if (part.type === "file_ref") {
+      if (seenFileAssetIds.has(part.assetId)) continue;
+      seenFileAssetIds.add(part.assetId);
+      displayFiles.push({
+        key: part.assetId,
+        name: part.name,
+        mimeType: part.mimeType,
+        kind: part.kind,
+        byteSize: part.byteSize,
+        dataUrl: mediaDataUrls?.[part.assetId],
+        textContent: part.textContent,
+        model: part.model,
+        provider: part.provider,
+        source: part.source ?? (node.role === "assistant" ? "assistant" : "user"),
+      });
     }
   }
+
+  const codeExecutionActivities = (node.toolActivities ?? []).filter((act) =>
+    Boolean(
+      act.codeExecution &&
+        (act.codeExecution.code?.trim() ||
+          act.codeExecution.stdout?.trim() ||
+          act.codeExecution.stderr?.trim()),
+    ),
+  );
 
   const canConfirmEdit =
     editHasText ||
     editImages.length > 0 ||
     displayImageUrls.length > 0 ||
+    displayFiles.length > 0 ||
     editCommands.length > 0;
 
   const handleConfirmEdit = () => {
@@ -865,6 +1313,7 @@ export function MessageBubble({
       trimmed.length > 0 ||
       editImages.length > 0 ||
       displayImageUrls.length > 0 ||
+      displayFiles.length > 0 ||
       editCommands.length > 0;
     if (!canSubmit) {
       return;
@@ -1100,7 +1549,23 @@ export function MessageBubble({
                     src={img.src}
                     alt={img.alt}
                     title={t("composer.zoomImage", { name: img.alt })}
-                    onClick={() => onOpenImage?.(img.src, img.alt)}
+                    onClick={(e) =>
+                      onOpenImage?.(img.src, img.alt, {
+                        sourceElement: e.currentTarget,
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            )}
+            {displayFiles.length > 0 && (
+              <div class="prism-output-files is-user-files">
+                {displayFiles.map((file) => (
+                  <ChatFileCard
+                    key={file.key}
+                    file={file}
+                    onCopy={onCopy}
+                    onDownloadFile={onDownloadFile}
                   />
                 ))}
               </div>
@@ -1185,6 +1650,14 @@ export function MessageBubble({
           />
         )}
 
+        {codeExecutionActivities.length > 0 && (
+          <div class="prism-code-exec-stack">
+            {codeExecutionActivities.map((act) => (
+              <CodeExecutionCard key={act.id} activity={act} onCopy={onCopy} />
+            ))}
+          </div>
+        )}
+
         {content ? (
           <MarkdownRenderer
             content={content}
@@ -1198,7 +1671,10 @@ export function MessageBubble({
           />
         ) : (
           isStreaming &&
-          !hasThinkingDisclosure && (
+          !hasThinkingDisclosure &&
+          codeExecutionActivities.length === 0 &&
+          displayImageUrls.length === 0 &&
+          displayFiles.length === 0 && (
             <span class="prism-waiting-label">{t("msg.connecting")}</span>
           )
         )}
@@ -1211,11 +1687,14 @@ export function MessageBubble({
                   class="prism-output-image"
                   src={img.src}
                   alt={img.alt}
+                  data-prism-model={img.model}
+                  data-prism-provider={img.provider}
                   title={t("composer.zoomImage", { name: img.alt })}
-                  onClick={() =>
+                  onClick={(e) =>
                     onOpenImage?.(img.src, img.alt, {
                       model: img.model,
                       provider: img.provider,
+                      sourceElement: e.currentTarget,
                     })
                   }
                 />
@@ -1272,6 +1751,19 @@ export function MessageBubble({
                   </div>
                 </div>
               </div>
+            ))}
+          </div>
+        )}
+
+        {displayFiles.length > 0 && (
+          <div class="prism-output-files">
+            {displayFiles.map((file) => (
+              <ChatFileCard
+                key={file.key}
+                file={file}
+                onCopy={onCopy}
+                onDownloadFile={onDownloadFile}
+              />
             ))}
           </div>
         )}

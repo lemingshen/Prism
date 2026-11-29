@@ -335,4 +335,62 @@ describe("Global Chat Search Index & Query Engine (FR-12.4)", () => {
     expect(hitSession.matchIsOnActiveBranch).toBe(false);
     expect(hitSession.matchLength).toBe("tau=0.07".length);
   });
+
+  it("indexes uploaded/generated file names, media captions, and code execution outputs for global search", () => {
+    const store = createEmptyStore("PAPER_FILES", "paper", 1_000);
+    const sid = store.activeSessionId!;
+    let sess = store.sessions[sid]!;
+    const u1 = appendNode(sess, {
+      parentId: null,
+      role: "user",
+      parts: [
+        {
+          type: "file_ref",
+          assetId: "f-xlsx",
+          name: "ablation_metrics.xlsx",
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          kind: "binary",
+          source: "user",
+        },
+      ],
+      now: 1_010,
+    });
+    sess = u1.session;
+    const a1 = appendNode(sess, {
+      parentId: u1.node.id,
+      role: "assistant",
+      parts: [
+        { type: "markdown", text: "Computed summary plot." },
+        { type: "media_ref", assetId: "img-roc", mimeType: "image/png", caption: "roc_curve_v2.png" },
+        {
+          type: "file_ref",
+          assetId: "f-py",
+          name: "fit_curve.py",
+          mimeType: "text/x-python",
+          kind: "text",
+          source: "assistant",
+        },
+      ],
+      toolActivities: [
+        {
+          id: "ci-idx-1",
+          name: "Code Execution",
+          status: "done",
+          codeExecution: { language: "python", stdout: "AUC_SCORE=0.9812" },
+        },
+      ],
+      now: 1_020,
+    });
+    sess = a1.session;
+    store.sessions[sid] = sess;
+
+    const idx = upsertStoreInChatSearchIndex(createEmptyChatSearchIndex(), store, {
+      paperTitle: "File Search Paper",
+    });
+
+    expect(searchChatIndex(idx, "ablation_metrics.xlsx")).toHaveLength(1);
+    expect(searchChatIndex(idx, "roc_curve_v2.png")).toHaveLength(1);
+    expect(searchChatIndex(idx, "fit_curve.py")).toHaveLength(1);
+    expect(searchChatIndex(idx, "AUC_SCORE=0.9812")).toHaveLength(1);
+  });
 });

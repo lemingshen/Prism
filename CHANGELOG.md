@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+### Added
+- **Native Code Execution & Full Chat File Support:**
+  - Enabled reliable invocation and full-modality result capture for built-in provider Code Execution / Code Interpreter tools across OpenAI Responses (`code_interpreter` with `code_interpreter_call.outputs`), Anthropic Claude (`code_execution_20250825` + Files API metadata/content download), and Google Gemini (`codeExecution` with multi-image and file `inlineData` support).
+  - Added inline **Code Execution** cards in assistant messages displaying collapsible source code, `stdout` / `stderr` console blocks, language pills, exit codes, and one-click copy buttons.
+  - Added interactive **File Cards** in both assistant and user chat bubbles for generated and uploaded files (`.csv`, `.py`, `.json`, `.pdf`, `.xlsx`, `.docx`, `.pptx`, `.zip`, `.parquet`, etc.) with color-coded extension badges, byte sizes, model attribution, inline text/code Preview & Copy, and Zotero native Save FilePicker dialogs.
+  - Expanded user file uploads and drag-and-drop to support common research & office binary files (up to 15 MB) alongside images, PDFs, and text/code documents.
+- **Visual Preview Window `<` / `>` Gallery Navigation:**
+  - Added left/right edge `<` / `>` arrows, a toolbar `current / total` counter, and keyboard shortcuts (`←`, `→`, `Home`, `End`) to browse sequentially across all images, charts, Mermaid/Graphviz diagrams, and SVGs in the active conversation.
+
+### Changed
+- **Flexible Provider Model Management:**
+  - Upgraded **Settings → API Providers** so users can freely add and remove (`×`) fetched or custom models per provider (with one-click reset to defaults), cleanly persisted across settings backups and respected in both the sidebar model selector and Model Routing.
+
+### Fixed
+- **Lossless Chat Object & File Persistence and Multi-Device Sync:**
+  - Persisted full original bytes for all user-uploaded files (including text/CSV files over 32 KB and binary uploads) and agent-generated files as synced Zotero `_ai_chat_media` attachments with preserved real file extensions, race-free mid-stream local buffering, and complete orphan cleanup on deletion in both Attachment and Note storage modes.
+  - Preserved `usage.reasoningTokens`, `errorCode` / `errorAction` recovery metadata, `pdf_crop_ref` parts, and `codeExecution` tool activities across persistence, cross-device merges, Markdown/Note exports, and Global Chat Search indexing.
+- **Multilingual Documentation Navigation URLs:**
+  - Fixed doubled locale prefixes (`/zh-CN/zh-CN/...`, `/zh-HK/zh-HK/...`, `/ja-JP/ja-JP/...`, `/ko-KR/ko-KR/...`) in Rspress `_nav.json` links across all 4 non-English documentation editions.
+
 ## [1.3.0] - 2026-11-28
 
 ### Added

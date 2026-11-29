@@ -12,8 +12,14 @@ import {
   type HostToUiMessage,
   type ThemeSnapshot,
   type UiToHostMessage,
-  type VisualPreviewPayload,
+  type VisualPreviewItem,
 } from "../core/types";
+import {
+  formatVisualPreviewDocumentTitle,
+  getVisualPreviewNavState,
+  normalizeVisualPreviewGallery,
+  stepVisualPreviewIndex,
+} from "../core/visualPreviewGallery";
 import {
   exportSvgElementToDataUrl,
   rasterizeSvgDataUrlToPng,
@@ -21,6 +27,8 @@ import {
 } from "./components/DiagramRenderer";
 import {
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CloseIcon,
   CopyIcon,
   DownloadIcon,
@@ -122,7 +130,9 @@ function clampZoom(z: number): number {
 }
 
 export function VisualPreviewApp(): JSX.Element {
-  const [payload, setPayload] = useState<VisualPreviewPayload | null>(null);
+  const [galleryItems, setGalleryItems] = useState<VisualPreviewItem[]>([]);
+  const [activeIndex, setActiveIndex] = useState<number>(0);
+  const [galleryGen, setGalleryGen] = useState<number>(0);
   const [uiLocale, setUiLocale] = useState<UiLocalePreference>("auto");
   const [zoteroLocale, setZoteroLocale] = useState<string>("en-US");
   const [zoom, setZoom] = useState<number>(1);
@@ -136,6 +146,7 @@ export function VisualPreviewApp(): JSX.Element {
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const dragOriginRef = useRef<{
     pointerId: number;
     startX: number;
@@ -144,6 +155,12 @@ export function VisualPreviewApp(): JSX.Element {
     panY: number;
   } | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  const activeItem = galleryItems[activeIndex] ?? null;
+  const nav = useMemo(
+    () => getVisualPreviewNavState(activeIndex, galleryItems.length),
+    [activeIndex, galleryItems.length],
+  );
 
   const resolvedLocale = useMemo(
     () => resolveUiLocale(uiLocale, zoteroLocale),
@@ -162,30 +179,81 @@ export function VisualPreviewApp(): JSX.Element {
     }, 3200);
   }, []);
 
-  const computeFitScale = useCallback(
-    (dims: { width: number; height: number } | null): number => {
+  const computeFitScaleFor = useCallback(
+    (
+      dims: { width: number; height: number } | null,
+      isVector: boolean,
+      hasGallery: boolean,
+    ): number => {
       const vp = viewportRef.current;
       if (!vp || !dims || dims.width <= 0 || dims.height <= 0) return 1;
-      const availW = Math.max(200, vp.clientWidth - 64);
-      const availH = Math.max(160, vp.clientHeight - 64);
+      const horizontalMargin = hasGallery ? 140 : 64;
+      const availW = Math.max(200, vp.clientWidth - horizontalMargin);
+      const availH = Math.max(160, vp.clientHeight - 72);
       const ratio = Math.min(availW / dims.width, availH / dims.height);
       // Scale small vector SVGs up to 2.2x for crisp legibility; keep raster images at most 1x on auto-fit
-      const maxAutoFit = payload?.rawSvg ? 2.2 : 1;
+      const maxAutoFit = isVector ? 2.2 : 1;
       return clampZoom(Math.min(maxAutoFit, Math.max(MIN_ZOOM, ratio)));
     },
-    [payload?.rawSvg],
+    [],
+  );
+
+  const applyMeasuredDimensions = useCallback(
+    (dims: { width: number; height: number }) => {
+      const nextFit = computeFitScaleFor(dims, Boolean(activeItem?.rawSvg), nav.hasGallery);
+      setNaturalSize(dims);
+      setFitScale(nextFit);
+      setZoom(nextFit);
+      setPan({ x: 0, y: 0 });
+    },
+    [activeItem?.rawSvg, computeFitScaleFor, nav.hasGallery],
   );
 
   const resetToFit = useCallback(
     (dims?: { width: number; height: number } | null) => {
       const targetDims = dims ?? naturalSize;
-      const next = computeFitScale(targetDims);
+      const next = computeFitScaleFor(targetDims, Boolean(activeItem?.rawSvg), nav.hasGallery);
       setFitScale(next);
       setZoom(next);
       setPan({ x: 0, y: 0 });
     },
-    [computeFitScale, naturalSize],
+    [activeItem?.rawSvg, computeFitScaleFor, naturalSize, nav.hasGallery],
   );
+
+  const navigateToIndex = useCallback(
+    (nextIndex: number) => {
+      if (galleryItems.length <= 1) return;
+      const clamped = Math.max(0, Math.min(galleryItems.length - 1, nextIndex));
+      if (clamped === activeIndex) return;
+      dragOriginRef.current = null;
+      setIsDragging(false);
+      setNaturalSize(null);
+      setZoom(1);
+      setFitScale(1);
+      setPan({ x: 0, y: 0 });
+      setCopied(false);
+      setActiveIndex(clamped);
+    },
+    [activeIndex, galleryItems.length],
+  );
+
+  const stepGallery = useCallback(
+    (delta: -1 | 1) => {
+      if (galleryItems.length <= 1) return;
+      const next = stepVisualPreviewIndex(activeIndex, galleryItems.length, delta);
+      navigateToIndex(next);
+    },
+    [activeIndex, galleryItems.length, navigateToIndex],
+  );
+
+  useEffect(() => {
+    document.title = formatVisualPreviewDocumentTitle(
+      activeItem?.title,
+      tr("preview.windowTitle"),
+      activeIndex,
+      galleryItems.length,
+    );
+  }, [activeItem?.title, activeIndex, galleryItems.length, tr]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -213,13 +281,18 @@ export function VisualPreviewApp(): JSX.Element {
           break;
         }
         case "host:visualPreviewData": {
-          setPayload(data.payload);
+          const normalized = normalizeVisualPreviewGallery(data.payload);
+          dragOriginRef.current = null;
+          setIsDragging(false);
+          setGalleryItems(normalized.items);
+          setActiveIndex(normalized.activeIndex);
+          setGalleryGen((g) => g + 1);
           setNaturalSize(null);
+          setZoom(1);
+          setFitScale(1);
           setPan({ x: 0, y: 0 });
+          setCopied(false);
           setBgMode("auto");
-          document.title = data.payload.title
-            ? `${data.payload.title} — ${tr("preview.windowTitle")}`
-            : tr("preview.windowTitle");
           break;
         }
         case "host:saveImageNoteResult": {
@@ -245,24 +318,28 @@ export function VisualPreviewApp(): JSX.Element {
         window.clearTimeout(noticeTimerRef.current);
       }
     };
-  }, [showNotice, tr]);
+  }, [showNotice]);
 
+  // Safety check for already-cached raster images whose onLoad may settle immediately
   useEffect(() => {
-    if (!naturalSize) return;
-    resetToFit(naturalSize);
-  }, [naturalSize, resetToFit]);
+    if (!activeItem || activeItem.rawSvg || naturalSize) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      applyMeasuredDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }, [activeItem, activeIndex, galleryGen, naturalSize, applyMeasuredDimensions]);
 
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (naturalSize) {
-        setFitScale(computeFitScale(naturalSize));
+        setFitScale(computeFitScaleFor(naturalSize, Boolean(activeItem?.rawSvg), nav.hasGallery));
       }
     });
     observer.observe(vp);
     return () => observer.disconnect();
-  }, [naturalSize, computeFitScale]);
+  }, [activeItem?.rawSvg, computeFitScaleFor, naturalSize, nav.hasGallery]);
 
   const stepZoom = useCallback((factor: number) => {
     setZoom((prev) => clampZoom(prev * factor));
@@ -273,6 +350,18 @@ export function VisualPreviewApp(): JSX.Element {
       if (e.key === "Escape") {
         e.preventDefault();
         window.close();
+      } else if (e.key === "ArrowLeft" && nav.hasGallery) {
+        e.preventDefault();
+        stepGallery(-1);
+      } else if (e.key === "ArrowRight" && nav.hasGallery) {
+        e.preventDefault();
+        stepGallery(1);
+      } else if (e.key === "Home" && nav.hasGallery) {
+        e.preventDefault();
+        navigateToIndex(0);
+      } else if (e.key === "End" && nav.hasGallery) {
+        e.preventDefault();
+        navigateToIndex(galleryItems.length - 1);
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         stepZoom(1.2);
@@ -290,11 +379,7 @@ export function VisualPreviewApp(): JSX.Element {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [resetToFit, stepZoom]);
-
-  const handleSvgMeasured = useCallback((dims: { width: number; height: number }) => {
-    setNaturalSize(dims);
-  }, []);
+  }, [galleryItems.length, nav.hasGallery, navigateToIndex, resetToFit, stepGallery, stepZoom]);
 
   const handleWheel = (e: WheelEvent) => {
     e.preventDefault();
@@ -304,6 +389,7 @@ export function VisualPreviewApp(): JSX.Element {
 
   const handlePointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
     const target = e.currentTarget as HTMLDivElement;
     try {
       target.setPointerCapture(e.pointerId);
@@ -341,7 +427,8 @@ export function VisualPreviewApp(): JSX.Element {
     }
   };
 
-  const handleDoubleClick = () => {
+  const handleDoubleClick = (e: MouseEvent) => {
+    if ((e.target as HTMLElement | null)?.closest("button")) return;
     const isNearFit = Math.abs(zoom - fitScale) < 0.08 && Math.abs(pan.x) < 6 && Math.abs(pan.y) < 6;
     if (isNearFit) {
       setZoom(clampZoom(Math.max(fitScale * 1.75, 1.75)));
@@ -352,12 +439,12 @@ export function VisualPreviewApp(): JSX.Element {
   };
 
   const getExportableSource = (): { dataUrl: string; width: number; height: number } | null => {
-    if (!payload) return null;
-    if (payload.rawSvg) {
+    if (!activeItem) return null;
+    if (activeItem.rawSvg) {
       const liveSvg = contentRef.current?.querySelector("svg") as SVGSVGElement | null;
       if (liveSvg) {
         const exported = exportSvgElementToDataUrl(liveSvg, {
-          preserveOriginalBackdrop: payload.kind === "svg",
+          preserveOriginalBackdrop: activeItem.kind === "svg",
         });
         if (exported) {
           return { dataUrl: exported.dataUrl, width: exported.width, height: exported.height };
@@ -365,7 +452,7 @@ export function VisualPreviewApp(): JSX.Element {
       }
     }
     return {
-      dataUrl: payload.src,
+      dataUrl: activeItem.src,
       width: naturalSize?.width ?? 800,
       height: naturalSize?.height ?? 600,
     };
@@ -383,25 +470,25 @@ export function VisualPreviewApp(): JSX.Element {
 
   const handleDownload = () => {
     const srcObj = getExportableSource();
-    if (!srcObj || !payload) return;
+    if (!srcObj || !activeItem) return;
     const posted = postToHost({
       channel: BRIDGE_CHANNEL,
       type: "ui:downloadImage",
       src: srcObj.dataUrl,
-      filenameHint: payload.title,
+      filenameHint: activeItem.title,
     });
     if (!posted) {
       const a = document.createElement("a");
       a.href = srcObj.dataUrl;
       const ext = srcObj.dataUrl.startsWith("data:image/svg+xml") ? "svg" : "png";
-      a.download = `${payload.title.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-visual"}.${ext}`;
+      a.download = `${activeItem.title.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-visual"}.${ext}`;
       a.click();
     }
   };
 
   const handleSaveToNote = async () => {
     const srcObj = getExportableSource();
-    if (!srcObj || !payload) return;
+    if (!srcObj || !activeItem) return;
     let finalDataUrl = srcObj.dataUrl;
     if (finalDataUrl.startsWith("data:image/svg+xml")) {
       const png = await rasterizeSvgDataUrlToPng(finalDataUrl, srcObj.width, srcObj.height);
@@ -412,8 +499,8 @@ export function VisualPreviewApp(): JSX.Element {
       channel: BRIDGE_CHANNEL,
       type: "ui:saveImageToNote",
       dataUrl: finalDataUrl,
-      caption: payload.title,
-      itemKey: payload.itemKey,
+      caption: activeItem.title,
+      itemKey: activeItem.itemKey,
     });
   };
 
@@ -427,17 +514,22 @@ export function VisualPreviewApp(): JSX.Element {
             <span class="prism-preview-brand-icon" aria-hidden="true">
               <PrismIcon size={15} />
             </span>
-            <span class="prism-preview-title" title={payload?.title ?? tr("preview.windowTitle")}>
-              {payload?.title ?? tr("preview.windowTitle")}
+            <span class="prism-preview-title" title={activeItem?.title ?? tr("preview.windowTitle")}>
+              {activeItem?.title ?? tr("preview.windowTitle")}
             </span>
-            {payload?.model && (
+            {nav.hasGallery && (
+              <span class="prism-preview-counter" aria-live="polite">
+                {nav.positionLabel}
+              </span>
+            )}
+            {activeItem?.model && (
               <span class="prism-lightbox-model-badge">
                 <SparklesIcon size={11} />
                 <span>
                   {tr("msg.generatedWithModel", {
-                    model: payload.provider
-                      ? `${payload.provider} · ${payload.model}`
-                      : payload.model,
+                    model: activeItem.provider
+                      ? `${activeItem.provider} · ${activeItem.model}`
+                      : activeItem.model,
                   })}
                 </span>
               </span>
@@ -511,7 +603,7 @@ export function VisualPreviewApp(): JSX.Element {
                 onClick={() => {
                   void handleCopy();
                 }}
-                disabled={!payload}
+                disabled={!activeItem}
               >
                 {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                 <span>{copied ? tr("common.copied") : tr("common.copy")}</span>
@@ -523,7 +615,7 @@ export function VisualPreviewApp(): JSX.Element {
                 onClick={() => {
                   void handleSaveToNote();
                 }}
-                disabled={!payload}
+                disabled={!activeItem}
               >
                 <NoteIcon size={12} />
                 <span>{tr("msg.saveToNote")}</span>
@@ -533,7 +625,7 @@ export function VisualPreviewApp(): JSX.Element {
                 class="prism-preview-btn is-primary"
                 title={tr("msg.downloadImage")}
                 onClick={handleDownload}
-                disabled={!payload}
+                disabled={!activeItem}
               >
                 <DownloadIcon size={12} />
                 <span>{tr("common.save")}</span>
@@ -550,42 +642,80 @@ export function VisualPreviewApp(): JSX.Element {
           </div>
         </header>
 
-        <main
-          ref={viewportRef}
-          class={`prism-preview-viewport bg-${bgMode} ${isDragging ? "is-dragging" : ""}`}
-          onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onDblClick={handleDoubleClick}
-        >
-          {payload && (
-            <div
-              ref={contentRef}
-              class="prism-preview-canvas"
-              style={{
-                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-              }}
-            >
-              {payload.rawSvg ? (
-                <SafeSvgHost rawSvg={payload.rawSvg} onMeasured={handleSvgMeasured} />
-              ) : (
-                <img
-                  key={payload.src.slice(0, 80)}
-                  src={payload.src}
-                  alt={payload.title}
-                  class="prism-preview-raster-img"
-                  draggable={false}
-                  onLoad={(e) => {
-                    const img = e.currentTarget;
-                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
-                    }
-                  }}
-                />
-              )}
-            </div>
+        <div class={`prism-preview-stage bg-${bgMode}`}>
+          <main
+            ref={viewportRef}
+            class={`prism-preview-viewport bg-${bgMode} ${isDragging ? "is-dragging" : ""}`}
+            onWheel={handleWheel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDblClick={handleDoubleClick}
+          >
+            {activeItem && (
+              <div
+                ref={contentRef}
+                class={`prism-preview-canvas ${naturalSize ? "" : "is-measuring"}`}
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                }}
+              >
+                {activeItem.rawSvg ? (
+                  <SafeSvgHost
+                    key={`svg-${galleryGen}-${activeIndex}`}
+                    rawSvg={activeItem.rawSvg}
+                    onMeasured={applyMeasuredDimensions}
+                  />
+                ) : (
+                  <img
+                    ref={imgRef}
+                    key={`img-${galleryGen}-${activeIndex}`}
+                    src={activeItem.src}
+                    alt={activeItem.title}
+                    class="prism-preview-raster-img"
+                    draggable={false}
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        applyMeasuredDimensions({
+                          width: img.naturalWidth,
+                          height: img.naturalHeight,
+                        });
+                      }
+                    }}
+                    onError={() => {
+                      applyMeasuredDimensions({ width: 640, height: 400 });
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </main>
+
+          {nav.hasGallery && (
+            <>
+              <button
+                type="button"
+                class="prism-preview-nav-btn is-prev"
+                title={`${tr("preview.prevVisual")} (←)`}
+                aria-label={tr("preview.prevVisual")}
+                disabled={!nav.canGoPrev}
+                onClick={() => stepGallery(-1)}
+              >
+                <ChevronLeftIcon size={20} />
+              </button>
+              <button
+                type="button"
+                class="prism-preview-nav-btn is-next"
+                title={`${tr("preview.nextVisual")} (→)`}
+                aria-label={tr("preview.nextVisual")}
+                disabled={!nav.canGoNext}
+                onClick={() => stepGallery(1)}
+              >
+                <ChevronRightIcon size={20} />
+              </button>
+            </>
           )}
 
           {notice && (
@@ -594,8 +724,10 @@ export function VisualPreviewApp(): JSX.Element {
             </div>
           )}
 
-          <div class="prism-preview-hint">{tr("preview.dragHint")}</div>
-        </main>
+          <div class="prism-preview-hint">
+            {nav.hasGallery ? tr("preview.dragHintGallery") : tr("preview.dragHint")}
+          </div>
+        </div>
       </div>
     </I18nProvider>
   );

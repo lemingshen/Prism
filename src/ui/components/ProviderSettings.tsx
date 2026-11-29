@@ -46,6 +46,7 @@ import {
   resolveEffectivePaperStarters,
 } from "../../core/starterPrompts";
 import {
+  addModelToProviderCuration,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
@@ -56,9 +57,13 @@ import {
   OTHER_ENDPOINT_TEMPLATES,
   PROVIDER_CATEGORY_ORDER,
   PROVIDER_CATEGORY_PRESETS,
+  removeModelFromProviderCuration,
+  resetProviderModelCuration,
   resolveApiStyle,
   resolveModelCapabilities,
+  resolveProviderEditorModels,
   sanitizeAddedModels,
+  sanitizeHiddenModels,
   sanitizeModelContextWindows,
   type OtherEndpointTemplate,
 } from "../../core/providers/catalog";
@@ -262,6 +267,7 @@ interface EditorDraft {
   model: string;
   modelManuallyEdited: boolean;
   addedModels: string[];
+  hiddenModels: string[];
   modelContextWindows?: Record<string, number>;
   apiKeyRequired: boolean;
   apiKeyInput: string;
@@ -320,6 +326,7 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
     model: "",
     modelManuallyEdited: false,
     addedModels: [],
+    hiddenModels: [],
     apiKeyRequired: preset.apiKeyRequired,
     apiKeyInput: "",
     clearSavedKey: false,
@@ -353,6 +360,7 @@ function createDraftFromProfile(profile: ProviderProfileSummary): EditorDraft {
     model: profile.model,
     modelManuallyEdited: true,
     addedModels: [...(profile.addedModels ?? [])],
+    hiddenModels: [...(profile.hiddenModels ?? [])],
     modelContextWindows: profile.modelContextWindows
       ? { ...profile.modelContextWindows }
       : undefined,
@@ -412,13 +420,17 @@ function draftToSaveInput(
     ...(fetchedModelContextWindows ?? {}),
   });
 
+  const trimmedModel = draft.model.trim();
+  const cleanedHidden = sanitizeHiddenModels(
+    draft.hiddenModels.filter((m) => m.trim() !== trimmedModel),
+  );
   const profile: ProviderProfile = {
     id: draft.id,
     name: draft.name.trim() || preset.defaultName,
     category: draft.category,
     apiStyle,
     baseUrl: effectiveBaseUrl,
-    model: draft.model.trim(),
+    model: trimmedModel,
     apiKeyRequired: draft.category === "other" ? draft.apiKeyRequired : true,
     maxContextTokens:
       draft.maxContextTokens.trim() && Number(draft.maxContextTokens) >= 2048
@@ -432,6 +444,7 @@ function draftToSaveInput(
     capabilitiesOverride: draftToCapabilitiesOverride(draft),
     modelContextWindows: mergedModelContextWindows,
     addedModels: sanitizeAddedModels(draft.addedModels),
+    hiddenModels: cleanedHidden,
   };
 
   let apiKey: string | undefined;
@@ -855,8 +868,13 @@ export function ProviderSettings({
     setDraft((prev) => {
       if (!prev || prev.id !== activeDraftId) return prev;
       const cur = prev.model.trim();
+      const editorState = resolveProviderEditorModels(
+        liveList,
+        prev.addedModels,
+        prev.hiddenModels,
+      );
       if (!cur || (!prev.modelManuallyEdited && !liveList.includes(cur))) {
-        return { ...prev, model: liveList[0] ?? "" };
+        return { ...prev, model: editorState.visibleModels[0] ?? liveList[0] ?? "" };
       }
       return prev;
     });
@@ -906,6 +924,7 @@ export function ProviderSettings({
       model: "",
       modelManuallyEdited: false,
       addedModels: [],
+      hiddenModels: [],
       apiKeyInput: draft.isNew ? "" : draft.apiKeyInput,
       apiKeyRequired: nextPreset.apiKeyRequired,
     });
@@ -925,34 +944,76 @@ export function ProviderSettings({
       model: draft.isNew ? "" : draft.model,
       modelManuallyEdited: draft.isNew ? false : draft.modelManuallyEdited,
       addedModels: draft.isNew ? [] : draft.addedModels,
+      hiddenModels: draft.isNew ? [] : draft.hiddenModels,
       apiKeyRequired: tpl.apiKeyRequired,
     });
   };
 
-  const addExtraModelToDraft = (rawModelId: string) => {
+  const addExtraModelToDraft = (
+    rawModelId: string,
+    options?: { fromFetchedList?: boolean; forceSelect?: boolean },
+  ) => {
     const cleaned = rawModelId.trim().slice(0, 120);
     if (!cleaned) return;
     setDraft((prev) => {
       if (!prev) return prev;
-      const nextAdded = prev.addedModels.includes(cleaned)
-        ? prev.addedModels
-        : [...prev.addedModels, cleaned].slice(0, 50);
+      const liveList = modelsResults[prev.id]?.ok ? modelsResults[prev.id]!.models : [];
+      const next = addModelToProviderCuration(
+        cleaned,
+        {
+          liveModels: liveList,
+          addedModels: prev.addedModels,
+          hiddenModels: prev.hiddenModels,
+          currentModel: prev.model,
+        },
+        { forceSelect: options?.forceSelect },
+      );
       return {
         ...prev,
-        model: cleaned,
+        model: next.model,
         modelManuallyEdited: true,
-        addedModels: nextAdded,
+        addedModels: next.addedModels,
+        hiddenModels: next.hiddenModels,
       };
     });
-    setAddModelInput("");
+    if (
+      !options?.fromFetchedList ||
+      addModelInput.trim().toLowerCase() === cleaned.toLowerCase()
+    ) {
+      setAddModelInput("");
+    }
   };
 
-  const removeAddedModelFromDraft = (modelId: string) => {
+  const removeModelFromDraft = (modelId: string) => {
     setDraft((prev) => {
       if (!prev) return prev;
+      const liveList = modelsResults[prev.id]?.ok ? modelsResults[prev.id]!.models : [];
+      const next = removeModelFromProviderCuration(modelId, {
+        liveModels: liveList,
+        addedModels: prev.addedModels,
+        hiddenModels: prev.hiddenModels,
+        currentModel: prev.model,
+      });
       return {
         ...prev,
-        addedModels: prev.addedModels.filter((m) => m !== modelId),
+        model: next.model,
+        modelManuallyEdited: true,
+        addedModels: next.addedModels,
+        hiddenModels: next.hiddenModels,
+      };
+    });
+  };
+
+  const resetModelsToDefault = () => {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const liveList = modelsResults[prev.id]?.ok ? modelsResults[prev.id]!.models : [];
+      const next = resetProviderModelCuration(liveList, prev.model);
+      return {
+        ...prev,
+        model: next.model,
+        addedModels: next.addedModels,
+        hiddenModels: next.hiddenModels,
       };
     });
   };
@@ -998,19 +1059,23 @@ export function ProviderSettings({
       lookupModelContextWindow(effectiveModelContextWindows, draft.model),
     );
     const liveModels = modelsResult?.ok ? modelsResult.models : [];
-    const recentLiveModels = liveModels.slice(0, MAX_RECENT_FETCHED_MODELS);
-    const recentLiveSet = new Set(recentLiveModels);
-    const customAddedModels = draft.addedModels.filter((m) => !recentLiveSet.has(m));
-    const visibleModels = [...recentLiveModels, ...customAddedModels];
+    const editorModels = resolveProviderEditorModels(
+      liveModels,
+      draft.addedModels,
+      draft.hiddenModels,
+    );
+    const visibleModels = editorModels.visibleModels;
     const visibleSet = new Set(visibleModels);
-    const remainingFetchedModels = liveModels
-      .slice(MAX_RECENT_FETCHED_MODELS)
-      .filter((m) => !visibleSet.has(m));
+    const remainingFetchedModels = editorModels.availableToAddModels;
+    const isModelListCustomized = editorModels.isCustomized;
+    const defaultRecentShownCount = Math.min(MAX_RECENT_FETCHED_MODELS, liveModels.length);
     const addQuery = addModelInput.trim().toLowerCase();
     const filteredRemainingModels = addQuery
       ? remainingFetchedModels.filter((m) => m.toLowerCase().includes(addQuery))
       : remainingFetchedModels;
-    const hasModelId = draft.model.trim().length > 0;
+    const trimmedDraftModel = draft.model.trim();
+    const hasModelId = trimmedDraftModel.length > 0;
+    const canQuickKeepTypedModel = Boolean(trimmedDraftModel && !visibleSet.has(trimmedDraftModel));
 
     return (
       <section class="prism-editor-surface">
@@ -1244,20 +1309,41 @@ export function ProviderSettings({
             <div class="prism-field">
               <span class="prism-field-label">
                 <span>{tr("providers.modelId")}</span>
-                {liveModels.length > MAX_RECENT_FETCHED_MODELS ? (
-                  <span class="prism-key-pill is-saved">
-                    {tr("providers.liveRecentCount", {
-                      shown: MAX_RECENT_FETCHED_MODELS,
-                      total: liveModels.length,
-                    })}
-                  </span>
-                ) : (
-                  liveModels.length > 0 && (
+                <span class="prism-field-label-badges">
+                  {isModelListCustomized && liveModels.length > 0 && (
+                    <button
+                      type="button"
+                      class="prism-inline-link prism-model-reset-link"
+                      title={tr("providers.resetModelsTooltip", {
+                        count: defaultRecentShownCount,
+                      })}
+                      onClick={resetModelsToDefault}
+                    >
+                      {tr("providers.resetModelsBtn")}
+                    </button>
+                  )}
+                  {liveModels.length > 0 ? (
                     <span class="prism-key-pill is-saved">
-                      {tr("providers.liveCount", { count: liveModels.length })}
+                      {isModelListCustomized
+                        ? tr("providers.selectedModelsOfTotal", {
+                            shown: visibleModels.length,
+                            total: liveModels.length,
+                          })
+                        : liveModels.length > MAX_RECENT_FETCHED_MODELS
+                          ? tr("providers.liveRecentCount", {
+                              shown: defaultRecentShownCount,
+                              total: liveModels.length,
+                            })
+                          : tr("providers.liveCount", { count: liveModels.length })}
                     </span>
-                  )
-                )}
+                  ) : (
+                    visibleModels.length > 0 && (
+                      <span class="prism-key-pill is-saved">
+                        {tr("providers.selectedModelsCount", { count: visibleModels.length })}
+                      </span>
+                    )
+                  )}
+                </span>
               </span>
               <div class="prism-key-row">
                 <input
@@ -1295,19 +1381,9 @@ export function ProviderSettings({
                   ))}
                 </datalist>
               )}
-              {(visibleModels.length > 0 || showAddModelPanel) && (
+              {(visibleModels.length > 0 || showAddModelPanel || canQuickKeepTypedModel) && (
                 <div class="prism-model-chips is-fetched-models">
-                  {recentLiveModels.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      class={`prism-chip-btn ${draft.model === m ? "is-active" : ""}`}
-                      onClick={() => setDraft({ ...draft, model: m, modelManuallyEdited: true })}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                  {customAddedModels.map((m) => (
+                  {visibleModels.map((m) => (
                     <span
                       key={m}
                       class={`prism-chip-added-wrap ${draft.model === m ? "is-active" : ""}`}
@@ -1324,12 +1400,21 @@ export function ProviderSettings({
                         class="prism-chip-remove-btn"
                         aria-label={tr("providers.removeAddedModel", { model: m })}
                         title={tr("providers.removeAddedModel", { model: m })}
-                        onClick={() => removeAddedModelFromDraft(m)}
+                        onClick={() => removeModelFromDraft(m)}
                       >
                         ×
                       </button>
                     </span>
                   ))}
+                  {canQuickKeepTypedModel && (
+                    <button
+                      type="button"
+                      class="prism-chip-btn prism-chip-add-trigger"
+                      onClick={() => addExtraModelToDraft(trimmedDraftModel, { forceSelect: true })}
+                    >
+                      {tr("providers.addTypedModelChip", { model: trimmedDraftModel })}
+                    </button>
+                  )}
                   <button
                     type="button"
                     class={`prism-chip-btn prism-chip-add-trigger ${showAddModelPanel ? "is-open" : ""}`}
@@ -1346,23 +1431,40 @@ export function ProviderSettings({
                 <div class="prism-model-empty-row">
                   {!isFetchingModels && !(modelsResult && !modelsResult.ok) && (
                     <span class="prism-field-hint">
-                      {modelsResult?.ok
-                        ? tr("providers.noModelsReturned")
-                        : draft.category === "other" && !draft.apiKeyRequired
-                          ? tr("providers.fetchModelsHintLocal")
-                          : tr("providers.fetchModelsHint")}
+                      {liveModels.length > 0
+                        ? tr("providers.allFetchedHiddenHint", {
+                            count: defaultRecentShownCount,
+                          })
+                        : modelsResult?.ok
+                          ? tr("providers.noModelsReturned")
+                          : draft.category === "other" && !draft.apiKeyRequired
+                            ? tr("providers.fetchModelsHintLocal")
+                            : tr("providers.fetchModelsHint")}
                     </span>
                   )}
-                  <button
-                    type="button"
-                    class="prism-inline-link"
-                    onClick={() => {
-                      setShowAddModelPanel(true);
-                      setAddModelInput("");
-                    }}
-                  >
-                    {tr("providers.addModelBtn")}
-                  </button>
+                  <span class="prism-model-empty-actions">
+                    {liveModels.length > 0 && isModelListCustomized && (
+                      <button
+                        type="button"
+                        class="prism-inline-link"
+                        onClick={resetModelsToDefault}
+                      >
+                        {tr("providers.resetModelsBtn")}
+                      </button>
+                    )}
+                    {!canQuickKeepTypedModel && (
+                      <button
+                        type="button"
+                        class="prism-inline-link"
+                        onClick={() => {
+                          setShowAddModelPanel(true);
+                          setAddModelInput("");
+                        }}
+                      >
+                        {tr("providers.addModelBtn")}
+                      </button>
+                    )}
+                  </span>
                 </div>
               )}
               {showAddModelPanel && (
@@ -1402,18 +1504,23 @@ export function ProviderSettings({
                   {remainingFetchedModels.length > 0 && (
                     <div class="prism-add-model-fetched">
                       <span class="prism-add-model-list-label">
-                        {tr("providers.addModelListLabel", {
-                          count: remainingFetchedModels.length,
-                        })}
+                        {addQuery
+                          ? tr("providers.addModelListFilteredLabel", {
+                              shown: filteredRemainingModels.length,
+                              total: remainingFetchedModels.length,
+                            })
+                          : tr("providers.addModelListLabel", {
+                              count: remainingFetchedModels.length,
+                            })}
                       </span>
                       {filteredRemainingModels.length > 0 ? (
                         <div class="prism-model-chips prism-add-model-scroll">
-                          {filteredRemainingModels.slice(0, 40).map((m) => (
+                          {filteredRemainingModels.slice(0, 300).map((m) => (
                             <button
                               key={m}
                               type="button"
                               class="prism-chip-btn"
-                              onClick={() => addExtraModelToDraft(m)}
+                              onClick={() => addExtraModelToDraft(m, { fromFetchedList: true })}
                             >
                               + {m}
                             </button>

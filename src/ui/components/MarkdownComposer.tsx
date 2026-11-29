@@ -67,6 +67,29 @@ const MAX_IMAGE_DIM = 1600;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4 MB raw guardrail (FR-2.4)
 const MAX_EXTERNAL_PDF_BYTES = 25 * 1024 * 1024; // 25 MB external PDF guardrail
 const MAX_EXTERNAL_TEXT_BYTES = 2 * 1024 * 1024; // 2 MB external text/code file guardrail
+const MAX_EXTERNAL_BINARY_BYTES = 15 * 1024 * 1024; // 15 MB external binary file guardrail
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result ?? "");
+      resolve(raw.split(",")[1] ?? "");
+    };
+    reader.onerror = () => reject(new Error(`Failed to read file "${file.name}"`));
+    reader.readAsDataURL(file);
+  });
+}
 
 /** Tracks drop events already handled by an inner drop zone so outer handlers never double-attach. */
 export const handledDropEvents = new WeakSet<Event>();
@@ -264,15 +287,44 @@ export async function processExternalFiles(
         continue;
       }
       try {
-        const textContent = await file.text();
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const textContent = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
         attachedFiles.push({
           id: `file-${createUuid().slice(0, 12)}`,
           name,
           mimeType: resolvedMime,
           kind: "text",
-          byteSize: file.size || textContent.length,
+          byteSize: bytes.byteLength || file.size || textContent.length,
           estimatedTokens: Math.max(20, estimateTokens(textContent)),
+          dataBase64: encodeBytesToBase64(bytes),
           textContent,
+        });
+      } catch {
+        skippedNames.push(name);
+      }
+      continue;
+    }
+
+    if (category === "binary") {
+      if (file.size > MAX_EXTERNAL_BINARY_BYTES) {
+        oversizedNames.push(name);
+        continue;
+      }
+      try {
+        const base64 = await readFileAsBase64(file);
+        if (!base64) {
+          skippedNames.push(name);
+          continue;
+        }
+        attachedFiles.push({
+          id: `file-${createUuid().slice(0, 12)}`,
+          name,
+          mimeType: resolvedMime,
+          kind: "binary",
+          byteSize: file.size || Math.round((base64.length * 3) / 4),
+          estimatedTokens: 250,
+          dataBase64: base64,
         });
       } catch {
         skippedNames.push(name);
@@ -295,6 +347,7 @@ export async function processExternalFiles(
             kind: "text",
             byteSize: bytes.byteLength || textContent.length,
             estimatedTokens: Math.max(20, estimateTokens(textContent)),
+            dataBase64: encodeBytesToBase64(bytes),
             textContent,
           });
           continue;
@@ -520,7 +573,11 @@ export interface MarkdownComposerProps {
   onDropLocalFilePaths?: (paths: string[]) => void;
   onDropNotice?: (kind: "info" | "err", text: string) => void;
   onRemoveImage?: (id: string) => void;
-  onOpenImage?: (src: string, alt: string) => void;
+  onOpenImage?: (
+    src: string,
+    alt: string,
+    meta?: { sourceElement?: HTMLElement | null },
+  ) => void;
   onOpenUrl?: (url: string) => void;
   onCopy?: (text: string) => void;
   onJumpToCitation?: (citation: CitationAnchor) => void;
@@ -1941,7 +1998,9 @@ export function MarkdownComposer({
                 alt={img.name}
                 class="prism-draft-thumb-img"
                 title={t("composer.zoomImage", { name: img.name })}
-                onClick={() => onOpenImage?.(img.dataUrl, img.name)}
+                onClick={(e) =>
+                  onOpenImage?.(img.dataUrl, img.name, { sourceElement: e.currentTarget })
+                }
               />
               {onRemoveImage && (
                 <button
@@ -2032,7 +2091,7 @@ export function MarkdownComposer({
             }
             const img = linkedImgAnchor.querySelector("img");
             if (img && onOpenImage) {
-              onOpenImage(img.src, img.alt || "Embedded image");
+              onOpenImage(img.src, img.alt || "Embedded image", { sourceElement: img });
               return;
             }
             if (href && onOpenUrl) {
@@ -2051,7 +2110,7 @@ export function MarkdownComposer({
           }
           if (target instanceof HTMLImageElement && onOpenImage) {
             e.preventDefault();
-            onOpenImage(target.src, target.alt || "Embedded image");
+            onOpenImage(target.src, target.alt || "Embedded image", { sourceElement: target });
           }
         }}
       />

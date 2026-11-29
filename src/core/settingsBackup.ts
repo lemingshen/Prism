@@ -21,6 +21,7 @@ import {
   PROVIDER_CATEGORY_PRESETS,
   resolveApiStyle,
   sanitizeAddedModels,
+  sanitizeHiddenModels,
   sanitizeModelContextWindows,
 } from "./providers/catalog";
 import { encodeTaskRouteValue, parseTaskRouteValue } from "./providers/routing";
@@ -173,6 +174,7 @@ export function sanitizeProviderForBackup(raw: unknown): ProviderProfile | null 
     capabilitiesOverride,
     modelContextWindows: sanitizeModelContextWindows(obj.modelContextWindows),
     addedModels: sanitizeAddedModels(obj.addedModels),
+    hiddenModels: sanitizeHiddenModels(obj.hiddenModels),
   };
 }
 

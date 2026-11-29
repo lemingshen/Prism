@@ -11,6 +11,8 @@ import type {
   LlmChatMessage,
   MentionKind,
   PaperChatStore,
+  ProviderErrorAction,
+  ProviderErrorCode,
   ReasoningEffort,
   TokenUsage,
   ToolActivityRecord,
@@ -21,6 +23,111 @@ export interface SiblingInfo {
   siblingIds: string[];
   index: number;
   total: number;
+}
+
+export const CHAT_MEDIA_EXTS = [
+  "png",
+  "jpg",
+  "webp",
+  "gif",
+  "svg",
+  "pdf",
+  "mp3",
+  "wav",
+  "ogg",
+  "m4a",
+  "flac",
+  "mp4",
+  "webm",
+  "csv",
+  "tsv",
+  "json",
+  "jsonl",
+  "md",
+  "py",
+  "js",
+  "ts",
+  "html",
+  "xml",
+  "yaml",
+  "yml",
+  "tex",
+  "bib",
+  "sql",
+  "sh",
+  "css",
+  "xlsx",
+  "xls",
+  "ods",
+  "docx",
+  "doc",
+  "odt",
+  "pptx",
+  "ppt",
+  "odp",
+  "epub",
+  "zip",
+  "tar",
+  "gz",
+  "tgz",
+  "7z",
+  "parquet",
+  "h5",
+  "npy",
+  "npz",
+  "sqlite",
+  "txt",
+  "bin",
+] as const;
+
+export function resolveChatMediaExt(mimeType: string, filename?: string): string {
+  const lower = (mimeType || "").toLowerCase();
+  // Keep canonical extensions for images, audio, and PDFs so captions like "Figure 1.2" never become ".2"
+  if (lower.includes("png")) return "png";
+  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("svg")) return "svg";
+  if (lower.includes("pdf")) return "pdf";
+  if (lower.includes("audio/mpeg")) return "mp3";
+  if (lower.includes("audio/wav")) return "wav";
+  if (lower.includes("audio/ogg")) return "ogg";
+  if (lower.includes("audio/mp4")) return "m4a";
+  if (lower.includes("audio/flac")) return "flac";
+
+  // For general files (CSV, Python, XLSX, Parquet, BibTeX, etc.), preserve the real filename extension
+  const baseName = (filename ?? "").trim().split(/[\\/]/).pop() ?? "";
+  const extMatch = baseName.match(/\.([a-zA-Z][a-zA-Z0-9]{0,7})$/);
+  if (extMatch?.[1]) {
+    return extMatch[1].toLowerCase();
+  }
+
+  if (lower.includes("csv")) return "csv";
+  if (lower.includes("tab-separated")) return "tsv";
+  if (lower.includes("spreadsheetml") || lower.includes("ms-excel")) return "xlsx";
+  if (lower.includes("wordprocessingml") || lower.includes("msword")) return "docx";
+  if (lower.includes("presentationml") || lower.includes("ms-powerpoint")) return "pptx";
+  if (lower.includes("epub")) return "epub";
+  if (lower.includes("zip")) return "zip";
+  if (lower.includes("gzip")) return "gz";
+  if (lower.includes("tar")) return "tar";
+  if (lower.includes("parquet")) return "parquet";
+  if (lower.includes("sqlite")) return "sqlite";
+  if (lower.includes("json")) return "json";
+  if (lower.includes("markdown")) return "md";
+  if (lower.includes("python")) return "py";
+  if (lower.includes("javascript")) return "js";
+  if (lower.includes("typescript")) return "ts";
+  if (lower.includes("html")) return "html";
+  if (lower.includes("xml")) return "xml";
+  if (lower.includes("yaml")) return "yaml";
+  if (lower.includes("bibtex")) return "bib";
+  if (lower.includes("tex")) return "tex";
+  if (lower.includes("sql")) return "sql";
+  if (lower.includes("video/mp4")) return "mp4";
+  if (lower.includes("video/webm")) return "webm";
+  if (lower.startsWith("text/")) return "txt";
+  return "bin";
 }
 
 export function getNodeMarkdownText(node: ChatNode): string {
@@ -950,22 +1057,42 @@ export function buildLlmHistoryFromPath(
         }
       } else if (part.type === "file_ref") {
         handledAssetIds.add(part.assetId);
+        const isAssistantFile = part.source === "assistant" || node.role === "assistant";
         if (part.kind === "text") {
-          const content = part.textContent?.trim();
+          let content = part.textContent?.trim();
+          if (!content && mediaResolver) {
+            const resolved = mediaResolver(part.assetId);
+            if (resolved?.dataBase64 && resolved.dataBase64.length <= 450_000) {
+              try {
+                const binary = atob(resolved.dataBase64);
+                const bytes = new Uint8Array(binary.length);
+                for (let bIdx = 0; bIdx < binary.length; bIdx += 1) {
+                  bytes[bIdx] = binary.charCodeAt(bIdx);
+                }
+                content = new TextDecoder("utf-8", { fatal: false })
+                  .decode(bytes)
+                  .trim()
+                  .slice(0, 32_000);
+              } catch {
+                content = undefined;
+              }
+            }
+          }
+          const label = isAssistantFile ? "Generated file" : "Attached file";
           if (content) {
             parts.push({
               type: "text",
-              text: `[Attached file: ${part.name} (${part.mimeType})]\n\`\`\`\n${content}\n\`\`\``,
+              text: `[${label}: ${part.name} (${part.mimeType})]\n\`\`\`\n${content}\n\`\`\``,
             });
           } else {
             parts.push({
               type: "text",
-              text: `[Attached file: ${part.name} (${part.mimeType})]`,
+              text: `[${label}: ${part.name} (${part.mimeType})]`,
             });
           }
         } else if (part.kind === "pdf") {
           const resolved = mediaResolver ? mediaResolver(part.assetId) : null;
-          if (resolved?.dataBase64) {
+          if (resolved?.dataBase64 && node.role === "user") {
             parts.push({
               type: "pdf_document",
               filename: part.name,
@@ -976,9 +1103,18 @@ export function buildLlmHistoryFromPath(
           } else {
             parts.push({
               type: "text",
-              text: `[Attached PDF: ${part.name}]`,
+              text: isAssistantFile
+                ? `[Generated PDF file: ${part.name}]`
+                : `[Attached PDF: ${part.name}]`,
             });
           }
+        } else {
+          parts.push({
+            type: "text",
+            text: isAssistantFile
+              ? `[Generated file: ${part.name} (${part.mimeType})]`
+              : `[Attached file: ${part.name} (${part.mimeType})]`,
+          });
         }
       }
     }
@@ -1087,11 +1223,18 @@ function mergeNodePartsPreservingMedia(
   secondaryParts: ContentPart[],
 ): ContentPart[] {
   const seenMediaIds = new Set<string>();
+  const seenCropKeys = new Set<string>();
+  const cropKey = (p: Extract<ContentPart, { type: "pdf_crop_ref" }>): string =>
+    `${p.attachmentKey}:${p.pageIndex}:${p.rect.join(",")}`;
   const out: ContentPart[] = [];
   for (const part of primaryParts) {
     if (part.type === "media_ref" || part.type === "file_ref") {
       if (seenMediaIds.has(part.assetId)) continue;
       seenMediaIds.add(part.assetId);
+    } else if (part.type === "pdf_crop_ref") {
+      const k = cropKey(part);
+      if (seenCropKeys.has(k)) continue;
+      seenCropKeys.add(k);
     }
     out.push(part);
   }
@@ -1099,9 +1242,52 @@ function mergeNodePartsPreservingMedia(
     if ((part.type === "media_ref" || part.type === "file_ref") && !seenMediaIds.has(part.assetId)) {
       seenMediaIds.add(part.assetId);
       out.push(part);
+    } else if (part.type === "pdf_crop_ref") {
+      const k = cropKey(part);
+      if (!seenCropKeys.has(k)) {
+        seenCropKeys.add(k);
+        out.push(part);
+      }
     }
   }
   return out;
+}
+
+function mergeToolActivitiesById(
+  primaryTools?: ToolActivityRecord[],
+  secondaryTools?: ToolActivityRecord[],
+): ToolActivityRecord[] | undefined {
+  if (!primaryTools?.length && !secondaryTools?.length) return undefined;
+  const byId = new Map<string, ToolActivityRecord>();
+  const rankStatus = (s: ToolActivityRecord["status"]): number =>
+    s === "done" || s === "error" ? 1 : 0;
+
+  for (const act of secondaryTools ?? []) {
+    byId.set(act.id, act);
+  }
+  for (const act of primaryTools ?? []) {
+    const existing = byId.get(act.id);
+    if (!existing) {
+      byId.set(act.id, act);
+      continue;
+    }
+    const mergedCodeExec =
+      existing.codeExecution || act.codeExecution
+        ? {
+            ...(existing.codeExecution ?? {}),
+            ...(act.codeExecution ?? {}),
+          }
+        : undefined;
+    const status =
+      rankStatus(act.status) >= rankStatus(existing.status) ? act.status : existing.status;
+    byId.set(act.id, {
+      ...existing,
+      ...act,
+      status,
+      ...(mergedCodeExec ? { codeExecution: mergedCodeExec } : {}),
+    });
+  }
+  return Array.from(byId.values());
 }
 
 function mergeProposalsById(
@@ -1176,11 +1362,13 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     primary.clarifications,
     secondary.clarifications,
   );
+  const mergedTools = mergeToolActivitiesById(primary.toolActivities, secondary.toolActivities);
 
   return {
     ...secondary,
     ...primary,
     parts: mergeNodePartsPreservingMedia(primary.parts, secondary.parts),
+    ...(mergedTools ? { toolActivities: mergedTools } : {}),
     ...(mergedProposals ? { proposals: mergedProposals } : {}),
     ...(mergedClarifications ? { clarifications: mergedClarifications } : {}),
     childrenIds: mergedChildrenIds,
@@ -1836,6 +2024,9 @@ export function sanitizeStoreForPersistence(
             ...(part.caption ? { caption: part.caption } : {}),
             ...(part.provider ? { provider: part.provider } : {}),
             ...(part.model ? { model: part.model } : {}),
+            ...(typeof part.width === "number" ? { width: part.width } : {}),
+            ...(typeof part.height === "number" ? { height: part.height } : {}),
+            ...(typeof part.byteSize === "number" ? { byteSize: part.byteSize } : {}),
           };
         }
         if (part.type === "file_ref") {
@@ -1853,6 +2044,9 @@ export function sanitizeStoreForPersistence(
             kind: part.kind,
             ...(typeof part.byteSize === "number" ? { byteSize: part.byteSize } : {}),
             ...(cleanText ? { textContent: cleanText } : {}),
+            ...(part.provider ? { provider: part.provider } : {}),
+            ...(part.model ? { model: part.model } : {}),
+            ...(part.source ? { source: part.source } : {}),
           };
         }
         return part;
@@ -1884,7 +2078,23 @@ export function sanitizeStoreForPersistence(
       if (typeof node.reasoningDurationMs === "number" && node.reasoningDurationMs > 0) {
         rest.reasoningDurationMs = Math.round(node.reasoningDurationMs);
       }
-      if (node.toolActivities?.length) rest.toolActivities = node.toolActivities;
+      if (node.toolActivities?.length) {
+        rest.toolActivities = node.toolActivities.map((act) => {
+          if (!act.codeExecution) return act;
+          const ce = act.codeExecution;
+          return {
+            ...act,
+            codeExecution: {
+              ...(ce.language ? { language: ce.language.slice(0, 40) } : {}),
+              ...(typeof ce.code === "string" && ce.code ? { code: ce.code.slice(0, 24_000) } : {}),
+              ...(typeof ce.stdout === "string" && ce.stdout ? { stdout: ce.stdout.slice(0, 24_000) } : {}),
+              ...(typeof ce.stderr === "string" && ce.stderr ? { stderr: ce.stderr.slice(0, 12_000) } : {}),
+              ...(typeof ce.exitCode === "number" ? { exitCode: ce.exitCode } : {}),
+              ...(ce.outcome ? { outcome: ce.outcome.slice(0, 64) } : {}),
+            },
+          };
+        });
+      }
       if (node.proposals?.length) {
         // Never persist transient `"applying"` states to disk (prevents stuck cards after restarts or tab switches)
         rest.proposals = node.proposals.map((p) => {
@@ -1909,6 +2119,8 @@ export function sanitizeStoreForPersistence(
       }
       if (node.usage) rest.usage = node.usage;
       if (node.error) rest.error = node.error;
+      if (node.errorCode) rest.errorCode = node.errorCode;
+      if (node.errorAction) rest.errorAction = node.errorAction;
       if (node.citations?.length) rest.citations = node.citations;
       if (node.attachedQuotes?.length) rest.attachedQuotes = node.attachedQuotes;
       if (node.attachedMentions?.length) rest.attachedMentions = node.attachedMentions;
@@ -2040,6 +2252,9 @@ export function parsePaperChatStore(
                       ? Math.max(0, Math.round(u.outputTokens))
                       : 0,
                 };
+                if (typeof u.reasoningTokens === "number" && Number.isFinite(u.reasoningTokens) && u.reasoningTokens > 0) {
+                  parsedUsage.reasoningTokens = Math.round(u.reasoningTokens);
+                }
                 if (typeof u.cacheReadTokens === "number" && Number.isFinite(u.cacheReadTokens) && u.cacheReadTokens > 0) {
                   parsedUsage.cacheReadTokens = Math.round(u.cacheReadTokens);
                 }
@@ -2053,6 +2268,17 @@ export function parsePaperChatStore(
               })()
             : undefined,
         error: typeof nObj.error === "string" ? nObj.error : undefined,
+        errorCode:
+          typeof nObj.errorCode === "string" && nObj.errorCode.trim()
+            ? (nObj.errorCode.trim() as ProviderErrorCode)
+            : undefined,
+        errorAction:
+          nObj.errorAction === "settings" ||
+          nObj.errorAction === "compact" ||
+          nObj.errorAction === "retry" ||
+          nObj.errorAction === "switch-local"
+            ? (nObj.errorAction as ProviderErrorAction)
+            : undefined,
         citations: Array.isArray(nObj.citations) ? (nObj.citations as CitationAnchor[]) : undefined,
         attachedQuotes: Array.isArray(nObj.attachedQuotes)
           ? (nObj.attachedQuotes as Array<{ text: string; pageNumber?: number }>)

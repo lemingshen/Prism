@@ -1339,6 +1339,215 @@ export function sanitizeAddedModels(raw: unknown): string[] | undefined {
 }
 
 /**
+ * Sanitizes a user-maintained list of hidden/removed fetched model IDs on a provider profile.
+ */
+export function sanitizeHiddenModels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().slice(0, 120);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 100) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export interface ProviderEditorModelsState {
+  defaultRecentModels: string[];
+  visibleModels: string[];
+  availableToAddModels: string[];
+  isCustomized: boolean;
+}
+
+/**
+ * Resolves the curated visible model chips and remaining addable live-fetched models
+ * for the Provider Settings editor. Removing a fetched top-5 model hides it without
+ * auto-backfilling unwanted older models, and returns it to `availableToAddModels` so
+ * it can be re-added at any time.
+ */
+export function resolveProviderEditorModels(
+  liveModels: string[],
+  addedModels: string[],
+  hiddenModels: string[],
+  maxRecentCount = MAX_RECENT_FETCHED_MODELS,
+): ProviderEditorModelsState {
+  const limit = Math.max(1, Math.round(maxRecentCount));
+  const cleanLive: string[] = [];
+  const liveSeen = new Set<string>();
+  for (const raw of liveModels) {
+    const id = raw.trim();
+    if (!id || liveSeen.has(id)) continue;
+    liveSeen.add(id);
+    cleanLive.push(id);
+  }
+
+  const defaultRecentModels = cleanLive.slice(0, limit);
+  const defaultRecentSet = new Set(defaultRecentModels);
+  const hiddenSet = new Set(hiddenModels.map((m) => m.trim()).filter(Boolean));
+
+  const visibleModels: string[] = [];
+  const visibleSet = new Set<string>();
+
+  for (const m of defaultRecentModels) {
+    if (hiddenSet.has(m)) continue;
+    visibleSet.add(m);
+    visibleModels.push(m);
+  }
+
+  for (const raw of addedModels) {
+    const id = raw.trim();
+    if (!id || visibleSet.has(id) || hiddenSet.has(id)) continue;
+    visibleSet.add(id);
+    visibleModels.push(id);
+  }
+
+  const availableToAddModels = cleanLive.filter((m) => !visibleSet.has(m));
+  const hasEffectiveHidden = defaultRecentModels.some((m) => hiddenSet.has(m));
+  const hasEffectiveAdded = addedModels.some((raw) => {
+    const id = raw.trim();
+    return Boolean(id && !defaultRecentSet.has(id) && !hiddenSet.has(id));
+  });
+
+  return {
+    defaultRecentModels,
+    visibleModels,
+    availableToAddModels,
+    isCustomized: hasEffectiveHidden || hasEffectiveAdded,
+  };
+}
+
+export interface ProviderModelCurationState {
+  liveModels: string[];
+  addedModels: string[];
+  hiddenModels: string[];
+  currentModel: string;
+}
+
+export interface ProviderModelCurationResult {
+  addedModels: string[];
+  hiddenModels: string[];
+  model: string;
+}
+
+/**
+ * Adds (or un-hides) a model ID in the Provider Settings curated list.
+ * Keeps `currentModel` intact unless it is currently empty or `forceSelect` is true.
+ */
+export function addModelToProviderCuration(
+  rawModelId: string,
+  state: ProviderModelCurationState,
+  options?: { forceSelect?: boolean; maxRecentCount?: number },
+): ProviderModelCurationResult {
+  const cleaned = rawModelId.trim().slice(0, 120);
+  if (!cleaned) {
+    return {
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      model: state.currentModel,
+    };
+  }
+
+  const limit = Math.max(1, Math.round(options?.maxRecentCount ?? MAX_RECENT_FETCHED_MODELS));
+  const defaultRecent = state.liveModels
+    .map((m) => m.trim())
+    .filter(Boolean)
+    .slice(0, limit);
+
+  const nextHidden = state.hiddenModels.filter((m) => m.trim() !== cleaned);
+  let nextAdded: string[];
+  if (defaultRecent.includes(cleaned)) {
+    // Un-hiding restores it directly into the default recent slots without duplicating in addedModels
+    nextAdded = state.addedModels.filter((m) => m.trim() !== cleaned);
+  } else if (state.addedModels.some((m) => m.trim() === cleaned)) {
+    nextAdded = state.addedModels;
+  } else {
+    nextAdded = [...state.addedModels, cleaned].slice(0, 50);
+  }
+
+  const shouldSelect = Boolean(options?.forceSelect) || !state.currentModel.trim();
+  return {
+    addedModels: nextAdded,
+    hiddenModels: nextHidden,
+    model: shouldSelect ? cleaned : state.currentModel,
+  };
+}
+
+/**
+ * Removes any visible model ID (either fetched top-5 or user-added) from the curated list.
+ * If the removed model was the active `currentModel`, selects the nearest remaining visible model.
+ */
+export function removeModelFromProviderCuration(
+  rawModelId: string,
+  state: ProviderModelCurationState,
+  options?: { maxRecentCount?: number },
+): ProviderModelCurationResult {
+  const cleaned = rawModelId.trim();
+  if (!cleaned) {
+    return {
+      addedModels: state.addedModels,
+      hiddenModels: state.hiddenModels,
+      model: state.currentModel,
+    };
+  }
+
+  const limit = Math.max(1, Math.round(options?.maxRecentCount ?? MAX_RECENT_FETCHED_MODELS));
+  const before = resolveProviderEditorModels(
+    state.liveModels,
+    state.addedModels,
+    state.hiddenModels,
+    limit,
+  );
+  const removedIdx = before.visibleModels.indexOf(cleaned);
+
+  const nextAdded = state.addedModels.filter((m) => m.trim() !== cleaned);
+  const shouldHide =
+    before.defaultRecentModels.includes(cleaned) &&
+    !state.hiddenModels.some((m) => m.trim() === cleaned);
+  const nextHidden = shouldHide
+    ? [...state.hiddenModels, cleaned].slice(0, 100)
+    : state.hiddenModels;
+
+  let nextModel = state.currentModel;
+  if (state.currentModel.trim() === cleaned) {
+    const after = resolveProviderEditorModels(state.liveModels, nextAdded, nextHidden, limit);
+    if (after.visibleModels.length > 0) {
+      const fallbackIdx =
+        removedIdx >= 0
+          ? Math.min(removedIdx, after.visibleModels.length - 1)
+          : 0;
+      nextModel = after.visibleModels[fallbackIdx] ?? "";
+    } else {
+      nextModel = "";
+    }
+  }
+
+  return {
+    addedModels: nextAdded,
+    hiddenModels: nextHidden,
+    model: nextModel,
+  };
+}
+
+/**
+ * Resets provider model curation back to the default latest fetched models.
+ */
+export function resetProviderModelCuration(
+  liveModels: string[],
+  currentModel: string,
+): ProviderModelCurationResult {
+  const cleanFirst = liveModels.map((m) => m.trim()).find(Boolean) ?? "";
+  return {
+    addedModels: [],
+    hiddenModels: [],
+    model: currentModel.trim() || cleanFirst,
+  };
+}
+
+/**
  * Returns the built-in curated model lineup for a provider family (OpenAI, Claude, Google,
  * or matching "Others" endpoint template such as DeepSeek, OpenRouter, Ollama, LM Studio).
  */
@@ -1376,23 +1585,33 @@ export function resolveSelectorModelsForProfile(
     baseUrl?: string;
     model: string;
     addedModels?: string[];
+    hiddenModels?: string[];
   },
   liveModels?: string[],
   maxRecentCount = MAX_RECENT_FETCHED_MODELS,
 ): string[] {
   const limit = Math.max(1, Math.round(maxRecentCount));
+  const hiddenSet = new Set(
+    (profile.hiddenModels ?? []).map((m) => m.trim()).filter(Boolean),
+  );
   const seen = new Set<string>();
   const out: string[] = [];
 
   if (Array.isArray(liveModels) && liveModels.length > 0) {
+    const liveSeen = new Set<string>();
+    let recentConsidered = 0;
     for (const raw of liveModels) {
       const id = raw.trim();
-      if (!id || seen.has(id) || isLikelyEmbeddingModel(id)) {
+      if (!id || liveSeen.has(id) || isLikelyEmbeddingModel(id)) {
         continue;
       }
-      seen.add(id);
-      out.push(id);
-      if (out.length >= limit) {
+      liveSeen.add(id);
+      recentConsidered += 1;
+      if (!hiddenSet.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+      if (recentConsidered >= limit) {
         break;
       }
     }
@@ -1401,7 +1620,7 @@ export function resolveSelectorModelsForProfile(
   if (Array.isArray(profile.addedModels) && profile.addedModels.length > 0) {
     for (const raw of profile.addedModels) {
       const id = raw.trim();
-      if (!id || seen.has(id) || isLikelyEmbeddingModel(id)) {
+      if (!id || seen.has(id) || hiddenSet.has(id) || isLikelyEmbeddingModel(id)) {
         continue;
       }
       seen.add(id);

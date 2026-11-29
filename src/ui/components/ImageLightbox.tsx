@@ -1,8 +1,14 @@
 import type { JSX } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import {
+  getVisualPreviewNavState,
+  stepVisualPreviewIndex,
+} from "../../core/visualPreviewGallery";
 import { useI18n } from "../i18nContext";
 import {
   CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CloseIcon,
   CopyIcon,
   DownloadIcon,
@@ -52,29 +58,74 @@ async function copyImageDataUrlToClipboard(src: string): Promise<boolean> {
 
 export function ImageLightbox({
   image,
+  galleryItems,
+  galleryIndex,
   onClose,
   onSaveToNote,
   onDownloadImage,
   onOpenInWindow,
 }: {
   image: LightboxImage | null;
+  galleryItems?: LightboxImage[];
+  galleryIndex?: number;
   onClose: () => void;
   onSaveToNote?: (src: string, alt: string) => void;
   onDownloadImage?: (src: string, alt: string) => void;
-  onOpenInWindow?: (image: LightboxImage) => void;
+  onOpenInWindow?: (image: LightboxImage, activeIndex?: number) => void;
 }): JSX.Element | null {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [zoom, setZoom] = useState(1);
 
+  const items = useMemo<LightboxImage[]>(() => {
+    if (galleryItems && galleryItems.length > 0) return galleryItems;
+    return image ? [image] : [];
+  }, [galleryItems, image]);
+
+  const [currentIndex, setCurrentIndex] = useState<number>(0);
+
   useEffect(() => {
+    if (!image) return;
+    const initial =
+      typeof galleryIndex === "number" && Number.isFinite(galleryIndex)
+        ? Math.max(0, Math.min(Math.max(0, items.length - 1), Math.trunc(galleryIndex)))
+        : 0;
+    setCurrentIndex(initial);
     setCopied(false);
     setZoom(1);
-    if (!image) return;
+  }, [image, galleryIndex, items.length]);
+
+  const activeImage = items[currentIndex] ?? image;
+  const nav = useMemo(
+    () => getVisualPreviewNavState(currentIndex, items.length),
+    [currentIndex, items.length],
+  );
+
+  const stepGallery = useCallback(
+    (delta: -1 | 1) => {
+      if (items.length <= 1) return;
+      const next = stepVisualPreviewIndex(currentIndex, items.length, delta);
+      if (next !== currentIndex) {
+        setCurrentIndex(next);
+        setCopied(false);
+        setZoom(1);
+      }
+    },
+    [currentIndex, items.length],
+  );
+
+  useEffect(() => {
+    if (!activeImage) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+      } else if (e.key === "ArrowLeft" && nav.hasGallery) {
+        e.preventDefault();
+        stepGallery(-1);
+      } else if (e.key === "ArrowRight" && nav.hasGallery) {
+        e.preventDefault();
+        stepGallery(1);
       } else if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         setZoom((z) => Math.min(4, Math.round(z * 1.25 * 100) / 100));
@@ -88,14 +139,14 @@ export function ImageLightbox({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [image, onClose]);
+  }, [activeImage, nav.hasGallery, onClose, stepGallery]);
 
-  if (!image) {
+  if (!activeImage) {
     return null;
   }
 
   const handleCopyImage = async () => {
-    const ok = await copyImageDataUrlToClipboard(image.src);
+    const ok = await copyImageDataUrlToClipboard(activeImage.src);
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
@@ -107,16 +158,27 @@ export function ImageLightbox({
       <div class="prism-lightbox-content" onClick={(e) => e.stopPropagation()}>
         <div class="prism-lightbox-bar">
           <div class="prism-lightbox-title-group">
-            <span class="prism-lightbox-title">{image.alt}</span>
-            {image.model && (
+            <span class="prism-lightbox-title">{activeImage.alt}</span>
+            {nav.hasGallery && (
+              <span class="prism-preview-counter" aria-live="polite">
+                {nav.positionLabel}
+              </span>
+            )}
+            {activeImage.model && (
               <span
                 class="prism-lightbox-model-badge"
-                title={image.provider ? `${image.provider} · ${image.model}` : image.model}
+                title={
+                  activeImage.provider
+                    ? `${activeImage.provider} · ${activeImage.model}`
+                    : activeImage.model
+                }
               >
                 <SparklesIcon size={11} />
                 <span>
                   {t("msg.generatedWithModel", {
-                    model: image.provider ? `${image.provider} · ${image.model}` : image.model,
+                    model: activeImage.provider
+                      ? `${activeImage.provider} · ${activeImage.model}`
+                      : activeImage.model,
                   })}
                 </span>
               </span>
@@ -155,7 +217,7 @@ export function ImageLightbox({
                 class="prism-icon-btn"
                 title={t("preview.openInWindow")}
                 onClick={() => {
-                  onOpenInWindow(image);
+                  onOpenInWindow(activeImage, currentIndex);
                   onClose();
                 }}
               >
@@ -172,12 +234,12 @@ export function ImageLightbox({
             >
               {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
             </button>
-            {onSaveToNote && image.src.startsWith("data:image/") && (
+            {onSaveToNote && activeImage.src.startsWith("data:image/") && (
               <button
                 type="button"
                 class="prism-icon-btn"
                 title={t("msg.saveImageToNote")}
-                onClick={() => onSaveToNote(image.src, image.alt)}
+                onClick={() => onSaveToNote(activeImage.src, activeImage.alt)}
               >
                 <NoteIcon size={13} />
               </button>
@@ -188,12 +250,12 @@ export function ImageLightbox({
               title={t("msg.downloadImage")}
               onClick={() => {
                 if (onDownloadImage) {
-                  onDownloadImage(image.src, image.alt);
+                  onDownloadImage(activeImage.src, activeImage.alt);
                   return;
                 }
                 const a = document.createElement("a");
-                a.href = image.src;
-                a.download = `${image.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`;
+                a.href = activeImage.src;
+                a.download = `${activeImage.alt.replace(/[^a-zA-Z0-9_-]+/g, "_") || "prism-image"}.png`;
                 a.click();
               }}
             >
@@ -209,22 +271,53 @@ export function ImageLightbox({
             </button>
           </div>
         </div>
-        <div
-          class="prism-lightbox-scroll"
-          onWheel={(e) => {
-            if (e.ctrlKey || e.metaKey || zoom > 1) {
-              e.preventDefault();
-              const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-              setZoom((z) => Math.max(0.5, Math.min(4, Math.round(z * factor * 100) / 100)));
-            }
-          }}
-        >
-          <img
-            src={image.src}
-            alt={image.alt}
-            class="prism-lightbox-img"
-            style={zoom !== 1 ? { width: `${Math.round(zoom * 100)}%`, maxWidth: "none", maxHeight: "none" } : undefined}
-          />
+        <div class="prism-lightbox-stage">
+          <div
+            class="prism-lightbox-scroll"
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey || zoom > 1) {
+                e.preventDefault();
+                const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+                setZoom((z) => Math.max(0.5, Math.min(4, Math.round(z * factor * 100) / 100)));
+              }
+            }}
+          >
+            <img
+              key={`lb-${currentIndex}`}
+              src={activeImage.src}
+              alt={activeImage.alt}
+              class="prism-lightbox-img"
+              style={
+                zoom !== 1
+                  ? { width: `${Math.round(zoom * 100)}%`, maxWidth: "none", maxHeight: "none" }
+                  : undefined
+              }
+            />
+          </div>
+          {nav.hasGallery && (
+            <>
+              <button
+                type="button"
+                class="prism-preview-nav-btn is-prev is-compact"
+                title={`${t("preview.prevVisual")} (←)`}
+                aria-label={t("preview.prevVisual")}
+                disabled={!nav.canGoPrev}
+                onClick={() => stepGallery(-1)}
+              >
+                <ChevronLeftIcon size={18} />
+              </button>
+              <button
+                type="button"
+                class="prism-preview-nav-btn is-next is-compact"
+                title={`${t("preview.nextVisual")} (→)`}
+                aria-label={t("preview.nextVisual")}
+                disabled={!nav.canGoNext}
+                onClick={() => stepGallery(1)}
+              >
+                <ChevronRightIcon size={18} />
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

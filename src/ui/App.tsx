@@ -149,8 +149,13 @@ import {
   type ThemeSnapshot,
   type UiSourceKind,
   type UiToHostMessage,
+  type VisualPreviewItem,
   type VisualPreviewPayload,
 } from "../core/types";
+import {
+  buildVisualPreviewPayload,
+  normalizeVisualPreviewGallery,
+} from "../core/visualPreviewGallery";
 import {
   createUuid,
   DEFAULT_TOGGLE_SHORTCUT,
@@ -162,6 +167,7 @@ import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
+import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
   ArrowDownIcon,
   CheckIcon,
@@ -416,6 +422,10 @@ export function App(): JSX.Element {
   const [draftFiles, setDraftFiles] = useState<AttachedExternalFile[]>([]);
   const [isSidebarDragOver, setIsSidebarDragOver] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [lightboxGallery, setLightboxGallery] = useState<{
+    items: LightboxImage[];
+    activeIndex: number;
+  } | null>(null);
   const [showInChatFind, setShowInChatFind] = useState(false);
   const [inChatFindQuery, setInChatFindQuery] = useState("");
   const [inChatFindCaseSensitive, setInChatFindCaseSensitive] = useState(false);
@@ -1239,6 +1249,9 @@ export function App(): JSX.Element {
                   ephemeralAudios: data.audio
                     ? [...(n.ephemeralAudios ?? []), data.audio]
                     : n.ephemeralAudios,
+                  ephemeralFiles: data.file
+                    ? [...(n.ephemeralFiles ?? []), data.file]
+                    : n.ephemeralFiles,
                   toolActivities: data.toolActivity
                     ? upsertToolActivity(n.toolActivities, data.toolActivity)
                     : n.toolActivities,
@@ -1356,8 +1369,25 @@ export function App(): JSX.Element {
               updatedAt: now,
               sessions: { ...prev.sessions, [target.sessionId]: nextSess },
             };
-            persistStore(nextStore, false);
-            return nextStore;
+            const {
+              store: materializedStore,
+              pendingMedia,
+              newDataUrls,
+              mutated,
+            } = materializeEphemeralMediaOnStore(nextStore);
+            if (mutated && Object.keys(newDataUrls).length > 0) {
+              mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newDataUrls };
+              setMediaDataUrls((prevUrls) => ({ ...prevUrls, ...newDataUrls }));
+            }
+            // Flush immediately on stream error too so partial generated artifacts & user uploads sync cleanly
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:saveChatStore",
+              store: materializedStore,
+              pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
+              immediate: true,
+            });
+            return materializedStore;
           });
           activeStreamTargetRef.current = null;
           setStreamingRequestId(null);
@@ -1526,7 +1556,8 @@ export function App(): JSX.Element {
           showTransientNotice(data.ok ? "info" : "err", data.message);
           break;
         }
-        case "host:downloadImageResult": {
+        case "host:downloadImageResult":
+        case "host:downloadFileResult": {
           if (!data.cancelled) {
             showTransientNotice(data.ok ? "info" : "err", data.message);
           }
@@ -1888,7 +1919,7 @@ export function App(): JSX.Element {
   const lastPathNode = activePath.length > 0 ? activePath[activePath.length - 1] : null;
   const lastNodeStreamPhase = lastPathNode ? (streamPhaseByNode[lastPathNode.id] ?? null) : null;
   const lastNodeScrollSignal = lastPathNode
-    ? `${lastPathNode.id}:${lastPathNode.updatedAt}:${lastPathNode.parts.length}:${lastPathNode.toolActivities?.length ?? 0}:${lastPathNode.proposals?.length ?? 0}:${lastPathNode.clarifications?.length ?? 0}:${lastPathNode.ephemeralImages?.length ?? 0}:${lastPathNode.error ? 1 : 0}`
+    ? `${lastPathNode.id}:${lastPathNode.updatedAt}:${lastPathNode.parts.length}:${lastPathNode.toolActivities?.length ?? 0}:${lastPathNode.proposals?.length ?? 0}:${lastPathNode.clarifications?.length ?? 0}:${lastPathNode.ephemeralImages?.length ?? 0}:${lastPathNode.ephemeralFiles?.length ?? 0}:${lastPathNode.error ? 1 : 0}`
     : "";
   const activeScrollScopeKey = `${chatStore.paperItemKey}:${activeSession?.id ?? ""}`;
 
@@ -2275,6 +2306,34 @@ export function App(): JSX.Element {
     });
   }, []);
 
+  const handleDownloadFile = useCallback(
+    (file: { filename: string; mimeType: string; dataUrl?: string; textContent?: string }) => {
+      const hasZoteroHost = Boolean(window.parent && window.parent !== window);
+      if (hasZoteroHost) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:downloadFile",
+          filename: file.filename,
+          mimeType: file.mimeType,
+          dataUrl: file.dataUrl,
+          textContent: file.textContent,
+        });
+        return;
+      }
+      const href =
+        file.dataUrl ||
+        (file.textContent !== undefined
+          ? `data:${file.mimeType || "text/plain"};charset=utf-8,${encodeURIComponent(file.textContent)}`
+          : "");
+      if (!href) return;
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = file.filename || "prism-output.txt";
+      a.click();
+    },
+    [],
+  );
+
   const handleApproveProposal = useCallback(
     (
       proposalId: string,
@@ -2524,13 +2583,26 @@ export function App(): JSX.Element {
       });
       return;
     }
+    const normalized = normalizeVisualPreviewGallery(payload);
+    const active = normalized.items[normalized.activeIndex] ?? normalized.items[0];
+    setLightboxGallery({
+      items: normalized.items.map((item) => ({
+        src: item.src,
+        alt: item.title,
+        model: item.model,
+        provider: item.provider,
+        rawSvg: item.rawSvg,
+        kind: item.kind,
+      })),
+      activeIndex: normalized.activeIndex,
+    });
     setLightboxImage({
-      src: payload.src,
-      alt: payload.title,
-      model: payload.model,
-      provider: payload.provider,
-      rawSvg: payload.rawSvg,
-      kind: payload.kind,
+      src: active?.src ?? payload.src,
+      alt: active?.title ?? payload.title,
+      model: active?.model ?? payload.model,
+      provider: active?.provider ?? payload.provider,
+      rawSvg: active?.rawSvg ?? payload.rawSvg,
+      kind: active?.kind ?? payload.kind,
     });
   }, []);
 
@@ -3103,31 +3175,75 @@ export function App(): JSX.Element {
       for (const extFile of item.files) {
         const fileAssetId = extFile.id?.trim() || `file-${createUuid().slice(0, 12)}`;
         if (extFile.kind === "pdf" && extFile.dataBase64) {
+          const mimeType = extFile.mimeType || "application/pdf";
           userParts.push({
             type: "file_ref",
             assetId: fileAssetId,
             name: extFile.name,
-            mimeType: extFile.mimeType || "application/pdf",
+            mimeType,
             kind: "pdf",
             byteSize: extFile.byteSize,
+            source: "user",
           });
-          newMediaDataUrls[fileAssetId] = `data:application/pdf;base64,${extFile.dataBase64}`;
+          newMediaDataUrls[fileAssetId] = `data:${mimeType};base64,${extFile.dataBase64}`;
           pendingUserMedia.push({
             assetId: fileAssetId,
-            mimeType: extFile.mimeType || "application/pdf",
+            mimeType,
             dataBase64: extFile.dataBase64,
             caption: extFile.name,
           });
         } else if (extFile.kind === "text") {
+          const mimeType = extFile.mimeType || "text/plain";
+          const rawTextContent = extFile.textContent ?? "";
+          let dataBase64 = extFile.dataBase64;
+          if (!dataBase64) {
+            const encoded = new TextEncoder().encode(rawTextContent);
+            let bin = "";
+            const chunk = 0x8000;
+            for (let i = 0; i < encoded.length; i += chunk) {
+              bin += String.fromCharCode(...encoded.subarray(i, Math.min(i + chunk, encoded.length)));
+            }
+            dataBase64 = btoa(bin);
+          }
           userParts.push({
             type: "file_ref",
             assetId: fileAssetId,
             name: extFile.name,
-            mimeType: extFile.mimeType || "text/plain",
+            mimeType,
             kind: "text",
             byteSize: extFile.byteSize,
-            textContent: (extFile.textContent ?? "").slice(0, 32_000),
+            textContent: rawTextContent.slice(0, 32_000),
+            source: "user",
           });
+          if (dataBase64) {
+            newMediaDataUrls[fileAssetId] = `data:${mimeType};base64,${dataBase64}`;
+            pendingUserMedia.push({
+              assetId: fileAssetId,
+              mimeType,
+              dataBase64,
+              caption: extFile.name,
+            });
+          }
+        } else if (extFile.kind === "binary") {
+          const mimeType = extFile.mimeType || "application/octet-stream";
+          userParts.push({
+            type: "file_ref",
+            assetId: fileAssetId,
+            name: extFile.name,
+            mimeType,
+            kind: "binary",
+            byteSize: extFile.byteSize,
+            source: "user",
+          });
+          if (extFile.dataBase64) {
+            newMediaDataUrls[fileAssetId] = `data:${mimeType};base64,${extFile.dataBase64}`;
+            pendingUserMedia.push({
+              assetId: fileAssetId,
+              mimeType,
+              dataBase64: extFile.dataBase64,
+              caption: extFile.name,
+            });
+          }
         }
       }
 
@@ -4380,9 +4496,11 @@ export function App(): JSX.Element {
         provider?: string;
         rawSvg?: string;
         kind?: "svg" | "diagram" | "image";
+        sourceElement?: HTMLElement | null;
       },
     ) => {
-      openVisualPreviewWindow({
+      const itemKey = contextItemKeyRef.current;
+      const clickedItem: VisualPreviewItem = {
         src,
         title: alt,
         rawSvg: meta?.rawSvg,
@@ -4391,8 +4509,79 @@ export function App(): JSX.Element {
           (meta?.rawSvg || src.startsWith("data:image/svg+xml") ? "svg" : "image"),
         model: meta?.model,
         provider: meta?.provider,
-        itemKey: contextItemKeyRef.current,
-      });
+        itemKey,
+      };
+
+      const sourceEl = meta?.sourceElement ?? null;
+      const messageListEl = messageListRef.current;
+      const composerScope = sourceEl?.closest<HTMLElement>(".prism-live-composer") ?? null;
+
+      const collectedItems: VisualPreviewItem[] = [];
+      let matchedIndex = -1;
+
+      if (composerScope) {
+        const nodes = composerScope.querySelectorAll<HTMLImageElement>(
+          "img.prism-draft-thumb-img, .prism-typora-editor img",
+        );
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i]!;
+          if (el === sourceEl) {
+            matchedIndex = collectedItems.length;
+            collectedItems.push(clickedItem);
+            continue;
+          }
+          const imgSrc = el.getAttribute("src") || el.src || "";
+          if (!imgSrc) continue;
+          collectedItems.push({
+            src: imgSrc,
+            title: el.getAttribute("alt") || el.alt || "Embedded image",
+            kind: imgSrc.startsWith("data:image/svg+xml") ? "svg" : "image",
+            itemKey,
+          });
+        }
+      } else if (messageListEl && (!sourceEl || messageListEl.contains(sourceEl))) {
+        const nodes = messageListEl.querySelectorAll<HTMLElement>(
+          ".prism-diagram-stage.is-zoomable, img.prism-md-inline-image, img.prism-output-image",
+        );
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i]!;
+          if (el.closest(".prism-live-composer")) continue;
+          if (el === sourceEl) {
+            matchedIndex = collectedItems.length;
+            collectedItems.push(clickedItem);
+            continue;
+          }
+          if (el.classList.contains("prism-diagram-stage")) {
+            const svgEl = el.querySelector("svg") as SVGSVGElement | null;
+            if (!svgEl) continue;
+            const preserveOriginalBackdrop = el.getAttribute("data-prism-preserve-backdrop") === "1";
+            const exported = exportSvgElementToDataUrl(svgEl, { preserveOriginalBackdrop });
+            if (!exported) continue;
+            collectedItems.push({
+              src: exported.dataUrl,
+              title: el.getAttribute("data-prism-visual-title") || "Diagram",
+              rawSvg: exported.xml,
+              kind: el.getAttribute("data-prism-visual-kind") === "svg" ? "svg" : "diagram",
+              itemKey,
+            });
+          } else if (el instanceof HTMLImageElement) {
+            const imgSrc = el.getAttribute("data-prism-img-src") || el.getAttribute("src") || el.src || "";
+            if (!imgSrc) continue;
+            collectedItems.push({
+              src: imgSrc,
+              title: el.getAttribute("data-prism-img-alt") || el.getAttribute("alt") || el.alt || "Image",
+              kind: imgSrc.startsWith("data:image/svg+xml") ? "svg" : "image",
+              model: el.getAttribute("data-prism-model") || undefined,
+              provider: el.getAttribute("data-prism-provider") || undefined,
+              itemKey,
+            });
+          }
+        }
+      }
+
+      openVisualPreviewWindow(
+        buildVisualPreviewPayload(clickedItem, collectedItems, matchedIndex),
+      );
     },
     [openVisualPreviewWindow],
   );
@@ -5165,6 +5354,7 @@ export function App(): JSX.Element {
                     onOpenImage={handleOpenMessageImage}
                     onSaveImageToNote={handleSaveImageToNote}
                     onDownloadImage={handleDownloadImage}
+                    onDownloadFile={handleDownloadFile}
                     onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
                     onEditUserMessage={
                       node.role === "user"
@@ -6001,10 +6191,15 @@ export function App(): JSX.Element {
 
       <ImageLightbox
         image={lightboxImage}
-        onClose={() => setLightboxImage(null)}
+        galleryItems={lightboxGallery?.items}
+        galleryIndex={lightboxGallery?.activeIndex}
+        onClose={() => {
+          setLightboxImage(null);
+          setLightboxGallery(null);
+        }}
         onSaveToNote={handleSaveImageToNote}
         onDownloadImage={handleDownloadImage}
-        onOpenInWindow={(img) =>
+        onOpenInWindow={(img, currentIdx) =>
           openVisualPreviewWindow({
             src: img.src,
             title: img.alt,
@@ -6013,6 +6208,16 @@ export function App(): JSX.Element {
             model: img.model,
             provider: img.provider,
             itemKey: context.itemKey,
+            items: lightboxGallery?.items.map((item) => ({
+              src: item.src,
+              title: item.alt,
+              rawSvg: item.rawSvg,
+              kind: item.kind ?? "image",
+              model: item.model,
+              provider: item.provider,
+              itemKey: context.itemKey,
+            })),
+            activeIndex: currentIdx ?? lightboxGallery?.activeIndex ?? 0,
           })
         }
       />
