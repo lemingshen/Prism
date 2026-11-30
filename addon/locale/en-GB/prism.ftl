@@ -23,3 +23,7 @@ prism-menu-extract-selected = Extract Comparison Table in Prism
 prism-menu-ask-collection = Ask Prism about this collection
 prism-menu-actions-submenu = Prism Actions
 prism-menu-add-custom-action = Add custom action…
+prism-brief-section-header =
+    .label = Prism Brief
+prism-brief-section-sidenav =
+    .tooltiptext = Prism Brief

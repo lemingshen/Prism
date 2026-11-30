@@ -1,5 +1,6 @@
 import type {
   ApprovalProposal,
+  AttachedExternalFile,
   AttachedMentionContext,
   AttachedSlashCommand,
   ChatNode,
@@ -14,6 +15,7 @@ import type {
   ProviderErrorAction,
   ProviderErrorCode,
   ReasoningEffort,
+  SandboxMountCandidate,
   TokenUsage,
   ToolActivityRecord,
 } from "../types";
@@ -828,6 +830,23 @@ function summarizeSettledProposalForContext(proposal: ApprovalProposal): string 
         ? proposal.undoSnapshot.createdNoteKey
         : undefined;
     return `[Action (${statusTag}) — Create Zotero note "${noteTitle}"${noteKey ? ` (noteKey: ${noteKey})` : ""}]`;
+  }
+
+  if (proposal.kind === "attach_file") {
+    const fileName = proposal.fileAttach?.filename || proposal.title;
+    const attachedKey =
+      proposal.status === "committed"
+        ? (proposal.fileAttach?.attachedItemKey ??
+          (proposal.undoSnapshot?.kind === "attach_file"
+            ? proposal.undoSnapshot.createdAttachmentKey
+            : undefined))
+        : undefined;
+    const targetDesc = proposal.fileAttach?.standalone
+      ? "standalone Zotero item"
+      : proposal.fileAttach?.targetPaperTitle
+        ? `"${proposal.fileAttach.targetPaperTitle}"`
+        : "Zotero item";
+    return `[Action (${statusTag}) — Attach file "${fileName}" to ${targetDesc}${attachedKey ? ` (attachmentKey: ${attachedKey})` : ""}]`;
   }
 
   const countSuffix =
@@ -1796,6 +1815,166 @@ export function replaceClarificationInStore(
     store: { ...store, sessions: nextSessions, updatedAt: now },
     changed: true,
   };
+}
+
+/**
+ * Attaches (or upserts by `proposal.id`) an `ApprovalProposal` onto a specific node in a `PaperChatStore`.
+ * Used for post-turn user-triggered write actions such as "Save to Zotero" on generated file cards (FR-14.2).
+ */
+export function attachProposalToNodeInStore(
+  store: PaperChatStore,
+  sessionId: string,
+  nodeId: string,
+  proposal: ApprovalProposal,
+  now = Date.now(),
+): { store: PaperChatStore; changed: boolean } {
+  const session = store.sessions[sessionId];
+  if (!session) return { store, changed: false };
+  const node = session.nodes[nodeId];
+  if (!node) return { store, changed: false };
+
+  const existing = node.proposals ?? [];
+  const idx = existing.findIndex((p) => p.id === proposal.id);
+  const nextProposals =
+    idx >= 0
+      ? existing.map((p, i) => (i === idx ? proposal : p))
+      : [...existing, proposal];
+
+  const nextNode: ChatNode = {
+    ...node,
+    proposals: nextProposals,
+    updatedAt: now,
+  };
+  const nextSession: ChatSession = {
+    ...session,
+    nodes: {
+      ...session.nodes,
+      [nodeId]: nextNode,
+    },
+    updatedAt: now,
+  };
+  return {
+    store: {
+      ...store,
+      sessions: {
+        ...store.sessions,
+        [sessionId]: nextSession,
+      },
+      updatedAt: now,
+    },
+    changed: true,
+  };
+}
+
+function extractBase64FromDataUrl(dataUrl?: string): string | undefined {
+  if (!dataUrl || !dataUrl.startsWith("data:")) return undefined;
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return undefined;
+  const header = dataUrl.slice(5, commaIdx).toLowerCase();
+  if (!header.includes(";base64")) return undefined;
+  const body = dataUrl.slice(commaIdx + 1).trim();
+  return body || undefined;
+}
+
+/**
+ * Resolves multi-turn user-uploaded and assistant-generated data `file_ref`s along the active
+ * branch path (plus newly attached current-turn files) for mounting into a provider's native
+ * code execution sandbox (`FR-14.1` & `FR-14.3`).
+ *
+ * - Walks newest -> oldest so regenerated files with the same name take precedence.
+ * - Deduplicates by `assetId` and by `(normalizedName, byteSize)`.
+ * - Caps at `maxFiles` (default 10) and skips files larger than `maxBytes` (default 15 MB).
+ * - Returns candidates in chronological order (oldest -> newest).
+ */
+export function collectBranchSandboxFiles(
+  path: ChatNode[],
+  mediaDataUrls?: Record<string, string>,
+  currentFiles?: AttachedExternalFile[],
+  options?: { maxFiles?: number; maxBytes?: number },
+): SandboxMountCandidate[] {
+  const maxFiles = Math.max(1, options?.maxFiles ?? 10);
+  const maxBytes = Math.max(1024, options?.maxBytes ?? 15 * 1024 * 1024);
+
+  const collectedNewestFirst: SandboxMountCandidate[] = [];
+  const seenAssetIds = new Set<string>();
+  const seenNames = new Set<string>();
+
+  const tryPush = (candidate: SandboxMountCandidate) => {
+    if (collectedNewestFirst.length >= maxFiles) return;
+    if (!candidate.name.trim()) return;
+    if (candidate.byteSize > maxBytes) return;
+    if (candidate.assetId && seenAssetIds.has(candidate.assetId)) return;
+    const nameKey = candidate.name.trim().toLowerCase();
+    // Keep the most recent version when the same filename is regenerated across turns
+    if (seenNames.has(nameKey)) return;
+    if (candidate.assetId) seenAssetIds.add(candidate.assetId);
+    seenNames.add(nameKey);
+    collectedNewestFirst.push(candidate);
+  };
+
+  // 1. Current-turn attached files (highest priority)
+  for (let i = (currentFiles?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const f = currentFiles![i]!;
+    const assetId = f.id;
+    const dataBase64 = f.dataBase64 || extractBase64FromDataUrl(mediaDataUrls?.[assetId]);
+    tryPush({
+      assetId,
+      name: f.name,
+      mimeType: f.mimeType || "application/octet-stream",
+      kind: f.kind,
+      byteSize: f.byteSize,
+      ...(dataBase64 ? { dataBase64 } : {}),
+      ...(f.textContent !== undefined ? { textContent: f.textContent } : {}),
+      source: "user",
+    });
+  }
+
+  // 2. Active branch history (newest -> oldest, including both user-uploaded and assistant-generated files)
+  for (let nIdx = path.length - 1; nIdx >= 0 && collectedNewestFirst.length < maxFiles; nIdx -= 1) {
+    const node = path[nIdx]!;
+    if (node.ephemeralFiles && node.ephemeralFiles.length > 0) {
+      for (let fIdx = node.ephemeralFiles.length - 1; fIdx >= 0; fIdx -= 1) {
+        const ef = node.ephemeralFiles[fIdx]!;
+        const assetId = ef.assetId ?? `ephem-${node.id}-${fIdx}`;
+        const dataBase64 = ef.dataBase64 || extractBase64FromDataUrl(mediaDataUrls?.[assetId]);
+        tryPush({
+          assetId,
+          name: ef.name,
+          mimeType: ef.mimeType || "application/octet-stream",
+          kind: ef.kind,
+          byteSize: ef.byteSize,
+          ...(dataBase64 ? { dataBase64 } : {}),
+          ...(ef.textContent !== undefined ? { textContent: ef.textContent } : {}),
+          source: node.role === "assistant" ? "assistant" : "user",
+        });
+      }
+    }
+    for (let pIdx = node.parts.length - 1; pIdx >= 0; pIdx -= 1) {
+      const part = node.parts[pIdx]!;
+      if (part.type !== "file_ref") continue;
+      const dataBase64 = extractBase64FromDataUrl(mediaDataUrls?.[part.assetId]);
+      const estimatedBytes =
+        typeof part.byteSize === "number" && part.byteSize >= 0
+          ? part.byteSize
+          : dataBase64
+            ? Math.floor((dataBase64.length * 3) / 4)
+            : part.textContent
+              ? part.textContent.length
+              : 0;
+      tryPush({
+        assetId: part.assetId,
+        name: part.name,
+        mimeType: part.mimeType || "application/octet-stream",
+        kind: part.kind,
+        byteSize: estimatedBytes,
+        ...(dataBase64 ? { dataBase64 } : {}),
+        ...(part.textContent !== undefined ? { textContent: part.textContent } : {}),
+        source: part.source ?? (node.role === "assistant" ? "assistant" : "user"),
+      });
+    }
+  }
+
+  return collectedNewestFirst.reverse();
 }
 
 /**

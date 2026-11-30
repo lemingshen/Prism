@@ -196,8 +196,8 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "Verify every claim with one click",
         desc: "Compact numbered badges sit right inside assistant prose—hover to preview the verbatim quote and page number, or click to jump straight into Zotero with a multi-pulse flashing highlight.",
         points: [
-          "Works across PDF, EPUB, and HTML Web Snapshots",
-          "Crop figures, plots, or equations directly into Vision chat",
+          "Works across PDF, EPUB, and HTML Web Snapshots — plus Automatic Vision OCR that embeds selectable Unicode text into scanned PDFs",
+          "Persistent Prism Brief card right in Zotero's Item Info Pane & Crop-to-Chat for figures and equations",
           "Queue follow-up prompts while streaming without losing your train of thought",
         ],
         link: "/guide/reading-and-chat",
@@ -262,14 +262,14 @@ const COPY: Record<HomeLang, HomeCopy> = {
     features: [
       {
         icon: "models",
-        title: "BYOK & Local Models",
-        desc: "Connect OpenAI, Claude, Gemini, DeepSeek, OpenRouter, or local Ollama and LM Studio with task routing and prompt caching.",
+        title: "BYOK, Local Models & Code Exec",
+        desc: "Connect OpenAI, Claude, Gemini, DeepSeek, OpenRouter, or local Ollama and LM Studio with task routing, prompt caching, and native sandbox code execution.",
         link: "/guide/providers-and-models",
       },
       {
         icon: "citations",
-        title: "Click-to-Jump Citations",
-        desc: "Inline numbered badges with hover quote previews and flashing highlights across PDF, EPUB, and Web Snapshots.",
+        title: "Citations, Vision OCR & Briefs",
+        desc: "Click-to-jump inline badges across PDF/EPUB/Snapshots, automatic selectable-text Vision OCR for scanned PDFs, and synced Item Info Pane Prism Briefs.",
         link: "/guide/reading-and-chat",
       },
       {
@@ -340,7 +340,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "Sync & Updates",
         title: "Native Zotero Sync & SHA-512 Verification",
-        desc: "Tree chats sync via Zotero Storage / WebDAV or Child Notes, and every release verifies its SHA-512 integrity hash before installing.",
+        desc: "Tree chats, uploaded/generated files, and Prism Briefs sync natively via Zotero Storage / WebDAV or Data Sync, with multilingual changelogs and SHA-512 verified updates.",
       },
     ],
     ctaTitle: "Bring calm, verifiable AI to your Zotero library",
@@ -366,8 +366,8 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "每一条结论，一点直达原文",
         desc: "紧凑的数字引用角标直接嵌入回复正文中——悬停即可预览作者年份、页码与逐字摘录，点击立即跳转至 Zotero 阅读器并触发多脉冲闪烁高亮。",
         points: [
-          "完整支持 PDF、EPUB 与网页快照阅读器",
-          "支持框选图表与复杂公式直接送入视觉对话",
+          "完整支持 PDF、EPUB 与网页快照，内置自动视觉 OCR 并可将可选中 Unicode 文本层直接嵌入扫描版 PDF",
+          "Zotero 文献信息面板原生内置同步的 Prism 速览卡片，并支持框选图表与公式识图",
           "流式回复期间随时在队列托盘中追加追问，不打断思路",
         ],
         link: "/zh-CN/guide/reading-and-chat",
@@ -427,14 +427,14 @@ const COPY: Record<HomeLang, HomeCopy> = {
     features: [
       {
         icon: "models",
-        title: "BYOK 与本地大模型",
-        desc: "自由接入 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本地 Ollama / LM Studio，支持任务路由与 Prompt 缓存。",
+        title: "BYOK、本地模型与代码执行",
+        desc: "自由接入 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本地 Ollama / LM Studio，支持任务路由、Prompt 缓存与原生代码执行沙盒。",
         link: "/zh-CN/guide/providers-and-models",
       },
       {
         icon: "citations",
-        title: "点击跳转精准引用",
-        desc: "行内数字引用角标支持悬停查看逐字摘录，点击直达 PDF、EPUB 或网页快照原文并闪烁高亮。",
+        title: "引用跳转、视觉 OCR 与速览",
+        desc: "跨 PDF/EPUB/快照点击跳转原文，自动视觉 OCR 生成可选中 PDF 文本层，并在文献信息面板常驻同步的 Prism 速览卡片。",
         link: "/zh-CN/guide/reading-and-chat",
       },
       {
@@ -504,7 +504,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "同步与更新",
         title: "原生 Zotero 同步与 SHA-512 校验",
-        desc: "树状对话复用 Zotero 附件/WebDAV 或子笔记同步，每次版本更新均在安装前校验 SHA-512 完整性。",
+        desc: "树状对话、上传/生成文件与 Prism 速览原生复用 Zotero 存储/WebDAV 或数据同步，每次升级均附带多语言更新日志与 SHA-512 校验。",
       },
     ],
     ctaTitle: "为你的 Zotero 注入安静、可溯源的 AI 科研力量",
@@ -529,8 +529,8 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "每項論點，一點直達原文",
         desc: "緊湊的數字引用角標直接嵌入回覆正文——懸停即可預覽作者年份、頁碼與逐字摘錄，點擊即時跳轉至 Zotero 閱讀器並觸發多脈衝閃爍標示。",
         points: [
-          "完整支援 PDF、EPUB 與網頁快照閱讀器",
-          "支援框選圖表與複雜公式直接送入視覺對話",
+          "完整支援 PDF、EPUB 與網頁快照，內建自動視覺 OCR 並可將可選取 Unicode 文字層直接嵌入掃描版 PDF",
+          "Zotero 文獻資訊面板原生內建同步的 Prism 速覽卡片，並支援框選圖表與公式辨識",
           "串流回覆期間隨時於佇列托盤追加追問，不打斷思路",
         ],
         link: "/zh-HK/guide/reading-and-chat",
@@ -590,14 +590,14 @@ const COPY: Record<HomeLang, HomeCopy> = {
     features: [
       {
         icon: "models",
-        title: "BYOK 與本機大模型",
-        desc: "自由連接 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本機 Ollama / LM Studio，支援任務路由與 Prompt 快取。",
+        title: "BYOK、本機模型與程式碼執行",
+        desc: "自由連接 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本機 Ollama / LM Studio，支援任務路由、Prompt 快取與原生程式碼執行沙盒。",
         link: "/zh-HK/guide/providers-and-models",
       },
       {
         icon: "citations",
-        title: "點擊跳轉精準引用",
-        desc: "行內數字引用角標支援懸停檢視逐字摘錄，點擊直達 PDF、EPUB 或網頁快照原文並閃爍標示。",
+        title: "引用跳轉、視覺 OCR 與速覽",
+        desc: "跨 PDF/EPUB/快照點擊跳轉原文，自動視覺 OCR 嵌入可選取 PDF 文字層，並於文獻資訊面板常駐同步的 Prism 速覽。",
         link: "/zh-HK/guide/reading-and-chat",
       },
       {
@@ -667,7 +667,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "同步與更新",
         title: "原生 Zotero 同步與 SHA-512 驗證",
-        desc: "樹狀對話沿用 Zotero 附件／WebDAV 或子筆記同步，每次更新皆於安裝前驗證 SHA-512 完整性雜湊。",
+        desc: "樹狀對話、上傳／產生檔案與 Prism 速覽原生沿用 Zotero 儲存／WebDAV 或資料同步，每次升級皆提供多語言更新日誌與 SHA-512 驗證。",
       },
     ],
     ctaTitle: "為你的 Zotero 注入沉靜、可溯源的 AI 科研體驗",
@@ -694,8 +694,8 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "すべての主張を 1 クリックで原文検証",
         desc: "回答内の番号バッジにホバーすると著者・年・ページ番号と原文抜粋を表示。クリックすると Zotero リーダーの該当箇所へフラッシュ強調付きで即座にジャンプします。",
         points: [
-          "PDF・EPUB・HTML Web スナップショットに完全対応",
-          "図表や複雑な数式を Crop-to-Chat でビジョンモデルへ直接送信",
+          "PDF・EPUB・Web スナップショット対応に加え、自動 Vision OCR がスキャン PDF に選択可能な Unicode テキスト層を直接埋め込み",
+          "Zotero 項目情報ペイン常駐の Prism ブリーフカード＆図表・数式の Crop-to-Chat に対応",
           "ストリーミング中でもキュートレイに追加質問を積んで思考を途切れさせない",
         ],
         link: "/ja-JP/guide/reading-and-chat",
@@ -755,14 +755,14 @@ const COPY: Record<HomeLang, HomeCopy> = {
     features: [
       {
         icon: "models",
-        title: "BYOK とローカルモデル",
-        desc: "OpenAI・Claude・Gemini・DeepSeek・OpenRouter や Ollama / LM Studio に直接接続。タスク別ルーティングとキャッシュに対応。",
+        title: "BYOK・ローカル & コード実行",
+        desc: "OpenAI・Claude・Gemini・DeepSeek・OpenRouter や Ollama / LM Studio に直接接続。タスク別ルーティング、キャッシュ、サンドボックス実行に対応。",
         link: "/ja-JP/guide/providers-and-models",
       },
       {
         icon: "citations",
-        title: "クリックで原文ジャンプ引用",
-        desc: "番号付きインラインバッジにホバーで原文抜粋を表示し、クリックで PDF・EPUB・スナップショットの該当箇所を強調表示します。",
+        title: "引用ジャンプ・OCR & ブリーフ",
+        desc: "PDF/EPUB/スナップショットへのフラッシュ引用ジャンプ、スキャン PDF の選択可能テキスト Vision OCR、項目情報ペインの Prism ブリーフを搭載。",
         link: "/ja-JP/guide/reading-and-chat",
       },
       {
@@ -832,7 +832,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "同期と更新",
         title: "Zotero 標準同期 & SHA-512 検証",
-        desc: "ツリー履歴は Zotero Storage / WebDAV または子ノートで自然に同期し、アップデートは SHA-512 検証後に適用されます。",
+        desc: "ツリー履歴・添付ファイル・Prism ブリーフは Zotero 同期で自然に連携し、多言語リリースノートと SHA-512 検証後に安全に更新されます。",
       },
     ],
     ctaTitle: "静かで検証可能な AI を、あなたの Zotero へ",
@@ -859,8 +859,8 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "모든 주장을 클릭 한 번으로 원문 검증",
         desc: "답변 본문 속 깔끔한 번호 배지에 마우스를 올리면 저자·연도·페이지와 원문 발췌가 뜨고, 클릭하면 Zotero 리더의 해당 구절로 깜빡이는 하이라이트와 함께 바로 이동합니다.",
         points: [
-          "PDF, EPUB, HTML 웹 스냅샷 리더 완벽 지원",
-          "그래프·표·수식을 Crop-to-Chat으로 비전 모델에 바로 첨부",
+          "PDF·EPUB·웹 스냅샷 지원은 물론, 자동 Vision OCR이 스캔 PDF에 선택 가능한 Unicode 텍스트 레이어를 직접 삽입",
+          "Zotero 항목 정보 패널에 상주하는 Prism 브리프 카드 및 그래프·수식 Crop-to-Chat 지원",
           "스트리밍 중에도 대기열 트레이에 후속 질문을 쌓아 사고 흐름 유지",
         ],
         link: "/ko-KR/guide/reading-and-chat",
@@ -920,14 +920,14 @@ const COPY: Record<HomeLang, HomeCopy> = {
     features: [
       {
         icon: "models",
-        title: "BYOK & 로컬 모델",
-        desc: "OpenAI, Claude, Gemini, DeepSeek, OpenRouter는 물론 로컬 Ollama / LM Studio까지 작업 라우팅과 프롬프트 캐싱으로 연결합니다.",
+        title: "BYOK · 로컬 모델 & 코드 실행",
+        desc: "OpenAI, Claude, Gemini, DeepSeek, OpenRouter 및 로컬 Ollama / LM Studio를 작업 라우팅·캐싱·네이티브 샌드박스 코드 실행과 함께 연결합니다.",
         link: "/ko-KR/guide/providers-and-models",
       },
       {
         icon: "citations",
-        title: "원문 점프 인라인 인용",
-        desc: "번호 배지에 마우스를 올려 원문 발췌를 확인하고 클릭 시 PDF·EPUB·웹 스냅샷의 해당 구절로 깜빡이며 이동합니다.",
+        title: "인용 점프 · Vision OCR & 브리프",
+        desc: "PDF·EPUB·스냅샷 깜빡임 점프 인용, 스캔 PDF용 선택 가능 텍스트 Vision OCR, 항목 정보 패널의 동기화 Prism 브리프를 제공합니다.",
         link: "/ko-KR/guide/reading-and-chat",
       },
       {
@@ -997,7 +997,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "동기화 & 업데이트",
         title: "네이티브 Zotero 동기화 & SHA-512 검증",
-        desc: "트리형 대화는 Zotero Storage / WebDAV 또는 하위 노트로 동기화되며 모든 업데이트는 SHA-512 검증 후 설치됩니다.",
+        desc: "트리형 대화·첨부 파일·Prism 브리프가 Zotero Storage / WebDAV 또는 데이터 동기화로 연동되며, 다국어 변경 이력과 SHA-512 검증 후 업데이트됩니다.",
       },
     ],
     ctaTitle: "차분하고 검증 가능한 AI를 Zotero에 더해보세요",

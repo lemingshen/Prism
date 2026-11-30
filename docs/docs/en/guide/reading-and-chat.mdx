@@ -1,11 +1,11 @@
 ---
-title: Reading, Citations, Multimodal & Tree Chats
-description: Master automatic scopes, @ mentions, Paper Annotations drawer, click-to-jump citations, Crop-to-Chat, WYSIWYG Markdown & offline diagrams, Queue mode, background streaming, and branching trees.
+title: Reading, Citations, OCR, Briefs & Tree Chats
+description: Master automatic scopes, @ mentions, Paper Annotations drawer, click-to-jump citations, Vision OCR selectable PDFs, Persistent Prism Briefs, Code Execution file cards, Crop-to-Chat, Queue mode, and branching trees.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Reading, Citations, Multimodal & Tree Chats
+# Reading, Citations, OCR, Briefs & Tree Chats
 
 Prism lives directly inside Zotero's right-hand pane so you can read, verify citations, crop figures, queue follow-ups, and branch discussions without copy-pasting PDFs into external browser tabs.
 
@@ -23,6 +23,7 @@ Prism automatically tracks what you are viewing in Zotero and displays it in the
 ### What Else Appears in the Context Bar & Top Banners
 - **Removable Attachment Pills:** Explicit `@` mentions, dragged quotes, and attached files display per-item token estimates (`~Xk`) and `×` remove buttons.
 - **Active Persona & Language Pills:** Click the **`Persona`** pill to pause/resume your Research Persona in one click; click the **Preferred Response Language** badge (e.g. `EN`, `中文`, shown when set to non-Auto) to jump to language settings.
+- **`OCR` Badge & Vision OCR Banner:** When a scanned or garbled-math PDF is opened, Prism surfaces an unobtrusive top banner to launch **Vision OCR**; once OCR is cached locally, a compact **`OCR`** pill appears in the Context Bar with page counts, **`Embed / Re-embed Selectable Text into PDF`**, **`Export OCR to Zotero Note`**, **`Re-run OCR…`**, and **`Clear OCR Cache`**.
 - **Token Meter, Session Cost & Manual Compaction:** Shows `used / cap` context tokens alongside cumulative **session estimated USD cost**, warns if a prompt exceeds your cap, and offers one-click **`Compact`** (plus **`Cancel`** while compacting).
 - **Pinned Store Return Banner:** When viewing a Workspace chat or a session opened from Global Search while another paper is active in Zotero, a top bar offers one-click **`Back to active paper`**.
 - **Offline Status Banner:** When Zotero goes offline, Prism displays either a green **`Offline mode · Running locally via {name}`** bar (when a local LLM is active) or an amber **`You are offline · Cloud endpoints unavailable`** bar with **`Use {localProvider}`** or **`Add Local LLM`**.
@@ -62,6 +63,7 @@ Click the **`+` Attach Files** button in the composer toolbar—or drag, drop, o
 - **Images** (screenshots, plots, clipboard pastes): auto-resized to max **`1600px`**, up to **`4 MB`**.
 - **External PDFs:** up to **`25 MB`**.
 - **Text, code, and scientific data files** (`.py`, `.r`, `.tex`, `.csv`, `.json`, `.fasta`, `.vcf`, `.slurm`, or any UTF-8 text file): up to **`2 MB`**.
+- **Office & scientific binary data files** (`.xlsx`, `.docx`, `.pptx`, `.parquet`, `.zip`, etc.): up to **`15 MB`**, automatically mounted into OpenAI and Claude Code Execution sandboxes when native server tools are enabled.
 
 ## 4. Grounded Click-to-Jump Citations
 
@@ -107,11 +109,15 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
 - **Resizable Height:** Drag the composer's top resize handle (`36px – 520px`, persisted across sessions), double-click (or focus + `Enter`) to reset to auto-fit, or nudge with `↑`/`↓`.
 - **Live Formatting:** Supports live `#` headings, syntax-highlighted code fences (exit via closing fence or triple-Enter), live GFM pipe tables (`Tab` / `Shift+Tab`), nested task checklists (`- [ ]`), `==highlight==`, `~sub~`, `^sup^`, `<kbd>`, `<abbr>`, `:emoji:` shortcodes, smart Markdown paste (even from VS Code/Cursor/terminals carrying syntax-colored HTML), `⌘Click` / `Ctrl+Click` to open links, and **clickable KaTeX math** (press `⌘⇧M` / `Ctrl+Shift+M` or type `$$` + `Enter`; click any formula to edit in a live **KaTeX preview popover**).
 
-### Thinking / Reasoning Disclosure & Rich Offline Output
-- **Live Activity & Thinking Cards:** Shows live phase status (`Preparing context…`, `Uploading PDF…`, `Connecting to MCP tools…`, `Waiting for model…`, `Preparing tool call…`), live extracted thinking step titles, an elapsed timer (`Thought for X.Xs`), tool execution chips with **`Auto-routed → {target}`** badges, and a **`Copy reasoning`** button when expanded.
+### Thinking / Reasoning Disclosure, Code Execution & Rich Offline Output
+- **Live Activity & Thinking Cards:** Shows live phase status (`Preparing context…`, `Uploading PDF…`, `Uploading files to sandbox…`, `Connecting to MCP tools…`, `Waiting for model…`, `Preparing tool call…`), live extracted thinking step titles, an elapsed timer (`Thought for X.Xs`), tool execution chips with **`Auto-routed → {target}`** badges, and a **`Copy reasoning`** button when expanded.
+- **Native Code Execution, Sandbox Mounting & Interactive File Cards:**
+  - When **Enable provider built-in server tools by default** is on, OpenAI (`code_interpreter`), Claude (`code_execution`), and Gemini (`codeExecution`) render inline **Code Execution** cards with collapsible source code, `stdout` / `stderr` console blocks, language pills, exit codes, and one-click copy buttons.
+  - **Automatic Sandbox File Mounting (OpenAI & Claude):** Up to **`10`** user-uploaded or previously generated files (`<= 15 MB` each; SHA-256 cached for `45 min`) are automatically uploaded via the provider's Files API and mounted directly inside the sandbox (`/mnt/data/` on OpenAI, `$INPUT_DIR` / `/files` on Claude) so Python/Bash can analyze raw `.csv`, `.xlsx`, `.parquet`, or `.zip` datasets without pasting contents into prompts.
+  - **Interactive File Cards & `Save to Zotero`:** Uploaded and generated files (`.csv`, `.xlsx`, `.docx`, `.pdf`, `.py`, `.json`, `.zip`, etc.) render as cards with color-coded extension badges, byte sizes, model attribution, inline text/code **`Preview`** & **`Copy`**, native **`Save`**, and **`Save to Zotero`** (which stages an inline `Preview → Approve → Commit` Approval Card with atomic **Undo** to attach the file directly to the active paper or create a standalone item in Workspace mode).
 - **Extended Academic Markdown (100% Offline, Zero CDN):**
   - **KaTeX** math (including built-in `\RR`, `\NN`, `\ZZ`, `\EE`, `\PP` macros), **highlight.js** code blocks with **`Copy`**, GFM tables with **`Copy table`**, **13 GitHub/Obsidian Callout Admonitions** (`NOTE`, `INFO`, `ABSTRACT`, `SUMMARY`, `TIP`, `HINT`, `IMPORTANT`, `WARNING`, `CAUTION`, `DANGER`, `EXAMPLE`, `QUESTION`, `QUOTE`, including foldable `[!TYPE]+` / `[!TYPE]-`), **Markdown Footnotes** (`[^1]` with hover previews), and collapsible `<details>` blocks.
-  - **Interactive Visual Cards:** Renders **10 Mermaid diagram families** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `mindmap`, `pie`, `timeline`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`), **Graphviz DOT**, sanitized **inline SVG**, **JSON charts** (`Chart.js`, `Vega-Lite`, `echarts`/`plot`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`), **CSV/TSV tables**, and ASCII box diagrams. Every card includes an inline toolbar: **`Zoom`**, **`Save to Note`**, **`Save`**, **`Source` / `Preview` toggle**, and **`Copy`**.
+  - **Interactive Visual Cards & Gallery Navigation:** Renders **10 Mermaid diagram families** (`flowchart`, `sequenceDiagram`, `stateDiagram`, `mindmap`, `pie`, `timeline`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`), **Graphviz DOT**, sanitized **inline SVG**, **JSON charts** (`Chart.js`, `Vega-Lite`, `echarts`/`plot`, `bar`, `line`, `area`, `pie`, `doughnut`, `scatter`), **CSV/TSV tables**, and ASCII box diagrams. Every card includes an inline toolbar: **`Zoom`**, **`Save to Note`**, **`Save`**, **`Source` / `Preview` toggle**, and **`Copy`**. Clicking any visual opens the **Visual Zoom Preview** with **`<` / `>` gallery navigation** (`←` / `→` / `Home` / `End`) across all visuals in the conversation.
   - **Generated Images & Audio Output:** Assistant-generated images display a **`Generated with {model}`** badge plus inline **`Save to Note`** and **`Save`** buttons; up to the **6 most recent generated images** automatically carry forward into subsequent turns so vision models can iteratively refine figures. Models returning audio render an inline HTML5 `<audio controls>` player with optional transcript.
 
 <DocScreenshot
@@ -173,3 +179,29 @@ Click the **History icon** in the sidebar header to manage sessions for the acti
   title="Interactive Quick Clarification Card"
   caption="On open-ended workflows like /annotate, Prism pauses inline with a tabbed multi-question card, Recommended defaults, and custom Other input before acting."
 />
+
+## 9. Automatic Vision OCR & Selectable Embedded PDF Text
+
+When you open an older scanned paper or a PDF with broken/garbled math font encodings, Prism automatically detects text-layer issues in **`< 5 ms`** (without slowing down normal PDFs) and lets you transcribe and repair the PDF right inside Zotero:
+
+- **Three Ways to Start Vision OCR:**
+  1. Click **`Run Vision OCR`** on the automatic top banner when Prism detects scanned/missing text or garbled math (`\uFFFD`, Private Use Area glyphs, `(cid:N)` streams, or fragmented tokens).
+  2. Type **`/ocr`** directly in the Prism composer.
+  3. Right-click any paper in Zotero's Library → **`Prism Actions ▸ Run Vision OCR on Paper`**.
+- **Flexible Page Scope, Cost Preview & Resumable Progress:**
+  - Choose **All pages**, **Flagged pages**, or a **Custom range** (for example `1-5, 8, 12-14`), preview your resolved **Vision** model and estimated USD cost (or **`Free (Local)`** for Ollama / LM Studio), and start.
+  - **Pause** or **Stop** at any time—progress persists after **every page** to `<ZoteroProfile>/prism-cache/ocr/<attachmentKey>.json`, so clicking **`Resume OCR`** picks up cleanly from the next unfinished page.
+  - **Fail-Closed Privacy Guardrail:** Protected tags and collections are never sent to cloud Vision models; the banner offers one-click local Vision model buttons instead.
+- **Automatic Selectable & Copyable Unicode Text Layer (14+ Scripts & BiDi):**
+  - When Vision OCR completes, Prism aligns transcribed text lines to page ink coordinates and automatically embeds an **invisible, selectable, copyable Unicode text layer** directly into the PDF (preserving `0°/90°/180°/270°` rotation, multi-column reading order, and full multilingual fidelity across Latin/European, Simplified & Traditional Chinese, horizontal & vertical Japanese, Korean with spaces, Cyrillic, Greek, Vietnamese, Devanagari, Thai, RTL Arabic & Hebrew BiDi, and Unicode math).
+  - Prism updates Zotero's full-text search index & sync state, reloads the open Zotero Reader in place, and re-indexes **Semantic Index Tier 2** so native PDF text selection, copy/paste, highlights, and click-to-jump citations work seamlessly.
+- **`OCR` Context Bar Menu:** Click the **`OCR`** badge in the Context Bar anytime to inspect cached/selectable page counts, **`Embed / Re-embed Selectable Text into PDF`**, **`Re-run OCR…`**, **`Export OCR to Zotero Note`** (Markdown + LaTeX), or **`Clear OCR Cache`**.
+
+## 10. Persistent "Prism Brief" Card in Zotero's Item Info Pane
+
+Prism registers a native, collapsible **Prism Brief** section directly inside Zotero's right-hand **Item Info Pane** (with its own dedicated light/dark icon in Zotero's vertical sidenav) so you can scan key takeaways before even opening the Prism chat sidebar:
+
+- **Structured 4-Part Summary:** Displays **Problem**, **Method**, **Key Results**, and **Limitations**—plus a one-line summary preview even while the section is collapsed.
+- **Fast Routing & Quick Actions:** Generates via your **Fast / Cheap** routed model in your **Preferred Response Language**, with inline **`Ask Follow-Up in Prism`** (opens the sidebar seeded with the paper), **`Regenerate`**, and **`Copy`** buttons.
+- **Synced Across Devices & Stale Detection:** Saved as a hidden synced Zotero child note (`_ai_prism_brief`, zero attachment quota, works in personal & Group Libraries) mirrored to `<ZoteroProfile>/prism-cache/briefs/`. A device-independent `sourceHash` displays a **`PDF updated · Refresh brief`** pill whenever the underlying PDF or abstract changes.
+- **Zero Surprise Spend & Privacy Enforcement:** Configure **`Show Prism Brief in Item Info Pane`** *(default: on)* and **`Auto-generate briefs when viewing unread papers`** *(default: off)* under **Prism Settings → General Settings**. Protected items under the **Local-Only Privacy Guardrail** never auto-generate via cloud models and offer one-click local Ollama / LM Studio generation buttons instead.

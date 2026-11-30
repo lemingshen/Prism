@@ -249,6 +249,8 @@ export interface PrismSettingsBackup {
     maxToolSteps: number;
     showCostEstimates: boolean;
     autoCompactEnabled: boolean;
+    enableItemPaneBrief?: boolean;
+    autoGenerateBriefOnSelect?: boolean;
     sendWhileStreamingMode?: SendWhileStreamingMode;
     enableProviderNativeTools: boolean;
     enablePromptCaching: boolean;
@@ -348,6 +350,8 @@ export function buildSecretFreeSettingsBackup(
       maxToolSteps: clampMaxToolSteps(input.preferences.maxToolSteps),
       showCostEstimates: Boolean(input.preferences.showCostEstimates),
       autoCompactEnabled: input.preferences.autoCompactEnabled !== false,
+      enableItemPaneBrief: input.preferences.enableItemPaneBrief !== false,
+      autoGenerateBriefOnSelect: input.preferences.autoGenerateBriefOnSelect === true,
       sendWhileStreamingMode: sanitizeSendWhileStreamingMode(
         input.preferences.sendWhileStreamingMode,
       ),
@@ -489,6 +493,8 @@ export function parseSettingsBackup(
         ),
         showCostEstimates: rawPrefs.showCostEstimates !== false,
         autoCompactEnabled: rawPrefs.autoCompactEnabled !== false,
+        enableItemPaneBrief: rawPrefs.enableItemPaneBrief !== false,
+        autoGenerateBriefOnSelect: rawPrefs.autoGenerateBriefOnSelect === true,
         sendWhileStreamingMode: sanitizeSendWhileStreamingMode(rawPrefs.sendWhileStreamingMode),
         enableProviderNativeTools: rawPrefs.enableProviderNativeTools !== false,
         enablePromptCaching: rawPrefs.enablePromptCaching !== false,

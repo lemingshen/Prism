@@ -158,6 +158,8 @@ interface ProviderSettingsProps {
   maxToolSteps: number;
   showCostEstimates: boolean;
   autoCompactEnabled?: boolean;
+  enableItemPaneBrief?: boolean;
+  autoGenerateBriefOnSelect?: boolean;
   sendWhileStreamingMode?: SendWhileStreamingMode;
   enableProviderNativeTools?: boolean;
   enablePromptCaching?: boolean;
@@ -198,6 +200,8 @@ interface ProviderSettingsProps {
   onChangeMaxToolSteps: (steps: number) => void;
   onChangeShowCostEstimates: (show: boolean) => void;
   onChangeAutoCompactEnabled?: (enabled: boolean) => void;
+  onChangeEnableItemPaneBrief?: (enabled: boolean) => void;
+  onChangeAutoGenerateBriefOnSelect?: (enabled: boolean) => void;
   onChangeSendWhileStreamingMode?: (mode: SendWhileStreamingMode) => void;
   onChangeEnableProviderNativeTools?: (enabled: boolean) => void;
   onChangeEnablePromptCaching?: (enabled: boolean) => void;
@@ -491,6 +495,10 @@ export function ProviderSettings({
   onChangeShowCostEstimates,
   autoCompactEnabled = true,
   onChangeAutoCompactEnabled,
+  enableItemPaneBrief = true,
+  onChangeEnableItemPaneBrief,
+  autoGenerateBriefOnSelect = false,
+  onChangeAutoGenerateBriefOnSelect,
   sendWhileStreamingMode = "queue",
   onChangeSendWhileStreamingMode,
   enableProviderNativeTools = true,
@@ -3721,6 +3729,47 @@ export function ProviderSettings({
                       checked={enablePromptCaching}
                       onChange={(e) =>
                         onChangeEnablePromptCaching?.((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+
+                <label class="prism-switch-row" data-setting-id="general-item-pane-brief">
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">{tr("settings.itemPaneBriefTitle")}</span>
+                    <span class="prism-switch-desc">{tr("settings.itemPaneBriefDesc")}</span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={enableItemPaneBrief}
+                      onChange={(e) =>
+                        onChangeEnableItemPaneBrief?.((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+
+                <label
+                  class="prism-switch-row"
+                  data-setting-id="general-auto-brief"
+                  style={enableItemPaneBrief ? undefined : { opacity: 0.55 }}
+                >
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">{tr("settings.autoBriefTitle")}</span>
+                    <span class="prism-switch-desc">{tr("settings.autoBriefDesc")}</span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={autoGenerateBriefOnSelect}
+                      disabled={!enableItemPaneBrief}
+                      onChange={(e) =>
+                        onChangeAutoGenerateBriefOnSelect?.(
+                          (e.currentTarget as HTMLInputElement).checked,
+                        )
                       }
                     />
                     <span class="prism-toggle-track" aria-hidden="true" />

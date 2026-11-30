@@ -227,6 +227,8 @@ export function ApprovalCard({
         return <EditIcon size={13} />;
       case "import_paper":
         return <GlobeIcon size={13} />;
+      case "attach_file":
+        return <FileTextIcon size={13} />;
       case "read_tool_call":
         return proposal.readToolCall?.operation === "web_lookup" ? (
           <GlobeIcon size={13} />
@@ -749,6 +751,71 @@ export function ApprovalCard({
                 </div>
               );
             })}
+
+          {/* 7b. Save Generated File as Zotero Attachment (FR-14.2) */}
+          {proposal.kind === "attach_file" && proposal.fileAttach && (
+            <div class="prism-approval-item prism-diff-card">
+              <div class="prism-approval-item-top">
+                <span class="prism-approval-type-pill">
+                  {(
+                    proposal.fileAttach.filename.includes(".")
+                      ? proposal.fileAttach.filename.split(".").pop() || "FILE"
+                      : "FILE"
+                  )
+                    .toUpperCase()
+                    .slice(0, 6)}
+                </span>
+                <span class="prism-diff-paper-title" title={proposal.fileAttach.filename}>
+                  {proposal.fileAttach.filename}
+                </span>
+                <span class="prism-approval-type-pill">
+                  {proposal.fileAttach.byteSize >= 1024 * 1024
+                    ? `${(proposal.fileAttach.byteSize / (1024 * 1024)).toFixed(1)} MB`
+                    : proposal.fileAttach.byteSize >= 1024
+                      ? `${Math.max(1, Math.round(proposal.fileAttach.byteSize / 1024))} KB`
+                      : `${proposal.fileAttach.byteSize} B`}
+                </span>
+                {isCommitted &&
+                  onOpenImportedPaper &&
+                  (proposal.fileAttach.createdParentItemKey ||
+                    proposal.fileAttach.targetItemKey) && (
+                    <button
+                      type="button"
+                      class="prism-approval-preview-btn prism-approval-open-btn"
+                      title={t("approval.openAttachment")}
+                      onClick={() =>
+                        onOpenImportedPaper({
+                          itemKey:
+                            proposal.fileAttach!.createdParentItemKey ??
+                            proposal.fileAttach!.targetItemKey!,
+                          attachmentKey: proposal.fileAttach!.attachedItemKey,
+                          libraryID: proposal.libraryID,
+                        })
+                      }
+                    >
+                      <ExternalWindowIcon size={11} />
+                      <span>{t("approval.openAttachment")}</span>
+                    </button>
+                  )}
+              </div>
+              <div class="prism-diff-reason">
+                {proposal.fileAttach.standalone || !proposal.fileAttach.targetPaperTitle
+                  ? t("approval.attachFileStandalone")
+                  : t("approval.attachFileTarget", {
+                      title: proposal.fileAttach.targetPaperTitle,
+                    })}
+                {proposal.fileAttach.mimeType ? ` · ${proposal.fileAttach.mimeType}` : ""}
+              </div>
+              {proposal.fileAttach.tag && (
+                <div class="prism-approval-tags">
+                  <span class="prism-approval-tag">
+                    <TagIcon size={10} />
+                    <span>{proposal.fileAttach.tag}</span>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 8. External MCP Tool Call Approval Gate (FR-8.4) */}
           {proposal.kind === "mcp_tool_call" && proposal.mcpToolCall && (

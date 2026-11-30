@@ -2,6 +2,7 @@ import {
   decomposeMcpSafetyPolicy,
   parseAgentApprovalPolicyPref,
   sanitizeAgentApprovalPolicy,
+  shouldAutoExecuteOperation,
 } from "../core/agentApproval";
 import {
   applyCompletedStreamToStore,
@@ -19,6 +20,7 @@ import {
   sanitizeSendWhileStreamingMode,
 } from "../core/chat/messageQueue";
 import {
+  attachProposalToNodeInStore,
   buildLlmHistoryFromPath,
   deleteSessionsFromStore,
   getPathToNode,
@@ -80,7 +82,9 @@ import {
   clearUploadedFileCache,
   evictUploadedFileCache,
   prepareProviderPdfDocument,
+  prepareProviderSandboxFiles,
   type PreparedProviderPdf,
+  type PreparedSandboxFile,
 } from "../core/providers/fileUpload";
 import {
   cleanupGeminiExplicitCaches,
@@ -169,6 +173,7 @@ import {
   type MentionCandidate,
   type NativeServerToolKind,
   type PaperChatStore,
+  type PdfOcrStatusSnapshot,
   type ProviderCategory,
   type ProviderSaveInput,
   type ReadingContextSnapshot,
@@ -238,6 +243,7 @@ import {
 } from "./pdfCropCapture";
 import { findReaderForAttachment, getReaderPageInfo, getReaderPdfViewerWindow } from "./readerAccess";
 import { jumpToCitationAndHighlight } from "./pdfJumpAndHighlight";
+import { pdfOcrManager } from "./pdfOcrManager";
 import {
   buildTurnEvidenceCatalog,
   extractPaperBundle,
@@ -441,6 +447,9 @@ export class SidebarHost {
   private pendingExternalSyncSawDelete = false;
   private lastContextKey = "";
   private lastActivePaperKey: string | null = null;
+  private ocrInspectTimer: number | null = null;
+  private ocrInspectSeq = 0;
+  private pendingOcrTriggerItemKey: { itemKey: string; libraryID?: number } | null = null;
   private externalFileDragActiveUntil = 0;
   private isHoveringTabBarDuringDrag = false;
   private tabDragGuardBound = false;
@@ -552,6 +561,8 @@ export class SidebarHost {
       observePref("maxToolSteps", () => this.broadcastProviders()),
       observePref("showCostEstimates", () => this.broadcastProviders()),
       observePref("autoCompactEnabled", () => this.broadcastProviders()),
+      observePref("enableItemPaneBrief", () => this.broadcastProviders()),
+      observePref("autoGenerateBriefOnSelect", () => this.broadcastProviders()),
       observePref("sendWhileStreamingMode", () => this.broadcastProviders()),
       observePref("enableProviderNativeTools", () => {
         this.broadcastProviders();
@@ -621,6 +632,40 @@ export class SidebarHost {
       return;
     }
     this.activateSlot(slot);
+  }
+
+  /**
+   * Opens the Prism sidebar pre-scoped to `paper` and focuses the chat input (`FR-16.2`).
+   */
+  public openForPaper(paper: Zotero.Item): void {
+    this.tryMountSlots();
+    const ctx = detectReadingContext(this.win);
+    if (ctx.itemKey === paper.key) {
+      const slot = this.getCurrentSlot();
+      if (!slot) return;
+      this.activateSlot(slot);
+      if (slot.uiReady) {
+        this.focusSlotInput(slot);
+      }
+      return;
+    }
+    const mention = buildMentionCandidateFromItem(paper);
+    if (mention) {
+      this.attachMentionAndOpen(mention, {
+        switchScope: "paper",
+        focusInput: true,
+      });
+    } else {
+      this.open();
+    }
+  }
+
+  public getModelsByProviderSnapshot(): Record<string, string[]> {
+    return this.getModelsByProviderRecord();
+  }
+
+  public getProviderRuntimeForHost(): ProviderRuntime {
+    return this.getProviderRuntime();
   }
 
   public close(): void {
@@ -845,6 +890,78 @@ export class SidebarHost {
     }
   }
 
+  /**
+   * Opens Prism for the selected library paper and triggers Vision OCR inspection/confirmation (FR-15.2).
+   */
+  public triggerVisionOcrFromLibrary(item: Zotero.Item): void {
+    if (!item || !item.key) return;
+    const targetItemKey =
+      item.isAttachment?.() && item.parentItem?.isRegularItem?.() ? item.parentItem.key : item.key;
+    const libraryID = item.libraryID;
+    this.pendingOcrTriggerItemKey = { itemKey: targetItemKey, libraryID };
+
+    this.tryMountSlots();
+    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.pendingOcrTriggerItemKey = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.scheduleOcrInspection(targetItemKey, libraryID, { immediate: true, requestConfirm: true });
+    }
+  }
+
+  private broadcastOcrStatus(status: PdfOcrStatusSnapshot | null): void {
+    for (const slot of this.slots.values()) {
+      if (!slot.uiReady) continue;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:ocrStatusUpdated",
+        status,
+      });
+    }
+  }
+
+  private scheduleOcrInspection(
+    itemKey: string | null | undefined,
+    libraryID?: number | null,
+    options?: { immediate?: boolean; requestConfirm?: boolean },
+  ): void {
+    if (this.ocrInspectTimer !== null) {
+      this.win.clearTimeout(this.ocrInspectTimer);
+      this.ocrInspectTimer = null;
+    }
+    if (!itemKey) {
+      this.broadcastOcrStatus(null);
+      return;
+    }
+    const seq = ++this.ocrInspectSeq;
+    const run = () => {
+      this.ocrInspectTimer = null;
+      void pdfOcrManager
+        .inspectPaperOcrStatus(this.win, itemKey, libraryID, {
+          requestConfirm: options?.requestConfirm,
+          modelsByProvider: this.getModelsByProviderRecord(),
+        })
+        .then((status) => {
+          if (seq !== this.ocrInspectSeq && !options?.requestConfirm) return;
+          this.broadcastOcrStatus(status);
+        })
+        .catch((err) => {
+          logger.debug(`Background Vision OCR inspection failed: ${formatZoteroError(err)}`);
+        });
+    };
+    if (options?.immediate) {
+      run();
+    } else {
+      this.ocrInspectTimer = this.win.setTimeout(run, 260);
+    }
+  }
+
   public destroy(): void {
     if (this.historyRefreshTimer !== null) {
       this.win.clearTimeout(this.historyRefreshTimer);
@@ -854,6 +971,11 @@ export class SidebarHost {
       this.win.clearTimeout(this.externalSyncTimer);
       this.externalSyncTimer = null;
     }
+    if (this.ocrInspectTimer !== null) {
+      this.win.clearTimeout(this.ocrInspectTimer);
+      this.ocrInspectTimer = null;
+    }
+    this.pendingOcrTriggerItemKey = null;
     this.pendingExternalSyncStoreKeys.clear();
     this.pendingExternalSyncSawDelete = false;
     if (this.settingsWin && !this.settingsWin.closed) {
@@ -1147,6 +1269,14 @@ export class SidebarHost {
 
   private getAutoCompactEnabled(): boolean {
     return Boolean(getPref<boolean>("autoCompactEnabled", true));
+  }
+
+  private getEnableItemPaneBrief(): boolean {
+    return Boolean(getPref<boolean>("enableItemPaneBrief", true));
+  }
+
+  private getAutoGenerateBriefOnSelect(): boolean {
+    return Boolean(getPref<boolean>("autoGenerateBriefOnSelect", false));
   }
 
   private getSendWhileStreamingMode(): SendWhileStreamingMode {
@@ -2306,6 +2436,16 @@ export class SidebarHost {
           this.broadcastProviders();
           break;
         }
+        case "ui:setEnableItemPaneBrief": {
+          setPref("enableItemPaneBrief", Boolean(data.enabled));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setAutoGenerateBriefOnSelect": {
+          setPref("autoGenerateBriefOnSelect", Boolean(data.enabled));
+          this.broadcastProviders();
+          break;
+        }
         case "ui:setSendWhileStreamingMode": {
           setPref("sendWhileStreamingMode", sanitizeSendWhileStreamingMode(data.mode));
           this.broadcastProviders();
@@ -2538,6 +2678,95 @@ export class SidebarHost {
             dataUrl: data.dataUrl,
             textContent: data.textContent,
           });
+          break;
+        }
+        case "ui:saveFileToZotero": {
+          void this.handleSaveFileToZotero(replyWin, data);
+          break;
+        }
+        case "ui:getOcrStatus": {
+          const ctx = detectReadingContext(this.win);
+          const targetKey = data.itemKey ?? ctx.itemKey;
+          this.scheduleOcrInspection(targetKey, ctx.libraryID, { immediate: true });
+          break;
+        }
+        case "ui:startVisionOcr": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win);
+            await pdfOcrManager.startVisionOcr(this.win, {
+              itemKey: data.itemKey,
+              libraryID: ctx.libraryID,
+              pageNumbers: data.pageNumbers,
+              forceRerun: data.forceRerun,
+              overrideProviderId: data.overrideProviderId,
+              overrideModel: data.overrideModel,
+              modelsByProvider: this.getModelsByProviderRecord(),
+              runtime: this.getProviderRuntime(),
+              onStatus: (status) => this.broadcastOcrStatus(status),
+            });
+          })();
+          break;
+        }
+        case "ui:pauseVisionOcr": {
+          pdfOcrManager.pauseJob(data.itemKey);
+          break;
+        }
+        case "ui:cancelVisionOcr": {
+          pdfOcrManager.cancelJob(data.itemKey);
+          break;
+        }
+        case "ui:clearVisionOcrCache": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win);
+            const nextStatus = await pdfOcrManager.clearOcrCache(
+              this.win,
+              data.itemKey,
+              data.attachmentKey,
+              ctx.libraryID,
+              this.getModelsByProviderRecord(),
+            );
+            this.broadcastOcrStatus(nextStatus);
+          })();
+          break;
+        }
+        case "ui:exportOcrToNote": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win);
+            const res = await pdfOcrManager.exportOcrToZoteroNote(
+              data.itemKey,
+              data.attachmentKey,
+              ctx.libraryID,
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:ocrExportResult",
+              ok: res.ok,
+              message: res.message,
+            });
+          })();
+          break;
+        }
+        case "ui:embedOcrTextLayer": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win);
+            const res = await pdfOcrManager.embedOcrTextLayer(
+              this.win,
+              data.itemKey,
+              data.attachmentKey,
+              ctx.libraryID,
+              {
+                forceAllPages: data.forceAllPages ?? true,
+                modelsByProvider: this.getModelsByProviderRecord(),
+                onStatus: (status) => this.broadcastOcrStatus(status),
+              },
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:ocrExportResult",
+              ok: res.ok,
+              message: res.message,
+            });
+          })();
           break;
         }
         case "ui:approveProposal": {
@@ -4070,6 +4299,162 @@ export class SidebarHost {
     }
   }
 
+  private async handleSaveFileToZotero(
+    replyWin: Window,
+    payload: {
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      assetId?: string;
+      filename: string;
+      mimeType: string;
+      byteSize?: number;
+      dataUrl?: string;
+      textContent?: string;
+      itemKey?: string | null;
+      scope: "paper" | "collection" | "library";
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win);
+      const libraryID = ctx.libraryID ?? Zotero.Libraries.userLibraryID;
+      let bytes: Uint8Array | null = null;
+      const rawDataUrl = payload.dataUrl?.trim() ?? "";
+      if (rawDataUrl.startsWith("data:")) {
+        const commaIdx = rawDataUrl.indexOf(",");
+        if (commaIdx > 0) {
+          const header = rawDataUrl.slice(0, commaIdx).toLowerCase();
+          const body = rawDataUrl.slice(commaIdx + 1);
+          if (header.includes(";base64")) {
+            bytes = decodeBase64ToUint8Array(body);
+          } else {
+            bytes = new TextEncoder().encode(decodeURIComponent(body));
+          }
+        }
+      }
+      if ((!bytes || bytes.byteLength === 0) && payload.assetId && payload.storeKey) {
+        bytes = await chatStoreManager.readStoredMediaBytes(
+          payload.storeKey,
+          payload.scope,
+          payload.assetId,
+          payload.mimeType,
+          payload.filename,
+          libraryID,
+        );
+      }
+      if ((!bytes || bytes.byteLength === 0) && typeof payload.textContent === "string") {
+        bytes = new TextEncoder().encode(payload.textContent);
+      }
+
+      if (!bytes || bytes.byteLength === 0) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:downloadFileResult",
+          ok: false,
+          message: "File content is unavailable and could not be saved to Zotero.",
+        });
+        return;
+      }
+
+      const targetItemKey =
+        payload.scope === "paper" ? (payload.itemKey ?? ctx.itemKey ?? null) : null;
+      const standalone = !targetItemKey;
+
+      const proposed = await libraryMutationManager.proposeAttachFile({
+        filename: payload.filename,
+        mimeType: payload.mimeType,
+        bytes,
+        assetId: payload.assetId,
+        targetItemKey,
+        standalone,
+        tag: "Prism Generated",
+        libraryID,
+        storeKey: payload.storeKey,
+        scope: payload.scope,
+      });
+
+      if (proposed.error || !proposed.proposal) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:downloadFileResult",
+          ok: false,
+          message: proposed.error ?? "Unable to prepare Zotero file attachment.",
+        });
+        return;
+      }
+
+      let finalProposal = proposed.proposal;
+      const autoExecute = shouldAutoExecuteOperation(this.getAgentApprovalPolicy(), "create_note");
+      if (autoExecute) {
+        const committed = await libraryMutationManager.commitProposal(finalProposal.id, {
+          libraryID,
+        });
+        if (committed) {
+          finalProposal =
+            committed.status === "committed"
+              ? { ...committed, autoApplied: true }
+              : committed;
+        }
+      }
+
+      const storeKey = payload.storeKey.trim();
+      if (storeKey && payload.sessionId && payload.nodeId) {
+        this.queueBackgroundStreamSave(storeKey, async () => {
+          const storageMode = this.getStorageMode();
+          const loaded = await chatStoreManager.loadStore(
+            storeKey,
+            payload.scope,
+            storageMode,
+            libraryID,
+          );
+          const { store: nextStore, changed } = attachProposalToNodeInStore(
+            loaded.store,
+            payload.sessionId,
+            payload.nodeId,
+            finalProposal,
+          );
+          if (changed) {
+            chatStoreManager.scheduleSave(
+              nextStore,
+              storageMode,
+              [],
+              false,
+              (status) => {
+                this.broadcastStreamMessage(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:chatSyncStatus",
+                  status,
+                });
+              },
+              libraryID,
+            );
+          }
+        });
+      }
+
+      this.broadcastStreamMessage(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:proposalAttached",
+        storeKey: payload.storeKey,
+        sessionId: payload.sessionId,
+        nodeId: payload.nodeId,
+        proposal: finalProposal,
+      });
+
+      if (finalProposal.status === "committed") {
+        this.pushContext(true);
+      }
+    } catch (err) {
+      logger.error(err, "Failed to save chat file to Zotero");
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:downloadFileResult",
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
   private async buildSystemPromptSegments(
     request: ChatStreamRequest,
     evidenceContext?: {
@@ -4095,7 +4480,7 @@ export class SidebarHost {
       "Each chat session is bound to the user's active paper for history & sync, AND in every chat you have full agent capabilities across the active paper, its collections, the entire Zotero library, and external literature/web discovery.",
       "Local Document Access & Verbatim Quoting: All PDFs, passages, and notes shown in context or returned by `read_paper_pages` are read directly from files the user already owns and has open locally in their personal Zotero library (often including the user's own manuscripts or study materials). When the user asks you to repeat, quote, copy, translate, proofread, or extract a sentence, paragraph, table, or equation from their locally opened paper, directly and faithfully reproduce the requested text from the extracted page text (call `read_paper_pages` first if the target paragraph is not in the initial excerpt) rather than refusing or unnecessarily paraphrasing.",
       "Format all responses in clean Markdown (using LaTeX `$...$` / `$$...$$` for mathematical expressions when helpful).",
-      "Charts, Plots, Code Execution & File Outputs: Prism natively renders interactive theme-aware visual cards, executed code & console output cards, inline images, and downloadable file cards (CSV, Excel, PDF, DOCX, JSON, scripts, ZIP, etc.) directly inside the chat window. (1) For lightweight data charts from paper tables, you may emit a fenced ```chart JSON block (`{\"type\":\"bar\"|\"line\"|\"area\"|\"pie\"|\"doughnut\"|\"scatter\",\"title\":\"...\",\"xLabel\":\"...\",\"yLabel\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"Series A\",\"data\":[...]}]}`) or ```mermaid / ```dot / self-contained ```svg (with `viewBox`) for instant rendering, or call `generate_image` (when available) for illustrative artwork. (2) Whenever the user asks to run code, compute statistics/math/simulations, analyze or transform datasets, generate downloadable files (CSV, XLSX, PDF, DOCX, JSON, Python/R scripts, archives, etc.), or create scientific matplotlib/seaborn plots, proactively invoke your provider's built-in Code Execution / Code Interpreter tool when available: print concise numerical/text results to stdout (displayed directly in chat), save final output files/plots in Claude's sandbox to `\"$OUTPUT_DIR\"` (or write them to `/mnt/data/` and cite them in OpenAI Code Interpreter; display/save plots cleanly in Gemini Code Execution) so Prism automatically fetches and renders every generated image and downloadable file right inside the chat window.",
+      "Charts, Plots, Code Execution & File Outputs: Prism natively renders interactive theme-aware visual cards, executed code & console output cards, inline images, and downloadable file cards (CSV, Excel, PDF, DOCX, JSON, scripts, ZIP, etc.) directly inside the chat window. (1) For lightweight data charts from paper tables, you may emit a fenced ```chart JSON block (`{\"type\":\"bar\"|\"line\"|\"area\"|\"pie\"|\"doughnut\"|\"scatter\",\"title\":\"...\",\"xLabel\":\"...\",\"yLabel\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"Series A\",\"data\":[...]}]}`) or ```mermaid / ```dot / self-contained ```svg (with `viewBox`) for instant rendering, or call `generate_image` (when available) for illustrative artwork. (2) Whenever the user asks to run code, compute statistics/math/simulations, analyze or transform uploaded/previously generated datasets, generate downloadable files (CSV, XLSX, PDF, DOCX, JSON, Python/R scripts, archives, etc.), or create scientific matplotlib/seaborn plots, proactively invoke your provider's built-in Code Execution / Code Interpreter tool when available: read any mounted sandbox files directly in Python/Bash (`pandas`, `openpyxl`, `pyarrow`, `zipfile`, etc.), print concise numerical/text results to stdout (displayed directly in chat), and save final output files/plots in Claude's sandbox to `\"$OUTPUT_DIR\"` (or write them to `/mnt/data/` and cite them in OpenAI Code Interpreter; display/save plots cleanly in Gemini Code Execution) so Prism automatically fetches and renders every generated image and downloadable file right inside the chat window.",
       "Ground factual claims about the paper in its actual text, and if a section isn't yet in context, call `read_paper_pages` to read the full page before answering. Whenever citing passages from Zotero papers (from context or `read_paper_pages`), embed compact numbered inline citations (`[1]`, `[2]`, ...) directly after the relevant sentences in your prose—never as a separate References list at the bottom—and include the hidden `<!--prism-citations [...] -->` JSON manifest at the very end with each citation's `id`, `itemKey`, `pageNumber`, `authorYear`, and 8–20 word verbatim `quoteSnippet`.",
       "For questions about the user's own library, collections, annotations, or notes, use hybrid multi-step retrieval freely from any chat: combine `get_active_paper_metadata` (full bibliographic fields, tags, and collections of the active paper or any `itemKey`), `search_library_metadata` (structured filters: title, author, year, venue, DOI, tag, collection), `semantic_search_library` (local Tier 1/Tier 2 vector + lexical search), `search_library_fulltext` (Zotero's built-in PDF full-text index), `get_paper_annotations` / `search_annotations` (PDF highlights & comments), and `read_paper_pages` to inspect exact pages before citing.",
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray).",
@@ -5405,11 +5790,18 @@ export class SidebarHost {
         }
       }
 
+      const hasActivePaperCachedOcr = Boolean(
+        request.scope === "paper" &&
+          request.includeActivePaper &&
+          activeContext.itemKey &&
+          (pdfOcrManager.getCachedStatus(activeContext.itemKey)?.cachedPageCount ?? 0) > 0,
+      );
+
       const evidenceStartedAt = Date.now();
       let evidenceBundle = await buildTurnEvidenceCatalog(this.win, {
         scope: request.scope,
         includeActivePaper: request.includeActivePaper,
-        skipActivePaperPreprocess: Boolean(preparedNativePdf),
+        skipActivePaperPreprocess: Boolean(preparedNativePdf) && !hasActivePaperCachedOcr,
         maxContextTokens: configuredMaxTokens,
         context: activeContext,
         attachedQuotes: request.attachedQuotes,
@@ -5426,6 +5818,163 @@ export class SidebarHost {
         enableNativeTools && profile.category !== "other" && caps.supportsTools
           ? (caps.nativeServerTools ?? [])
           : [];
+      const turnActiveSkillIds = new Set<string>([
+        ...(request.activeSkillIds ?? []),
+        ...initialExplicitSlash.matchedSkillIds,
+      ]);
+      const turnActiveSkills = enabledSkillsForTurn.filter((s) => turnActiveSkillIds.has(s.id));
+      const hasExplicitMcpOrToolRequest =
+        (request.preferredToolNames?.length ?? 0) > 0 ||
+        requestedMcpServerIds.size > 0 ||
+        initialExplicitSlash.matchedToolNames.length > 0;
+      const suppressToolsForSkills =
+        !hasExplicitMcpOrToolRequest &&
+        turnActiveSkills.length > 0 &&
+        turnActiveSkills.every((s) => s.disableTools === true);
+      const effectiveNativeForTurn = suppressToolsForSkills ? false : enableNativeTools;
+
+      // FR-14.1 & FR-14.3: Upload and mount user-uploaded AND prior assistant-generated data files
+      // directly into OpenAI Code Interpreter or Claude Code Execution containers.
+      // Runs strictly AFTER PrivacyGuard (`evaluateChatPrivacyForProvider`) so confidential papers
+      // never leak dataset bytes to cloud providers.
+      const sandboxProvider: "openai" | "anthropic" | null =
+        effectiveNativeForTurn &&
+        profile.category === "openai" &&
+        activeNativeTools.includes("code_interpreter")
+          ? "openai"
+          : effectiveNativeForTurn &&
+              apiStyle === "claude" &&
+              activeNativeTools.includes("code_execution")
+            ? "anthropic"
+            : null;
+      let preparedSandboxFiles: PreparedSandboxFile[] = [];
+      let openAiContainerFileIds: string[] | undefined;
+
+      if (sandboxProvider) {
+        const candidateByName = new Map<
+          string,
+          {
+            assetId: string;
+            name: string;
+            mimeType: string;
+            kind: "pdf" | "text" | "binary";
+            byteSize: number;
+            dataBase64?: string;
+            textContent?: string;
+            source: "user" | "assistant";
+          }
+        >();
+        for (const f of request.sandboxFiles ?? []) {
+          if (!f.name.trim()) continue;
+          candidateByName.set(f.name.trim().toLowerCase(), f);
+        }
+        for (const extFile of request.attachedFiles ?? []) {
+          const key = extFile.name.trim().toLowerCase();
+          if (!key || candidateByName.has(key)) continue;
+          candidateByName.set(key, {
+            assetId: extFile.id,
+            name: extFile.name,
+            mimeType: extFile.mimeType || "application/octet-stream",
+            kind: extFile.kind,
+            byteSize: extFile.byteSize,
+            dataBase64: extFile.dataBase64,
+            textContent: extFile.textContent,
+            source: "user",
+          });
+        }
+
+        const rawCandidates = Array.from(candidateByName.values());
+        if (rawCandidates.length > 0) {
+          const resolvedUploadInputs: Array<{
+            assetId: string;
+            filename: string;
+            mimeType: string;
+            bytes: Uint8Array;
+            source: "user" | "assistant";
+          }> = [];
+          const storeKeyForMedia = request.storeKey ?? activeContext.itemKey ?? WORKSPACE_STORE_KEY;
+
+          for (const cand of rawCandidates) {
+            let bytes: Uint8Array | null = null;
+            if (cand.dataBase64) {
+              try {
+                bytes = decodeBase64ToUint8Array(cand.dataBase64);
+              } catch {
+                bytes = null;
+              }
+            }
+            if ((!bytes || bytes.byteLength === 0) && cand.assetId) {
+              bytes = await chatStoreManager.readStoredMediaBytes(
+                storeKeyForMedia,
+                request.scope,
+                cand.assetId,
+                cand.mimeType,
+                cand.name,
+                activeContext.libraryID,
+              );
+            }
+            if ((!bytes || bytes.byteLength === 0) && typeof cand.textContent === "string" && cand.textContent.length > 0) {
+              bytes = new TextEncoder().encode(cand.textContent);
+            }
+            if (bytes && bytes.byteLength > 0) {
+              resolvedUploadInputs.push({
+                assetId: cand.assetId,
+                filename: cand.name,
+                mimeType: cand.mimeType,
+                bytes,
+                source: cand.source,
+              });
+            }
+          }
+
+          if (resolvedUploadInputs.length > 0) {
+            const sandboxRes = await prepareProviderSandboxFiles({
+              profile,
+              apiKey,
+              provider: sandboxProvider,
+              files: resolvedUploadInputs,
+              fetchImpl: runtime.fetch,
+              signal: controller.signal,
+              abortControllerCtor: runtime.AbortController,
+              onUploadStart: () => setStreamPhase("uploading_files"),
+            });
+            preparedSandboxFiles = sandboxRes.mounted;
+            if (preparedSandboxFiles.length > 0) {
+              const sourceByAssetId = new Map(
+                resolvedUploadInputs.map((r) => [r.assetId, r.source]),
+              );
+              const manifestLines = preparedSandboxFiles.map((f) => {
+                const kb =
+                  f.byteSize >= 1024 * 1024
+                    ? `${(f.byteSize / (1024 * 1024)).toFixed(1)} MB`
+                    : f.byteSize >= 1024
+                      ? `${Math.max(1, Math.round(f.byteSize / 1024))} KB`
+                      : `${f.byteSize} B`;
+                const origin =
+                  sourceByAssetId.get(f.assetId) === "assistant"
+                    ? "previously generated"
+                    : "user-uploaded";
+                return `- \`${f.filename}\` (${f.mimeType}, ${kb}, ${origin})`;
+              });
+              if (sandboxProvider === "openai") {
+                openAiContainerFileIds = preparedSandboxFiles.map((f) => f.fileId);
+                externalFilePromptSections.push(
+                  `### Mounted Sandbox Data Files (OpenAI Code Interpreter)\nThe following conversation files are uploaded and mounted directly inside your Code Interpreter container (check \`/mnt/data/\` in Python):\n${manifestLines.join("\n")}\nRead them directly with \`pandas\`, \`openpyxl\`, \`pyarrow\`, \`zipfile\`, etc., rather than asking the user to paste contents.`,
+                );
+              } else {
+                externalFilePromptSections.push(
+                  `### Mounted Sandbox Data Files (Claude Code Execution)\nThe following conversation files are uploaded via \`container_upload\` and mounted directly inside your Code Execution sandbox (check \`$INPUT_DIR\` or \`/files\`):\n${manifestLines.join("\n")}\nRead them directly in Python/Bash with \`pandas\`, \`openpyxl\`, \`pyarrow\`, \`zipfile\`, etc., rather than asking the user to paste contents.`,
+                );
+              }
+              logger.debug(
+                `Mounted ${preparedSandboxFiles.length} sandbox file(s) for ${sandboxProvider} (${preparedSandboxFiles
+                  .map((f) => `${f.filename}${f.cacheHit ? ":hit" : ":miss"}`)
+                  .join(", ")})`,
+              );
+            }
+          }
+        }
+      }
 
       const sysPromptStartedAt = Date.now();
       let systemSegments = await this.buildSystemPromptSegments(
@@ -5538,9 +6087,38 @@ export class SidebarHost {
         );
       };
 
-      let activeHistory = attachExternalPdfsToLastUserTurn(
-        attachPdfToHistory(trimmedHistory, preparedNativePdf),
-        externalNativePdfs,
+      const attachAnthropicSandboxFilesToLastUserTurn = (
+        history: LlmChatMessage[],
+        sandboxFiles: PreparedSandboxFile[],
+      ): LlmChatMessage[] => {
+        if (sandboxProvider !== "anthropic" || sandboxFiles.length === 0) return history;
+        const sandboxParts: LlmChatMessage["parts"] = sandboxFiles.map((sf) => ({
+          type: "sandbox_file",
+          fileId: sf.fileId,
+          filename: sf.filename,
+          mimeType: sf.mimeType,
+        }));
+        let lastUserIdx = -1;
+        for (let i = history.length - 1; i >= 0; i -= 1) {
+          if (history[i]?.role === "user") {
+            lastUserIdx = i;
+            break;
+          }
+        }
+        if (lastUserIdx === -1) {
+          return [...history, { role: "user", parts: sandboxParts }];
+        }
+        return history.map((m, idx) =>
+          idx === lastUserIdx ? { ...m, parts: [...sandboxParts, ...m.parts] } : m,
+        );
+      };
+
+      let activeHistory = attachAnthropicSandboxFilesToLastUserTurn(
+        attachExternalPdfsToLastUserTurn(
+          attachPdfToHistory(trimmedHistory, preparedNativePdf),
+          externalNativePdfs,
+        ),
+        preparedSandboxFiles,
       );
 
       // Hide any trailing `<!--prism-citations ... -->` manifest while streaming live tokens
@@ -5549,26 +6127,12 @@ export class SidebarHost {
 
       const totalPreflightMs = Date.now() - turnStartedAt;
       logger.debug(
-        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, nativePdf=${preparedNativePdf?.method ?? "none"}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}, preflightMs=${totalPreflightMs} (privacy=${privacyMs}ms, pdfRead=${pdfReadMs}ms, pdfPrep=${pdfPrepMs}ms[${pdfPrepDetail}], mcp=${mcpDiscoverMs}ms, evidence=${evidenceMs}ms, sysPrompt=${sysPromptMs}ms[${systemSegments.collectionCount} cols], histNorm=${histNormMs}ms)`,
+        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, nativePdf=${preparedNativePdf?.method ?? "none"}, sandboxFiles=${preparedSandboxFiles.length}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}, preflightMs=${totalPreflightMs} (privacy=${privacyMs}ms, pdfRead=${pdfReadMs}ms, pdfPrep=${pdfPrepMs}ms[${pdfPrepDetail}], mcp=${mcpDiscoverMs}ms, evidence=${evidenceMs}ms, sysPrompt=${sysPromptMs}ms[${systemSegments.collectionCount} cols], histNorm=${histNormMs}ms)`,
       );
-      const turnActiveSkillIds = new Set<string>([
-        ...(request.activeSkillIds ?? []),
-        ...initialExplicitSlash.matchedSkillIds,
-      ]);
-      const turnActiveSkills = enabledSkillsForTurn.filter((s) => turnActiveSkillIds.has(s.id));
-      const hasExplicitMcpOrToolRequest =
-        (request.preferredToolNames?.length ?? 0) > 0 ||
-        requestedMcpServerIds.size > 0 ||
-        initialExplicitSlash.matchedToolNames.length > 0;
-      const suppressToolsForSkills =
-        !hasExplicitMcpOrToolRequest &&
-        turnActiveSkills.length > 0 &&
-        turnActiveSkills.every((s) => s.disableTools === true);
 
       const mcpToolsSorted = [...mcpClientManager.getEnabledToolDefinitions()].sort((a, b) =>
         a.name.localeCompare(b.name),
       );
-      const effectiveNativeForTurn = suppressToolsForSkills ? false : enableNativeTools;
       const hasNativeWebSearchForTurn =
         effectiveNativeForTurn &&
         (activeNativeTools.includes("web_search") || activeNativeTools.includes("google_search"));
@@ -5697,6 +6261,7 @@ export class SidebarHost {
           enablePromptCaching,
           promptCacheKey,
           geminiCachedContent: geminiExplicitCache?.cachedContentName,
+          openAiContainerFileIds,
           onGeminiCacheInvalidated: () => {
             if (geminiExplicitCache) {
               evictGeminiExplicitCache(geminiExplicitCache.cacheKey);
@@ -6159,9 +6724,12 @@ export class SidebarHost {
             });
             if (reuploaded) {
               preparedNativePdf = reuploaded.prepared;
-              activeHistory = attachExternalPdfsToLastUserTurn(
-                attachPdfToHistory(trimmedHistory, preparedNativePdf),
-                externalNativePdfs,
+              activeHistory = attachAnthropicSandboxFilesToLastUserTurn(
+                attachExternalPdfsToLastUserTurn(
+                  attachPdfToHistory(trimmedHistory, preparedNativePdf),
+                  externalNativePdfs,
+                ),
+                preparedSandboxFiles,
               );
               result = await runTurn();
             } else {
@@ -7732,6 +8300,8 @@ export class SidebarHost {
           maxToolSteps: this.getMaxToolSteps(),
           showCostEstimates: this.getShowCostEstimates(),
           autoCompactEnabled: this.getAutoCompactEnabled(),
+          enableItemPaneBrief: this.getEnableItemPaneBrief(),
+          autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
           sendWhileStreamingMode: this.getSendWhileStreamingMode(),
           enableProviderNativeTools: this.getEnableProviderNativeTools(),
           enablePromptCaching: this.getEnablePromptCaching(),
@@ -7881,6 +8451,12 @@ export class SidebarHost {
       setPref("maxToolSteps", backup.preferences.maxToolSteps);
       setPref("showCostEstimates", backup.preferences.showCostEstimates);
       setPref("autoCompactEnabled", backup.preferences.autoCompactEnabled);
+      if (typeof backup.preferences.enableItemPaneBrief === "boolean") {
+        setPref("enableItemPaneBrief", backup.preferences.enableItemPaneBrief);
+      }
+      if (typeof backup.preferences.autoGenerateBriefOnSelect === "boolean") {
+        setPref("autoGenerateBriefOnSelect", backup.preferences.autoGenerateBriefOnSelect);
+      }
       if (backup.preferences.sendWhileStreamingMode) {
         setPref(
           "sendWhileStreamingMode",
@@ -7992,6 +8568,8 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      enableItemPaneBrief: this.getEnableItemPaneBrief(),
+      autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
@@ -8494,6 +9072,8 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      enableItemPaneBrief: this.getEnableItemPaneBrief(),
+      autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
@@ -8547,6 +9127,17 @@ export class SidebarHost {
         });
       });
     void this.sendEcosystemStateToWindow(targetWin);
+
+    if (this.pendingOcrTriggerItemKey) {
+      const pendingOcr = this.pendingOcrTriggerItemKey;
+      this.pendingOcrTriggerItemKey = null;
+      this.scheduleOcrInspection(pendingOcr.itemKey, pendingOcr.libraryID, {
+        immediate: true,
+        requestConfirm: true,
+      });
+    } else if (context.itemKey) {
+      this.scheduleOcrInspection(context.itemKey, context.libraryID, { immediate: true });
+    }
 
     if (targetWin === this.settingsWin && this.pendingSettingsPreset) {
       const preset = this.pendingSettingsPreset;
@@ -8603,6 +9194,7 @@ export class SidebarHost {
         exceptPaperKey: nextPaperKey ?? undefined,
         fetchImpl: this.getNonStreamingFetch(),
       });
+      this.scheduleOcrInspection(nextPaperKey, context.libraryID);
     }
     if (context.source === "reader" && context.itemKey) {
       semanticIndexManager.notifyPaperOpened(this.win, context.itemKey, context.libraryID);

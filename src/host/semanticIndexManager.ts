@@ -39,7 +39,12 @@ import type {
 } from "../core/types";
 import { redactSecrets } from "../core/redact";
 import { getPref, setPref } from "../utils/prefs";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { logger } from "./logger";
 import { extractPaperBundle } from "./pdfTextIndex";
 import {
@@ -92,7 +97,8 @@ function isInternalItem(item: Zotero.Item): boolean {
     if (
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
       item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
-      item.hasTag?.(PRISM_WORKSPACE_TAG)
+      item.hasTag?.(PRISM_WORKSPACE_TAG) ||
+      item.hasTag?.(PRISM_BRIEF_TAG)
     ) {
       return true;
     }

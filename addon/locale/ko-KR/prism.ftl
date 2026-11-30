@@ -23,3 +23,7 @@ prism-menu-extract-selected = Prism에서 비교표 추출
 prism-menu-ask-collection = 이 컬렉션에 대해 Prism에게 질문
 prism-menu-actions-submenu = Prism 작업
 prism-menu-add-custom-action = 사용자 지정 작업 추가…
+prism-brief-section-header =
+    .label = Prism 브리프
+prism-brief-section-sidenav =
+    .tooltiptext = Prism 브리프

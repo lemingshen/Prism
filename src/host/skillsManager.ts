@@ -411,6 +411,20 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/ocr")) {
+      usedTriggers.add("/ocr");
+      out.push({
+        id: "tool:vision_ocr",
+        kind: "tool",
+        trigger: "/ocr",
+        label: "Vision OCR",
+        description:
+          "Run Vision OCR on scanned or formula-heavy PDF pages into local Markdown + LaTeX cache",
+        badge: "OCR",
+        toolName: "vision_ocr",
+      });
+    }
+
     out.push(...buildMcpSlashCommandCandidates(externalMcpServers, usedTriggers));
 
     return out;

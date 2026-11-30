@@ -12,6 +12,7 @@ export interface AddonState {
   initialized: boolean;
   info: BootstrapInfo | null;
   prefPaneId: string | null;
+  itemPaneBriefSectionId: string | null;
   registeredMenuIds: string[];
   loadedWindows: Set<Window>;
   sidebarHosts: Map<Window, SidebarHost>;
@@ -26,6 +27,7 @@ export class Addon {
     initialized: false,
     info: null,
     prefPaneId: null,
+    itemPaneBriefSectionId: null,
     registeredMenuIds: [],
     loadedWindows: new Set(),
     sidebarHosts: new Map(),

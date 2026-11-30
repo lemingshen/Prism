@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-30
+
+### Added
+- **Persistent "Prism Brief" Card in Zotero's Item Info Pane:**
+  - Registered a native, collapsible **Prism Brief** section directly inside Zotero's right-hand Item Info Pane (with dedicated light/dark sidenav icons) summarizing **Problem**, **Method**, **Key Results**, and **Limitations** plus a one-line collapsed preview.
+  - Powered by your **Fast / Cheap** routed model in your **Preferred Response Language**, with inline **Ask Follow-Up in Prism**, **Regenerate**, and **Copy** actions.
+  - Synced automatically across devices via lightweight hidden Zotero child notes (`_ai_prism_brief`, zero attachment quota, works in personal & Group Libraries) mirrored to local cache (`prism-cache/briefs/`), with device-independent `sourceHash` stale-PDF detection, fail-closed **Privacy Guardrail** local fallbacks, resilient JSON/LaTeX/Markdown response parsing, and two General Settings toggles (**Show Prism Brief in Item Info Pane**, on by default; **Auto-generate briefs when viewing unread papers**, off by default).
+- **Automatic Vision OCR & Selectable Embedded Unicode PDF Text Layer:**
+  - Automatically inspects active PDF text layers in `< 5 ms` across all Unicode scripts to detect image-only scans or garbled font/math encodings (`\uFFFD`, PUA glyphs, `(cid:N)` streams, fragmented tokens) and surfaces an inline **Vision OCR** banner (also triggerable via `/ocr` in the composer or Library right-click **Prism Actions ▸ Run Vision OCR on Paper**).
+  - Supports **All pages**, **Flagged pages**, or **Custom range** selection, cost previews (`Free (Local)` for Ollama / LM Studio), fail-closed Privacy Guardrail enforcement, and page-by-page resumable local caching (`prism-cache/ocr/`) with Pause/Resume and **Export OCR to Zotero Note**.
+  - Automatically aligns transcribed lines to page ink coordinates and embeds an invisible, selectable, copyable Unicode text layer (`pdf-lib` GlyphLess CIDFontType2 + ToUnicode CMap) directly into the PDF across 14+ scripts (Latin/European, Simplified & Traditional Chinese, horizontal & vertical Japanese, Korean with spaces, Cyrillic, Greek, Vietnamese, Devanagari, Thai, RTL Arabic & Hebrew BiDi, and Unicode math), updates Zotero Fulltext search & File Sync, reloads the open Zotero Reader in place, and re-indexes Semantic Index Tier 2—plus manual **Embed / Re-embed Selectable Text into PDF** in the Context Bar `OCR` menu.
+- **Native Sandbox File Mounting & `Save to Zotero` File Cards:**
+  - Automatically uploads and mounts user-uploaded and previously generated data files (up to 10 files, `<= 15 MB` each, SHA-256 cached for 45 min) directly into **OpenAI** (`container.file_ids` / `/mnt/data/`) and **Claude** (`container_upload` / `$INPUT_DIR`) Code Execution sandboxes so Python/Bash can analyze raw CSV, Excel, Parquet, and ZIP files without pasting text.
+  - Added one-click **`Save to Zotero`** on generated chat File Cards routed through the atomic **`Preview → Approve → Commit` (+ Undo)** Approval Card pipeline to attach files to the active Zotero item (or create a standalone item in Workspace mode) with **`Open in Zotero`** after commit.
+
+### Changed
+- **Refined Chat File Card Layout & Complete 5-Language Documentation:**
+  - Polished the File Card layout for cleaner metadata alignment and action clarity across Light and Dark themes.
+  - Updated `README.md`, the 5-language homepage showcase, and all 35 localized documentation pages (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`) covering Prism Briefs, Automatic Vision OCR, Native Code Execution & sandbox mounting, gallery preview navigation, and flexible model curation.
+
+### Fixed
+- **Gecko `unpdf` Sandbox Compatibility:** Shimmed missing Gecko `loadSubScript` globals (`AbortSignal`, `AbortController`, `DOMMatrix`, `Path2D`, `ImageData`, bound `structuredClone`/`createImageBitmap`, Zotero 7 `URL.parse`) with XHTML `CanvasFactory` and `NoopFilterFactory` so offline PDF rendering and Vision OCR run reliably across Zotero 7–10 without fake-worker failures.
+
 ## [1.4.0] - 2026-11-29
 
 ### Added

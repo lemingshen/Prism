@@ -44,11 +44,35 @@ interface FilesApiUnavailableEntry {
   reason: string;
 }
 
+export interface PreparedSandboxFile {
+  assetId: string;
+  filename: string;
+  mimeType: string;
+  fileId: string;
+  byteSize: number;
+  provider: "anthropic" | "openai";
+  cacheKey: string;
+  cacheHit: boolean;
+}
+
+interface CachedSandboxFile {
+  fileId: string;
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  provider: "anthropic" | "openai";
+  expiresAt: number;
+}
+
 const uploadedFileCache = new Map<string, CachedProviderFile>();
+const sandboxUploadedFileCache = new Map<string, CachedSandboxFile>();
 const filesApiUnavailableCache = new Map<string, FilesApiUnavailableEntry>();
 
 /** Default per-request ceiling for Provider Files API uploads before falling back to native inline PDF. */
 export const DEFAULT_FILES_API_TIMEOUT_MS = 15_000;
+export const SANDBOX_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
+export const SANDBOX_UPLOAD_MAX_FILES = 10;
+const SANDBOX_CACHE_TTL_MS = 45 * 60_000;
 const DEFAULT_GEMINI_POLL_TIMEOUT_MS = 6_000;
 const DEFAULT_GEMINI_POLL_TOTAL_BUDGET_MS = 10_000;
 const FILES_API_NEGATIVE_CACHE_TTL_MS = 20 * 60_000;
@@ -67,11 +91,16 @@ const MAX_INLINE_BYTES_BY_STRATEGY: Record<Exclude<PdfUploadStrategy, "none">, n
 
 export function clearUploadedFileCache(): void {
   uploadedFileCache.clear();
+  sandboxUploadedFileCache.clear();
   filesApiUnavailableCache.clear();
 }
 
 export function evictUploadedFileCache(cacheKey: string): void {
   uploadedFileCache.delete(cacheKey);
+}
+
+export function evictSandboxUploadedFileCache(cacheKey: string): void {
+  sandboxUploadedFileCache.delete(cacheKey);
 }
 
 function buildFilesApiEndpointKey(
@@ -176,6 +205,16 @@ function sanitizeUploadFilename(raw: string): string {
   return safe.toLowerCase().endsWith(".pdf") ? safe : `${safe}.pdf`;
 }
 
+export function sanitizeGeneralUploadFilename(raw: string, fallback = "data.bin"): string {
+  const leaf = raw.split(/[\\/]/).pop() ?? raw;
+  const cleaned = leaf
+    .replace(/[\r\n"\\/]/g, "_")
+    .replace(/[^\x20-\x7e]/g, "_")
+    .replace(/\s+/g, "_")
+    .trim();
+  return cleaned || fallback;
+}
+
 /**
  * Pure binary `multipart/form-data` encoder using `TextEncoder` + `Uint8Array`.
  * Avoids cross-compartment Gecko `FormData`/`Blob` issues inside Zotero's `loadSubScript` scope
@@ -183,7 +222,14 @@ function sanitizeUploadFilename(raw: string): string {
  */
 export function buildMultipartFormData(input: {
   fields?: Array<{ name: string; value: string }>;
-  file: { fieldName: string; filename: string; mimeType: string; bytes: Uint8Array };
+  file: {
+    fieldName: string;
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    /** When true, preserves the original file extension instead of forcing `.pdf` (FR-14.1). */
+    preserveExtension?: boolean;
+  };
   boundary?: string;
 }): { body: Uint8Array; contentType: string } {
   const boundary =
@@ -200,7 +246,9 @@ export function buildMultipartFormData(input: {
     );
   }
 
-  const safeName = sanitizeUploadFilename(input.file.filename);
+  const safeName = input.file.preserveExtension
+    ? sanitizeGeneralUploadFilename(input.file.filename)
+    : sanitizeUploadFilename(input.file.filename);
   chunks.push(
     enc.encode(
       `--${boundary}\r\n` +
@@ -1299,4 +1347,385 @@ export async function downloadProviderGeneratedImages(options: {
 }): Promise<GeneratedImageOutput[]> {
   const { images } = await downloadProviderGeneratedArtifacts(options);
   return images;
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256FallbackHex(bytes: Uint8Array): string {
+  const len = bytes.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes, 0);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (v: number, n: number) => (v >>> n) | (v << (32 - n));
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15]!, 7) ^ rotr(w[i - 15]!, 18) ^ (w[i - 15]! >>> 3);
+      const s1 = rotr(w[i - 2]!, 17) ^ rotr(w[i - 2]!, 19) ^ (w[i - 2]! >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((x) => x.toString(16).padStart(8, "0"))
+    .join("");
+}
+
+/**
+ * Computes a lowercase hex SHA-256 digest of raw file bytes using Web Crypto when available,
+ * with a pure-TS SHA-256 fallback for Gecko sandboxes without `crypto.subtle`.
+ */
+export async function computeBytesSha256Hex(bytes: Uint8Array): Promise<string> {
+  try {
+    const subtle = typeof globalThis !== "undefined" ? globalThis.crypto?.subtle : undefined;
+    if (subtle && typeof subtle.digest === "function") {
+      // Slice into a dedicated ArrayBuffer to satisfy strict BufferSource typing across compartments
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const digest = await subtle.digest("SHA-256", copy.buffer);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    }
+  } catch {
+    // Fall through to pure-TS SHA-256
+  }
+  return sha256FallbackHex(bytes);
+}
+
+export function buildSandboxUploadCacheKey(input: {
+  profileId: string;
+  baseUrl: string;
+  provider: "anthropic" | "openai";
+  sha256: string;
+  purpose: string;
+}): string {
+  return `${input.profileId}|${input.baseUrl}|${input.provider}|${input.purpose}|${input.sha256}`;
+}
+
+async function uploadGeneralSandboxFileToProvider(options: {
+  provider: "anthropic" | "openai";
+  baseUrl: string;
+  apiKey: string;
+  customHeaders?: Record<string, string>;
+  filename: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  fetchImpl: FetchLike;
+  signal?: AbortSignal;
+  timeoutMs: number;
+  abortControllerCtor?: typeof AbortController;
+}): Promise<FilesApiAttemptResult> {
+  const safeName = sanitizeGeneralUploadFilename(options.filename);
+  const safeMime = options.mimeType.trim() || "application/octet-stream";
+  const { body, contentType } = buildMultipartFormData({
+    fields:
+      options.provider === "openai" ? [{ name: "purpose", value: "user_data" }] : undefined,
+    file: {
+      fieldName: "file",
+      filename: safeName,
+      mimeType: safeMime,
+      bytes: options.bytes,
+      preserveExtension: true,
+    },
+  });
+
+  const baseHeaders: Record<string, string> =
+    options.provider === "anthropic"
+      ? {
+          "Content-Type": contentType,
+          "anthropic-version": "2023-06-01",
+          "anthropic-beta": ANTHROPIC_FILES_BETA,
+          ...(options.apiKey.trim() ? { "x-api-key": options.apiKey.trim() } : {}),
+        }
+      : {
+          "Content-Type": contentType,
+          ...(options.apiKey.trim() ? { Authorization: `Bearer ${options.apiKey.trim()}` } : {}),
+        };
+
+  const linked = createLinkedTimeout(
+    options.timeoutMs,
+    options.signal,
+    options.abortControllerCtor,
+  );
+  try {
+    const res = await options.fetchImpl(`${options.baseUrl}/files`, {
+      method: "POST",
+      headers: mergeProfileHeaders(baseHeaders, options.customHeaders),
+      body: body as unknown as BodyInit,
+      signal: linked.signal,
+    });
+    if (!res.ok) {
+      return {
+        ref: null,
+        unavailableReason: isEndpointUnavailableHttpStatus(res.status)
+          ? `HTTP ${res.status}`
+          : undefined,
+      };
+    }
+    const parsed = (await res.json().catch(() => null)) as { id?: string } | null;
+    const id = typeof parsed?.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
+    return { ref: id };
+  } catch (err) {
+    if (options.signal?.aborted) {
+      throw err;
+    }
+    if (linked.didTimeout()) {
+      return { ref: null, unavailableReason: `timeout (${Math.round(options.timeoutMs / 1000)}s)` };
+    }
+    return { ref: null };
+  } finally {
+    linked.cleanup();
+  }
+}
+
+/**
+ * Uploads (and SHA-256 caches) user-uploaded or previously generated data/document files to
+ * OpenAI (`POST /v1/files`, `purpose="user_data"`) or Anthropic (`POST /v1/files`,
+ * `anthropic-beta: files-api-2025-04-14`) for direct mounting inside native Code Interpreter /
+ * Code Execution sandboxes (`FR-14.1` & `FR-14.3`).
+ */
+export async function prepareProviderSandboxFiles(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  provider: "anthropic" | "openai";
+  files: ReadonlyArray<{
+    assetId: string;
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }>;
+  fetchImpl?: FetchLike;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  abortControllerCtor?: typeof AbortController;
+  onUploadStart?: () => void;
+  forceReupload?: boolean;
+}): Promise<{
+  mounted: PreparedSandboxFile[];
+  skippedOversized: string[];
+  endpointUnavailableReason?: string;
+}> {
+  const {
+    profile,
+    apiKey,
+    provider,
+    files,
+    fetchImpl = fetch,
+    signal,
+    timeoutMs = DEFAULT_FILES_API_TIMEOUT_MS,
+    abortControllerCtor,
+    onUploadStart,
+    forceReupload = false,
+  } = options;
+
+  if (files.length === 0) {
+    return { mounted: [], skippedOversized: [] };
+  }
+
+  const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
+  const endpointKey = `${profile.id}|${baseUrl}|sandbox-${provider}`;
+  const now = Date.now();
+  const negEntry = !forceReupload ? filesApiUnavailableCache.get(endpointKey) : undefined;
+  if (negEntry && negEntry.until > now) {
+    return {
+      mounted: [],
+      skippedOversized: [],
+      endpointUnavailableReason: negEntry.reason,
+    };
+  }
+
+  const purpose = provider === "openai" ? "user_data" : "container_upload";
+  const skippedOversized: string[] = [];
+  const eligible: Array<{
+    assetId: string;
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }> = [];
+
+  for (const f of files) {
+    if (eligible.length >= SANDBOX_UPLOAD_MAX_FILES) break;
+    if (f.bytes.byteLength === 0) continue;
+    if (f.bytes.byteLength > SANDBOX_UPLOAD_MAX_BYTES) {
+      skippedOversized.push(f.filename);
+      continue;
+    }
+    eligible.push(f);
+  }
+
+  if (eligible.length === 0) {
+    return { mounted: [], skippedOversized };
+  }
+
+  // Compute SHA-256 digests first so cache hits never trigger `onUploadStart` unnecessarily
+  const preparedSlots: Array<PreparedSandboxFile | null> = new Array(eligible.length).fill(null);
+  const pendingUploads: Array<{
+    index: number;
+    assetId: string;
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    cacheKey: string;
+  }> = [];
+
+  for (let i = 0; i < eligible.length; i += 1) {
+    const f = eligible[i]!;
+    const sha256 = await computeBytesSha256Hex(f.bytes);
+    const cacheKey = buildSandboxUploadCacheKey({
+      profileId: profile.id,
+      baseUrl,
+      provider,
+      sha256,
+      purpose,
+    });
+    const cached = !forceReupload ? sandboxUploadedFileCache.get(cacheKey) : undefined;
+    if (cached && cached.expiresAt > now) {
+      preparedSlots[i] = {
+        assetId: f.assetId,
+        filename: f.filename,
+        mimeType: f.mimeType,
+        fileId: cached.fileId,
+        byteSize: f.bytes.byteLength,
+        provider,
+        cacheKey,
+        cacheHit: true,
+      };
+    } else {
+      pendingUploads.push({
+        index: i,
+        assetId: f.assetId,
+        filename: f.filename,
+        mimeType: f.mimeType,
+        bytes: f.bytes,
+        cacheKey,
+      });
+    }
+  }
+
+  let endpointUnavailableReason: string | undefined;
+  if (pendingUploads.length > 0 && !signal?.aborted) {
+    onUploadStart?.();
+    const results = await Promise.all(
+      pendingUploads.map(async (item) => {
+        if (signal?.aborted) return { item, res: { ref: null } as FilesApiAttemptResult };
+        const res = await uploadGeneralSandboxFileToProvider({
+          provider,
+          baseUrl,
+          apiKey,
+          customHeaders: profile.customHeaders,
+          filename: item.filename,
+          mimeType: item.mimeType,
+          bytes: item.bytes,
+          fetchImpl,
+          signal,
+          timeoutMs,
+          abortControllerCtor,
+        });
+        return { item, res };
+      }),
+    );
+
+    let allFailedUnavailable = true;
+    for (const { item, res } of results) {
+      if (res.ref) {
+        allFailedUnavailable = false;
+        sandboxUploadedFileCache.set(item.cacheKey, {
+          fileId: res.ref,
+          filename: item.filename,
+          mimeType: item.mimeType,
+          byteSize: item.bytes.byteLength,
+          provider,
+          expiresAt: Date.now() + SANDBOX_CACHE_TTL_MS,
+        });
+        preparedSlots[item.index] = {
+          assetId: item.assetId,
+          filename: item.filename,
+          mimeType: item.mimeType,
+          fileId: res.ref,
+          byteSize: item.bytes.byteLength,
+          provider,
+          cacheKey: item.cacheKey,
+          cacheHit: false,
+        };
+      } else if (res.unavailableReason) {
+        endpointUnavailableReason = endpointUnavailableReason ?? res.unavailableReason;
+      } else {
+        allFailedUnavailable = false;
+      }
+    }
+
+    if (allFailedUnavailable && endpointUnavailableReason) {
+      filesApiUnavailableCache.set(endpointKey, {
+        until: Date.now() + FILES_API_NEGATIVE_CACHE_TTL_MS,
+        reason: endpointUnavailableReason,
+      });
+    }
+  }
+
+  return {
+    mounted: preparedSlots.filter((item): item is PreparedSandboxFile => item !== null),
+    skippedOversized,
+    ...(endpointUnavailableReason ? { endpointUnavailableReason } : {}),
+  };
 }

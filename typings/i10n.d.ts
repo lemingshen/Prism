@@ -3,6 +3,8 @@
 /* eslint-disable */
 // @ts-nocheck
 export type FluentMessageId =
+  | 'prism-brief-section-header'
+  | 'prism-brief-section-sidenav'
   | 'prism-description'
   | 'prism-menu-actions-submenu'
   | 'prism-menu-add-custom-action'

@@ -41,12 +41,18 @@ Use this reference to quickly diagnose and resolve common configuration or runti
 ## PDFs, Citations & Better BibTeX
 
 ### Citation jumps say `Page fallback` or can't highlight text on a scanned PDF
-Prism's highlighter runs a **4-pass text matcher** (exact/compound-hyphen, spaceless kerning-split, ellipsis-split sub-segments, and sliding-window word-overlap fuzzy match for minor OCR glitches), but **image-only scanned PDFs** have no embedded text layer and fall back to page-level anchors (labeled **`Page fallback`** in Approval Cards).
+Prism's highlighter runs a **4-pass text matcher** (exact/compound-hyphen, spaceless kerning-split, ellipsis-split sub-segments, and sliding-window word-overlap fuzzy match for minor OCR glitches), but **image-only scanned PDFs** or PDFs with broken math fonts have no usable text layer and fall back to page-level anchors (labeled **`Page fallback`** in Approval Cards).
 
 - **Best fixes:**
-  1. Use a **Native PDF** provider (**Claude**, **OpenAI**, **Gemini**, or a **Claude-Style Proxy**) so the model reads the page visuals directly.
-  2. Configure a **Vision** model under **Model Routing** so Prism's `view_paper_pages` tool can inspect scanned pages as images.
-  3. Use **Crop-to-Chat** (draw an area box in Zotero Reader → **`Ask Prism`** / **`Explain figure/table`**, or click the composer's **`Capture current PDF page`** button) for specific charts or formulas.
+  1. **Run Automatic Vision OCR (Recommended):** Click **`Run Vision OCR`** on the automatic top banner, type **`/ocr`** in the composer, or right-click the paper in Zotero Library → **`Prism Actions ▸ Run Vision OCR on Paper`**. Prism transcribes the pages using your cloud or local **Vision** model and automatically embeds an **invisible, selectable, copyable Unicode text layer** directly into the PDF (supporting 14+ scripts including CJK, vertical Japanese, Korean, and RTL Arabic/Hebrew)—making native Zotero highlighting, copy/paste, full-text search, and exact citation jumps work immediately.
+  2. Use a **Native PDF** provider (**Claude**, **OpenAI**, **Gemini**, or a **Claude-Style Proxy**) so the model reads the page visuals directly.
+  3. Configure a **Vision** model under **Model Routing** so Prism's `view_paper_pages` tool can inspect scanned pages as images, or use **Crop-to-Chat** (draw an area box in Zotero Reader → **`Ask Prism`** / **`Explain figure/table`**, or click the composer's **`Capture current PDF page`** button) for specific charts or formulas.
+
+### Prism Brief isn't appearing, looks stale, or failed to generate
+- **Not visible in Zotero's Item Info Pane:** Open **Prism Settings → General Settings** and make sure **`Show Prism Brief in Item Info Pane`** is enabled *(default: on)*. Note that Prism Brief displays on regular bibliographic items (papers/books), not standalone notes or raw attachments.
+- **Not generating automatically when clicking papers:** **`Auto-generate briefs when viewing unread papers`** is **off by default** to prevent unexpected API spend. Click **`Generate Brief`** manually inside the card or enable auto-generation in **General Settings**.
+- **`PDF updated · Refresh brief` pill:** Appears whenever the paper's PDF or abstract changed since the brief was last generated; click **`Refresh`** to update it.
+- **Blocked by Privacy Guardrail or parse error:** Protected tags/collections never auto-run via cloud models—use the inline **`Generate with {localModel}`** button to generate offline with Ollama / LM Studio. If a reasoning model struggles with formatting, verify your **Fast / Cheap** slot under **Settings → Model Routing** points to a healthy chat model and click **`Regenerate`**.
 
 ### Better BibTeX citekeys aren't appearing in LaTeX / Obsidian / BibTeX copy
 Prism checks citation keys in order: **Better BibTeX** (`KeyManager`) → **Zotero 8+ native `citationKey`** → **`Extra` (`Citation Key: ...`)** → deterministic fallback (`AuthorYearWord`).

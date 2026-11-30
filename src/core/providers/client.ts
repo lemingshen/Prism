@@ -739,6 +739,7 @@ export async function streamChatCompletion(options: {
   enablePromptCaching?: boolean;
   promptCacheKey?: string;
   geminiCachedContent?: string;
+  openAiContainerFileIds?: string[];
   maxOutputTokens?: number;
   /** Optional ceiling (ms) waiting for initial HTTP response headers before throwing a retryable timeout error. */
   firstByteTimeoutMs?: number;
@@ -764,6 +765,7 @@ export async function streamChatCompletion(options: {
     enablePromptCaching,
     promptCacheKey,
     geminiCachedContent,
+    openAiContainerFileIds,
     maxOutputTokens,
     firstByteTimeoutMs,
     streamIdleTimeoutMs,
@@ -790,6 +792,7 @@ export async function streamChatCompletion(options: {
     enablePromptCaching,
     promptCacheKey,
     geminiCachedContent,
+    openAiContainerFileIds,
     maxOutputTokens,
   });
 
@@ -1551,6 +1554,7 @@ export async function runChatWithTools(options: {
   enablePromptCaching?: boolean;
   promptCacheKey?: string;
   geminiCachedContent?: string;
+  openAiContainerFileIds?: string[];
   onGeminiCacheInvalidated?: () => void;
   maxSteps?: number;
   signal?: AbortSignal;
@@ -1574,6 +1578,7 @@ export async function runChatWithTools(options: {
     enablePromptCaching = true,
     promptCacheKey,
     geminiCachedContent,
+    openAiContainerFileIds,
     onGeminiCacheInvalidated,
     maxSteps: rawMaxSteps = 6,
     signal,
@@ -1632,6 +1637,10 @@ export async function runChatWithTools(options: {
   let promptCachingEnabled = enablePromptCaching;
   let activePromptCacheKey = promptCacheKey;
   let activeGeminiCachedContent = enablePromptCaching ? geminiCachedContent : undefined;
+  let activeOpenAiContainerFileIds =
+    openAiContainerFileIds && openAiContainerFileIds.length > 0
+      ? [...openAiContainerFileIds]
+      : undefined;
   let includeReasoningSummary = true;
   let includeEncryptedReasoning = true;
   let includeCodeInterpreterOutputs = true;
@@ -1734,6 +1743,7 @@ export async function runChatWithTools(options: {
           enablePromptCaching: promptCachingEnabled,
           promptCacheKey: activePromptCacheKey,
           geminiCachedContent: activeGeminiCachedContent,
+          openAiContainerFileIds: activeOpenAiContainerFileIds,
           signal,
           fetchImpl,
           runtime,
@@ -1834,6 +1844,34 @@ export async function runChatWithTools(options: {
           logRetry("unsupported_reasoning_disabled");
           effectiveReasoningEffort = undefined;
           includeReasoningSummary = false;
+          continue;
+        }
+
+        // 2b. Graceful fallback if a provider/proxy rejects sandbox container file mounts
+        //     (`container_upload` on Claude or `container.file_ids` on OpenAI Responses, FR-14.1).
+        //     Strip ONLY the sandbox container mounts while keeping `code_interpreter` / `code_execution`
+        //     and text metadata intact!
+        const hasSandboxMounts =
+          Boolean(activeOpenAiContainerFileIds && activeOpenAiContainerFileIds.length > 0) ||
+          conversation.some((m) => m.parts.some((p) => p.type === "sandbox_file"));
+        if (
+          hasSandboxMounts &&
+          err instanceof ProviderRequestError &&
+          (err.code === "bad_request" || err.code === "not_found") &&
+          /container_upload|file_ids|file_id|files-api|container.*file|invalid.*file|no such file|file.*not found|unsupported.*block|unknown.*type/i.test(
+            err.message,
+          )
+        ) {
+          logRetry("sandbox_file_mounts_rejected");
+          activeOpenAiContainerFileIds = undefined;
+          for (let i = 0; i < conversation.length; i += 1) {
+            if (conversation[i]!.parts.some((p) => p.type === "sandbox_file")) {
+              conversation[i] = {
+                ...conversation[i]!,
+                parts: conversation[i]!.parts.filter((p) => p.type !== "sandbox_file"),
+              };
+            }
+          }
           continue;
         }
 

@@ -40,7 +40,7 @@ You can toggle the Prism sidebar at any time from:
 
 Prism fills Zotero's native right-hand pane and resizes smoothly whenever you drag Zotero's pane splitter.
 
-On first launch, Prism displays a **3-Step Quick Setup** card:
+On first launch, Prism greets you with an **interactive 7-step spotlight welcome tour** (replayable anytime via **`Quick tour`** in the empty sidebar or **`Welcome & Plugin Tour`** under **General Settings → About & Updates**) alongside a **3-Step Quick Setup** card:
 
 1. **Pick your model family:** Click **OpenAI**, **Claude**, **Google Gemini**, or **Others / Ollama** to jump straight into **Prism Settings → API Providers** with the right wire format pre-selected.
 2. **Paste your API key (or local Base URL):** Keys are encrypted locally in Zotero's **Login Manager** (`Services.logins`) and never synced or exported.
@@ -59,12 +59,13 @@ Prism provides an embedded sidebar plus focused native windows so heavy workflow
 
 | Surface | How to Open | What It Does |
 | --- | --- | --- |
-| **Prism Sidebar** | Right-hand sidenav Prism icon or **`⌘J` / `Ctrl+J`** | Daily reading, `@` mentions, `/` skills, inline click-to-jump citations, Crop-to-Chat, Approval Cards, Queue Tray, and inline Chat Sessions drawer. |
+| **Prism Sidebar** | Right-hand sidenav Prism icon or **`⌘J` / `Ctrl+J`** | Daily reading, `@` mentions, `/` skills, `/ocr`, inline click-to-jump citations, Crop-to-Chat, Code Execution & file cards, Approval Cards, Queue Tray, and inline Chat Sessions drawer. |
+| **Prism Brief (Item Info Pane)** | Native **Prism Brief** section in Zotero's right-hand Item Info Pane (dedicated sidenav icon) | Persistent, collapsible 4-part summary (**Problem**, **Method**, **Key Results**, **Limitations**) synced across devices via Zotero Data Sync, with stale-PDF refresh alerts and 1-click **`Ask Follow-Up in Prism`**, **`Regenerate`**, and **`Copy`**. |
 | **Prism Settings** | Gear icon in sidebar or **Zotero Preferences → Prism → `Open Prism Settings Window…`** | Full configuration hub with live left-rail status badges (provider count, Tier 1 indexed papers, MCP servers, skills count, monthly spend/privacy rules, active persona/language), a clickable **`↑ vX.Y.Z`** update badge beside the version number, and a localized **`Documentation`** link that opens these docs in your browser. Press **`⌘K` / `Ctrl+K`** to search settings, configured providers, skills, and MCP servers with an animated control spotlight. |
 | **Zotero Preferences → Prism** | Zotero's native **Settings / Preferences → Prism** pane | Quick inline controls for **Chat history sync mode**, **Chat font size**, and **Plugin UI font size**, plus **`Open Prism Settings Window…`**. |
 | **All Chat History** | Sidebar **Chat sessions** (History icon) → **`All history`** | Browse across 4 tabs (**`All History`**, **`Attached to Papers`**, **`Research Workspace`**, **`Pinned`**) or 4 clickable KPI filter cards; sort by **`Recent activity`**, **`Most messages`**, or **`Title (A–Z)`**; **`Expand all` / `Collapse all`** paper groups; double-click any title to rename; inspect Group Library badges; **`Delete all chats in this group`**; or **`Refresh` / `Scan synced Zotero chats`** across personal and group libraries. |
 | **Research Extraction Matrix & Large View** | Table icon in sidebar or **`Prism Actions ▸ Create a research table`** | Compare up to **35 papers** across **1–12 custom columns** with citation-backed cells, a pop-out **`Large View`** (`Matrix Viewer`) window, saved history, and offline `CSV`/`XLSX`/`MD`/`DOCX`/Note exports. |
-| **Visual Zoom Preview** | Click any rendered diagram, chart, or generated image | Inspect visuals at **`20%–600%`** zoom via mouse wheel, toolbar **`Fit`** / **`100%`** buttons, drag-to-pan, double-click Fit↔zoom toggle, **`Theme` / `Light` / `Dark`** backdrop selector, **`Generated with {model}`** attribution pill, **Copy**, **Save** (native `.png`/`.jpg`/`.webp`/`.gif`/`.svg`/`.avif`/`.bmp`), and **Save to Note**. |
+| **Visual Zoom Preview** | Click any rendered diagram, chart, or generated image | Inspect visuals at **`20%–600%`** zoom via mouse wheel, toolbar **`Fit`** / **`100%`** buttons, drag-to-pan, double-click Fit↔zoom toggle, **`<` / `>` gallery navigation** (`current / total` counter) across all visuals in the conversation, **`Theme` / `Light` / `Dark`** backdrop selector, **`Generated with {model}`** attribution pill, **Copy**, **Save** (native `.png`/`.jpg`/`.webp`/`.gif`/`.svg`/`.avif`/`.bmp`), and **Save to Note**. |
 
 :::tip Searchable Dropdowns Everywhere
 Any dropdown in Prism with 10 or more choices (models, collections, saved matrices, languages) automatically includes an inline multi-token search input and full keyboard navigation (`↑` / `↓`, `Home` / `End`, `Enter`, `Esc`).
@@ -117,14 +118,14 @@ Open **Prism Settings → General Settings** (the **Documentation** link at the 
 | **All Chat History** | Focus History Search / Clear or Close | `⌘F` / `Ctrl+F` · `Esc` |
 | **Extraction Matrix** | Focus Filter / Close Window | `⌘F` / `Ctrl+F` · `⌘W` / `Ctrl+W` |
 | **Extraction Large View** | Zoom In / Out / Reset (`85%–130%`) | `⌘=` / `⌘-` / `⌘0` (`Ctrl` on Win/Linux) |
-| **Visual Zoom Preview** | Zoom In / Out / Fit / 100% / Close | `+` / `-` / `0` / `1` / `Esc` *(plus mouse wheel & double-click)* |
+| **Visual Zoom Preview** | Zoom In / Out / Fit / 100% / Gallery Prev-Next / Close | `+` / `-` / `0` / `1` / `←` `→` `Home` `End` / `Esc` *(plus mouse wheel & double-click)* |
 
 ## 6. Automatic & One-Click Updates
 
-Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification (separate manifests exist for Stable and Beta/Prerelease channels).
+Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification and embedded **5-language release notes** (separate manifests exist for Stable and Beta/Prerelease channels).
 
 ### Option A: Automatic Startup Check & Reminder Popup *(Default)*
-Whenever Zotero starts, Prism runs a lightweight, non-blocking check against the official release manifest (failing silently when offline). If a newer version is available, Prism opens a centered **Prism Update Available** popup window where you can:
+Whenever Zotero starts, Prism runs a lightweight, non-blocking check against the official release manifest (failing silently when offline). If a newer version is available, Prism opens a centered **Prism Update Available** popup window displaying a color-coded **What's New** changelog (`Added`, `Fixed`, `Changed`) localized to your active UI language, where you can:
 - Click **`Install vX.Y.Z`** to download, verify (`SHA-512`), install via Zotero's `AddonManager`, and reload in one click.
 - Click **`View Release Notes`** to inspect what changed.
 - Click **`Remind Me Later`** (reminds on next Zotero launch) or **`Skip This Version`** (suppresses prompts until an even newer release ships).

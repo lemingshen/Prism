@@ -50,11 +50,12 @@ Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `
 | `/sort-collections` | Sort Papers into Collections | Recommends best-fitting existing Zotero collections with rationale and stages collection assignments |
 | `/tidy-up` | Audit & Clean Metadata/Tags | Audits missing DOIs, venues, abstracts, messy tags, and unfiled items (preserving Better BibTeX `Citation Key:` / `tex.*` lines in `Extra`) |
 
-### Research & Fast Path (2 Skills)
+### Research & Fast Path (2 Skills + Built-In `/ocr` Command)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online | Searches open academic databases for related/foundational papers, deduplicates against Zotero, and offers 1-click OA import |
 | `/quick` | Quick Direct Answer (No Tools) | Instant direct reply with `No-tools fast mode` (`disableTools: true`, skipping library/web tool loops for maximum speed) |
+| `/ocr` | Vision OCR *(Built-In Tool Command)* | Launches resumable Vision OCR on scanned or formula-heavy PDF pages into local Markdown + LaTeX cache and embeds a selectable Unicode text layer into the PDF |
 
 ## 2. Authoring, Editing & Backing Up Custom `SKILL.md` Files
 
@@ -110,7 +111,7 @@ Prism equips the model with **26 built-in tools** (`25` always-registered + `1` 
 | `propose_import_paper` | Imports discovered papers by DOI / arXiv ID, attaches OA PDFs (`<= 80 MB`), and files into collections | Resolves OA PDFs across 15+ publishers (arXiv, OpenReview, ACL, CVF, NeurIPS, PMLR, bioRxiv/medRxiv, PMC, ACM, Springer, Nature, MDPI, PLOS, Semantic Scholar, Europe PMC), structurally rejects paywall HTML, **slide decks**, **posters**, rebuttals, and supplements, and auto-suggests up to **2 matching existing collections**. Shows **`Open Paper`** (or **`Open in Zotero`** if metadata-only) after commit; Undo removes the imported item |
 
 ### Controlling Permissions & Step Budget
-- Every write executes inside an atomic `Zotero.DB.executeTransaction` and saves a reverse snapshot so you can click **`Undo`** (and even **`Re-apply`**) inline on the Approval Card.
+- Every write executes inside an atomic `Zotero.DB.executeTransaction` and saves a reverse snapshot so you can click **`Undo`** (and even **`Re-apply`**) inline on the Approval Card. Clicking **`Save to Zotero`** on any generated chat File Card (CSV, Excel, PDF, script, archive, etc.) uses the exact same `Preview → Approve → Commit` (+ atomic **Undo**) pipeline to attach the file to the active paper or create a standalone Zotero item in Workspace mode, with an **`Open in Zotero`** button after commit.
 - Open **Prism Settings → General Settings → Agent Operation Permissions** to toggle **`Ask for all`** / **`Auto-execute all`** per category, or set **`Ask approval`** vs **`Auto-execute`** individually for each of the 2 read operations and 7 write operations.
 - Adjust **Max Tool Steps** (`1 – 15`, default **`6`**) in **General Settings**. Interactive human approval and clarification waits receive up to **`8` bonus interactive step credits** per turn so approval checkpoints don't cut short complex workflows.
 

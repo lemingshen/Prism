@@ -44,9 +44,9 @@ Open **Prism Settings → Spend & Privacy → Local-Only Privacy Guardrail** to 
 ### Fail-Closed Enforcement & Allowed Local Endpoints
 Whenever any attached paper, collection, mention, or tool lookup touches a protected item—**or if an item's metadata cannot be verified (`metadata_ambiguous`)**—Prism blocks the request **before data leaves your computer**:
 
-- Blocks cloud chat turns, follow-ups, context compaction, Extraction Matrix runs, vision crops, cloud embeddings, external Crossref lookups, and remote HTTP MCP calls.
+- Blocks cloud chat turns, follow-ups, context compaction, Extraction Matrix runs, vision crops, **cloud Vision OCR**, **cloud Prism Brief generation** (and silently skips auto-brief generation on protected items), cloud embeddings, external Crossref lookups, and remote HTTP MCP calls.
 - **Strictly allowed endpoints:** Only true local loopback and `.local` hosts (`localhost`, `127.x.x.x`, `::1`, `0.0.0.0`, `*.local`, `*.localhost`—even remote LAN IPs are blocked for fail-closed safety).
-- **One-Click Recovery Banner:** When blocked in the sidebar, Prism displays an inline banner with **`Switch to {localProvider} & Retry`** (showing up to 3 configured local providers), **`Configure Local LLM`**, and **`Privacy Rules`** (in the Extraction Matrix window, the banner offers **`Switch to {localProvider} & Retry`**, **`Configure Local LLM`**, and **`Cancel`**).
+- **One-Click Recovery Banner:** When blocked in the sidebar, Prism displays an inline banner with **`Switch to {localProvider} & Retry`** (showing up to 3 configured local providers), **`Configure Local LLM`**, and **`Privacy Rules`** (the Extraction Matrix window, Vision OCR banner, and Item Info Pane Prism Brief card likewise surface direct local-model fallback buttons).
 
 <DocScreenshot
   name="privacy-guardrail"
@@ -61,11 +61,14 @@ Choose how Prism persists your branching tree conversations under **Prism Settin
 
 | Mode | How It Stores Conversations | Best For |
 | --- | --- | --- |
-| **Stored Child Attachment** *(Default & Recommended)* | Saves `prism-chat-history.json` (tag `_ai_chat_store`) and cropped/generated media (`prism-media-*.ext`, tag `_ai_chat_media`) as child attachments under each paper item (or `[Prism AI Research Workspace]` for Collection/Library chats) | Zotero File Storage & WebDAV users—fast, clean, and supports synced cropped figures & audio |
+| **Stored Child Attachment** *(Default & Recommended)* | Saves `prism-chat-history.json` (tag `_ai_chat_store`) and uploaded/generated files & media (`prism-media-*.ext`, tag `_ai_chat_media`, preserving original extensions and full bytes) as child attachments under each paper item (or `[Prism AI Research Workspace]` for Collection/Library chats) | Zotero File Storage & WebDAV users—fast, lossless, and supports synced cropped figures, audio, and Code Execution / uploaded files |
 | **Child Note** | Encodes chat trees inside structured Zotero child note(s) (`data-prism-chat-store="1"`), automatically rolling over large histories across notes | Users relying solely on free **Zotero Data Sync** or Group Libraries without attachment quota |
 
+### Persistent Prism Brief Sync
+**Prism Brief** cards are stored separately as lightweight hidden Zotero child notes (tag `_ai_prism_brief`) synced via free **Zotero Data Sync** (zero File Storage / WebDAV quota; works across Personal and Group Libraries) and mirrored locally to `<ZoteroProfile>/prism-cache/briefs/` for instant pane rendering. A device-independent `sourceHash` prevents false stale alerts across machines while surfacing a refresh pill whenever a paper's PDF or abstract genuinely changes.
+
 ### Conflict-Free Cross-Device Chat Auto-Merge
-If you chat offline on two different computers before Zotero finishes syncing, Prism deterministically **merges both chat trees by immutable node UUID** instead of overwriting either history—preserving sessions, sibling branches, media attachments, and latest pin timestamps from both machines (showing a merge notice banner) while respecting intentional deletions so deleted chats are never resurrected.
+If you chat offline on two different computers before Zotero finishes syncing, Prism deterministically **merges both chat trees by immutable node UUID** instead of overwriting either history—preserving sessions, sibling branches, media/file attachments, and latest pin timestamps from both machines (showing a merge notice banner) while respecting intentional deletions (with full orphan attachment cleanup) so deleted chats are never resurrected.
 
 ### What Never Syncs (Strictly Device-Local)
 Even with Zotero Sync enabled, the following stay exclusively on your computer inside your Zotero Profile directory:
@@ -73,7 +76,8 @@ Even with Zotero Sync enabled, the following stay exclusively on your computer i
 - **Local Semantic Index** (`prism-cache/semantic-index.v1.json`).
 - **Local Usage & Spend Ledger** (`prism-cache/usage-ledger.v1.json`).
 - **Extraction Matrix History** (`prism-cache/extraction-history.v1.json`).
-- **Local chat search caches** (`prism-cache/stores/`, `prism-cache/media/`).
+- **Local Vision OCR Markdown cache** (`prism-cache/ocr/`) — *(note: once embedded into the PDF via Vision OCR, the invisible selectable Unicode text layer becomes part of the PDF file itself and syncs normally with Zotero File Sync / WebDAV)*.
+- **Local chat search & brief mirrors** (`prism-cache/stores/`, `prism-cache/media/`, `prism-cache/briefs/`).
 
 ## 4. Research Persona & Empty-State Starter Prompts
 
@@ -90,6 +94,6 @@ Prism ships with **4 paper starters** and **4 synthesis starters** localized acr
 
 Under **Prism Settings → General Settings → Settings Backup & Restore (Secret-Free)**, click **`Export Settings (JSON)…`** to save a portable configuration snapshot (`schemaVersion: 1`, `secretFreeGuarantee: true`):
 
-- **Included:** Provider profiles (name, family, wire style, sanitized Base URL, active model, capability/reasoning overrides, added models), 5-slot Task Routing, per-provider effort levels, all UI/behavior preferences, Research Persona, Empty-State Starter Prompts, Library `Prism Actions`, Privacy Guardrail rules, Agent Operation Permissions, Inbound/External MCP definitions (minus secrets), and custom `SKILL.md` skills (plus disabled built-in skill states).
+- **Included:** Provider profiles (name, family, wire style, sanitized Base URL, active model, capability/reasoning overrides, added & hidden models), 5-slot Task Routing, per-provider effort levels, all UI/behavior preferences (including Prism Brief toggles), Research Persona, Empty-State Starter Prompts, Library `Prism Actions`, Privacy Guardrail rules, Agent Operation Permissions, Inbound/External MCP definitions (minus secrets), and custom `SKILL.md` skills (plus disabled built-in skill states).
 - **Guaranteed Excluded / Scrubbed:** All API keys, MCP bearer tokens, web-search keys, sensitive HTTP headers (`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), secret environment variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), web search engine settings, chat histories, vector index, spend ledger, and extraction history.
 - **Conflict-Safe Import:** On another computer, click **`Import Settings (JSON)…`** to review a summary preview (showing which providers will be added/updated and which need API keys re-entered locally) and click **`Apply Backup`**. Existing local keys for matching provider IDs are preserved automatically.

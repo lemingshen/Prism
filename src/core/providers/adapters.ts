@@ -1134,6 +1134,14 @@ function buildAnthropicMessages(
               : {}),
           });
         }
+      } else if (part.type === "sandbox_file") {
+        if (msg.role === "user" && part.fileId) {
+          usesFilesApi = true;
+          contentBlocks.push({
+            type: "container_upload",
+            file_id: part.fileId,
+          });
+        }
       } else if (part.type === "tool_call") {
         contentBlocks.push({
           type: "tool_use",
@@ -1522,6 +1530,8 @@ export function buildProviderRequest(options: {
   promptCacheKey?: string;
   /** Optional explicit Gemini `cachedContents/{id}` resource name (FR-10.3). */
   geminiCachedContent?: string;
+  /** Optional OpenAI Files API `file_id`s mounted directly into `code_interpreter.container.file_ids` (FR-14.1). */
+  openAiContainerFileIds?: string[];
   maxOutputTokens?: number;
 }): BuiltProviderRequest {
   const {
@@ -1540,6 +1550,7 @@ export function buildProviderRequest(options: {
     enablePromptCaching,
     promptCacheKey,
     geminiCachedContent,
+    openAiContainerFileIds,
     maxOutputTokens,
   } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -1809,9 +1820,16 @@ export function buildProviderRequest(options: {
       if (kind === "web_search") {
         openAiServerTools.push({ type: "web_search" });
       } else if (kind === "code_interpreter") {
+        const mountedFileIds = (openAiContainerFileIds ?? [])
+          .map((id) => id.trim())
+          .filter(Boolean)
+          .slice(0, 10);
         openAiServerTools.push({
           type: "code_interpreter",
-          container: { type: "auto" },
+          container:
+            mountedFileIds.length > 0
+              ? { type: "auto", file_ids: mountedFileIds }
+              : { type: "auto" },
         });
       } else if (kind === "image_generation") {
         openAiServerTools.push({ type: "image_generation" });

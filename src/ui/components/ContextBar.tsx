@@ -1,6 +1,11 @@
 import type { JSX } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { createTranslator, type ResolvedUiLocale } from "../../core/i18n";
-import type { AttachedContextItem, ReadingContextSnapshot } from "../../core/types";
+import type {
+  AttachedContextItem,
+  PdfOcrStatusSnapshot,
+  ReadingContextSnapshot,
+} from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import {
@@ -26,8 +31,13 @@ interface ScopeHeaderProps {
     languageLabel: string | null;
     tooltip: string;
   };
+  ocrStatus?: PdfOcrStatusSnapshot | null;
   onTogglePersonaEnabled?: () => void;
   onOpenSettings?: () => void;
+  onRunOcr?: (opts?: { forceRerun?: boolean; openConfirm?: boolean }) => void;
+  onClearOcrCache?: () => void;
+  onExportOcrToNote?: () => void;
+  onEmbedOcrTextLayer?: () => void;
 }
 
 export function ScopeHeader({
@@ -35,21 +45,166 @@ export function ScopeHeader({
   locale = "en-US",
   isSynthesisMode = false,
   personaIndicator,
+  ocrStatus = null,
   onTogglePersonaEnabled,
   onOpenSettings,
+  onRunOcr,
+  onClearOcrCache,
+  onExportOcrToNote,
+  onEmbedOcrTextLayer,
 }: ScopeHeaderProps): JSX.Element {
   const tr = createTranslator(locale);
+  const [ocrMenuOpen, setOcrMenuOpen] = useState(false);
+  const ocrWrapRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!ocrMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (ocrWrapRef.current && !ocrWrapRef.current.contains(e.target as Node)) {
+        setOcrMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOcrMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [ocrMenuOpen]);
+
   const hasPaper = Boolean(context.title);
   const metaParts = [context.authorsSummary, context.year].filter(Boolean);
   const showPersonaPill = Boolean(personaIndicator?.showPersona);
   const showLangPill = Boolean(personaIndicator?.languageShortBadge);
+  const showOcrBadge = Boolean(
+    hasPaper && ocrStatus && ocrStatus.itemKey === context.itemKey && ocrStatus.cachedPageCount > 0,
+  );
 
   const renderPersonaBadges = () => {
-    if (!showPersonaPill && !showLangPill) {
+    if (!showPersonaPill && !showLangPill && !showOcrBadge) {
       return null;
     }
+    const ocrModelLabel = ocrStatus?.providerName
+      ? `${ocrStatus.providerName} · ${ocrStatus.model ?? ""}`
+      : (ocrStatus?.model ?? "Vision OCR");
+    const ocrTooltip = ocrStatus
+      ? tr("ocr.badgeTooltip", {
+          model: ocrModelLabel,
+          done: ocrStatus.cachedPageCount,
+          total: ocrStatus.totalPages,
+        })
+      : "";
     return (
       <span class="prism-scope-badges">
+        {showOcrBadge && ocrStatus && (
+          <span ref={ocrWrapRef} class="prism-ocr-badge-wrap">
+            <button
+              type="button"
+              class={`prism-ocr-badge ${ocrStatus.isComplete ? "is-complete" : "is-partial"}`}
+              title={ocrTooltip}
+              aria-expanded={ocrMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setOcrMenuOpen((v) => !v)}
+            >
+              <span>
+                {ocrStatus.isComplete
+                  ? "OCR"
+                  : `OCR ${ocrStatus.cachedPageCount}/${ocrStatus.totalPages}`}
+              </span>
+            </button>
+            {ocrMenuOpen && (
+              <div class="prism-ocr-menu" role="menu">
+                <div class="prism-ocr-menu-meta">
+                  <div class="prism-ocr-menu-model">{ocrModelLabel}</div>
+                  <div class="prism-ocr-menu-pages">
+                    {tr("ocr.menuPagesCached", {
+                      done: ocrStatus.cachedPageCount,
+                      total: ocrStatus.totalPages,
+                    })}
+                    {(ocrStatus.embeddedPageCount ?? 0) > 0
+                      ? ` · ${tr("ocr.menuPagesSelectable", {
+                          count: ocrStatus.embeddedPageCount ?? 0,
+                        })}`
+                      : ""}
+                  </div>
+                </div>
+                <div class="prism-popover-sep" />
+                {!ocrStatus.isComplete && onRunOcr && (
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    role="menuitem"
+                    onClick={() => {
+                      setOcrMenuOpen(false);
+                      onRunOcr({ forceRerun: false, openConfirm: false });
+                    }}
+                  >
+                    <span class="prism-popover-opt-name">{tr("ocr.resume")}</span>
+                  </button>
+                )}
+                {onEmbedOcrTextLayer && (
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    role="menuitem"
+                    onClick={() => {
+                      setOcrMenuOpen(false);
+                      onEmbedOcrTextLayer();
+                    }}
+                  >
+                    <span class="prism-popover-opt-name">
+                      {(ocrStatus.embeddedPageCount ?? 0) > 0
+                        ? tr("ocr.reembedTextLayerAction")
+                        : tr("ocr.embedTextLayerAction")}
+                    </span>
+                  </button>
+                )}
+                {onRunOcr && (
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    role="menuitem"
+                    onClick={() => {
+                      setOcrMenuOpen(false);
+                      onRunOcr({ forceRerun: true, openConfirm: true });
+                    }}
+                  >
+                    <span class="prism-popover-opt-name">{tr("ocr.rerunAction")}</span>
+                  </button>
+                )}
+                {onExportOcrToNote && (
+                  <button
+                    type="button"
+                    class="prism-popover-option"
+                    role="menuitem"
+                    onClick={() => {
+                      setOcrMenuOpen(false);
+                      onExportOcrToNote();
+                    }}
+                  >
+                    <span class="prism-popover-opt-name">{tr("ocr.exportNoteAction")}</span>
+                  </button>
+                )}
+                {onClearOcrCache && (
+                  <button
+                    type="button"
+                    class="prism-popover-option is-danger"
+                    role="menuitem"
+                    onClick={() => {
+                      setOcrMenuOpen(false);
+                      onClearOcrCache();
+                    }}
+                  >
+                    <span class="prism-popover-opt-name">{tr("ocr.clearCacheAction")}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </span>
+        )}
         {showPersonaPill && personaIndicator && (
           <button
             type="button"

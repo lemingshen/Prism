@@ -172,13 +172,16 @@
 ## 🧩 Full Feature Highlights
 
 ### 🧠 Multi-Provider BYOK, Routing & Caching
-- **Any Model You Want:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM**.
+- **Any Model You Want:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM** — with flexible per-provider model curation (add/remove fetched or custom models).
 - **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix layout + `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching — slashing repeat reading costs by up to 80–90%.
+- **Native Code Execution, Sandbox Mounting & File Cards:** Run Python/Bash directly inside OpenAI, Claude, and Gemini sandboxes with automatic mounting of uploaded CSV, Excel, Parquet, or ZIP datasets — rendering collapsible code & console output, inline plots, and downloadable file cards with one-click **`Save to Zotero`** (via `Preview → Approve → Commit` + Undo).
 - **Free Zero-Key Academic Search:** Built-in discovery across **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed**, **Wikipedia**, and **DuckDuckGo** (plus optional Tavily / Brave / SearXNG BYOK).
 - **Queued & Interruptible Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode.
 
-### 📚 Deep Reading, Synthesis & Academic Writing
-- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke built-in or custom `SKILL.md` skills and MCP tools.
+### 📚 Deep Reading, OCR, Briefs & Academic Writing
+- **Persistent Prism Brief in Zotero's Item Info Pane:** A native collapsible card right inside Zotero's right-hand Item Info pane summarizing **Problem**, **Method**, **Key Results**, and **Limitations** — synced across devices via Zotero Data Sync with stale-PDF detection, 1-click **`Ask Follow-Up in Prism`**, and fail-closed Privacy Guardrails.
+- **Automatic Vision OCR & Selectable Embedded PDF Text:** Detects scanned or garbled-math PDFs automatically (`< 5 ms`), transcribes pages into cached Markdown + LaTeX via your cloud or local Vision model (with pause/resume & cost preview), and embeds an invisible, selectable, copyable Unicode text layer directly into the PDF across 14+ scripts (Latin, CJK, vertical Japanese, Korean, Cyrillic, Greek, Devanagari, Thai, and RTL Arabic/Hebrew BiDi) so native Zotero highlighting and citation jumps work seamlessly.
+- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/ocr`, and external MCP tools.
 - **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
 - **Publication-Ready Copy Formats:**
   - **LaTeX / Overleaf:** Compilable headings, tables, math, and `\cite[p.~4]{citekey}`
@@ -195,13 +198,13 @@
 
 ## 🔌 Supported AI Providers
 
-| Provider | Prompt Caching | Native PDF / Vision | Reasoning Effort | Local / Offline |
+| Provider | Prompt Caching | Native PDF / Vision / Code Exec | Reasoning Effort | Local / Offline |
 | :--- | :---: | :---: | :---: | :---: |
-| **Anthropic Claude** | ✅ `cache_control` | ✅ Native PDF + Images | ✅ | ☁️ Direct BYOK |
-| **OpenAI** | ✅ Prefix + Cache Key | ✅ PDF + Images + Code Exec | ✅ | ☁️ Direct BYOK |
-| **Google Gemini** | ✅ Implicit & Explicit | ✅ Native PDF + Images | ✅ | ☁️ Direct BYOK |
+| **Anthropic Claude** | ✅ `cache_control` | ✅ Native PDF + Images + Code Exec & Sandbox | ✅ | ☁️ Direct BYOK |
+| **OpenAI** | ✅ Prefix + Cache Key | ✅ PDF + Images + Code Exec & Sandbox | ✅ | ☁️ Direct BYOK |
+| **Google Gemini** | ✅ Implicit & Explicit | ✅ Native PDF + Images + Code Exec | ✅ | ☁️ Direct BYOK |
 | **DeepSeek / OpenRouter / Gateways** | ✅ Provider-supported | ✅ Model-dependent | ✅ | ☁️ Direct BYOK |
-| **Ollama / LM Studio / vLLM** | ✅ Local KV cache | ✅ Vision models | ✅ | 🏠 **100% Offline** |
+| **Ollama / LM Studio / vLLM** | ✅ Local KV cache | ✅ Vision models (incl. Local OCR) | ✅ | 🏠 **100% Offline** |
 
 ---
 
@@ -225,7 +228,9 @@
 | Data Category | Storage Location | Synced Across Devices? |
 | :--- | :--- | :---: |
 | **API Keys & MCP Tokens** | Zotero OS-encrypted Login Manager (`Services.logins`) | ❌ Never synced or exported |
-| **Paper & Workspace Chats + Media** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
+| **Paper & Workspace Chats + Files/Media** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
+| **Prism Brief Cards** | Hidden Zotero Child Note (`_ai_prism_brief`) + local `prism-cache/briefs/` mirror | ✅ Native Zotero Data Sync (zero file quota) |
+| **Vision OCR Text Layer & Cache** | Embedded selectable text layer inside the PDF + local Markdown cache (`prism-cache/ocr/`) | 🌗 Embedded PDF text syncs with PDF; cache stays local |
 | **Semantic Index & Search Cache** | Local Zotero Profile (`prism-cache/`) | ❌ Device-local only |
 | **Usage & Spend Ledger** | Local Zotero Profile (metadata only — zero prompt/paper text) | ❌ Device-local only |
 | **Telemetry / Analytics** | None — Prism has zero backend servers | ❌ Never collected |

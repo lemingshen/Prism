@@ -3,10 +3,10 @@
  * Captures cropped figures/equations directly from Zotero's area annotation cache or PDF.js canvas.
  */
 
-import { getDocumentProxy } from "unpdf";
 import type { GeneratedImageOutput } from "../core/types";
 import { logger } from "./logger";
 import { readPdfAttachmentBytes } from "./pdfTextIndex";
+import { destroyUnpdfDocument, openUnpdfDocument } from "./unpdfCompat";
 import {
   cloneIntoWindow,
   findReaderForAttachment,
@@ -437,7 +437,7 @@ export async function renderPaperPageImages(
     try {
       const rawData = await readPdfAttachmentBytes(paper.key, libraryID);
       if (rawData) {
-        const unpdfDoc = await getDocumentProxy(new Uint8Array(rawData.bytes), { verbosity: 0 });
+        const unpdfDoc = await openUnpdfDocument(rawData.bytes, win);
         try {
           totalPages = Math.max(totalPages, Number(unpdfDoc.numPages ?? 0));
           for (const pageNum of [...remaining]) {
@@ -455,8 +455,10 @@ export async function renderPaperPageImages(
                 offCtx.fillStyle = "#ffffff";
                 offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
                 await page.render({
+                  canvas: offCanvas,
                   canvasContext: offCtx as unknown as Record<string, unknown>,
                   viewport: vp,
+                  background: "#ffffff",
                 } as never).promise;
                 const encoded = encodeCanvasForLlmVision(win.document, offCanvas);
                 if (encoded) {
@@ -469,15 +471,7 @@ export async function renderPaperPageImages(
             }
           }
         } finally {
-          try {
-            const cleanable = unpdfDoc as unknown as {
-              loadingTask?: { destroy?: () => Promise<void> };
-              destroy?: () => Promise<void>;
-            };
-            await (cleanable.loadingTask?.destroy?.() ?? cleanable.destroy?.());
-          } catch {
-            // Ignore cleanup errors
-          }
+          await destroyUnpdfDocument(unpdfDoc);
         }
       }
     } catch (err) {

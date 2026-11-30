@@ -50,11 +50,12 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/sort-collections` | 歸入分類資料夾（Sort Papers into Collections） | 推薦最適合的現有 Zotero 分類資料夾、附上分類理由並建立歸檔建議 |
 | `/tidy-up` | 稽核與清理中繼資料／標籤（Audit & Clean Metadata/Tags） | 檢查缺失 DOI、期刊會議、摘要、雜亂標籤及未分類項目（明確保留 `Extra` 中的 Better BibTeX `Citation Key:`／`tex.*` 行） |
 
-### 研究探索與極速直答（2 項技能）
+### 研究探索與極速直答（2 項技能 + 內建 `/ocr` 指令）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
 | `/quick` | 無工具極速直答（Quick Direct Answer (No Tools)） | 啟用 **`無工具快速模式`**（`disableTools: true`，跳過文獻庫及聯網工具迴圈，以最快速度直接回應） |
+| `/ocr` | 視覺 OCR *（內建工具指令）* | 針對掃描版或公式密集的 PDF 頁面啟動支援斷點續傳的視覺 OCR，寫入本機 Markdown + LaTeX 快取並將可選取的 Unicode 文字層嵌入 PDF |
 
 ## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案
 
@@ -110,7 +111,7 @@ Prism 為模型配備了 **26 項內建工具**（`25` 項常駐註冊 + 當圖�
 | `propose_import_paper` | 按 DOI／arXiv ID 匯入發掘的論文、附加開放取用 PDF（`<= 80 MB`）並歸入分類 | 支援逾 15 家開放取用出版源（arXiv、OpenReview、ACL、CVF、NeurIPS、PMLR、bioRxiv/medRxiv、PMC、ACM、Springer、Nature、MDPI、PLOS、Semantic Scholar、Europe PMC），結構性過濾付費牆 HTML、**簡報投影片**、**海報**、答辯意見及補充材料，並自動建議最多 **2 個相符的現有分類資料夾**。寫入後顯示 **`開啟文獻`**（若僅有書目資料則顯示 **`在 Zotero 中開啟`**）；復原會移除已匯入項目 |
 
 ### 權限控制與執行步數上限
-- 每項寫入操作皆在原子級 `Zotero.DB.executeTransaction` 交易內執行，並自動保存反向快照，讓你可以直接在審批卡片上點擊 **`復原`**（甚至 **`重新套用`**）。
+- 每項寫入操作皆在原子級 `Zotero.DB.executeTransaction` 交易內執行，並自動保存反向快照，讓你可以直接在審批卡片上點擊 **`復原`**（甚至 **`重新套用`**）。在任何對話生成的檔案卡片（CSV、Excel、PDF、程式碼腳本、壓縮檔等）上點擊 **`儲存到 Zotero`** 時，亦會採用完全相同的 `預覽 → 批准 → 寫入`（附原子級 **復原**）管線，將檔案附加至目前論文或在工作區模式建立獨立 Zotero 項目，寫入後並提供 **`在 Zotero 中開啟`** 按鈕。
 - 前往 **Prism 設定 → 一般設定 → 代理操作權限**，可按「讀取／寫入」大類一鍵切換 **`全部需核准`** / **`全部自動執行`**，或針對全部 2 項讀取操作與 7 項寫入操作逐項設定為 **`需核准`** 或 **`自動執行`**。
 - 可於 **一般設定** 調整 **單輪最大工具執行步數**（`1 – 15` 步，預設 **`6` 步**）。每輪互動式人工核准與澄清提問等待最多可獲得 **`8` 次額外互動步數額度**，確保審批確認點不會中斷複雜的多步驟工作流程。
 

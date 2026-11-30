@@ -81,6 +81,15 @@ interface MessageBubbleProps {
     dataUrl?: string;
     textContent?: string;
   }) => void;
+  onSaveFileToZotero?: (file: {
+    nodeId: string;
+    assetId?: string;
+    filename: string;
+    mimeType: string;
+    byteSize?: number;
+    dataUrl?: string;
+    textContent?: string;
+  }) => void;
   onSwitchBranch: (delta: -1 | 1) => void;
   onEditUserMessage?: (
     newText: string,
@@ -367,15 +376,17 @@ function ThinkingDisclosure({
   const phaseLabel =
     streamStatusPhase === "uploading_pdf"
       ? t("msg.phaseUploadingPdf")
-      : streamStatusPhase === "discovering_mcp"
-        ? t("msg.phaseDiscoveringMcp")
-        : streamStatusPhase === "connecting_model"
-          ? t("msg.phaseConnectingModel")
-          : streamStatusPhase === "preparing_tools"
-            ? t("msg.phasePreparingTools")
-            : streamStatusPhase === "preparing_context"
-              ? t("msg.phasePreparingContext")
-              : null;
+      : streamStatusPhase === "uploading_files"
+        ? t("msg.phaseUploadingFiles")
+        : streamStatusPhase === "discovering_mcp"
+          ? t("msg.phaseDiscoveringMcp")
+          : streamStatusPhase === "connecting_model"
+            ? t("msg.phaseConnectingModel")
+            : streamStatusPhase === "preparing_tools"
+              ? t("msg.phasePreparingTools")
+              : streamStatusPhase === "preparing_context"
+                ? t("msg.phasePreparingContext")
+                : null;
 
   const summaryMetaParts: string[] = [];
   if (isPhaseActive) {
@@ -555,6 +566,7 @@ function formatCost(usd?: number): string | null {
 
 interface DisplayFileItem {
   key: string;
+  assetId?: string;
   name: string;
   mimeType: string;
   kind: "pdf" | "text" | "binary";
@@ -813,13 +825,17 @@ function CodeExecutionCard({
 }
 
 function ChatFileCard({
+  nodeId,
   file,
   onCopy,
   onDownloadFile,
+  onSaveFileToZotero,
 }: {
+  nodeId: string;
   file: DisplayFileItem;
   onCopy: (text: string) => void;
   onDownloadFile?: MessageBubbleProps["onDownloadFile"];
+  onSaveFileToZotero?: MessageBubbleProps["onSaveFileToZotero"];
 }): JSX.Element {
   const { t } = useI18n();
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -864,8 +880,12 @@ function ChatFileCard({
     a.click();
   };
 
+  const canSaveToZotero = Boolean(canSave && file.source === "assistant" && onSaveFileToZotero);
+  const showFooterBar = Boolean(modelLabel || canSaveToZotero);
+  const subParts = [sizeLabel, file.mimeType && !sizeLabel ? file.mimeType : ""].filter(Boolean);
+
   return (
-    <div class="prism-file-card">
+    <div class={`prism-file-card ${showFooterBar ? "has-footer" : ""}`}>
       <div class="prism-file-card-head">
         <span class={`prism-file-ext-badge tone-${badge.tone}`} aria-hidden="true">
           {badge.label}
@@ -874,54 +894,52 @@ function ChatFileCard({
           <span class="prism-file-card-name" title={file.name}>
             {file.name}
           </span>
-          <div class="prism-file-card-sub">
-            {sizeLabel ? <span>{sizeLabel}</span> : file.mimeType ? <span>{file.mimeType}</span> : null}
-            {modelLabel && (
-              <span class="prism-file-card-model" title={modelLabel}>
-                <SparklesIcon size={10} />
-                <span>{t("msg.generatedWithModel", { model: modelLabel })}</span>
-              </span>
+          {subParts.length > 0 && (
+            <div class="prism-file-card-sub">
+              <span>{subParts.join(" · ")}</span>
+            </div>
+          )}
+        </div>
+        {(canPreview || (!showFooterBar && canSave)) && (
+          <div class="prism-file-card-actions">
+            {canPreview && (
+              <button
+                type="button"
+                class={`prism-img-bar-btn ${previewOpen ? "is-active" : ""}`}
+                title={previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}
+                onClick={() => setPreviewOpen((v) => !v)}
+              >
+                <EyeIcon size={11} />
+                <span>{previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}</span>
+              </button>
+            )}
+            {canPreview && (
+              <button
+                type="button"
+                class="prism-img-bar-btn"
+                title={t("msg.copyFileContent")}
+                onClick={() => {
+                  onCopy(previewText!);
+                  setCopiedFile(true);
+                  setTimeout(() => setCopiedFile(false), 1400);
+                }}
+              >
+                {copiedFile ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+              </button>
+            )}
+            {!showFooterBar && canSave && (
+              <button
+                type="button"
+                class="prism-img-bar-btn"
+                title={t("msg.downloadFile")}
+                onClick={handleSave}
+              >
+                <DownloadIcon size={11} />
+                <span>{t("common.save")}</span>
+              </button>
             )}
           </div>
-        </div>
-        <div class="prism-file-card-actions">
-          {canPreview && (
-            <button
-              type="button"
-              class="prism-img-bar-btn"
-              title={previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}
-              onClick={() => setPreviewOpen((v) => !v)}
-            >
-              <EyeIcon size={11} />
-              <span>{previewOpen ? t("msg.hideFilePreview") : t("msg.previewFile")}</span>
-            </button>
-          )}
-          {canPreview && (
-            <button
-              type="button"
-              class="prism-img-bar-btn"
-              title={t("msg.copyFileContent")}
-              onClick={() => {
-                onCopy(previewText!);
-                setCopiedFile(true);
-                setTimeout(() => setCopiedFile(false), 1400);
-              }}
-            >
-              {copiedFile ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-            </button>
-          )}
-          {canSave && (
-            <button
-              type="button"
-              class="prism-img-bar-btn"
-              title={t("msg.downloadFile")}
-              onClick={handleSave}
-            >
-              <DownloadIcon size={11} />
-              <span>{t("common.save")}</span>
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
       {previewOpen && canPreview && (
@@ -931,6 +949,53 @@ function ChatFileCard({
               ? `${previewText!.slice(0, 24_000)}\n…`
               : previewText}
           </pre>
+        </div>
+      )}
+
+      {showFooterBar && (
+        <div class="prism-output-image-bar prism-file-card-bar">
+          {modelLabel ? (
+            <span class="prism-output-image-model" title={modelLabel}>
+              <SparklesIcon size={11} />
+              <span>{t("msg.generatedWithModel", { model: modelLabel })}</span>
+            </span>
+          ) : (
+            <span class="prism-output-image-spacer" />
+          )}
+          <div class="prism-output-image-actions">
+            {canSaveToZotero && onSaveFileToZotero && (
+              <button
+                type="button"
+                class="prism-img-bar-btn"
+                title={t("msg.saveFileToZoteroTooltip")}
+                onClick={() =>
+                  onSaveFileToZotero({
+                    nodeId,
+                    assetId: file.assetId,
+                    filename: file.name,
+                    mimeType: file.mimeType,
+                    byteSize: file.byteSize,
+                    dataUrl: file.dataUrl,
+                    textContent: previewText,
+                  })
+                }
+              >
+                <FolderIcon size={11} />
+                <span>{t("msg.saveFileToZotero")}</span>
+              </button>
+            )}
+            {canSave && (
+              <button
+                type="button"
+                class="prism-img-bar-btn"
+                title={t("msg.downloadFile")}
+                onClick={handleSave}
+              >
+                <DownloadIcon size={11} />
+                <span>{t("common.save")}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -953,6 +1018,7 @@ export function MessageBubble({
   onSaveImageToNote,
   onDownloadImage,
   onDownloadFile,
+  onSaveFileToZotero,
   onSwitchBranch,
   onEditUserMessage,
   mentionCandidates = [],
@@ -1234,6 +1300,7 @@ export function MessageBubble({
       if (file.assetId) seenFileAssetIds.add(file.assetId);
       displayFiles.push({
         key: file.assetId ?? `ephem-file-${idx}-${file.name}`,
+        assetId: file.assetId,
         name: file.name,
         mimeType: file.mimeType,
         kind: file.kind,
@@ -1278,6 +1345,7 @@ export function MessageBubble({
       seenFileAssetIds.add(part.assetId);
       displayFiles.push({
         key: part.assetId,
+        assetId: part.assetId,
         name: part.name,
         mimeType: part.mimeType,
         kind: part.kind,
@@ -1563,6 +1631,7 @@ export function MessageBubble({
                 {displayFiles.map((file) => (
                   <ChatFileCard
                     key={file.key}
+                    nodeId={node.id}
                     file={file}
                     onCopy={onCopy}
                     onDownloadFile={onDownloadFile}
@@ -1760,9 +1829,11 @@ export function MessageBubble({
             {displayFiles.map((file) => (
               <ChatFileCard
                 key={file.key}
+                nodeId={node.id}
                 file={file}
                 onCopy={onCopy}
                 onDownloadFile={onDownloadFile}
+                onSaveFileToZotero={onSaveFileToZotero}
               />
             ))}
           </div>

@@ -1,6 +1,6 @@
 {
   "name": "zotero-prism",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "description": "Local-first, BYOK AI research assistant for Zotero 7–10",
   "author": {
@@ -70,6 +70,7 @@
     "lowlight": "^3.3.0",
     "markdown-it": "^15.0.3",
     "node-emoji": "^2.2.0",
+    "pdf-lib": "^1.17.1",
     "preact": "^11.2.0"
   }
 }

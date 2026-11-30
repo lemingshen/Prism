@@ -23,3 +23,7 @@ prism-menu-extract-selected = Prism で比較表を抽出
 prism-menu-ask-collection = このコレクションを Prism に質問
 prism-menu-actions-submenu = Prism アクション
 prism-menu-add-custom-action = カスタムアクションを追加…
+prism-brief-section-header =
+    .label = Prism ブリーフ
+prism-brief-section-sidenav =
+    .tooltiptext = Prism ブリーフ

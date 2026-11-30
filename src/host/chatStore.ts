@@ -38,6 +38,7 @@ import {
 export const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
 export const PRISM_CHAT_MEDIA_TAG = "_ai_chat_media";
 export const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
+export const PRISM_BRIEF_TAG = "_ai_prism_brief";
 export const PRISM_CHAT_FILENAME = "prism-chat-history.json";
 export const PRISM_CHAT_MEDIA_PREFIX = "prism-media-";
 const PRISM_WORKSPACE_TITLE = "[Prism AI Research Workspace]";
@@ -155,6 +156,68 @@ export class ChatStoreManager {
    */
   public hasPendingLocalWrite(storeKey: string): boolean {
     return this.pendingFlushes.has(storeKey) || this.inFlightWrites.has(storeKey);
+  }
+
+  /**
+   * Resolves raw bytes for a stored chat media/file asset by `assetId` (checking in-memory pending
+   * buffers, local profile media cache, and synced Zotero `_ai_chat_media` child attachments).
+   * Used by multi-turn sandbox file mounting (FR-14.3) and Save-to-Zotero (FR-14.2).
+   */
+  public async readStoredMediaBytes(
+    storeKey: string,
+    scope: ChatScope,
+    assetId: string,
+    mimeType: string,
+    filename?: string,
+    libraryID?: number,
+  ): Promise<Uint8Array | null> {
+    if (!assetId) return null;
+
+    // 1. Check in-memory pending flush & buffered local media first (zero disk I/O)
+    const pendingBlob =
+      this.pendingFlushes.get(storeKey)?.pendingMedia.find((b) => b.assetId === assetId) ??
+      this.bufferedLocalMedia.get(storeKey)?.get(assetId);
+    if (pendingBlob?.dataBase64) {
+      try {
+        return decodeBase64(pendingBlob.dataBase64);
+      } catch {
+        // Fall through
+      }
+    }
+
+    // 2. Check device-local profile media cache (fast local read)
+    const localMediaDir = this.getLocalMediaCacheDir();
+    if (localMediaDir) {
+      const localBytes = await this.readMediaBytesFromDir(localMediaDir, assetId, mimeType, filename);
+      if (localBytes && localBytes.byteLength > 0) {
+        return localBytes;
+      }
+    }
+
+    // 3. Fall back to synced Zotero `_ai_chat_media` child attachments (triggers on-demand download if remote)
+    const io = getIoUtils();
+    if (!io || typeof Zotero === "undefined") return null;
+    try {
+      const targetLib = libraryID ?? Zotero.Libraries.userLibraryID;
+      const { all: parents } = await this.resolveHostItems(storeKey, false, targetLib);
+      const ext = mimeToExt(mimeType, filename);
+      for (const parent of parents) {
+        for (const att of this.findAllChatMediaAttachments(parent)) {
+          if (this.extractAssetIdFromMediaAttachment(att) !== assetId) continue;
+          const filePath = await this.ensureAttachmentFileDownloaded(
+            att,
+            `${PRISM_CHAT_MEDIA_PREFIX}${assetId}.${ext}`,
+          );
+          if (filePath) {
+            const bytes = await io.read(filePath);
+            if (bytes && bytes.byteLength > 0) return bytes;
+          }
+        }
+      }
+    } catch (err) {
+      logger.debug(`readStoredMediaBytes failed for asset "${assetId}": ${formatZoteroError(err)}`);
+    }
+    return null;
   }
 
   private getLocalCacheFilePath(storeKey: string): string | null {

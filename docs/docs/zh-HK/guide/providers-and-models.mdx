@@ -15,9 +15,9 @@ Prism 嚴格遵循 **自備金鑰（Bring Your Own Key，BYOK）** 架構。所�
 
 | 系列 | 協定與基礎網址（Base URL） | 官方內建伺服器工具 *（由 `預設啟用模型官方內建伺服器工具` 控制，預設開啟）* | 核心亮點 |
 | --- | --- | --- | --- |
-| **OpenAI** | 官方 Responses API（`https://api.openai.com/v1`，`store: false`） | `web_search`、`code_interpreter`、`image_generation` *（視模型世代而定）* | 原生 PDF 上傳（`<= 48 MB`）、思考深度調節、`prompt_cache_key`、原生 `/responses/compact` |
-| **Claude** | 官方 Anthropic Messages API（`https://api.anthropic.com/v1`） | `web_search`（最多 5 次）、`web_fetch`（最多 5 次）、`code_execution` *（Claude 3.5 僅支援 `web_search`）* | 原生 PDF 上傳（`<= 32 MB`、`<= 100` 頁）、自適應／延伸思考、4 斷點 `cache_control`、原生壓縮 |
-| **Google Gemini** | 官方 Gemini API（`https://generativelanguage.googleapis.com/v1beta`） | `google_search`、`url_context`、`code_execution` *（Gemini 2.0 不支援 `url_context`）* | 原生 PDF 上傳（`<= 50 MB`）、思考等級／預算、隱式 + 顯式 PDF 上下文快取 |
+| **OpenAI** | 官方 Responses API（`https://api.openai.com/v1`，`store: false`） | `web_search`、`code_interpreter`（支援自動沙盒檔案掛載）、`image_generation` *（視模型世代而定）* | 原生 PDF 上傳（`<= 48 MB`）、思考深度調節、`prompt_cache_key`、原生 `/responses/compact` |
+| **Claude** | 官方 Anthropic Messages API（`https://api.anthropic.com/v1`） | `web_search`（最多 5 次）、`web_fetch`（最多 5 次）、`code_execution`（支援自動沙盒檔案掛載）*（Claude 3.5 僅支援 `web_search`）* | 原生 PDF 上傳（`<= 32 MB`、`<= 100` 頁）、自適應／延伸思考、4 斷點 `cache_control`、原生壓縮 |
+| **Google Gemini** | 官方 Gemini API（`https://generativelanguage.googleapis.com/v1beta`） | `google_search`、`url_context`、`code_execution`（支援多圖與檔案輸出）*（Gemini 2.0 不支援 `url_context`）* | 原生 PDF 上傳（`<= 50 MB`）、思考等級／預算、隱式 + 顯式 PDF 上下文快取 |
 | **其他 / 本機** | 可自選 **OpenAI 風格（`/chat/completions`）** 或 **Claude 風格（`/messages`）** | 視閘道支援情況而定 | 支援 DeepSeek、OpenRouter、機構代理、**Ollama**、**LM Studio**、**vLLM**、自訂 HTTP 標頭與手動能力覆寫；Claude 風格代理亦支援原生 PDF 上傳 |
 
 ### 「其他」系列快速填入範本
@@ -50,10 +50,10 @@ Prism 嚴格遵循 **自備金鑰（Bring Your Own Key，BYOK）** 架構。所�
 
 ## 2. 即時擷取模型清單、快速切換器與思考深度
 
-:::tip 僅顯示即時擷取的模型清單與側邊欄快速切換器
-Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會將線上模型按發佈時間排序，預設簡潔顯示 **最新 5 個非嵌入模型**，同時容許你透過行內的 **`+ 新增更多模型`** 釘選最多 **50 個額外模型 ID**。
+:::tip 僅顯示即時擷取的模型清單、彈性精選管理與側邊欄快速切換器
+Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會將線上模型按發佈時間排序，預設簡潔顯示 **最新 5 個非嵌入模型**，同時讓你自由精選管理每個服務商的模型清單——可透過行內的 **`+ 新增更多模型`** 釘選最多 **50 個額外模型 ID**、點擊 **`×`** 隱藏／移除不需要的已擷取或自訂模型，或點擊 **`重設預設`** 還原為最新擷取清單（所有自訂精選結果均會隨設定備份保留，並同步套用於側邊欄快速切換器與模型路由）。
 
-日常閱讀時，點擊側邊欄底部的**模型選擇膠囊**即可展開**快速模型切換器**——直接跨已設定服務商及最新／已釘選模型膠囊一鍵切換，點擊 **`重新整理最新模型清單`** 一次更新全部服務商，或點擊 **`管理模型服務商…`** 開啟設定。
+日常閱讀時，點擊側邊欄底部的**模型選擇膠囊**即可展開**快速模型切換器**——直接跨已設定服務商及已精選模型膠囊一鍵切換，點擊 **`重新整理最新模型清單`** 一次更新全部服務商，或點擊 **`管理模型服務商…`** 開啟設定。
 :::
 
 ### 思考深度／推理強度選擇器
@@ -80,8 +80,8 @@ Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會�
 | 任務槽位 | 預設設定 | 適用場景 |
 | --- | --- | --- |
 | **1. 對話 / 推理** | **`自動（跟隨目前對話模型）`** | 深度精讀、同行評審、跨文獻綜合分析與多步驟 Zotero 工具流程 |
-| **2. 快速 / 輕量** | **`自動（跟隨目前對話模型）`** | 上下文壓縮、`/translate`、快速術語／引用格式整理及研究擷取矩陣預設執行 |
-| **3. 視覺 / 多模態** | **`自動（跟隨目前對話模型）`** | PDF 框選圖表、公式、統計圖、掃描頁檢視（`view_paper_pages`）及附加圖片 |
+| **2. 快速 / 輕量** | **`自動（跟隨目前對話模型）`** | **持久化 Prism 速覽卡片**、上下文壓縮、`/translate`、快速術語／引用格式整理及研究擷取矩陣預設執行 |
+| **3. 視覺 / 多模態** | **`自動（跟隨目前對話模型）`** | **自動視覺 OCR**（`/ocr` 與掃描版／公式亂碼 PDF）、PDF 框選圖表、公式、統計圖、`view_paper_pages` 及附加圖片 |
 | **4. 圖像生成** | **`自動（最佳可用繪圖模型）`** | 科研示意圖與視覺插圖（會動態註冊 `generate_image` 工具）。支援 **5 種協定**：Google Imagen（`:predict`）、Gemini 原生圖像輸出、OpenAI Responses `image_generation`、**OpenRouter 圖像模態對話**，以及 **OpenAI 相容 `/images/generations`**（`gpt-image-*`、`dall-e-*`、`flux*`、`sdxl*`、`seedream`、`recraft`、`ideogram`、`nano-banana`），覆蓋 7 種長寬比（`1:1`、`16:9`、`4:3`、`3:2`、`9:16`、`3:4`、`2:3`） |
 | **5. 向量嵌入** | **`自動 / 尚未設定`** *（自動偵測活躍嵌入模型）* | 建立及檢索 Prism 的本機**語義索引**（Tier 1 與 Tier 2） |
 
@@ -101,7 +101,7 @@ Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會�
 
 ## 5. 自動 PDF 傳輸模式與官方內建伺服器工具
 
-- **官方內建伺服器工具：** 於 **設定 → 一般設定 → 智能體與費用護欄** 切換 **`預設啟用模型官方內建伺服器工具`** *（預設開啟）*，以啟用或停用 OpenAI／Claude／Gemini 服務商原生託管的聯網搜尋、網頁擷取、程式碼執行及圖像生成功能。
+- **官方內建伺服器工具與沙盒掛載：** 於 **設定 → 一般設定 → 智能體與費用護欄** 切換 **`預設啟用模型官方內建伺服器工具`** *（預設開啟）*，以啟用或停用 OpenAI／Claude／Gemini 服務商原生託管的聯網搜尋、網頁擷取、程式碼執行及圖像生成功能。在 OpenAI 或 Claude 上啟用後，已附加及先前生成的數據檔案（單檔 `<= 15 MB`、最多 `10` 個檔案、快取 `45 分鐘`）會自動掛載進遠端沙盒，讓 Python／Bash 直接處理原始 CSV、Excel、Parquet 或 ZIP 檔案。
 - **自動 PDF 傳輸層級（無需手動切換）：**
   1. **原生 PDF 上傳（官方 Claude、OpenAI、Gemini，以及「其他」系列中的 Claude 風格代理）：**
      - 透過服務商的 Files API 一次性上傳原始 PDF，並於後續多輪對話中重複使用同一檔案控制代碼：
@@ -109,9 +109,9 @@ Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會�
        - **OpenAI：** 最高支援 **`48 MB`**（快取 `23h`；行內後備 `<= 24 MB`）。
        - **Gemini：** 透過可續傳上傳最高支援 **`50 MB`**（快取 `44h`；行內後備 `<= 18 MB`）。
   2. **結構化 Markdown／純文字後備（OpenAI 風格「其他」系列、本機大模型、超大 PDF）：**
-     - 在本機將 PDF 轉換為結構化 Markdown（`<= 45 MB`），並按需回退至 Zotero 即時 PDF.js 文字層、網頁快照 DOM、`.zotero-ft-cache` 與書目中繼資料。
-  3. **按需視覺頁面算繪（`view_paper_pages` 與框選圖表發問）：**
-     - 面對掃描版 PDF 或細微圖表細節時，每次最多將 **4 頁 PDF** 算繪為 JPEG（`1400px`），並可搭配閱讀器的一鍵擷取目前頁面與區域框選功能。
+     - 在本機將 PDF 轉換為結構化 Markdown（`<= 45 MB`），並按需回退至本機視覺 OCR 快取（如有）、Zotero 即時 PDF.js 文字層、網頁快照 DOM、`.zotero-ft-cache` 與書目中繼資料。
+  3. **自動視覺 OCR 與按需頁面算繪（`/ocr`、`view_paper_pages` 與框選圖表發問）：**
+     - 於 **`< 5 ms`** 內自動偵測掃描版或公式亂碼 PDF，透過你的 **視覺 / 多模態** 路由槽位（雲端或本機 Ollama／LM Studio）執行支援斷點續傳的視覺 OCR，並直接將不可見的可選取 Unicode 文字層嵌入 PDF——同時搭配按需 `view_paper_pages`（每次最多將 **4 頁 PDF** 算繪為 `1400px` JPEG）、閱讀器一鍵擷取頁面及區域框選功能。
 
 ## 6. 服務商原生提示詞快取
 

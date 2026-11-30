@@ -687,6 +687,7 @@ export type ApprovalProposalKind =
   | "create_note"
   | "edit_note"
   | "import_paper"
+  | "attach_file"
   | "read_tool_call"
   | "mcp_tool_call";
 
@@ -880,6 +881,25 @@ export interface ProposedMcpToolCall {
   isError?: boolean;
 }
 
+export interface ProposedFileAttachment {
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  /** Chat media asset ID used to resolve stored bytes cleanly without persisting base64 */
+  assetId?: string;
+  /** Parent Zotero paper item key when attaching as a child attachment */
+  targetItemKey?: string;
+  targetPaperTitle?: string;
+  /** True when saving from Workspace scope / without an active paper (creates a standalone document item + child attachment) */
+  standalone: boolean;
+  /** Tag applied to the imported Zotero attachment (default: "Prism Generated") */
+  tag: string;
+  /** Created Zotero attachment item key once committed */
+  attachedItemKey?: string;
+  /** Created standalone parent Zotero item key once committed (when `standalone === true`) */
+  createdParentItemKey?: string;
+}
+
 export type ProposalUndoSnapshot =
   | {
       kind: "update_metadata";
@@ -917,6 +937,13 @@ export type ProposalUndoSnapshot =
       createdAttachmentIds?: number[];
       createdCollectionIds?: number[];
       createdCollectionKeys?: string[];
+    }
+  | {
+      kind: "attach_file";
+      createdAttachmentId?: number;
+      createdAttachmentKey?: string;
+      createdParentItemId?: number;
+      createdParentItemKey?: string;
     };
 
 export interface ApprovalProposal {
@@ -934,6 +961,7 @@ export interface ApprovalProposal {
   noteCreate?: ProposedNoteCreate;
   noteEdit?: ProposedNoteEdit;
   paperImports?: ProposedPaperImport[];
+  fileAttach?: ProposedFileAttachment;
   readToolCall?: ProposedReadToolCall;
   mcpToolCall?: ProposedMcpToolCall;
   undoSnapshot?: ProposalUndoSnapshot;
@@ -1400,6 +1428,13 @@ export type LlmMessagePart =
       /** Enables Anthropic ephemeral prompt caching on the document block */
       cacheControl?: boolean;
     }
+  | {
+      type: "sandbox_file";
+      /** Provider-hosted file ID returned by Anthropic Files API for `container_upload` blocks (FR-14.1) */
+      fileId: string;
+      filename: string;
+      mimeType: string;
+    }
   | { type: "raw_anthropic_block"; block: Record<string, unknown> }
   | { type: "raw_openai_output_item"; item: Record<string, unknown> }
   | { type: "raw_gemini_part"; part: Record<string, unknown> }
@@ -1668,6 +1703,7 @@ export interface ThemeSnapshot {
 export type StreamStatusPhase =
   | "preparing_context"
   | "uploading_pdf"
+  | "uploading_files"
   | "discovering_mcp"
   | "connecting_model"
   | "preparing_tools";
@@ -1685,6 +1721,19 @@ export interface ActiveStreamSnapshot {
   activeReasoningSegmentStartAt: number | null;
 }
 
+export interface SandboxMountCandidate {
+  assetId: string;
+  name: string;
+  mimeType: string;
+  kind: "pdf" | "text" | "binary";
+  byteSize: number;
+  /** Optional raw base64 payload (hydrated in UI memory or attached on current turn) */
+  dataBase64?: string;
+  /** Optional UTF-8 text payload fallback when no binary blob was stored separately */
+  textContent?: string;
+  source: "user" | "assistant";
+}
+
 export interface ChatStreamRequest {
   requestId: string;
   providerId: string;
@@ -1697,6 +1746,8 @@ export interface ChatStreamRequest {
   attachedQuotes: Array<{ text: string; pageNumber?: number; itemKey?: string }>;
   attachedMentions?: AttachedMentionContext[];
   attachedFiles?: AttachedExternalFile[];
+  /** Multi-turn user-uploaded and assistant-generated data files eligible for provider sandbox mounting (FR-14.1 & FR-14.3) */
+  sandboxFiles?: SandboxMountCandidate[];
   activeSkillIds?: string[];
   preferredToolNames?: string[];
   preferredMcpServerIds?: string[];
@@ -1709,6 +1760,124 @@ export interface CompactContextRequest {
   messages: LlmChatMessage[];
   /** Effective active prompt token cap so compaction can size its summary target tightly */
   maxContextTokens?: number;
+}
+
+export type PdfOcrReason = "scanned" | "garbled_math";
+
+export interface PdfPageQualityEntry {
+  pageNumber: number;
+  charCount: number;
+  nonSpaceChars: number;
+  replacementRatio: number;
+  cidGlyphCount: number;
+  controlNoiseRatio: number;
+  avgTokenCoherence: number;
+  status: "ok" | "scanned" | "garbled_math";
+}
+
+export interface PdfTextLayerQualityReport {
+  needsOcr: boolean;
+  reason?: PdfOcrReason;
+  totalPages: number;
+  inspectedPages: number;
+  flaggedPages: number[];
+  scannedPages: number[];
+  garbledPages: number[];
+  elapsedMs: number;
+  pageDetails: PdfPageQualityEntry[];
+}
+
+export interface OcrLayoutBlock {
+  /** Normalized `[x0, y0, x1, y1]` page coordinates in `0..1000` (origin top-left). */
+  bbox: [number, number, number, number];
+  text: string;
+}
+
+export interface OcrTextLine {
+  text: string;
+  /** Normalized `[x0, y0, x1, y1]` line bounding box in `0..1000` (origin top-left). */
+  bbox: [number, number, number, number];
+}
+
+export interface CachedOcrPage {
+  pageNumber: number;
+  text: string;
+  /** Ink-aligned selectable text lines for embedding into the searchable PDF layer. */
+  lines?: OcrTextLine[];
+  /** Optional raw Vision LLM layout blocks preserved for re-alignment. */
+  blocks?: OcrLayoutBlock[];
+  updatedAt: number;
+}
+
+export interface PdfOcrCacheRecord {
+  version: 1;
+  attachmentKey: string;
+  itemKey?: string;
+  fileMtime: number;
+  fileSize: number;
+  model: string;
+  providerId?: string;
+  providerName?: string;
+  totalPages: number;
+  pages: Record<string, CachedOcrPage>;
+  /** 1-based page numbers whose invisible selectable PDF text layer has been embedded. */
+  embeddedPages?: number[];
+  updatedAt: number;
+}
+
+export interface PdfOcrLocalVisionOption {
+  profileId: string;
+  providerName: string;
+  model: string;
+}
+
+export interface PdfOcrStatusSnapshot {
+  itemKey: string;
+  attachmentKey: string;
+  paperTitle?: string;
+  totalPages: number;
+  needsOcr: boolean;
+  reason?: PdfOcrReason;
+  flaggedPages: number[];
+  cachedPageCount: number;
+  isComplete: boolean;
+  /** Number of OCR'd pages whose invisible selectable text layer is embedded in the PDF. */
+  embeddedPageCount?: number;
+  /** True while writing the searchable invisible text layer into the PDF & reloading reader. */
+  embeddingInProgress?: boolean;
+  model?: string;
+  providerName?: string;
+  updatedAt?: number;
+  jobState: "idle" | "running" | "paused" | "cancelled" | "error";
+  currentPage?: number;
+  targetTotalPages?: number;
+  completedInRun?: number;
+  error?: string;
+  privacyBlocked?: {
+    providerName: string;
+    model: string;
+    matches: PrivacyMatchDetail[];
+    localVisionOptions: PdfOcrLocalVisionOption[];
+  };
+  resolvedVisionLabel?: string;
+  resolvedVisionIsLocal?: boolean;
+  estimatedCostUsd?: number;
+  /** Signals the UI to open the confirmation/options popover (e.g. from `/ocr` or Library right-click) */
+  requestConfirm?: boolean;
+}
+
+export interface PrismPaperBrief {
+  version: 1;
+  itemKey: string;
+  problem: string;
+  method: string;
+  keyResults: string[];
+  limitations: string;
+  generatedAt: number;
+  model: string;
+  providerName?: string;
+  language: string;
+  sourceHash: string;
 }
 
 export type HostToUiMessage =
@@ -1724,6 +1893,8 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      enableItemPaneBrief?: boolean;
+      autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
@@ -1764,6 +1935,8 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      enableItemPaneBrief?: boolean;
+      autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
@@ -1931,6 +2104,25 @@ export type HostToUiMessage =
       channel: typeof BRIDGE_CHANNEL;
       type: "host:proposalUpdated";
       proposal: ApprovalProposal;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:proposalAttached";
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      proposal: ApprovalProposal;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:ocrStatusUpdated";
+      status: PdfOcrStatusSnapshot | null;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:ocrExportResult";
+      ok: boolean;
+      message: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2239,6 +2431,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setMaxToolSteps"; maxToolSteps: number }
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
+    | { type: "ui:setEnableItemPaneBrief"; enabled: boolean }
+    | { type: "ui:setAutoGenerateBriefOnSelect"; enabled: boolean }
     | { type: "ui:setSendWhileStreamingMode"; mode: SendWhileStreamingMode }
     | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
     | { type: "ui:setEnablePromptCaching"; enabled: boolean }
@@ -2513,6 +2707,56 @@ export type UiToHostMessage = UiBridgeEnvelope &
         itemKey: string;
         attachmentKey?: string;
         libraryID?: number;
+      }
+    | {
+        type: "ui:saveFileToZotero";
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        assetId?: string;
+        filename: string;
+        mimeType: string;
+        byteSize?: number;
+        dataUrl?: string;
+        textContent?: string;
+        itemKey?: string | null;
+        scope: ChatScope;
+      }
+    | {
+        type: "ui:getOcrStatus";
+        itemKey?: string | null;
+      }
+    | {
+        type: "ui:startVisionOcr";
+        itemKey: string;
+        pageNumbers?: number[];
+        forceRerun?: boolean;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:pauseVisionOcr";
+        itemKey?: string;
+      }
+    | {
+        type: "ui:cancelVisionOcr";
+        itemKey?: string;
+      }
+    | {
+        type: "ui:clearVisionOcrCache";
+        itemKey: string;
+        attachmentKey?: string;
+      }
+    | {
+        type: "ui:exportOcrToNote";
+        itemKey: string;
+        attachmentKey?: string;
+      }
+    | {
+        type: "ui:embedOcrTextLayer";
+        itemKey: string;
+        attachmentKey?: string;
+        forceAllPages?: boolean;
       }
     | { type: "ui:openUrl"; url: string }
     | { type: "ui:openMailto"; url: string }

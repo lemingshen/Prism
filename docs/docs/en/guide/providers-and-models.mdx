@@ -15,9 +15,9 @@ Open **Prism Settings → API Providers → Add Provider Profile** and choose on
 
 | Family | Wire Protocol & Base URL | Native Server Tools *(controlled by `Enable provider built-in server tools by default`, on by default)* | Key Highlights |
 | --- | --- | --- | --- |
-| **OpenAI** | Official Responses API (`https://api.openai.com/v1`, `store: false`) | `web_search`, `code_interpreter`, `image_generation` *(generation-dependent)* | Native PDF upload (`<= 48 MB`), reasoning effort, `prompt_cache_key`, native `/responses/compact` |
-| **Claude** | Official Anthropic Messages API (`https://api.anthropic.com/v1`) | `web_search` (max 5), `web_fetch` (max 5), `code_execution` *(Claude 3.5: `web_search` only)* | Native PDF upload (`<= 32 MB`, `<= 100` pages), adaptive/extended thinking, 4-breakpoint `cache_control`, native compaction |
-| **Google Gemini** | Official Gemini API (`https://generativelanguage.googleapis.com/v1beta`) | `google_search`, `url_context`, `code_execution` *(Gemini 2.0: no `url_context`)* | Native PDF upload (`<= 50 MB`), thinking level/budget, implicit + explicit PDF context caching |
+| **OpenAI** | Official Responses API (`https://api.openai.com/v1`, `store: false`) | `web_search`, `code_interpreter` (with automatic sandbox file mounting), `image_generation` *(generation-dependent)* | Native PDF upload (`<= 48 MB`), reasoning effort, `prompt_cache_key`, native `/responses/compact` |
+| **Claude** | Official Anthropic Messages API (`https://api.anthropic.com/v1`) | `web_search` (max 5), `web_fetch` (max 5), `code_execution` (with automatic sandbox file mounting) *(Claude 3.5: `web_search` only)* | Native PDF upload (`<= 32 MB`, `<= 100` pages), adaptive/extended thinking, 4-breakpoint `cache_control`, native compaction |
+| **Google Gemini** | Official Gemini API (`https://generativelanguage.googleapis.com/v1beta`) | `google_search`, `url_context`, `code_execution` (multi-image & file output) *(Gemini 2.0: no `url_context`)* | Native PDF upload (`<= 50 MB`), thinking level/budget, implicit + explicit PDF context caching |
 | **Others / Local** | User-selectable **OpenAI-style (`/chat/completions`)** or **Claude-style (`/messages`)** | Depends on gateway | DeepSeek, OpenRouter, institutional proxies, **Ollama**, **LM Studio**, **vLLM**, custom headers, manual capability overrides; Claude-style proxies also support Native PDF upload |
 
 ### Quick-Fill Templates Under `Others`
@@ -50,10 +50,10 @@ For **vLLM** or self-hosted OpenAI-compatible servers, choose **Others → OpenA
 
 ## 2. Live-Fetched Models, Quick Switcher & Reasoning Effort
 
-:::tip Fetched-Only Model Lists & Sidebar Quick Switcher
-Prism never ships stale hardcoded model dropdowns. **Fetch Models** sorts live models by release recency, displays the **5 most recent non-embedding models** cleanly by default, and lets you pin up to **50 additional model IDs** via inline **`+ Add model`**.
+:::tip Fetched-Only Model Lists, Flexible Curation & Sidebar Quick Switcher
+Prism never ships stale hardcoded model dropdowns. **Fetch Models** sorts live models by release recency, displays the **5 most recent non-embedding models** cleanly by default, and lets you freely curate each provider's list—pin up to **50 additional model IDs** via inline **`+ Add model`**, hide/remove (`×`) unwanted fetched or custom models, or reset to fetched defaults (all persisted across Settings Backups and respected in both the sidebar selector and Model Routing).
 
-During daily reading, click the **model selector pill** in the sidebar footer to open the **Quick Model Switcher**—switch directly across configured providers and recent/pinned model chips, click **`Refresh SOTA models`** to refresh all providers at once, or open **`Manage providers…`**.
+During daily reading, click the **model selector pill** in the sidebar footer to open the **Quick Model Switcher**—switch directly across configured providers and curated model chips, click **`Refresh SOTA models`** to refresh all providers at once, or open **`Manage providers…`**.
 :::
 
 ### Reasoning Effort / Thinking Selector
@@ -80,8 +80,8 @@ Under **Prism Settings → Model Routing**, assign specialized `Provider :: Mode
 | Task Slot | Default Setting | Used For |
 | --- | --- | --- |
 | **1. Chat / Reasoning** | **`Auto (Follow active chat model)`** | Deep reading, peer review, literature synthesis, and multi-step Zotero tool workflows |
-| **2. Fast / Cheap** | **`Auto (Follow active chat model)`** | Context compaction, `/translate`, quick glossary/citation formatting, and default Research Extraction Matrix runs |
-| **3. Vision / Multimodal** | **`Auto (Follow active chat model)`** | Cropped PDF figures, equations, charts, scanned pages (`view_paper_pages`), and attached images |
+| **2. Fast / Cheap** | **`Auto (Follow active chat model)`** | **Persistent Prism Brief cards**, context compaction, `/translate`, quick glossary/citation formatting, and default Research Extraction Matrix runs |
+| **3. Vision / Multimodal** | **`Auto (Follow active chat model)`** | **Automatic Vision OCR** (`/ocr` & scanned/garbled-math PDFs), cropped PDF figures, equations, charts, `view_paper_pages`, and attached images |
 | **4. Image Generation** | **`Auto (Best available image model)`** | Scientific schematics and illustrations (dynamically registers `generate_image`). Supports **5 protocols**: Google Imagen (`:predict`), Gemini native image output, OpenAI Responses `image_generation`, **OpenRouter image-modalities chat**, and **OpenAI-compatible `/images/generations`** (`gpt-image-*`, `dall-e-*`, `flux*`, `sdxl*`, `seedream`, `recraft`, `ideogram`, `nano-banana`) across 7 aspect ratios (`1:1`, `16:9`, `4:3`, `3:2`, `9:16`, `3:4`, `2:3`) |
 | **5. Embedding** | **`Auto / Not configured`** *(auto-detects active embedding models)* | Building and querying Prism's device-local **Semantic Index** (Tier 1 & Tier 2) |
 
@@ -101,7 +101,7 @@ When **Automatic model selection in chat** is enabled *(default: on)*:
 
 ## 5. Automatic PDF Delivery Modes & Native Server Tools
 
-- **Provider Built-In Server Tools:** Toggle **`Enable provider built-in server tools by default`** under **Settings → General Settings → Agent & Cost Guardrails** *(default: on)* to enable or disable OpenAI/Claude/Gemini provider-hosted web search, URL fetch, code execution, and image generation.
+- **Provider Built-In Server Tools & Sandbox Mounting:** Toggle **`Enable provider built-in server tools by default`** under **Settings → General Settings → Agent & Cost Guardrails** *(default: on)* to enable or disable OpenAI/Claude/Gemini provider-hosted web search, URL fetch, code execution, and image generation. When enabled on OpenAI or Claude, attached and previously generated data files (`<= 15 MB`, up to `10` files, cached `45 min`) automatically mount into the remote sandbox so Python/Bash can inspect raw CSV, Excel, Parquet, or ZIP files directly.
 - **Automatic PDF Delivery Tiers (no manual toggle required):**
   1. **Native PDF Upload (Official Claude, OpenAI, Gemini, plus Claude-Style Proxies under `Others`):**
      - Uploads the original PDF once via the provider's Files API and reuses the handle across turns:
@@ -109,9 +109,9 @@ When **Automatic model selection in chat** is enabled *(default: on)*:
        - **OpenAI:** up to **`48 MB`** (cached `23h`; inline fallback `<= 24 MB`).
        - **Gemini:** up to **`50 MB`** via resumable upload (cached `44h`; inline fallback `<= 18 MB`).
   2. **Structured Markdown / Text Fallback (OpenAI-style `Others`, Local LLMs, Oversized PDFs):**
-     - Converts the PDF locally to structured Markdown (`<= 45 MB`), falling back to Zotero's live PDF.js text layer, Web Snapshot DOM, `.zotero-ft-cache`, and bibliographic metadata.
-  3. **On-Demand Vision Page Rendering (`view_paper_pages` & Crop-to-Chat):**
-     - Renders up to **4 PDF pages per call** as JPEG (`1400px`) for scanned PDFs or tiny visual details, alongside 1-click page capture and area cropping in the Reader.
+     - Converts the PDF locally to structured Markdown (`<= 45 MB`), falling back to local Vision OCR cache (if present), Zotero's live PDF.js text layer, Web Snapshot DOM, `.zotero-ft-cache`, and bibliographic metadata.
+  3. **Automatic Vision OCR & On-Demand Page Rendering (`/ocr`, `view_paper_pages` & Crop-to-Chat):**
+     - Automatically detects scanned or garbled-math PDFs (`< 5 ms`), runs resumable Vision OCR via your **Vision** slot (cloud or local Ollama / LM Studio), and embeds an invisible selectable Unicode text layer directly into the PDF—alongside on-demand `view_paper_pages` (up to **4 pages/call** as `1400px` JPEG), 1-click page capture, and area cropping in the Reader.
 
 ## 6. Provider-Native Prompt Caching
 

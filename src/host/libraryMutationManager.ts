@@ -43,9 +43,11 @@ import {
 } from "../core/libraryMutations";
 import type {
   ApprovalProposal,
+  ChatScope,
   CitationAnchor,
   MetadataFieldChange,
   ProposedCollectionDiff,
+  ProposedFileAttachment,
   ProposedImportCollectionTarget,
   ProposedMcpToolCall,
   ProposedMetadataDiff,
@@ -56,7 +58,13 @@ import type {
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import { annotationManager } from "./annotationManager";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  chatStoreManager,
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { logger } from "./logger";
 import { mcpClientManager } from "./mcpClientManager";
 import {
@@ -75,6 +83,7 @@ interface ExternalMetadataCandidate {
 interface GlobalIoUtilsLike {
   read?: (path: string) => Promise<Uint8Array>;
   write: (path: string, data: Uint8Array) => Promise<number>;
+  makeDirectory?: (path: string, options?: { ignoreExisting?: boolean; createAncestors?: boolean }) => Promise<void>;
   exists?: (path: string) => Promise<boolean>;
   remove: (path: string, options?: { ignoreAbsent?: boolean; recursive?: boolean }) => Promise<void>;
 }
@@ -147,7 +156,8 @@ function isInternalItem(item: Zotero.Item): boolean {
     return Boolean(
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
         item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
-        item.hasTag?.(PRISM_WORKSPACE_TAG),
+        item.hasTag?.(PRISM_WORKSPACE_TAG) ||
+        item.hasTag?.(PRISM_BRIEF_TAG),
     );
   } catch {
     return false;
@@ -1310,9 +1320,86 @@ async function saveItemInsideTx(item: Zotero.Item): Promise<void> {
   }
 }
 
+function sanitizeAttachmentFilename(raw: string, fallback = "prism-output.bin"): string {
+  const leaf = raw.trim().split(/[\\/]/).pop() ?? "";
+  const cleaned = Array.from(leaf)
+    .map((ch) => (ch.charCodeAt(0) <= 0x1f ? "_" : ch))
+    .join("")
+    .replace(/[<>:"|?*]+/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  return cleaned || fallback;
+}
+
+async function markImportedAttachmentDirtyForSync(att: Zotero.Item): Promise<void> {
+  if (typeof Zotero === "undefined") return;
+  try {
+    const mutableAtt = att as Zotero.Item & {
+      attachmentSyncState?: number | string;
+      _attachmentSyncState?: number;
+      updateSynced?: (synced: boolean, skipDB?: boolean) => Promise<void>;
+    };
+    const storageLocal = (
+      Zotero as unknown as {
+        Sync?: {
+          Storage?: {
+            Local?: {
+              SYNC_STATE_TO_UPLOAD?: number;
+              updateSyncStates?: (
+                items: Zotero.Item[],
+                syncState: number | string,
+              ) => Promise<void>;
+            };
+          };
+        };
+      }
+    ).Sync?.Storage?.Local;
+    const uploadState = storageLocal?.SYNC_STATE_TO_UPLOAD ?? 0;
+
+    try {
+      mutableAtt.attachmentSyncState = "to_upload";
+    } catch {
+      try {
+        mutableAtt.attachmentSyncState = uploadState;
+      } catch {
+        // Read-only in minimal shims
+      }
+    }
+    await att.saveTx({ skipDateModifiedUpdate: false });
+
+    // Explicitly invoke Zotero's 2-argument `updateSyncStates(items, syncState)` (storageLocal.js)
+    if (typeof storageLocal?.updateSyncStates === "function") {
+      await storageLocal.updateSyncStates([att], uploadState);
+    } else {
+      const zDb = (
+        Zotero as unknown as {
+          DB?: { queryAsync?: (sql: string, params?: unknown) => Promise<unknown> };
+        }
+      ).DB;
+      if (typeof zDb?.queryAsync === "function") {
+        await zDb.queryAsync("UPDATE itemAttachments SET syncState=? WHERE itemID=?", [
+          uploadState,
+          att.id,
+        ]);
+      }
+      mutableAtt._attachmentSyncState = uploadState;
+    }
+
+    if (typeof mutableAtt.updateSynced === "function") {
+      await mutableAtt.updateSynced(false).catch(() => {});
+    }
+  } catch (err) {
+    logger.debug(`Non-fatal attachment sync-state refresh warning: ${formatZoteroError(err)}`);
+  }
+}
+
 class LibraryMutationManager {
   private readonly proposals = new Map<string, ApprovalProposal>();
   private readonly inFlightProposalIds = new Set<string>();
+  private readonly pendingAttachFileData = new Map<
+    string,
+    { bytes: Uint8Array; filename: string; mimeType: string; storeKey?: string; scope?: ChatScope }
+  >();
 
   public getProposal(id: string): ApprovalProposal | undefined {
     return this.proposals.get(id);
@@ -2133,6 +2220,96 @@ class LibraryMutationManager {
         ? `Saved standalone Zotero note "${committed.noteCreate.title}"${suffix}.`
         : `Saved child Zotero note "${committed.noteCreate?.title ?? input.title}"${suffix}.`,
     };
+  }
+
+  /**
+   * Phase 1 (`propose()`): `attach_file` — stages saving a generated chat file as a synced Zotero
+   * stored attachment on the active paper (or as a standalone `document` item + child attachment
+   * in Workspace scope) tagged `"Prism Generated"` (`FR-14.2`).
+   */
+  public async proposeAttachFile(input: {
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+    assetId?: string;
+    targetItemKey?: string | null;
+    standalone?: boolean;
+    tag?: string;
+    libraryID?: number;
+    storeKey?: string;
+    scope?: ChatScope;
+  }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
+    if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
+    if (!input.bytes || input.bytes.byteLength === 0) {
+      return { error: "File content is empty and cannot be saved to Zotero." };
+    }
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
+    const safeFilename = sanitizeAttachmentFilename(input.filename);
+    const safeMime = input.mimeType?.trim() || "application/octet-stream";
+    const tag = input.tag?.trim() || "Prism Generated";
+
+    let standalone = Boolean(input.standalone || !input.targetItemKey);
+    let targetItemKey: string | undefined;
+    let targetPaperTitle: string | undefined;
+
+    if (!standalone && input.targetItemKey) {
+      const parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, input.targetItemKey);
+      if (!parent || parent.deleted || !parent.isRegularItem?.() || isInternalItem(parent)) {
+        standalone = true;
+      } else if (isItemReadOnly(parent)) {
+        return { error: "This Zotero library or item is read-only and cannot receive attachments." };
+      } else {
+        targetItemKey = parent.key;
+        targetPaperTitle = String(parent.getField?.("title") ?? "Untitled").trim();
+      }
+    }
+
+    const kb =
+      input.bytes.byteLength >= 1024 * 1024
+        ? `${(input.bytes.byteLength / (1024 * 1024)).toFixed(1)} MB`
+        : input.bytes.byteLength >= 1024
+          ? `${Math.max(1, Math.round(input.bytes.byteLength / 1024))} KB`
+          : `${input.bytes.byteLength} B`;
+
+    const fileAttach: ProposedFileAttachment = {
+      filename: safeFilename,
+      mimeType: safeMime,
+      byteSize: input.bytes.byteLength,
+      ...(input.assetId ? { assetId: input.assetId } : {}),
+      ...(targetItemKey ? { targetItemKey, targetPaperTitle } : {}),
+      standalone,
+      tag,
+    };
+
+    const now = Date.now();
+    const proposal: ApprovalProposal = {
+      id: `prop-${createUuid().slice(0, 12)}`,
+      kind: "attach_file",
+      title: `Save File to Zotero: ${safeFilename}`,
+      summary: standalone
+        ? `Create standalone Zotero item with "${safeFilename}" (${kb}, tagged "${tag}").`
+        : `Attach "${safeFilename}" (${kb}) to "${targetPaperTitle ?? "active paper"}" (tagged "${tag}").`,
+      status: "pending",
+      libraryID,
+      items: [],
+      fileAttach,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (this.pendingAttachFileData.size >= 32) {
+      const oldestKey = this.pendingAttachFileData.keys().next().value;
+      if (oldestKey) this.pendingAttachFileData.delete(oldestKey);
+    }
+    this.pendingAttachFileData.set(proposal.id, {
+      bytes: input.bytes,
+      filename: safeFilename,
+      mimeType: safeMime,
+      storeKey: input.storeKey,
+      scope: input.scope,
+    });
+    this.proposals.set(proposal.id, proposal);
+    return { proposal };
   }
 
   /**
@@ -3280,6 +3457,160 @@ class LibraryMutationManager {
         });
       }
 
+      if (existing.kind === "attach_file" && existing.fileAttach) {
+        const spec = existing.fileAttach;
+        const cachedPayload = this.pendingAttachFileData.get(proposalId);
+        let fileBytes = cachedPayload?.bytes ?? null;
+
+        if (!fileBytes && spec.assetId) {
+          const lookupStoreKey = cachedPayload?.storeKey ?? spec.targetItemKey ?? "__workspace__";
+          const lookupScope: ChatScope =
+            cachedPayload?.scope ?? (spec.targetItemKey ? "paper" : "library");
+          fileBytes = await chatStoreManager.readStoredMediaBytes(
+            lookupStoreKey,
+            lookupScope,
+            spec.assetId,
+            spec.mimeType,
+            spec.filename,
+            libraryID,
+          );
+        }
+
+        if (!fileBytes || fileBytes.byteLength === 0) {
+          return this.failPending(
+            existing,
+            `File data for "${spec.filename}" is no longer available in memory. Click "Save to Zotero" on the file card again.`,
+          );
+        }
+
+        const io = getGlobalIoUtils();
+        const pathUtils = getGlobalPathUtils();
+        const attachmentsApi = Zotero.Attachments as unknown as {
+          importFromFile?: (opts: Record<string, unknown>) => Promise<Zotero.Item>;
+        };
+        if (
+          !io ||
+          !pathUtils ||
+          typeof Zotero.getTempDirectory !== "function" ||
+          typeof attachmentsApi?.importFromFile !== "function"
+        ) {
+          return this.failPending(
+            existing,
+            "Zotero file attachment API is unavailable in this environment.",
+          );
+        }
+
+        let parentItem: Zotero.Item | null = null;
+        let createdParentItemId: number | undefined;
+        let createdParentItemKey: string | undefined;
+
+        if (!spec.standalone && spec.targetItemKey) {
+          const found = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.targetItemKey);
+          if (found && !found.deleted && found.isRegularItem?.() && !isInternalItem(found)) {
+            if (isItemReadOnly(found)) {
+              return this.failPending(
+                existing,
+                "Target Zotero item is read-only and cannot receive attachments.",
+              );
+            }
+            parentItem = found;
+          }
+        }
+
+        const safeFilename = sanitizeAttachmentFilename(spec.filename);
+        const safeMime = spec.mimeType?.trim() || "application/octet-stream";
+        const tag = spec.tag?.trim() || "Prism Generated";
+
+        // Create a dedicated temporary directory so the imported attachment keeps the exact filename & extension
+        const tempRoot = Zotero.getTempDirectory();
+        const tempSubDir = pathUtils.join(
+          tempRoot.path,
+          `prism-attach-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        );
+        let tempFilePath = tempSubDir;
+        let usedSubDir = false;
+        if (typeof io.makeDirectory === "function") {
+          try {
+            await io.makeDirectory(tempSubDir, { ignoreExisting: true, createAncestors: true });
+            tempFilePath = pathUtils.join(tempSubDir, safeFilename);
+            usedSubDir = true;
+          } catch {
+            tempFilePath = pathUtils.join(
+              tempRoot.path,
+              `prism-attach-${Date.now()}-${safeFilename}`,
+            );
+          }
+        } else {
+          tempFilePath = pathUtils.join(
+            tempRoot.path,
+            `prism-attach-${Date.now()}-${safeFilename}`,
+          );
+        }
+
+        let createdAttachment: Zotero.Item | null = null;
+        try {
+          if (!parentItem) {
+            const docItem = new Zotero.Item("document");
+            docItem.libraryID = libraryID;
+            const titleWithoutExt = safeFilename.replace(/\.[^.]{1,10}$/, "").trim() || safeFilename;
+            docItem.setField("title", titleWithoutExt);
+            docItem.setField("date", new Date().toISOString().slice(0, 10));
+            docItem.addTag(tag);
+            await docItem.saveTx();
+            parentItem = docItem;
+            createdParentItemId = docItem.id;
+            createdParentItemKey = docItem.key;
+          }
+
+          await io.write(tempFilePath, fileBytes);
+          createdAttachment = await attachmentsApi.importFromFile({
+            file: tempFilePath,
+            libraryID,
+            parentItemID: parentItem.id,
+            title: safeFilename,
+            contentType: safeMime,
+          });
+          if (!createdAttachment) {
+            throw new Error(`Zotero did not return an attachment item for "${safeFilename}".`);
+          }
+          createdAttachment.addTag(tag);
+          await markImportedAttachmentDirtyForSync(createdAttachment);
+        } catch (attachErr) {
+          // Clean up any standalone parent item if attachment import failed
+          if (createdParentItemId) {
+            await eraseZoteroItemsPermanently([createdParentItemId]).catch(() => {});
+          }
+          throw attachErr;
+        } finally {
+          if (usedSubDir) {
+            await io.remove(tempSubDir, { ignoreAbsent: true, recursive: true }).catch(() => {});
+          } else {
+            await io.remove(tempFilePath, { ignoreAbsent: true }).catch(() => {});
+          }
+        }
+
+        return this.storeUpdated({
+          ...existing,
+          status: "committed",
+          applyingProgress: undefined,
+          fileAttach: {
+            ...spec,
+            attachedItemKey: createdAttachment.key,
+            ...(createdParentItemKey ? { createdParentItemKey } : {}),
+          },
+          undoSnapshot: {
+            kind: "attach_file",
+            createdAttachmentId: createdAttachment.id,
+            createdAttachmentKey: createdAttachment.key,
+            ...(createdParentItemId ? { createdParentItemId } : {}),
+            ...(createdParentItemKey ? { createdParentItemKey } : {}),
+          },
+          appliedCount: 1,
+          error: undefined,
+          updatedAt: Date.now(),
+        });
+      }
+
       if (existing.kind === "read_tool_call" && existing.readToolCall) {
         return this.storeUpdated({
           ...existing,
@@ -3547,6 +3878,29 @@ class LibraryMutationManager {
             // Non-fatal collection cleanup error
           }
         }
+      } else if (snap.kind === "attach_file") {
+        const idsToErase: number[] = [];
+        if (typeof snap.createdAttachmentId === "number") {
+          idsToErase.push(snap.createdAttachmentId);
+        } else if (snap.createdAttachmentKey) {
+          const att = await Zotero.Items.getByLibraryAndKeyAsync(
+            libraryID,
+            snap.createdAttachmentKey,
+          );
+          if (att && !att.deleted) idsToErase.push(att.id);
+        }
+        if (typeof snap.createdParentItemId === "number") {
+          idsToErase.push(snap.createdParentItemId);
+        } else if (snap.createdParentItemKey) {
+          const parent = await Zotero.Items.getByLibraryAndKeyAsync(
+            libraryID,
+            snap.createdParentItemKey,
+          );
+          if (parent && !parent.deleted) idsToErase.push(parent.id);
+        }
+        if (idsToErase.length > 0) {
+          await eraseZoteroItemsPermanently(idsToErase);
+        }
       }
 
       return this.storeUpdated({
@@ -3559,6 +3913,15 @@ class LibraryMutationManager {
                 importedItemKey: undefined,
                 importedAttachmentKey: undefined,
               })),
+            }
+          : {}),
+        ...(existing.kind === "attach_file" && existing.fileAttach
+          ? {
+              fileAttach: {
+                ...existing.fileAttach,
+                attachedItemKey: undefined,
+                createdParentItemKey: undefined,
+              },
             }
           : {}),
         undoSnapshot: undefined,

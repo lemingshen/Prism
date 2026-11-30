@@ -15,8 +15,14 @@ import type {
   ChatScope,
   ReadingContextSnapshot,
 } from "../core/types";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { logger } from "./logger";
+import { readCachedOcrForAttachment } from "./pdfOcrCache";
 import { isZoteroItemBlockedForCloudProvider } from "./privacyGuardHost";
 import {
   clonePdfTextItems,
@@ -28,8 +34,10 @@ import {
   getReaderPdfViewerWindow,
   type ZoteroReaderCompat,
 } from "./readerAccess";
+import { ensurePdfJsSandboxGlobals } from "./unpdfCompat";
 
 export type PdfExtractionSource =
+  | "vision_ocr"
   | "pdf2md"
   | "pdfjs"
   | "reader_dom"
@@ -57,6 +65,7 @@ export interface ExtractedPaperBundle {
 }
 
 const SOURCE_PRIORITY: Record<PdfExtractionSource, number> = {
+  vision_ocr: 6,
   pdf2md: 5,
   pdfjs: 4,
   reader_dom: 4,
@@ -83,6 +92,17 @@ const pageCache = new Map<
  */
 export function clearPaperTextCache(): void {
   pageCache.clear();
+}
+
+/**
+ * Invalidates cached page text for a specific attachment (e.g. after Vision OCR completes or clears).
+ */
+export function invalidatePaperTextCache(attachmentKey?: string): void {
+  if (!attachmentKey) {
+    pageCache.clear();
+    return;
+  }
+  pageCache.delete(attachmentKey);
 }
 
 function yieldFrame(): Promise<void> {
@@ -134,7 +154,8 @@ function isPrismInternal(item: Zotero.Item): boolean {
     if (
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
       item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
-      item.hasTag?.(PRISM_WORKSPACE_TAG)
+      item.hasTag?.(PRISM_WORKSPACE_TAG) ||
+      item.hasTag?.(PRISM_BRIEF_TAG)
     ) {
       return true;
     }
@@ -294,6 +315,7 @@ async function readPagesWithPdf2Md(
     if (!rawBytes || rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_PDF2MD_BYTES) {
       return { pages: [], totalPages: 0 };
     }
+    ensurePdfJsSandboxGlobals();
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       const result = await Promise.race([
@@ -687,26 +709,60 @@ export async function extractPaperBundle(
       const docType = getReaderDocumentType(openReader, attachment);
 
       if (docType === "pdf") {
-        // Primary off-the-shelf LLM-tailored Markdown processor (`@opendocsg/pdf2md` + `unpdf`)
-        const mdRes = await readPagesWithPdf2Md(attachment);
-        if (mdRes.pages.length > 0) {
-          freshlyRead = mdRes.pages;
-          freshSource = "pdf2md";
-          freshTotal = mdRes.totalPages;
-        }
+        // 0. Prefer validated local Vision OCR cache when present (FR-15.3): feeds chat context,
+        //    `read_paper_pages`, inline citations, and local Semantic Index automatically.
+        const ocrRecord = await readCachedOcrForAttachment(attachment);
+        const ocrPages: ExtractedPaperPage[] = ocrRecord
+          ? Object.values(ocrRecord.pages)
+              .sort((a, b) => a.pageNumber - b.pageNumber)
+              .map((p) => ({
+                pageNumber: p.pageNumber,
+                pageIndex: Math.max(0, p.pageNumber - 1),
+                text: p.text,
+              }))
+          : [];
+        const ocrCoversWholePdf = Boolean(
+          ocrRecord && ocrRecord.totalPages > 0 && ocrPages.length >= ocrRecord.totalPages,
+        );
 
-        if (freshlyRead.length === 0 && openReader) {
-          const res = await readPagesFromOpenPdfJs(openReader, focusPage, requiredPages);
-          freshlyRead = res.pages;
-          freshSource = res.source;
-          freshTotal = res.totalPages;
-        }
-        if (freshlyRead.length === 0) {
-          const workerRes = await readPagesFromPdfWorker(attachment);
-          if (workerRes.pages.length > 0) {
-            freshlyRead = workerRes.pages;
-            freshSource = "pdfworker";
-            freshTotal = workerRes.totalPages;
+        if (ocrCoversWholePdf && ocrRecord) {
+          freshlyRead = ocrPages;
+          freshSource = "vision_ocr";
+          freshTotal = Math.max(ocrRecord.totalPages, ocrPages.length);
+        } else {
+          // Primary off-the-shelf LLM-tailored Markdown processor (`@opendocsg/pdf2md` + `unpdf`)
+          const mdRes = await readPagesWithPdf2Md(attachment);
+          if (mdRes.pages.length > 0) {
+            freshlyRead = mdRes.pages;
+            freshSource = "pdf2md";
+            freshTotal = mdRes.totalPages;
+          }
+
+          if (freshlyRead.length === 0 && openReader) {
+            const res = await readPagesFromOpenPdfJs(openReader, focusPage, requiredPages);
+            freshlyRead = res.pages;
+            freshSource = res.source;
+            freshTotal = res.totalPages;
+          }
+          if (freshlyRead.length === 0) {
+            const workerRes = await readPagesFromPdfWorker(attachment);
+            if (workerRes.pages.length > 0) {
+              freshlyRead = workerRes.pages;
+              freshSource = "pdfworker";
+              freshTotal = workerRes.totalPages;
+            }
+          }
+
+          // Overlay any partial Vision OCR pages on top of native text-layer pages
+          if (ocrPages.length > 0 && ocrRecord) {
+            const mergedByNum = new Map<number, ExtractedPaperPage>();
+            for (const p of freshlyRead) mergedByNum.set(p.pageNumber, p);
+            for (const p of ocrPages) mergedByNum.set(p.pageNumber, p);
+            freshlyRead = Array.from(mergedByNum.values()).sort(
+              (a, b) => a.pageNumber - b.pageNumber,
+            );
+            freshSource = "vision_ocr";
+            freshTotal = Math.max(freshTotal, ocrRecord.totalPages, freshlyRead.length);
           }
         }
       } else {

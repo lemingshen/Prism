@@ -15,9 +15,15 @@ import {
 } from "./core/libraryActions";
 import { buildTranslateSelectionPrompt, parseResearchPersonaPref } from "./core/persona";
 import { annotationManager } from "./host/annotationManager";
-import { chatStoreManager, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./host/chatStore";
+import {
+  chatStoreManager,
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./host/chatStore";
 import { computeWorkerClient } from "./host/computeWorkerClient";
 import { extractionManager } from "./host/extractionManager";
+import { itemPaneBriefSection } from "./host/itemPaneBriefSection";
 import { libraryMutationManager } from "./host/libraryMutationManager";
 import { logger } from "./host/logger";
 import { mcpClientManager } from "./host/mcpClientManager";
@@ -26,6 +32,7 @@ import {
   buildMentionCandidateFromCollection,
   buildMentionCandidateFromItem,
 } from "./host/mentionSearch";
+import { paperBriefManager } from "./host/paperBriefManager";
 import {
   captureAnnotationCropImage,
   captureCurrentReaderPageImage,
@@ -33,9 +40,11 @@ import {
   type ZoteroReaderLike,
 } from "./host/pdfCropCapture";
 import { clearPaperTextCache } from "./host/pdfTextIndex";
+import { pdfOcrManager } from "./host/pdfOcrManager";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 import { skillsManager } from "./host/skillsManager";
+import { ensurePdfJsSandboxGlobals } from "./host/unpdfCompat";
 import { updateCheckerHost } from "./host/updateCheckerHost";
 import { usageLedgerManager } from "./host/usageLedgerManager";
 import { getPref, observePref } from "./utils/prefs";
@@ -170,7 +179,8 @@ function resolveSelectedRegularItems(
     if (!resolved || resolved.deleted || !resolved.isRegularItem?.()) continue;
     if (
       resolved.hasTag?.(PRISM_CHAT_STORE_TAG) ||
-      resolved.hasTag?.(PRISM_WORKSPACE_TAG)
+      resolved.hasTag?.(PRISM_WORKSPACE_TAG) ||
+      resolved.hasTag?.(PRISM_BRIEF_TAG)
     ) {
       continue;
     }
@@ -339,6 +349,39 @@ function registerLibraryItemContextMenu(pluginID: string): void {
             host.attachMentionAndOpen(mention, { focusInput: true });
           }
         }
+      },
+    },
+    {
+      menuType: "menuitem",
+      l10nID: "prism-menu-run-vision-ocr",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(
+          context.menuElem,
+          "prism-menu-run-vision-ocr",
+          "host.menuRunVisionOcr",
+        );
+        try {
+          const win = getActiveMainWindow() as
+            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+            | undefined;
+          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+          const regular = resolveSelectedRegularItems(rawItems);
+          const effectiveCount = regular.length > 0 ? regular.length : rawItems.length;
+          context.setVisible(effectiveCount === 1);
+        } catch {
+          // Non-fatal menu visibility guard
+        }
+      },
+      onCommand: (_event, context) => {
+        const win = getActiveMainWindow() as
+          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+          | undefined;
+        const host = getActiveSidebarHost();
+        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+        const regular = resolveSelectedRegularItems(rawItems);
+        const targetItem = regular[0] ?? rawItems[0];
+        if (!host || !targetItem) return;
+        host.triggerVisionOcrFromLibrary(targetItem);
       },
     },
     { menuType: "separator" },
@@ -969,6 +1012,17 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
     registerReaderEvent("createAnnotationContextMenu", annotationContextMenuHandler);
   }
 
+  addon.data.itemPaneBriefSectionId = itemPaneBriefSection.register(pluginID, {
+    getModelsByProvider: () => getActiveSidebarHost()?.getModelsByProviderSnapshot() ?? {},
+    getProviderRuntime: () => getActiveSidebarHost()?.getProviderRuntimeForHost(),
+    openFollowUpInPrism: (paper) => {
+      getActiveSidebarHost()?.openForPaper(paper);
+    },
+    openSettingsProviders: () => {
+      getActiveSidebarHost()?.openSettingsWindow({ tab: "providers" });
+    },
+  });
+
   semanticIndexManager.startNotifier();
   inboundMcpServer.syncWithPrefs();
   mcpClientManager.restoreCachedTools();
@@ -980,6 +1034,8 @@ async function onMainWindowLoad(win: Window): Promise<void> {
   if (!addon || !addon.data.alive || !addon.markWindowLoaded(win)) {
     return;
   }
+
+  ensurePdfJsSandboxGlobals(win);
 
   try {
     const xulWin = win as Window & {
@@ -1039,6 +1095,10 @@ function onShutdown(): void {
   updateCheckerHost.destroy();
   usageLedgerManager.destroy();
   clearPaperTextCache();
+  pdfOcrManager.destroy();
+  itemPaneBriefSection.unregister();
+  addon.data.itemPaneBriefSectionId = null;
+  paperBriefManager.destroy();
 
   for (const entry of addon.data.readerEventHandlers) {
     try {

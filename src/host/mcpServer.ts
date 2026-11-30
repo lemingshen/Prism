@@ -26,7 +26,7 @@ import {
 import type { AnnotationKind, InboundMcpMode, InboundMcpStatus } from "../core/types";
 import { getPref, setPref } from "../utils/prefs";
 import { annotationManager } from "./annotationManager";
-import { PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import { PRISM_BRIEF_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { logger } from "./logger";
@@ -873,8 +873,15 @@ class InboundMcpServer {
       const notes = loadedNotes
         .filter((n): n is Zotero.Item => {
           if (!n || n.deleted) return false;
-          if (n.hasTag?.(PRISM_CHAT_STORE_TAG) || n.hasTag?.(PRISM_WORKSPACE_TAG)) return false;
-          return !String(n.getNote?.() ?? "").includes('data-prism-chat-store="1"');
+          if (
+            n.hasTag?.(PRISM_CHAT_STORE_TAG) ||
+            n.hasTag?.(PRISM_WORKSPACE_TAG) ||
+            n.hasTag?.(PRISM_BRIEF_TAG)
+          ) {
+            return false;
+          }
+          const html = String(n.getNote?.() ?? "");
+          return !html.includes('data-prism-chat-store="1"') && !html.includes('data-prism-brief="1"');
         })
         .map((n) => ({
           noteKey: n.key,

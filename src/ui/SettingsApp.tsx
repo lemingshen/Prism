@@ -164,6 +164,8 @@ export function SettingsApp(): JSX.Element {
   const [maxToolSteps, setMaxToolSteps] = useState<number>(6);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [enableItemPaneBrief, setEnableItemPaneBrief] = useState<boolean>(true);
+  const [autoGenerateBriefOnSelect, setAutoGenerateBriefOnSelect] = useState<boolean>(false);
   const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
     DEFAULT_SEND_WHILE_STREAMING_MODE,
   );
@@ -261,6 +263,8 @@ export function SettingsApp(): JSX.Element {
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          setEnableItemPaneBrief(data.enableItemPaneBrief !== false);
+          setAutoGenerateBriefOnSelect(data.autoGenerateBriefOnSelect === true);
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
           }
@@ -371,6 +375,12 @@ export function SettingsApp(): JSX.Element {
           setShowCostEstimates(Boolean(data.showCostEstimates));
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
+          }
+          if (typeof data.enableItemPaneBrief === "boolean") {
+            setEnableItemPaneBrief(data.enableItemPaneBrief);
+          }
+          if (typeof data.autoGenerateBriefOnSelect === "boolean") {
+            setAutoGenerateBriefOnSelect(data.autoGenerateBriefOnSelect);
           }
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
@@ -630,6 +640,24 @@ export function SettingsApp(): JSX.Element {
     postToHost({
       channel: BRIDGE_CHANNEL,
       type: "ui:setAutoCompactEnabled",
+      enabled,
+    });
+  };
+
+  const handleChangeEnableItemPaneBrief = (enabled: boolean) => {
+    setEnableItemPaneBrief(enabled);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setEnableItemPaneBrief",
+      enabled,
+    });
+  };
+
+  const handleChangeAutoGenerateBriefOnSelect = (enabled: boolean) => {
+    setAutoGenerateBriefOnSelect(enabled);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setAutoGenerateBriefOnSelect",
       enabled,
     });
   };
@@ -1441,6 +1469,8 @@ export function SettingsApp(): JSX.Element {
             maxToolSteps={maxToolSteps}
             showCostEstimates={showCostEstimates}
             autoCompactEnabled={autoCompactEnabled}
+            enableItemPaneBrief={enableItemPaneBrief}
+            autoGenerateBriefOnSelect={autoGenerateBriefOnSelect}
             sendWhileStreamingMode={sendWhileStreamingMode}
             enableProviderNativeTools={enableProviderNativeTools}
             enablePromptCaching={enablePromptCaching}
@@ -1486,6 +1516,8 @@ export function SettingsApp(): JSX.Element {
             onChangeMaxToolSteps={handleChangeMaxToolSteps}
             onChangeShowCostEstimates={handleChangeShowCostEstimates}
             onChangeAutoCompactEnabled={handleChangeAutoCompactEnabled}
+            onChangeEnableItemPaneBrief={handleChangeEnableItemPaneBrief}
+            onChangeAutoGenerateBriefOnSelect={handleChangeAutoGenerateBriefOnSelect}
             onChangeSendWhileStreamingMode={handleChangeSendWhileStreamingMode}
             onChangeEnableProviderNativeTools={handleChangeEnableProviderNativeTools}
             onChangeEnablePromptCaching={handleChangeEnablePromptCaching}

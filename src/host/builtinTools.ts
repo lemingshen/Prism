@@ -31,7 +31,12 @@ import type {
 } from "../core/types";
 import { getPref } from "../utils/prefs";
 import { annotationManager, type ProposeAnnotationSpec } from "./annotationManager";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import {
   fetchWebUrlContent,
@@ -1019,7 +1024,8 @@ function isInternalItem(item: Zotero.Item): boolean {
     return Boolean(
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
         item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
-        item.hasTag?.(PRISM_WORKSPACE_TAG),
+        item.hasTag?.(PRISM_WORKSPACE_TAG) ||
+        item.hasTag?.(PRISM_BRIEF_TAG),
     );
   } catch {
     return false;

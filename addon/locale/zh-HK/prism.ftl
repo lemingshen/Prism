@@ -23,3 +23,7 @@ prism-menu-extract-selected = 在 Prism 中擷取對比表格
 prism-menu-ask-collection = 向 Prism 提問此分類
 prism-menu-actions-submenu = Prism 快捷操作
 prism-menu-add-custom-action = 新增自訂操作…
+prism-brief-section-header =
+    .label = Prism 速覽
+prism-brief-section-sidenav =
+    .tooltiptext = Prism 速覽

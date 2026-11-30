@@ -57,7 +57,12 @@ import type {
   ProviderProfile,
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { detectReadingContext } from "./contextDetector";
 import { logger } from "./logger";
 import { extractPaperBundle } from "./pdfTextIndex";
@@ -95,7 +100,8 @@ function isInternalItem(item: Zotero.Item): boolean {
     return Boolean(
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
         item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
-        item.hasTag?.(PRISM_WORKSPACE_TAG),
+        item.hasTag?.(PRISM_WORKSPACE_TAG) ||
+        item.hasTag?.(PRISM_BRIEF_TAG),
     );
   } catch {
     return false;

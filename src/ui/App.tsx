@@ -39,7 +39,9 @@ import {
   activateNodePath,
   appendCompactionCheckpoint,
   appendNode,
+  attachProposalToNodeInStore,
   buildLlmHistoryFromPath,
+  collectBranchSandboxFiles,
   createEmptySession,
   createEmptyStore,
   createRegenerateBranch,
@@ -166,7 +168,9 @@ import {
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
+import { OCR_CONFIRMATION_PAGE_THRESHOLD } from "../core/pdfOcr";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
+import { VisionOcrBanner } from "./components/VisionOcrBanner";
 import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
   ArrowDownIcon,
@@ -442,6 +446,10 @@ export function App(): JSX.Element {
   const [compactError, setCompactError] = useState<string | null>(null);
   const [spendDashboard, setSpendDashboard] = useState<SpendDashboardSnapshot | null>(null);
   const [dismissedSpendAlertKey, setDismissedSpendAlertKey] = useState<string | null>(null);
+  const [ocrStatus, setOcrStatus] = useState<import("../core/types").PdfOcrStatusSnapshot | null>(null);
+  const [ocrConfirmOpen, setOcrConfirmOpen] = useState(false);
+  const [ocrForceRerun, setOcrForceRerun] = useState(false);
+  const [dismissedOcrKey, setDismissedOcrKey] = useState<string | null>(null);
   const [privacyBlocked, setPrivacyBlocked] = useState<PrivacyBlockedEvent | null>(null);
 
   const lastDispatchedChatRef = useRef<{
@@ -1617,6 +1625,7 @@ export function App(): JSX.Element {
                 }
                 return `Imported ${count} paper${count === 1 ? "" : "s"} into Zotero (metadata saved; no open-access PDF found).`;
               })(),
+              attach_file: `Attached "${updated.fileAttach?.filename ?? "file"}" to Zotero.`,
               read_tool_call: `Executed read tool "${updated.readToolCall?.toolName ?? ""}".`,
               mcp_tool_call: `Executed external MCP tool "${updated.mcpToolCall?.toolName ?? ""}".`,
             };
@@ -1628,6 +1637,31 @@ export function App(): JSX.Element {
             showTransientNotice("info", "Reverted changes atomically in Zotero.");
           } else if (updated.status === "rejected") {
             showTransientNotice("info", "Proposal dismissed — no changes written.");
+          }
+          break;
+        }
+        case "host:proposalAttached": {
+          const { storeKey: propStoreKey, sessionId: propSessionId, nodeId: propNodeId, proposal } = data;
+          setChatStore((prev) => {
+            if (prev.paperItemKey !== propStoreKey) return prev;
+            const { store: nextStore, changed } = attachProposalToNodeInStore(
+              prev,
+              propSessionId,
+              propNodeId,
+              proposal,
+            );
+            if (changed && proposal.status !== "applying") {
+              persistStore(nextStore, false);
+            }
+            return nextStore;
+          });
+          if (proposal.error) {
+            showTransientNotice("err", proposal.error);
+          } else if (proposal.status === "committed" && proposal.kind === "attach_file") {
+            showTransientNotice(
+              "info",
+              `Attached "${proposal.fileAttach?.filename ?? "file"}" to Zotero.`,
+            );
           }
           break;
         }
@@ -1696,6 +1730,43 @@ export function App(): JSX.Element {
             totalSelected: data.totalSelected,
             cappedAt: data.cappedAt,
           });
+          break;
+        }
+        case "host:ocrStatusUpdated": {
+          const next = data.status;
+          setOcrStatus(next);
+          if (!next) {
+            setOcrConfirmOpen(false);
+            setOcrForceRerun(false);
+          } else {
+            if (next.jobState === "running" || next.privacyBlocked) {
+              setDismissedOcrKey(null);
+            }
+            if (next.requestConfirm) {
+              setDismissedOcrKey(null);
+              if (
+                next.totalPages <= OCR_CONFIRMATION_PAGE_THRESHOLD &&
+                next.cachedPageCount === 0 &&
+                next.resolvedVisionLabel &&
+                !next.privacyBlocked
+              ) {
+                setOcrConfirmOpen(false);
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:startVisionOcr",
+                  itemKey: next.itemKey,
+                  forceRerun: false,
+                });
+              } else {
+                setOcrForceRerun(next.isComplete);
+                setOcrConfirmOpen(true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:ocrExportResult": {
+          showTransientNotice(data.ok ? "info" : "err", data.message);
           break;
         }
         case "host:globalChatSearchResults": {
@@ -2334,6 +2405,37 @@ export function App(): JSX.Element {
     [],
   );
 
+  const handleSaveFileToZotero = useCallback(
+    (file: {
+      nodeId: string;
+      assetId?: string;
+      filename: string;
+      mimeType: string;
+      byteSize?: number;
+      dataUrl?: string;
+      textContent?: string;
+    }) => {
+      const activeSessId = storeRef.current.activeSessionId;
+      if (!activeSessId) return;
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:saveFileToZotero",
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSessId,
+        nodeId: file.nodeId,
+        assetId: file.assetId,
+        filename: file.filename,
+        mimeType: file.mimeType,
+        byteSize: file.byteSize,
+        dataUrl: file.dataUrl,
+        textContent: file.textContent,
+        itemKey: scope === "paper" ? context.itemKey : null,
+        scope,
+      });
+    },
+    [context.itemKey, scope],
+  );
+
   const handleApproveProposal = useCallback(
     (
       proposalId: string,
@@ -2864,6 +2966,16 @@ export function App(): JSX.Element {
         activeProvider.category === "openai" &&
         (!activeProvider.apiStyle || activeProvider.apiStyle === "openai");
 
+      const mergedMediaDataUrls: Record<string, string> = {
+        ...mediaDataUrlsRef.current,
+        ...(extraMediaDataUrls ?? {}),
+      };
+      const sandboxFiles = collectBranchSandboxFiles(
+        promptPath,
+        mergedMediaDataUrls,
+        filesSnapshot,
+      );
+
       const chatRequest: ChatStreamRequest = {
         requestId,
         providerId: activeProvider.id,
@@ -2877,6 +2989,7 @@ export function App(): JSX.Element {
         attachedMentions:
           mentionsSnapshot && mentionsSnapshot.length > 0 ? mentionsSnapshot : undefined,
         attachedFiles: filesSnapshot && filesSnapshot.length > 0 ? filesSnapshot : undefined,
+        sandboxFiles: sandboxFiles.length > 0 ? sandboxFiles : undefined,
         activeSkillIds: activeSkillIds.length > 0 ? activeSkillIds : undefined,
         preferredToolNames: preferredToolNames.length > 0 ? preferredToolNames : undefined,
         preferredMcpServerIds:
@@ -3325,6 +3438,49 @@ export function App(): JSX.Element {
     if ((!activeSession && !sendOptions?.overrideSessionId) || isCompacting) {
       return;
     }
+
+    // Intercept `/ocr` slash command to launch Vision OCR directly on the active PDF (FR-15.2)
+    const rawSubmitText = (overrideText ?? getComposerText()).trim();
+    const hasOcrSlashChip = (sendOptions?.overrideSlashCommands ?? activeSlashCommands).some(
+      (c) => c.trigger.toLowerCase() === "/ocr" || c.toolName === "vision_ocr",
+    );
+    if (hasOcrSlashChip || /^\/ocr(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      if (!context.itemKey) {
+        showTransientNotice("err", tr("ocr.noActivePaperNotice"));
+        return;
+      }
+      setDismissedOcrKey(null);
+      if (
+        ocrStatus &&
+        ocrStatus.itemKey === context.itemKey &&
+        ocrStatus.totalPages <= OCR_CONFIRMATION_PAGE_THRESHOLD &&
+        ocrStatus.cachedPageCount === 0 &&
+        ocrStatus.resolvedVisionLabel &&
+        !ocrStatus.privacyBlocked
+      ) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:startVisionOcr",
+          itemKey: context.itemKey,
+          forceRerun: false,
+        });
+      } else if (ocrStatus && ocrStatus.itemKey === context.itemKey) {
+        setOcrForceRerun(ocrStatus.isComplete);
+        setOcrConfirmOpen(true);
+      } else {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:getOcrStatus",
+          itemKey: context.itemKey,
+        });
+        setOcrConfirmOpen(true);
+      }
+      return;
+    }
+
     const payload = buildComposerDraftPayload(overrideText, overrideQuotes, {
       mentions: sendOptions?.overrideMentions,
       slashCommands: sendOptions?.overrideSlashCommands,
@@ -5145,8 +5301,107 @@ export function App(): JSX.Element {
         locale={resolvedLocale}
         isSynthesisMode={isSynthesisMode}
         personaIndicator={activePersonaIndicator}
+        ocrStatus={ocrStatus && ocrStatus.itemKey === context.itemKey ? ocrStatus : null}
         onTogglePersonaEnabled={handleTogglePersonaEnabled}
         onOpenSettings={() => openSettingsWindow({ initialTab: "general" })}
+        onRunOcr={(opts) => {
+          if (!context.itemKey) return;
+          setDismissedOcrKey(null);
+          if (opts?.openConfirm) {
+            setOcrForceRerun(Boolean(opts.forceRerun));
+            setOcrConfirmOpen(true);
+          } else {
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:startVisionOcr",
+              itemKey: context.itemKey,
+              forceRerun: Boolean(opts?.forceRerun),
+            });
+          }
+        }}
+        onClearOcrCache={() => {
+          if (!context.itemKey) return;
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:clearVisionOcrCache",
+            itemKey: context.itemKey,
+            attachmentKey: ocrStatus?.attachmentKey,
+          });
+        }}
+        onExportOcrToNote={() => {
+          if (!context.itemKey) return;
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:exportOcrToNote",
+            itemKey: context.itemKey,
+            attachmentKey: ocrStatus?.attachmentKey,
+          });
+        }}
+        onEmbedOcrTextLayer={() => {
+          if (!context.itemKey) return;
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:embedOcrTextLayer",
+            itemKey: context.itemKey,
+            attachmentKey: ocrStatus?.attachmentKey,
+            forceAllPages: true,
+          });
+        }}
+      />
+
+      <VisionOcrBanner
+        status={ocrStatus && ocrStatus.itemKey === context.itemKey ? ocrStatus : null}
+        locale={resolvedLocale}
+        confirmOpen={ocrConfirmOpen}
+        forceRerun={ocrForceRerun}
+        dismissed={
+          Boolean(ocrStatus && dismissedOcrKey === `${ocrStatus.attachmentKey}:${ocrStatus.jobState}`)
+        }
+        onDismissBanner={() => {
+          if (ocrStatus) {
+            setDismissedOcrKey(`${ocrStatus.attachmentKey}:${ocrStatus.jobState}`);
+            if (ocrStatus.privacyBlocked) {
+              setOcrStatus((prev) => (prev ? { ...prev, privacyBlocked: undefined } : prev));
+            }
+          }
+        }}
+        onOpenConfirm={(rerun = false) => {
+          setOcrForceRerun(rerun);
+          setOcrConfirmOpen(true);
+        }}
+        onCloseConfirm={() => {
+          setOcrConfirmOpen(false);
+          setOcrForceRerun(false);
+        }}
+        onStartOcr={(opts) => {
+          if (!context.itemKey) return;
+          setDismissedOcrKey(null);
+          setOcrConfirmOpen(false);
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:startVisionOcr",
+            itemKey: context.itemKey,
+            pageNumbers: opts.pageNumbers,
+            forceRerun: opts.forceRerun,
+            overrideProviderId: opts.overrideProviderId,
+            overrideModel: opts.overrideModel,
+          });
+        }}
+        onPauseOcr={() => {
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:pauseVisionOcr",
+            itemKey: context.itemKey ?? undefined,
+          });
+        }}
+        onCancelOcr={() => {
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:cancelVisionOcr",
+            itemKey: context.itemKey ?? undefined,
+          });
+        }}
+        onOpenProvidersSettings={() => openSettingsWindow({ initialTab: "providers" })}
       />
 
       {showInChatFind && (
@@ -5355,6 +5610,7 @@ export function App(): JSX.Element {
                     onSaveImageToNote={handleSaveImageToNote}
                     onDownloadImage={handleDownloadImage}
                     onDownloadFile={handleDownloadFile}
+                    onSaveFileToZotero={handleSaveFileToZotero}
                     onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
                     onEditUserMessage={
                       node.role === "user"
