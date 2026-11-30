@@ -24,6 +24,12 @@
   <a href="https://github.com/lemingshen/Prism/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/lemingshen/Prism/ci.yml?style=flat-square&label=CI" alt="CI Status" />
   </a>
+  <a href="https://github.com/syt2/zotero-addons">
+    <img src="https://img.shields.io/badge/Zotero%20Add--on%20Market-Listed-0EA5E9?style=flat-square" alt="Listed in Zotero Add-on Market" />
+  </a>
+  <a href="https://zotero-chinese.com/plugins/">
+    <img src="https://zotero-chinese.com/badges/listed.svg" alt="Zotero 中文社区 · 已收录" />
+  </a>
   <a href="./LICENSE">
     <img src="https://img.shields.io/github/license/lemingshen/Prism?style=flat-square&color=6366F1" alt="MIT License" />
   </a>
