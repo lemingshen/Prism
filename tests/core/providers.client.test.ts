@@ -2060,4 +2060,132 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
       stdout: "ready\n",
     });
   });
+
+  it("classifies Gecko mid-stream `TypeError: Error in input stream` as retryable network error and auto-recovers when no visible text was emitted yet", async () => {
+    const claudeProfile: ProviderProfile = {
+      id: "cl-stream-drop",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-opus-5-5",
+    };
+
+    const makeDroppingReasoningStream = () => {
+      const encoder = new TextEncoder();
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(
+              encoder.encode(
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n' +
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking PICES synchronous inference..."}}\n\n',
+              ),
+            );
+            return;
+          }
+          controller.error(new TypeError("Error in input stream"));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
+    // 1. Direct streamChatCompletion classifies the mid-stream drop cleanly with retry action
+    await expect(
+      streamChatCompletion({
+        profile: claudeProfile,
+        apiKey: "sk-ant-test",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Sync or async?" }] }],
+        fetchImpl: async () => makeDroppingReasoningStream(),
+      }),
+    ).rejects.toMatchObject({
+      code: "network",
+      action: "retry",
+    });
+
+    // 2. runChatWithTools auto-retries cleanly when drop happens mid-reasoning (0 visible answer text emitted)
+    const resetSnapshots: string[] = [];
+    const fetchRecover = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeDroppingReasoningStream())
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Fresh complete reasoning."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Yes, PICES only evaluates synchronous VLA inference."}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const recovered = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Sync or async?" }] }],
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchRecover,
+      callbacks: {
+        onAttemptReset: (committed) => resetSnapshots.push(committed),
+      },
+    });
+
+    expect(fetchRecover).toHaveBeenCalledTimes(2);
+    expect(resetSnapshots).toEqual([""]);
+    expect(recovered.reasoning).toBe("Fresh complete reasoning.");
+    expect(recovered.text).toBe("Yes, PICES only evaluates synchronous VLA inference.");
+
+    // 3. When visible answer text already started streaming before drop, do NOT duplicate/wipe — surface Retry error
+    const makeDroppingAfterTextStream = () => {
+      const encoder = new TextEncoder();
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(
+              encoder.encode(
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n' +
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Partial answer already shown..."}}\n\n',
+              ),
+            );
+            return;
+          }
+          controller.error(new TypeError("Error in input stream"));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
+    const fetchPartialDrop = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeDroppingAfterTextStream());
+    const deltas: string[] = [];
+
+    await expect(
+      runChatWithTools({
+        profile: claudeProfile,
+        apiKey: "sk-ant-test",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Sync or async?" }] }],
+        retryBaseDelayMs: 0,
+        fetchImpl: fetchPartialDrop,
+        callbacks: {
+          onTextDelta: (d) => deltas.push(d),
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "network",
+      action: "retry",
+    });
+    expect(fetchPartialDrop).toHaveBeenCalledTimes(1);
+    expect(deltas.join("")).toBe("Partial answer already shown...");
+  });
 });

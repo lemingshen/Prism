@@ -163,13 +163,18 @@ function buildSmartPaperExcerpt(pages: ReadonlyArray<{ pageNumber: number; text:
 }
 
 class PaperBriefManager {
-  private readonly memCache = new Map<string, PrismPaperBrief>();
+  private readonly memCache = new Map<string, PrismPaperBrief | null>();
   private readonly inFlightControllers = new Map<string, AbortController>();
   private readonly inFlightPromises = new Map<string, Promise<PaperBriefGenerateResult>>();
   private readonly recentSelfWrittenNoteIds = new Map<number, number>();
   private readonly autoAttemptedKeys = new Set<string>();
+  private activeAutoGenCount = 0;
   private notifierId: string | null = null;
   private syncListeners = new Set<(parentItemKey: string, libraryID: number) => void>();
+
+  public isAutoGenBusy(): boolean {
+    return this.activeAutoGenCount > 0;
+  }
 
   public isItemPaneBriefEnabled(): boolean {
     return Boolean(getPref<boolean>("enableItemPaneBrief", true));
@@ -237,6 +242,11 @@ class PaperBriefManager {
               return;
             }
             const now = Date.now();
+            if (this.recentSelfWrittenNoteIds.size > 32) {
+              for (const [k, exp] of this.recentSelfWrittenNoteIds) {
+                if (exp <= now) this.recentSelfWrittenNoteIds.delete(k);
+              }
+            }
             for (const rawId of ids) {
               const id = Number(rawId);
               if (!Number.isInteger(id) || id <= 0) continue;
@@ -246,9 +256,11 @@ class PaperBriefManager {
               }
               const note = Zotero.Items.get(id);
               if (!note || !note.isNote?.()) continue;
+              // Check lightweight tag first; avoid synchronous note.getNote() HTML scans on ordinary notes during bulk sync
               const isBriefNote =
-                Boolean(note.hasTag?.(PRISM_BRIEF_TAG)) ||
-                String(note.getNote?.() ?? "").includes('data-prism-brief="1"');
+                typeof note.hasTag === "function"
+                  ? Boolean(note.hasTag(PRISM_BRIEF_TAG))
+                  : String(note.getNote?.() ?? "").includes('data-prism-brief="1"');
               if (!isBriefNote) continue;
 
               const parent = note.parentItem;
@@ -327,7 +339,7 @@ class PaperBriefManager {
     return pu.join(profileDir, "prism-cache", "briefs", `${safeKey}.json`);
   }
 
-  private setMemCache(itemKey: string, brief: PrismPaperBrief): void {
+  private setMemCache(itemKey: string, brief: PrismPaperBrief | null): void {
     if (this.memCache.size >= MAX_MEM_CACHE_ENTRIES && !this.memCache.has(itemKey)) {
       const oldest = this.memCache.keys().next().value;
       if (oldest) this.memCache.delete(oldest);
@@ -369,10 +381,15 @@ class PaperBriefManager {
       for (const noteId of paper.getNotes?.(false) ?? []) {
         const note = Zotero.Items.get(noteId);
         if (!note || note.deleted) continue;
-        if (
-          note.hasTag?.(PRISM_BRIEF_TAG) ||
-          String(note.getNote?.() ?? "").includes('data-prism-brief="1"')
-        ) {
+        // Prism always tags brief notes with `_ai_prism_brief`; avoid reading full HTML of unrelated/chat notes
+        const hasTag = typeof note.hasTag === "function";
+        if (hasTag) {
+          if (note.hasTag(PRISM_BRIEF_TAG)) {
+            out.push(note);
+          }
+          continue;
+        }
+        if (String(note.getNote?.() ?? "").includes('data-prism-brief="1"')) {
           out.push(note);
         }
       }
@@ -400,13 +417,14 @@ class PaperBriefManager {
       if (typeof rawHash === "string" && rawHash.trim()) {
         attachmentHash = rawHash.trim();
       }
+      let fp: Awaited<ReturnType<typeof statPdfAttachmentFile>> | undefined;
       if (!attachmentHash) {
-        const fp = await statPdfAttachmentFile(pdfAtt);
+        fp = await statPdfAttachmentFile(pdfAtt);
         if (fp?.fileSize) {
           fileSize = fp.fileSize;
         }
       }
-      const ocrRec = await readCachedOcrForAttachment(pdfAtt);
+      const ocrRec = await readCachedOcrForAttachment(pdfAtt, { fingerprint: fp ?? undefined });
       if (ocrRec?.updatedAt) {
         ocrUpdatedAt = ocrRec.updatedAt;
       }
@@ -429,14 +447,14 @@ class PaperBriefManager {
    * then enriches with device-local fallback & exact `sourceHash` asynchronously.
    */
   public readCachedBriefSync(paper: Zotero.Item): PrismPaperBrief | null {
-    const mem = this.memCache.get(paper.key);
+    if (this.memCache.has(paper.key)) {
+      return this.memCache.get(paper.key) ?? null;
+    }
     const noteBriefs = this.findBriefChildNotes(paper).map((n) =>
       decodeBriefFromNoteHtml(String(n.getNote?.() ?? ""), paper.key),
     );
-    const best = pickNewestPaperBrief([mem, ...noteBriefs]);
-    if (best) {
-      this.setMemCache(paper.key, best);
-    }
+    const best = pickNewestPaperBrief(noteBriefs);
+    this.setMemCache(paper.key, best);
     return best;
   }
 
@@ -448,8 +466,14 @@ class PaperBriefManager {
     const syncCandidate = this.readCachedBriefSync(paper);
     const diskCandidate = await this.readLocalDiskCache(paper.key);
     const best = pickNewestPaperBrief([syncCandidate, diskCandidate]);
-    if (best) {
-      this.setMemCache(paper.key, best);
+    this.setMemCache(paper.key, best);
+    // Avoid expensive PDF stat + OCR cache disk I/O when no brief exists yet (never stale)
+    if (!best) {
+      return {
+        brief: null,
+        sourceHash: "",
+        isStale: false,
+      };
     }
     const sourceHash = await this.computeCurrentSourceHash(paper);
     return {
@@ -543,14 +567,16 @@ class PaperBriefManager {
     return out;
   }
 
-  public resolveFastProfile(options?: {
+  /**
+   * Lightweight UI-only variant of `resolveFastProfile` that avoids fetching API key secrets
+   * on every Item Info Pane render during rapid library navigation.
+   */
+  public resolveFastProfileSummary(options?: {
     overrideProviderId?: string;
     overrideModel?: string;
     modelsByProvider?: Record<string, string[]>;
   }): {
     profile: ProviderProfile;
-    apiKey: string;
-    caps: ReturnType<typeof resolveModelCapabilities>;
     isLocal: boolean;
   } | null {
     const summaries = providerStore.listSummaries();
@@ -585,6 +611,25 @@ class PaperBriefManager {
     }
 
     if (!chosen) return null;
+    return {
+      profile: chosen,
+      isLocal: isLocalEndpointUrl(chosen.baseUrl),
+    };
+  }
+
+  public resolveFastProfile(options?: {
+    overrideProviderId?: string;
+    overrideModel?: string;
+    modelsByProvider?: Record<string, string[]>;
+  }): {
+    profile: ProviderProfile;
+    apiKey: string;
+    caps: ReturnType<typeof resolveModelCapabilities>;
+    isLocal: boolean;
+  } | null {
+    const base = this.resolveFastProfileSummary(options);
+    if (!base) return null;
+    const chosen = base.profile;
     const apiStyle = resolveApiStyle(chosen.category, chosen.apiStyle);
     const caps = resolveModelCapabilities(
       chosen.category,
@@ -600,7 +645,7 @@ class PaperBriefManager {
       profile: chosen,
       apiKey,
       caps,
-      isLocal: isLocalEndpointUrl(chosen.baseUrl),
+      isLocal: base.isLocal,
     };
   }
 
@@ -626,7 +671,38 @@ class PaperBriefManager {
     }
 
     const run = async (): Promise<PaperBriefGenerateResult> => {
-      const resolved = this.resolveFastProfile({
+      if (options?.autoTrigger) {
+        this.activeAutoGenCount += 1;
+      }
+      try {
+        return await this.runGenerateBriefInternal(win, paper, options);
+      } finally {
+        if (options?.autoTrigger) {
+          this.activeAutoGenCount = Math.max(0, this.activeAutoGenCount - 1);
+        }
+      }
+    };
+
+    const promise = run().finally(() => {
+      this.inFlightPromises.delete(itemKey);
+    });
+    this.inFlightPromises.set(itemKey, promise);
+    return promise;
+  }
+
+  private async runGenerateBriefInternal(
+    win: Window,
+    paper: Zotero.Item,
+    options?: {
+      autoTrigger?: boolean;
+      overrideProviderId?: string;
+      overrideModel?: string;
+      modelsByProvider?: Record<string, string[]>;
+      runtime?: ProviderRuntime;
+    },
+  ): Promise<PaperBriefGenerateResult> {
+    const itemKey = paper.key;
+    const resolved = this.resolveFastProfile({
         overrideProviderId: options?.overrideProviderId,
         overrideModel: options?.overrideModel,
         modelsByProvider: options?.modelsByProvider,
@@ -704,7 +780,11 @@ class PaperBriefManager {
 
         let extractedExcerpt = "";
         try {
-          const bundle = await extractPaperBundle(win, paper, undefined, undefined);
+          const bundle = await extractPaperBundle(win, paper, undefined, undefined, {
+            skipPdf2Md: true,
+            maxPages: 16,
+            signal: controller.signal,
+          });
           if (bundle.extractionSource !== "metadata" && bundle.pages.length > 0) {
             extractedExcerpt = buildSmartPaperExcerpt(bundle.pages);
           }
@@ -814,15 +894,6 @@ class PaperBriefManager {
           this.inFlightControllers.delete(itemKey);
         }
       }
-    };
-
-    const promise = run().finally(() => {
-      if (this.inFlightPromises.get(itemKey) === promise) {
-        this.inFlightPromises.delete(itemKey);
-      }
-    });
-    this.inFlightPromises.set(itemKey, promise);
-    return promise;
   }
 }
 

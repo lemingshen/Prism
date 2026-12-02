@@ -34,7 +34,10 @@ import {
   type QueuedChatMessage,
 } from "../core/chat/messageQueue";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
-import { extractChatTurnNavItems } from "../core/chat/turnNavigation";
+import {
+  extractChatTurnNavItems,
+  type ChatTurnNavItem,
+} from "../core/chat/turnNavigation";
 import {
   activateNodePath,
   appendCompactionCheckpoint,
@@ -130,6 +133,10 @@ import {
   type ChatSyncStatus,
   type CitationAnchor,
   type ContentPart,
+  type ContradictionDraftKind,
+  type ContradictionRadarExportFormat,
+  type ContradictionRadarMatrixHint,
+  type ContradictionRadarReport,
   type EcosystemStateSnapshot,
   type HostToUiMessage,
   type LibraryCollectionOption,
@@ -185,6 +192,7 @@ import {
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
+  NetworkIcon,
   PinIcon,
   PlusIcon,
   PrismIcon,
@@ -293,6 +301,9 @@ function parseDataUrlToImagePart(
   return { mimeType: match[1], dataBase64: match[2] };
 }
 
+const INITIAL_VISIBLE_MESSAGES = 14;
+const LOAD_MORE_MESSAGES_STEP = 20;
+
 export function App(): JSX.Element {
   const [appVersion, setAppVersion] = useState<string>("");
   const [tourPhase, setTourPhase] = useState<TourOverlayPhase>("closed");
@@ -316,6 +327,8 @@ export function App(): JSX.Element {
   const [zoteroLocale, setZoteroLocale] = useState<string>("en-US");
   const resolvedLocale = resolveUiLocale(uiLocale, zoteroLocale);
   const tr = useMemo(() => createTranslator(resolvedLocale), [resolvedLocale]);
+  const trRef = useRef(tr);
+  trRef.current = tr;
   useEffect(() => {
     document.title = tr("sidebar.windowTitle");
     document.documentElement.lang = resolvedLocale;
@@ -402,6 +415,34 @@ export function App(): JSX.Element {
     totalSelected: number;
     cappedAt: number;
   } | null>(null);
+  const [pendingContradictionRadarLaunch, setPendingContradictionRadarLaunch] = useState<{
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: ContradictionRadarMatrixHint[];
+    targetStoreKey: string;
+    mentions: MentionCandidate[];
+  } | null>(null);
+  const [radarProgressByNode, setRadarProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: "resolving" | "extracting" | "synthesizing" | "grounding" | "done";
+        completed: number;
+        total: number;
+        detail?: string;
+      }
+    >
+  >({});
+  const [radarDraftingByNode, setRadarDraftingByNode] = useState<
+    Record<string, ContradictionDraftKind | null>
+  >({});
+  const [radarDraftErrorByNode, setRadarDraftErrorByNode] = useState<Record<string, string | null>>(
+    {},
+  );
   const [jumpHighlightNodeId, setJumpHighlightNodeId] = useState<string | null>(null);
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [annotationResults, setAnnotationResults] = useState<AnnotationSearchResult[]>([]);
@@ -473,6 +514,24 @@ export function App(): JSX.Element {
     sessionId: string;
     assistantNodeId: string;
   } | null>(null);
+  const storeDirtyRef = useRef<boolean>(false);
+  const requestedMediaAssetsRef = useRef<Set<string>>(new Set());
+  const pendingStreamDeltasRef = useRef<{
+    requestId: string;
+    storeKey: string;
+    sessionId: string;
+    assistantNodeId: string;
+    textDelta: string;
+    reasoningDelta: string;
+    rafId: number | null;
+  } | null>(null);
+  const [visibleMessageLimit, setVisibleMessageLimit] = useState<number>(INITIAL_VISIBLE_MESSAGES);
+  const pendingPrependScrollRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+  } | null>(null);
+  const hiddenMessageCountRef = useRef<number>(0);
+  const prevChatTurnNavItemsRef = useRef<ChatTurnNavItem[]>([]);
   const compactTargetRef = useRef<{
     requestId: string;
     storeKey: string;
@@ -631,17 +690,57 @@ export function App(): JSX.Element {
         setMediaDataUrls((prev) => ({ ...prev, ...newDataUrls }));
       }
 
+      const willFlushImmediately = !options?.localOnly && (immediate || pendingMedia.length > 0);
+      storeDirtyRef.current = !willFlushImmediately;
+
       postToHost({
         channel: BRIDGE_CHANNEL,
         type: "ui:saveChatStore",
         store: storeToSave,
         pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
-        immediate: options?.localOnly ? false : immediate || pendingMedia.length > 0,
+        immediate: willFlushImmediately,
         localOnly: options?.localOnly,
       });
     },
     [],
   );
+
+  const flushPendingStreamDeltas = useCallback(() => {
+    const pending = pendingStreamDeltasRef.current;
+    if (!pending) return;
+    if (pending.rafId !== null) {
+      window.cancelAnimationFrame(pending.rafId);
+      pending.rafId = null;
+    }
+    const { storeKey, sessionId, assistantNodeId, textDelta, reasoningDelta } = pending;
+    pendingStreamDeltasRef.current = null;
+    if (!textDelta && !reasoningDelta) return;
+
+    storeDirtyRef.current = true;
+    setChatStore((prev) => {
+      if (prev.paperItemKey !== storeKey) return prev;
+      const sess = prev.sessions[sessionId];
+      if (!sess) return prev;
+      const nextSess = updateNode(
+        sess,
+        assistantNodeId,
+        (n) => {
+          const prevText = getNodeMarkdownText(n);
+          return {
+            ...n,
+            parts: textDelta ? withMarkdownText(n.parts, prevText + textDelta) : n.parts,
+            reasoning: reasoningDelta ? (n.reasoning ?? "") + reasoningDelta : n.reasoning,
+            updatedAt: Date.now(),
+          };
+        },
+        false,
+      );
+      return {
+        ...prev,
+        sessions: { ...prev.sessions, [sessionId]: nextSess },
+      };
+    });
+  }, []);
 
   const chatProviders = useMemo(
     () => providers.filter((p) => !p.capabilities.isEmbeddingModel),
@@ -867,6 +966,7 @@ export function App(): JSX.Element {
   }, [activePath]);
 
   const stopStreaming = useCallback(() => {
+    flushPendingStreamDeltas();
     const active = activeStreamTargetRef.current;
     if (active) {
       postToHost({ channel: BRIDGE_CHANNEL, type: "ui:abortChat", requestId: active.requestId });
@@ -903,7 +1003,7 @@ export function App(): JSX.Element {
     setReasoningActiveNodeId(null);
     setStreamPhaseByNode({});
     setReattachedElapsedByNode({});
-  }, [persistStore]);
+  }, [persistStore, flushPendingStreamDeltas]);
 
   const abortCompacting = useCallback(() => {
     const active = compactTargetRef.current;
@@ -937,13 +1037,28 @@ export function App(): JSX.Element {
       return;
     }
 
-    // Flush the previous paper's local snapshot without aborting its active background stream
+    // Flush the previous paper's snapshot only when locally modified (never trigger synced SQLite/WebDAV
+    // writes when merely browsing papers, and keep active streams localOnly so peer devices never
+    // receive half-streamed drafts).
+    flushPendingStreamDeltas();
     if (loadedStoreKeyRef.current && storeRef.current.paperItemKey === loadedStoreKeyRef.current) {
       abortCompacting();
-      persistStore(storeRef.current, true);
+      const hasActiveStreamForLeavingStore = Boolean(
+        activeStreamTargetRef.current &&
+          activeStreamTargetRef.current.storeKey === loadedStoreKeyRef.current,
+      );
+      if (storeDirtyRef.current) {
+        if (hasActiveStreamForLeavingStore) {
+          persistStore(storeRef.current, false, [], { localOnly: true });
+        } else {
+          persistStore(storeRef.current, true);
+        }
+        storeDirtyRef.current = false;
+      }
     }
 
     activeStreamTargetRef.current = null;
+    requestedMediaAssetsRef.current.clear();
     setStreamingRequestId(null);
     setReasoningActiveNodeId(null);
     setStreamPhaseByNode({});
@@ -960,7 +1075,7 @@ export function App(): JSX.Element {
       storeKey: targetStoreKey,
       scope,
     });
-  }, [targetStoreKey, scope, persistStore, abortCompacting]);
+  }, [targetStoreKey, scope, persistStore, abortCompacting, flushPendingStreamDeltas]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -1134,6 +1249,14 @@ export function App(): JSX.Element {
           if (data.store.paperItemKey !== loadedStoreKeyRef.current) {
             break;
           }
+          if (pendingStreamDeltasRef.current) {
+            if (pendingStreamDeltasRef.current.rafId !== null) {
+              window.cancelAnimationFrame(pendingStreamDeltasRef.current.rafId);
+            }
+            pendingStreamDeltasRef.current = null;
+          }
+          storeDirtyRef.current = false;
+          requestedMediaAssetsRef.current.clear();
           storeRef.current = data.store;
           setChatStore(data.store);
           setStoreReady(true);
@@ -1179,6 +1302,16 @@ export function App(): JSX.Element {
           }
           break;
         }
+        case "host:mediaAssetsLoaded": {
+          if (data.storeKey !== loadedStoreKeyRef.current) {
+            break;
+          }
+          if (data.mediaDataUrls && Object.keys(data.mediaDataUrls).length > 0) {
+            mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...data.mediaDataUrls };
+            setMediaDataUrls((prev) => ({ ...prev, ...data.mediaDataUrls }));
+          }
+          break;
+        }
         case "host:chatSyncStatus": {
           if (data.status.storeKey === storeRef.current.paperItemKey) {
             setSyncStatus(data.status);
@@ -1197,16 +1330,19 @@ export function App(): JSX.Element {
             break;
           }
           if (data.statusPhase !== undefined) {
-            setStreamPhaseByNode((prev) => ({
-              ...prev,
-              [target.assistantNodeId]: data.statusPhase ?? null,
-            }));
+            setStreamPhaseByNode((prev) =>
+              prev[target.assistantNodeId] === (data.statusPhase ?? null)
+                ? prev
+                : { ...prev, [target.assistantNodeId]: data.statusPhase ?? null },
+            );
             if (data.statusPhase === "preparing_tools" || data.statusPhase === "connecting_model") {
               setReasoningActiveNodeId((curr) => (curr === target.assistantNodeId ? null : curr));
             }
           }
           if (data.reasoningStarted || data.reasoningDelta) {
-            setReasoningActiveNodeId(target.assistantNodeId);
+            setReasoningActiveNodeId((curr) =>
+              curr === target.assistantNodeId ? curr : target.assistantNodeId,
+            );
             if (data.statusPhase === undefined) {
               setStreamPhaseByNode((prev) =>
                 prev[target.assistantNodeId]
@@ -1236,49 +1372,100 @@ export function App(): JSX.Element {
               );
             }
           }
-          setChatStore((prev) => {
-            if (prev.paperItemKey !== target.storeKey) return prev;
-            const sess = prev.sessions[target.sessionId];
-            if (!sess) return prev;
-            const nextSess = updateNode(
-              sess,
-              target.assistantNodeId,
-              (n) => {
-                const prevText = getNodeMarkdownText(n);
-                return {
-                  ...n,
-                  parts: data.textDelta ? withMarkdownText(n.parts, prevText + data.textDelta) : n.parts,
-                  reasoning: data.reasoningDelta
-                    ? (n.reasoning ?? "") + data.reasoningDelta
-                    : n.reasoning,
-                  ephemeralImages: data.image
-                    ? [...(n.ephemeralImages ?? []), data.image]
-                    : n.ephemeralImages,
-                  ephemeralAudios: data.audio
-                    ? [...(n.ephemeralAudios ?? []), data.audio]
-                    : n.ephemeralAudios,
-                  ephemeralFiles: data.file
-                    ? [...(n.ephemeralFiles ?? []), data.file]
-                    : n.ephemeralFiles,
-                  toolActivities: data.toolActivity
-                    ? upsertToolActivity(n.toolActivities, data.toolActivity)
-                    : n.toolActivities,
-                  proposals: data.proposal
-                    ? upsertProposalList(n.proposals, data.proposal)
-                    : n.proposals,
-                  clarifications: data.clarification
-                    ? upsertClarificationList(n.clarifications, data.clarification)
-                    : n.clarifications,
-                  updatedAt: Date.now(),
-                };
-              },
-              false,
-            );
-            return {
-              ...prev,
-              sessions: { ...prev.sessions, [target.sessionId]: nextSess },
-            };
-          });
+
+          const hasStructuralPayload = Boolean(
+            data.resetReasoning !== undefined ||
+              data.image ||
+              data.audio ||
+              data.file ||
+              data.toolActivity ||
+              data.proposal ||
+              data.clarification,
+          );
+          if (!hasStructuralPayload && (data.textDelta || data.reasoningDelta)) {
+            let pending = pendingStreamDeltasRef.current;
+            if (
+              pending &&
+              (pending.requestId !== target.requestId ||
+                pending.assistantNodeId !== target.assistantNodeId)
+            ) {
+              flushPendingStreamDeltas();
+              pending = null;
+            }
+            if (!pending) {
+              pending = {
+                requestId: target.requestId,
+                storeKey: target.storeKey,
+                sessionId: target.sessionId,
+                assistantNodeId: target.assistantNodeId,
+                textDelta: "",
+                reasoningDelta: "",
+                rafId: null,
+              };
+              pendingStreamDeltasRef.current = pending;
+            }
+            if (data.textDelta) pending.textDelta += data.textDelta;
+            if (data.reasoningDelta) pending.reasoningDelta += data.reasoningDelta;
+            if (pending.rafId === null) {
+              pending.rafId = window.requestAnimationFrame(() => {
+                flushPendingStreamDeltas();
+              });
+            }
+            break;
+          }
+
+          if (hasStructuralPayload) {
+            flushPendingStreamDeltas();
+            storeDirtyRef.current = true;
+            setChatStore((prev) => {
+              if (prev.paperItemKey !== target.storeKey) return prev;
+              const sess = prev.sessions[target.sessionId];
+              if (!sess) return prev;
+              const nextSess = updateNode(
+                sess,
+                target.assistantNodeId,
+                (n) => {
+                  const prevText = getNodeMarkdownText(n);
+                  return {
+                    ...n,
+                    parts: data.textDelta
+                      ? withMarkdownText(n.parts, prevText + data.textDelta)
+                      : n.parts,
+                    reasoning:
+                      data.resetReasoning !== undefined
+                        ? data.resetReasoning
+                        : data.reasoningDelta
+                          ? (n.reasoning ?? "") + data.reasoningDelta
+                          : n.reasoning,
+                    ephemeralImages: data.image
+                      ? [...(n.ephemeralImages ?? []), data.image]
+                      : n.ephemeralImages,
+                    ephemeralAudios: data.audio
+                      ? [...(n.ephemeralAudios ?? []), data.audio]
+                      : n.ephemeralAudios,
+                    ephemeralFiles: data.file
+                      ? [...(n.ephemeralFiles ?? []), data.file]
+                      : n.ephemeralFiles,
+                    toolActivities: data.toolActivity
+                      ? upsertToolActivity(n.toolActivities, data.toolActivity)
+                      : n.toolActivities,
+                    proposals: data.proposal
+                      ? upsertProposalList(n.proposals, data.proposal)
+                      : n.proposals,
+                    clarifications: data.clarification
+                      ? upsertClarificationList(n.clarifications, data.clarification)
+                      : n.clarifications,
+                    updatedAt: Date.now(),
+                  };
+                },
+                false,
+              );
+              return {
+                ...prev,
+                sessions: { ...prev.sessions, [target.sessionId]: nextSess },
+              };
+            });
+          }
           break;
         }
         case "host:streamDone": {
@@ -1286,6 +1473,7 @@ export function App(): JSX.Element {
           if (!target || target.requestId !== data.requestId) {
             break;
           }
+          flushPendingStreamDeltas();
           setChatStore((prev) => {
             if (prev.paperItemKey !== target.storeKey) return prev;
             const sess = prev.sessions[target.sessionId];
@@ -1326,14 +1514,18 @@ export function App(): JSX.Element {
               mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newDataUrls };
               setMediaDataUrls((prevUrls) => ({ ...prevUrls, ...newDataUrls }));
             }
-            // Flush immediately on turn completion so manual Zotero Sync uploads the completed response right away
-            postToHost({
-              channel: BRIDGE_CHANNEL,
-              type: "ui:saveChatStore",
-              store: materializedStore,
-              pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
-              immediate: true,
-            });
+            storeDirtyRef.current = false;
+            // When Host already persisted the completed stream run directly to synced storage,
+            // skip the redundant second full-store write from the UI iframe.
+            if (!data.hostPersisted) {
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:saveChatStore",
+                store: materializedStore,
+                pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
+                immediate: true,
+              });
+            }
             return materializedStore;
           });
           if (data.aborted) {
@@ -1353,6 +1545,7 @@ export function App(): JSX.Element {
           if (!target || target.requestId !== data.requestId) {
             break;
           }
+          flushPendingStreamDeltas();
           setMessageQueues((prev) =>
             pauseSessionQueue(prev, target.storeKey, target.sessionId, "error"),
           );
@@ -1387,14 +1580,16 @@ export function App(): JSX.Element {
               mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, ...newDataUrls };
               setMediaDataUrls((prevUrls) => ({ ...prevUrls, ...newDataUrls }));
             }
-            // Flush immediately on stream error too so partial generated artifacts & user uploads sync cleanly
-            postToHost({
-              channel: BRIDGE_CHANNEL,
-              type: "ui:saveChatStore",
-              store: materializedStore,
-              pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
-              immediate: true,
-            });
+            storeDirtyRef.current = false;
+            if (!data.hostPersisted) {
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:saveChatStore",
+                store: materializedStore,
+                pendingMedia: pendingMedia.length > 0 ? pendingMedia : undefined,
+                immediate: true,
+              });
+            }
             return materializedStore;
           });
           activeStreamTargetRef.current = null;
@@ -1732,6 +1927,160 @@ export function App(): JSX.Element {
           });
           break;
         }
+        case "host:runContradictionRadarPreset": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingContradictionRadarLaunch({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            focusQuery: data.focusQuery,
+            sourceLabel: data.sourceLabel,
+            matrixHints: data.matrixHints,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+          });
+          break;
+        }
+        case "host:contradictionRadarProgress": {
+          setRadarProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              completed: data.completed,
+              total: data.total,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:contradictionRadarResult": {
+          setRadarProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setPrivacyBlocked({
+              operation: "chat",
+              requestId: data.requestId,
+              providerId: data.privacyBlocked.providerId ?? "",
+              providerName: data.privacyBlocked.providerName,
+              reason: data.privacyBlocked.reason ?? "protected_item",
+              matches: data.privacyBlocked.matches,
+              localProviders: data.privacyBlocked.localProviders,
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.report
+                    ? {
+                        parts: [{ type: "markdown", text: data.markdownSummary ?? "" }],
+                        contradictionRadar: data.report,
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : {
+                        error: data.error || trRef.current("radar.failedGeneric"),
+                        errorAction: data.privacyBlocked ? "switch-local" : undefined,
+                      }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:contradictionDraftResult": {
+          setRadarDraftingByNode((prev) => {
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.draft) {
+            setRadarDraftErrorByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.error || trRef.current("radar.draftFailed"),
+            }));
+            break;
+          }
+          setRadarDraftErrorByNode((prev) => {
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode?.contradictionRadar) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  contradictionRadar: n.contradictionRadar
+                    ? {
+                        ...n.contradictionRadar,
+                        draftParagraph: data.draft,
+                        updatedAt: now,
+                      }
+                    : n.contradictionRadar,
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:contradictionExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
         case "host:ocrStatusUpdated": {
           const next = data.status;
           setOcrStatus(next);
@@ -1805,8 +2154,49 @@ export function App(): JSX.Element {
 
     return () => {
       window.removeEventListener("message", onMessage);
+      if (pendingStreamDeltasRef.current?.rafId !== null && pendingStreamDeltasRef.current) {
+        window.cancelAnimationFrame(pendingStreamDeltasRef.current.rafId);
+        pendingStreamDeltasRef.current = null;
+      }
     };
-  }, [persistStore, showTransientNotice]);
+  }, [persistStore, showTransientNotice, flushPendingStreamDeltas]);
+
+  // On-demand lazy hydration for `media_ref` visual assets (e.g. when switching to another
+  // session or sibling branch whose images were not hydrated on initial paper open).
+  useEffect(() => {
+    if (!storeReady || !chatStore.paperItemKey || activePath.length === 0) return;
+    const missingIds: string[] = [];
+    for (let i = 0; i < activePath.length; i += 1) {
+      const node = activePath[i]!;
+      for (let j = 0; j < node.parts.length; j += 1) {
+        const part = node.parts[j]!;
+        if (
+          part.type === "media_ref" &&
+          !mediaDataUrlsRef.current[part.assetId] &&
+          !requestedMediaAssetsRef.current.has(part.assetId)
+        ) {
+          requestedMediaAssetsRef.current.add(part.assetId);
+          missingIds.push(part.assetId);
+        }
+      }
+    }
+    if (missingIds.length > 0) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:requestMediaAssets",
+        storeKey: chatStore.paperItemKey,
+        scope: chatStore.paperItemKey === WORKSPACE_STORE_KEY ? "library" : scope,
+        assetIds: missingIds,
+      });
+    }
+  }, [
+    storeReady,
+    chatStore.paperItemKey,
+    scope,
+    activeSession?.id,
+    activeSession?.activeLeafId,
+    activePath,
+  ]);
 
   useEffect(() => {
     const isMac = platform === "mac";
@@ -1987,12 +2377,49 @@ export function App(): JSX.Element {
   }, []);
 
   const hasChatMessages = Boolean(activeSession && activePath.length > 0);
+  const totalPathMessages = activePath.length;
+  const hiddenMessageCount =
+    showInChatFind || totalPathMessages <= INITIAL_VISIBLE_MESSAGES + 2
+      ? 0
+      : Math.max(0, totalPathMessages - visibleMessageLimit);
+  hiddenMessageCountRef.current = hiddenMessageCount;
+  const visiblePath = useMemo(
+    () => (hiddenMessageCount > 0 ? activePath.slice(hiddenMessageCount) : activePath),
+    [activePath, hiddenMessageCount],
+  );
+  const activePathRef = useRef<ChatNode[]>(activePath);
+  activePathRef.current = activePath;
   const lastPathNode = activePath.length > 0 ? activePath[activePath.length - 1] : null;
   const lastNodeStreamPhase = lastPathNode ? (streamPhaseByNode[lastPathNode.id] ?? null) : null;
   const lastNodeScrollSignal = lastPathNode
     ? `${lastPathNode.id}:${lastPathNode.updatedAt}:${lastPathNode.parts.length}:${lastPathNode.toolActivities?.length ?? 0}:${lastPathNode.proposals?.length ?? 0}:${lastPathNode.clarifications?.length ?? 0}:${lastPathNode.ephemeralImages?.length ?? 0}:${lastPathNode.ephemeralFiles?.length ?? 0}:${lastPathNode.error ? 1 : 0}`
     : "";
   const activeScrollScopeKey = `${chatStore.paperItemKey}:${activeSession?.id ?? ""}`;
+
+  const handleLoadEarlierMessages = useCallback(() => {
+    const container = chatScrollRef.current;
+    if (container && !pendingPrependScrollRef.current) {
+      pendingPrependScrollRef.current = {
+        prevScrollHeight: container.scrollHeight,
+        prevScrollTop: container.scrollTop,
+      };
+    }
+    setVisibleMessageLimit((prev) => prev + LOAD_MORE_MESSAGES_STEP);
+  }, []);
+
+  // Preserve visual scroll position seamlessly when prepending earlier chat turns
+  useLayoutEffect(() => {
+    const saved = pendingPrependScrollRef.current;
+    if (!saved) return;
+    pendingPrependScrollRef.current = null;
+    const container = chatScrollRef.current;
+    if (!container) return;
+    const delta = container.scrollHeight - saved.prevScrollHeight;
+    if (delta > 0) {
+      container.scrollTop = saved.prevScrollTop + delta;
+      lastScrollTopRef.current = container.scrollTop;
+    }
+  }, [hiddenMessageCount]);
 
   // Track user scroll / wheel / scrollbar-drag intent so live streaming follows the bottom
   // smoothly without ever fighting a user who intentionally scrolls up to read earlier messages.
@@ -2036,6 +2463,14 @@ export function App(): JSX.Element {
       setShowScrollToBottom((prev) =>
         prev === decision.showScrollToBottom ? prev : decision.showScrollToBottom,
       );
+      if (
+        metrics.scrollTop < 100 &&
+        hiddenMessageCountRef.current > 0 &&
+        !autoFollowRef.current &&
+        !pendingPrependScrollRef.current
+      ) {
+        handleLoadEarlierMessages();
+      }
     };
 
     const onWheel = (event: WheelEvent) => {
@@ -2143,20 +2578,26 @@ export function App(): JSX.Element {
   const pendingChatNavigationRef = useRef(pendingChatNavigation);
   pendingChatNavigationRef.current = pendingChatNavigation;
 
-  // Reset auto-follow when switching papers or chat sessions (unless jumping to a search hit)
+  // Reset auto-follow & progressive window when switching papers or chat sessions (unless jumping to a search hit)
   useEffect(() => {
     if (pendingChatNavigationRef.current) return;
+    setVisibleMessageLimit(INITIAL_VISIBLE_MESSAGES);
     engageAutoFollow(false);
   }, [activeScrollScopeKey, engageAutoFollow]);
 
-  // Synchronous same-frame pin to bottom as streaming tokens, reasoning, tools, and cards commit
+  // Pin to bottom as streaming tokens, reasoning, tools, and cards commit.
+  // During streaming, coalesce scroll pinning into requestAnimationFrame to avoid forced sync layout.
   useLayoutEffect(() => {
     if (!hasChatMessages) {
       setShowScrollToBottom(false);
       return;
     }
     if (autoFollowRef.current && !isUserPointerScrollingRef.current) {
-      scrollToBottomImmediate();
+      if (isStreaming) {
+        scheduleScrollToBottom();
+      } else {
+        scrollToBottomImmediate();
+      }
     } else {
       const container = chatScrollRef.current;
       if (!container) return;
@@ -2179,36 +2620,68 @@ export function App(): JSX.Element {
     lastNodeStreamPhase,
     reasoningActiveNodeId,
     scrollToBottomImmediate,
+    scheduleScrollToBottom,
   ]);
 
   const handleScrollToBottomClick = useCallback(() => {
     engageAutoFollow(true);
   }, [engageAutoFollow]);
 
-  const chatTurnNavItems = useMemo(
-    () =>
-      extractChatTurnNavItems(activePath, {
-        imageFallback: tr("chatNav.imageTurn"),
-        turnFallback: (turnIndex) => tr("chatNav.turnFallback", { index: turnIndex }),
-      }),
-    [activePath, tr],
-  );
+  const chatTurnNavItems = useMemo(() => {
+    const next = extractChatTurnNavItems(activePath, {
+      imageFallback: tr("chatNav.imageTurn"),
+      turnFallback: (turnIndex) => tr("chatNav.turnFallback", { index: turnIndex }),
+    });
+    const prev = prevChatTurnNavItemsRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every(
+        (item, idx) =>
+          item.id === next[idx]?.id &&
+          item.turnIndex === next[idx]?.turnIndex &&
+          item.label === next[idx]?.label &&
+          item.fullText === next[idx]?.fullText,
+      )
+    ) {
+      return prev;
+    }
+    prevChatTurnNavItemsRef.current = next;
+    return next;
+  }, [activePath, tr]);
 
   const handleJumpToTurn = useCallback((nodeId: string) => {
     const container = chatScrollRef.current;
     if (!container) return;
     autoFollowRef.current = false;
-    const escaped =
-      typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(nodeId)
-        : nodeId.replace(/["\\]/g, "\\$&");
-    const el = container.querySelector<HTMLElement>(`[data-node-id="${escaped}"]`);
-    if (el) {
-      const containerRect = container.getBoundingClientRect();
-      const elRect = el.getBoundingClientRect();
-      const targetTop = Math.max(0, elRect.top - containerRect.top + container.scrollTop - 12);
-      container.scrollTo({ top: targetTop, behavior: "smooth" });
+
+    const scrollToNode = () => {
+      const c = chatScrollRef.current;
+      if (!c) return;
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(nodeId)
+          : nodeId.replace(/["\\]/g, "\\$&");
+      const el = c.querySelector<HTMLElement>(`[data-node-id="${escaped}"]`);
+      if (el) {
+        const containerRect = c.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const targetTop = Math.max(0, elRect.top - containerRect.top + c.scrollTop - 12);
+        c.scrollTo({ top: targetTop, behavior: "smooth" });
+      }
+    };
+
+    const fullPath = activePathRef.current;
+    const targetIdx = fullPath.findIndex((n) => n.id === nodeId);
+    if (targetIdx >= 0 && targetIdx < hiddenMessageCountRef.current) {
+      const neededLimit = Math.max(fullPath.length - targetIdx + 4, INITIAL_VISIBLE_MESSAGES);
+      setVisibleMessageLimit((prev) => Math.max(prev, neededLimit));
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(scrollToNode);
+      });
+    } else {
+      scrollToNode();
     }
+
     if (jumpHighlightTimerRef.current !== null) {
       window.clearTimeout(jumpHighlightTimerRef.current);
     }
@@ -2378,7 +2851,13 @@ export function App(): JSX.Element {
   }, []);
 
   const handleDownloadFile = useCallback(
-    (file: { filename: string; mimeType: string; dataUrl?: string; textContent?: string }) => {
+    (file: {
+      assetId?: string;
+      filename: string;
+      mimeType: string;
+      dataUrl?: string;
+      textContent?: string;
+    }) => {
       const hasZoteroHost = Boolean(window.parent && window.parent !== window);
       if (hasZoteroHost) {
         postToHost({
@@ -2388,6 +2867,9 @@ export function App(): JSX.Element {
           mimeType: file.mimeType,
           dataUrl: file.dataUrl,
           textContent: file.textContent,
+          assetId: file.assetId,
+          storeKey: storeRef.current.paperItemKey,
+          scope: storeRef.current.paperItemKey === WORKSPACE_STORE_KEY ? "library" : "paper",
         });
         return;
       }
@@ -2674,6 +3156,32 @@ export function App(): JSX.Element {
       type: "ui:openExtractionWindow",
     });
   }, []);
+
+  const openCitationGraphWindow = useCallback(
+    (preset?: {
+      seedItemKeys?: string[];
+      collectionKey?: string;
+      selectionMode?: "selected" | "active" | "collection";
+    }) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openCitationGraphWindow",
+        seedItemKeys: preset?.seedItemKeys,
+        collectionKey: preset?.collectionKey,
+        selectionMode:
+          preset?.selectionMode ??
+          (context.itemKey ? "active" : context.collectionKey ? "collection" : "selected"),
+      });
+    },
+    [context.itemKey, context.collectionKey],
+  );
 
   const openVisualPreviewWindow = useCallback((payload: VisualPreviewPayload) => {
     const hasZoteroHost = Boolean(window.parent && window.parent !== window);
@@ -3439,9 +3947,80 @@ export function App(): JSX.Element {
       return;
     }
 
-    // Intercept `/ocr` slash command to launch Vision OCR directly on the active PDF (FR-15.2)
+    // Intercept `/citation-graph` slash command to launch the Citation & Related-Work Graph Window (FR-18.1)
     const rawSubmitText = (overrideText ?? getComposerText()).trim();
-    const hasOcrSlashChip = (sendOptions?.overrideSlashCommands ?? activeSlashCommands).some(
+    const activeCmdsForIntercept = sendOptions?.overrideSlashCommands ?? activeSlashCommands;
+    const hasGraphSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/citation-graph" || c.toolName === "citation_graph",
+    );
+    if (hasGraphSlashChip || /^\/citation-graph(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedColKey = mentionList.find((m) => m.kind === "collection" && m.key)?.key;
+      openCitationGraphWindow({
+        seedItemKeys:
+          mentionedItemKeys.length > 0
+            ? mentionedItemKeys.slice(0, 10)
+            : context.itemKey
+              ? [context.itemKey]
+              : undefined,
+        collectionKey:
+          mentionedColKey ?? (!context.itemKey ? (context.collectionKey ?? undefined) : undefined),
+        selectionMode:
+          mentionedItemKeys.length > 0
+            ? "selected"
+            : mentionedColKey
+              ? "collection"
+              : context.itemKey
+                ? "active"
+                : context.collectionKey
+                  ? "collection"
+                  : "selected",
+      });
+      return;
+    }
+
+    // Intercept `/contradictions` slash command to run Cross-Paper Contradiction & Consensus Radar (FR-19.1)
+    const hasRadarSlashChip = activeCmdsForIntercept.some(
+      (c) =>
+        c.trigger.toLowerCase() === "/contradictions" || c.toolName === "contradiction_radar",
+    );
+    if (hasRadarSlashChip || /^\/contradictions(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      // If user is reading Paper A and types `/contradictions @PaperB`, pair them automatically
+      const resolvedItemKeys =
+        mentionedItemKeys.length === 1 &&
+        context.itemKey &&
+        !mentionedItemKeys.includes(context.itemKey)
+          ? [context.itemKey, ...mentionedItemKeys]
+          : mentionedItemKeys;
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      const focusQuery = rawSubmitText.replace(/^\/contradictions\b\s*/i, "").trim() || undefined;
+      startContradictionRadarTurn({
+        itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+        // Only pass collectionKey when explicitly @mentioned; otherwise let host prefer Library multi-select before active collection
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID,
+        focusQuery,
+        sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+      });
+      return;
+    }
+
+    // Intercept `/ocr` slash command to launch Vision OCR directly on the active PDF (FR-15.2)
+    const hasOcrSlashChip = activeCmdsForIntercept.some(
       (c) => c.trigger.toLowerCase() === "/ocr" || c.toolName === "vision_ocr",
     );
     if (hasOcrSlashChip || /^\/ocr(?:\s|$)/i.test(rawSubmitText)) {
@@ -3925,6 +4504,7 @@ export function App(): JSX.Element {
 
     if (nodeId) {
       autoFollowRef.current = false;
+      setVisibleMessageLimit(Number.MAX_SAFE_INTEGER);
       setJumpHighlightNodeId(nodeId);
       setTimeout(() => {
         const el = document.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`);
@@ -3936,11 +4516,241 @@ export function App(): JSX.Element {
     }
   }, [pendingChatNavigation, storeReady, chatStore, showTransientNotice]);
 
+  const startContradictionRadarTurn = useCallback(
+    (opts: {
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: ContradictionRadarMatrixHint[];
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+
+      const promptLabel = opts.focusQuery
+        ? opts.focusQuery
+        : opts.sourceLabel
+          ? tr("radar.defaultUserPromptWithScope", { scope: opts.sourceLabel })
+          : tr("radar.defaultUserPrompt");
+
+      const radarCmd: AttachedSlashCommand = {
+        id: "tool:contradiction_radar",
+        kind: "tool",
+        trigger: "/contradictions",
+        label: tr("radar.commandLabel"),
+        badge: "Radar",
+        toolName: "contradiction_radar",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [radarCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      setRadarProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: {
+          requestId: reqId,
+          phase: "resolving",
+          completed: 0,
+          total: 1,
+        },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runContradictionRadar",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKeys: opts.itemKeys,
+        collectionKey: opts.collectionKey,
+        libraryID: opts.libraryID ?? context.libraryID,
+        focusQuery: opts.focusQuery,
+        sourceLabel: opts.sourceLabel,
+        matrixHints: opts.matrixHints,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [activeProvider, context.libraryID, engageAutoFollow, openSettingsWindow, persistStore, showTransientNotice, tr],
+  );
+
+  // Execute queued Contradiction Radar launch (Library Actions, Collection menu, or Extraction Matrix)
+  useEffect(() => {
+    if (
+      !pendingContradictionRadarLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingContradictionRadarLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingContradictionRadarLaunch;
+    setPendingContradictionRadarLaunch(null);
+
+    const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+    const now = Date.now();
+    const sessionTitle = launch.sourceLabel
+      ? `${tr("radar.commandLabel")} — ${launch.sourceLabel}`
+      : tr("radar.commandLabel");
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", sessionTitle, now)
+      : { ...activeSession, title: sessionTitle, updatedAt: now };
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: {
+        ...chatStore.sessions,
+        [nextSess.id]: nextSess,
+      },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+    const targetSessionId = nextSess.id;
+
+    const attachedMentionContexts: AttachedMentionContext[] = launch.mentions.map((m) => ({
+      id: m.id,
+      kind: m.kind,
+      key: m.key,
+      libraryID: m.libraryID,
+      label: m.label,
+      subtitle: m.subtitle,
+      estimatedTokens: m.estimatedTokens,
+    }));
+
+    startContradictionRadarTurn({
+      itemKeys: launch.itemKeys,
+      collectionKey: launch.collectionKey,
+      libraryID: launch.libraryID,
+      focusQuery: launch.focusQuery,
+      sourceLabel: launch.sourceLabel,
+      matrixHints: launch.matrixHints,
+      attachedMentionsOverride: attachedMentionContexts,
+      overrideSessionId: targetSessionId,
+    });
+  }, [
+    pendingContradictionRadarLaunch,
+    storeReady,
+    chatStore,
+    activeSession,
+    persistStore,
+    startContradictionRadarTurn,
+    tr,
+  ]);
+
+  const handleDraftContradictionParagraph = useCallback(
+    (nodeId: string, report: ContradictionRadarReport, kind: ContradictionDraftKind) => {
+      if (!activeSession) return;
+      const reqId = createUuid();
+      setRadarDraftingByNode((prev) => ({ ...prev, [nodeId]: kind }));
+      setRadarDraftErrorByNode((prev) => {
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:draftContradictionParagraph",
+        requestId: reqId,
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        report,
+        kind,
+        overrideProviderId: activeProvider?.id,
+        overrideModel: activeProvider?.model,
+      });
+    },
+    [activeSession, activeProvider],
+  );
+
+  const handleExportContradictionRadar = useCallback(
+    (report: ContradictionRadarReport, format: ContradictionRadarExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportContradictionRadar",
+        requestId: createUuid(),
+        report,
+        format,
+      });
+    },
+    [],
+  );
+
+  const handleCancelContradictionRadar = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelContradictionRadar",
+      requestId,
+    });
+    setRadarProgressByNode((prev) => {
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
   const handleCopyAcademicFormat = useCallback(
-    (payload: { format: AcademicCopyFormat; markdown: string; citations?: CitationAnchor[] }) => {
+    (payload: {
+      format: AcademicCopyFormat;
+      markdown: string;
+      citations?: CitationAnchor[];
+      fallbackItemKeys?: string[];
+    }) => {
       const fallbackItemKeys = Array.from(
         new Set(
           [
+            ...(payload.fallbackItemKeys ?? []),
             targetStoreKey !== WORKSPACE_STORE_KEY ? targetStoreKey : undefined,
             context.itemKey ?? undefined,
           ].filter((k): k is string => Boolean(k)),
@@ -4243,6 +5053,79 @@ export function App(): JSX.Element {
     persistStore(nextStore, false);
   };
 
+  // Ref-backed stable callbacks so `memo(MessageBubble)` skips re-rendering settled messages
+  // during streaming token updates.
+  const handleSwitchBranchRef = useRef(handleSwitchBranch);
+  handleSwitchBranchRef.current = handleSwitchBranch;
+  const handleSwitchBranchStable = useCallback(
+    (nodeId: string, delta: -1 | 1) => handleSwitchBranchRef.current(nodeId, delta),
+    [],
+  );
+
+  const handleEditUserMessageRef = useRef(handleEditUserMessage);
+  handleEditUserMessageRef.current = handleEditUserMessage;
+  const handleEditUserMessageStable = useCallback(
+    (
+      nodeId: string,
+      newText: string,
+      addedImages?: DraftMediaAttachment[],
+      editOptions?: {
+        attachedMentions?: AttachedMentionContext[];
+        attachedCommands?: AttachedSlashCommand[];
+      },
+    ) => handleEditUserMessageRef.current(nodeId, newText, addedImages, editOptions),
+    [],
+  );
+
+  const handleRegenerateRef = useRef(handleRegenerate);
+  handleRegenerateRef.current = handleRegenerate;
+  const handleRegenerateStable = useCallback(
+    (nodeId: string) => handleRegenerateRef.current(nodeId),
+    [],
+  );
+
+  const handleOpenSettingsStable = useCallback(() => {
+    openSettingsWindow();
+  }, [openSettingsWindow]);
+
+  const handleOpenImportedPaperStable = useCallback(
+    (target: { itemKey: string; attachmentKey?: string; libraryID?: number }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openZoteroPaper",
+        itemKey: target.itemKey,
+        attachmentKey: target.attachmentKey,
+        libraryID: target.libraryID,
+      });
+    },
+    [],
+  );
+
+  const handleExportReplyDocxStable = useCallback(
+    (payload: { title: string; markdown: string; citations?: CitationAnchor[] }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportReviewDocx",
+        title: payload.title,
+        markdown: payload.markdown,
+        citations: payload.citations,
+      });
+    },
+    [],
+  );
+
+  const handleExportReplyMarkdownStable = useCallback(
+    (payload: { title: string; markdown: string }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportReplyMarkdown",
+        title: payload.title,
+        markdown: payload.markdown,
+      });
+    },
+    [],
+  );
+
   const handleCompactContext = useCallback(
     (isAuto = false) => {
       if (!activeSession || !activeProvider || !canCompact) {
@@ -4482,6 +5365,10 @@ export function App(): JSX.Element {
       paths,
     });
   }, []);
+
+  const handleCompactContextManual = useCallback(() => {
+    void handleCompactContext(false);
+  }, [handleCompactContext]);
 
   const handleSwitchToLocalProvider = useCallback(() => {
     const firstLocal = localProviders[0];
@@ -4890,6 +5777,14 @@ export function App(): JSX.Element {
               onClick={openExtractionWindow}
             >
               <TableIcon size={14} />
+            </button>
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={tr("sidebar.citationGraph")}
+              onClick={() => openCitationGraphWindow()}
+            >
+              <NetworkIcon size={14} />
             </button>
             <button
               ref={annotationsBtnRef}
@@ -5581,7 +6476,19 @@ export function App(): JSX.Element {
           </section>
         ) : (
           <div ref={messageListRef} class="prism-message-list">
-            {activePath.map((node, idx) => {
+            {hiddenMessageCount > 0 && (
+              <div class="prism-load-earlier-bar">
+                <button
+                  type="button"
+                  class="prism-load-earlier-btn"
+                  onClick={handleLoadEarlierMessages}
+                >
+                  {tr("chatNav.showEarlierMessages", { count: hiddenMessageCount })}
+                </button>
+              </div>
+            )}
+            {visiblePath.map((node, visibleIdx) => {
+              const idx = hiddenMessageCount + visibleIdx;
               const isLast = idx === activePath.length - 1;
               const siblingInfo = getSiblingInfo(activeSession, node.id);
               return (
@@ -5611,33 +6518,20 @@ export function App(): JSX.Element {
                     onDownloadImage={handleDownloadImage}
                     onDownloadFile={handleDownloadFile}
                     onSaveFileToZotero={handleSaveFileToZotero}
-                    onSwitchBranch={(delta) => handleSwitchBranch(node.id, delta)}
+                    onSwitchBranch={handleSwitchBranchStable}
                     onEditUserMessage={
-                      node.role === "user"
-                        ? (nextText, addedImages, editOpts) =>
-                            handleEditUserMessage(node.id, nextText, addedImages, editOpts)
-                        : undefined
+                      node.role === "user" ? handleEditUserMessageStable : undefined
                     }
                     mentionCandidates={node.role === "user" ? mentionResults : undefined}
                     mentionLoading={node.role === "user" ? mentionLoading : false}
                     onSearchMentions={node.role === "user" ? handleSearchMentions : undefined}
                     slashCommands={node.role === "user" ? ecosystemState?.slashCommands : undefined}
-                    onRegenerate={
-                      node.role === "assistant" ? () => handleRegenerate(node.id) : undefined
-                    }
-                    onOpenSettings={() => openSettingsWindow()}
-                    onCompactContext={canCompact ? () => handleCompactContext(false) : undefined}
+                    onRegenerate={node.role === "assistant" ? handleRegenerateStable : undefined}
+                    onOpenSettings={handleOpenSettingsStable}
+                    onCompactContext={canCompact ? handleCompactContextManual : undefined}
                     onSwitchToLocalProvider={handleSwitchToLocalProvider}
                     onJumpToCitation={handleJumpToCitation}
-                    onOpenImportedPaper={(target) =>
-                      postToHost({
-                        channel: BRIDGE_CHANNEL,
-                        type: "ui:openZoteroPaper",
-                        itemKey: target.itemKey,
-                        attachmentKey: target.attachmentKey,
-                        libraryID: target.libraryID,
-                      })
-                    }
+                    onOpenImportedPaper={handleOpenImportedPaperStable}
                     onApproveProposal={handleApproveProposal}
                     onRejectProposal={handleRejectProposal}
                     onUndoProposal={handleUndoProposal}
@@ -5648,27 +6542,22 @@ export function App(): JSX.Element {
                       node.role === "assistant" ? handleCopyAcademicFormat : undefined
                     }
                     onExportReplyDocx={
-                      node.role === "assistant"
-                        ? (payload) =>
-                            postToHost({
-                              channel: BRIDGE_CHANNEL,
-                              type: "ui:exportReviewDocx",
-                              title: payload.title,
-                              markdown: payload.markdown,
-                              citations: payload.citations,
-                            })
-                        : undefined
+                      node.role === "assistant" ? handleExportReplyDocxStable : undefined
                     }
                     onExportReplyMarkdown={
-                      node.role === "assistant"
-                        ? (payload) =>
-                            postToHost({
-                              channel: BRIDGE_CHANNEL,
-                              type: "ui:exportReplyMarkdown",
-                              title: payload.title,
-                              markdown: payload.markdown,
-                            })
-                        : undefined
+                      node.role === "assistant" ? handleExportReplyMarkdownStable : undefined
+                    }
+                    radarProgress={radarProgressByNode[node.id] ?? null}
+                    radarDraftingKind={radarDraftingByNode[node.id] ?? null}
+                    radarDraftError={radarDraftErrorByNode[node.id] ?? null}
+                    onDraftContradictionParagraph={
+                      node.role === "assistant" ? handleDraftContradictionParagraph : undefined
+                    }
+                    onExportContradictionRadar={
+                      node.role === "assistant" ? handleExportContradictionRadar : undefined
+                    }
+                    onCancelContradictionRadar={
+                      node.role === "assistant" ? handleCancelContradictionRadar : undefined
                     }
                   />
                 </div>

@@ -61,13 +61,13 @@ const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
  */
 export function encodeBase64(bytes: Uint8Array): string {
   if (typeof btoa === "function") {
-    let binary = "";
     const chunkSize = 0x8000;
+    const chunks: string[] = [];
     for (let i = 0; i < bytes.length; i += chunkSize) {
       const slice = bytes.subarray(i, i + chunkSize);
-      binary += String.fromCharCode(...slice);
+      chunks.push(String.fromCharCode(...slice));
     }
-    return btoa(binary);
+    return btoa(chunks.join(""));
   }
 
   let out = "";

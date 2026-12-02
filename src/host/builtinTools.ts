@@ -1802,32 +1802,46 @@ async function runBuiltinZoteroToolBody(
       .split(/\s+/)
       .filter((t) => t.length >= 2);
 
-    const ranked = pool
-      .filter(
-        (it) =>
-          it && !it.deleted && it.isRegularItem?.() && !isInternalItem(it) && !isItemProtected(it),
-      )
-      .map((it) => {
-        const title = String(it.getField?.("title") ?? "");
-        const abs = String(it.getField?.("abstractNote") ?? "");
-        const ay = formatAuthorYear(it) ?? "";
-        const tags = (it.getTags?.() ?? []).map((t) => t.tag).join(" ");
-        const hay = `${title} ${ay} ${tags} ${abs}`.toLowerCase();
-        let score = 0;
-        for (const t of terms) {
-          if (title.toLowerCase().includes(t)) score += 3;
-          else if (hay.includes(t)) score += 1;
-        }
-        return { item: it, score };
-      })
-      .filter((entry) => terms.length === 0 || entry.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+    const scored: Array<{ item: Zotero.Item; score: number }> = [];
+    let scannedPool = 0;
+    for (const it of pool) {
+      if (
+        !it ||
+        it.deleted ||
+        !it.isRegularItem?.() ||
+        isInternalItem(it) ||
+        isItemProtected(it)
+      ) {
+        continue;
+      }
+      const title = String(it.getField?.("title") ?? "");
+      const abs = String(it.getField?.("abstractNote") ?? "");
+      const ay = formatAuthorYear(it) ?? "";
+      const tags = (it.getTags?.() ?? []).map((t) => t.tag).join(" ");
+      const titleLower = title.toLowerCase();
+      const hay = `${titleLower} ${ay} ${tags} ${abs}`.toLowerCase();
+      let score = 0;
+      for (const t of terms) {
+        if (titleLower.includes(t)) score += 3;
+        else if (hay.includes(t)) score += 1;
+      }
+      if (terms.length === 0 || score > 0) {
+        scored.push({ item: it, score });
+      }
+      scannedPool += 1;
+      if (scannedPool % 150 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    }
+    const ranked = scored.sort((a, b) => b.score - a.score).slice(0, limit);
 
     const discoveredEvidence: Omit<EvidenceSource, "sourceId">[] = [];
     const results = [];
     for (const entry of ranked) {
-      const bundle = await extractPaperBundle(win, entry.item);
+      const bundle = await extractPaperBundle(win, entry.item, undefined, undefined, {
+        skipPdf2Md: true,
+        maxPages: 12,
+      });
       const bestPages = selectRelevantPagesFromBundle(bundle, query, { maxPages: 1 });
       const topPage = bestPages[0];
       if (topPage) {

@@ -77,6 +77,8 @@ const SOURCE_PRIORITY: Record<PdfExtractionSource, number> = {
 };
 
 const MAX_CACHE_ENTRIES = 24;
+const MAX_CONCURRENT_PDF_EXTRACTIONS = 2;
+
 const pageCache = new Map<
   string,
   {
@@ -86,12 +88,42 @@ const pageCache = new Map<
     pagesByNumber: Map<number, ExtractedPaperPage>;
   }
 >();
+const inFlightExtractions = new Map<string, Promise<ExtractedPaperBundle>>();
+let activePdfExtractions = 0;
+const pdfExtractionWaiters: Array<() => void> = [];
+
+async function acquirePdfExtractionSlot(): Promise<void> {
+  if (activePdfExtractions < MAX_CONCURRENT_PDF_EXTRACTIONS) {
+    activePdfExtractions += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    pdfExtractionWaiters.push(resolve);
+  });
+  activePdfExtractions += 1;
+}
+
+function releasePdfExtractionSlot(): void {
+  activePdfExtractions = Math.max(0, activePdfExtractions - 1);
+  const next = pdfExtractionWaiters.shift();
+  if (next) next();
+}
+
+export interface ExtractPaperBundleOptions {
+  /** Skip main-thread `@opendocsg/pdf2md` / `unpdf` conversion and use worker/cache sources only. */
+  skipPdf2Md?: boolean;
+  /** Cap pages read from an open PDF.js document (defaults to 40). */
+  maxPages?: number;
+  /** Optional AbortSignal to stop extraction early when switching papers. */
+  signal?: AbortSignal;
+}
 
 /**
  * Releases cached extracted PDF page text during plugin shutdown (`NFR-2`).
  */
 export function clearPaperTextCache(): void {
   pageCache.clear();
+  inFlightExtractions.clear();
 }
 
 /**
@@ -412,7 +444,11 @@ async function readPagesFromOpenPdfJs(
   focusPage?: number | null,
   requestedPages?: number[],
   maxPages = 40,
+  signal?: AbortSignal,
 ): Promise<{ pages: ExtractedPaperPage[]; totalPages: number; source: PdfExtractionSource }> {
+  if (signal?.aborted) {
+    return { pages: [], totalPages: 0, source: "metadata" };
+  }
   const pdfApp = getReaderPdfViewerApp(reader);
   let pdfDoc = getReaderPdfDocument(reader);
 
@@ -428,6 +464,9 @@ async function readPagesFromOpenPdfJs(
     } catch {
       // Fall through to fallback paths
     }
+  }
+  if (signal?.aborted) {
+    return { pages: [], totalPages: 0, source: "metadata" };
   }
 
   const numPages = Math.max(
@@ -463,8 +502,10 @@ async function readPagesFromOpenPdfJs(
     const ordered = Array.from(pageNums).sort((a, b) => a - b);
     const pages: ExtractedPaperPage[] = [];
 
-    let extractedCount = 0;
     for (const pageNum of ordered) {
+      if (signal?.aborted) {
+        break;
+      }
       try {
         let tc: { items?: ArrayLike<import("./readerAccess").PdfJsTextItemRaw | undefined> } | null =
           null;
@@ -485,11 +526,8 @@ async function readPagesFromOpenPdfJs(
       } catch (err) {
         logger.debug(`PDF.js page ${pageNum} extraction skipped: ${String(err)}`);
       }
-      extractedCount += 1;
-      // Yield periodically to keep Zotero PDF scrolling smooth (`NFR-1`)
-      if (extractedCount % 3 === 0) {
-        await yieldFrame();
-      }
+      // Yield every page to keep Zotero PDF scrolling & tab switching responsive (`NFR-1`)
+      await yieldFrame();
     }
 
     if (pages.length > 0) {
@@ -674,185 +712,290 @@ export async function extractPaperBundle(
   item: Zotero.Item,
   focusPage?: number | null,
   requestedPages?: number[],
+  options?: ExtractPaperBundleOptions,
 ): Promise<ExtractedPaperBundle> {
   const { paper, attachment } = resolvePrimaryAttachment(item);
-  const paperTitle = String(paper.getField?.("title") ?? "Untitled paper").trim();
-  const authorYear = formatAuthorYear(paper);
+  const skipPdf2Md = Boolean(options?.skipPdf2Md);
+  const maxPages = options?.maxPages ?? 40;
+  const signal = options?.signal;
 
-  let pages: ExtractedPaperPage[] = [];
-  let totalPages = 0;
-  let extractionSource: PdfExtractionSource = "metadata";
+  // Deduplicate concurrent extractions of the same attachment & mode so simultaneous chats,
+  // OCR inspections, and Tier-2 indexing never double-parse the same PDF on the main thread.
+  const canDedup = Boolean(attachment && (!requestedPages || requestedPages.length === 0) && !signal);
+  const dedupKey = attachment
+    ? `${attachment.key}|${skipPdf2Md ? "fast" : "full"}|${maxPages}`
+    : "";
+  if (canDedup) {
+    const existing = inFlightExtractions.get(dedupKey);
+    if (existing) {
+      return existing;
+    }
+  }
 
-  if (attachment) {
-    const openReader = findReaderForAttachment(win, attachment.id);
-    const cached = pageCache.get(attachment.key);
-    const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 5 * 60_000);
-    // Upgrade cache if an open PDF.js reader is now available and cache came from a low-fidelity fallback
-    const needsUpgrade = Boolean(
-      openReader && cached && SOURCE_PRIORITY[cached.source] < SOURCE_PRIORITY.pdfjs,
-    );
-    const requiredPages = [
-      ...(focusPage && focusPage >= 1 ? [Math.round(focusPage)] : []),
-      ...(requestedPages ?? []).map((p) => Math.round(p)).filter((p) => p >= 1),
-    ];
-    const allRequiredCovered = requiredPages.every((p) => Boolean(cached?.pagesByNumber.has(p)));
+  const run = async (): Promise<ExtractedPaperBundle> => {
+    const paperTitle = String(paper.getField?.("title") ?? "Untitled paper").trim();
+    const authorYear = formatAuthorYear(paper);
 
-    if (cacheValid && cached && !needsUpgrade && allRequiredCovered) {
-      pages = Array.from(cached.pagesByNumber.values()).sort((a, b) => a.pageNumber - b.pageNumber);
-      totalPages = cached.totalPages || pages.length;
-      extractionSource = cached.source;
-    } else {
-      let freshlyRead: ExtractedPaperPage[] = [];
-      let freshSource: PdfExtractionSource = "metadata";
-      let freshTotal = 0;
+    let pages: ExtractedPaperPage[] = [];
+    let totalPages = 0;
+    let extractionSource: PdfExtractionSource = "metadata";
 
-      const docType = getReaderDocumentType(openReader, attachment);
+    if (attachment && !signal?.aborted) {
+      const openReader = findReaderForAttachment(win, attachment.id);
+      const cached = pageCache.get(attachment.key);
+      const cacheValid = Boolean(cached && Date.now() - cached.cachedAt < 5 * 60_000);
+      // Upgrade cache if an open PDF.js reader is now available and cache came from a low-fidelity fallback
+      const needsUpgrade = Boolean(
+        !skipPdf2Md &&
+          openReader &&
+          cached &&
+          cached.source !== "metadata" &&
+          SOURCE_PRIORITY[cached.source] < SOURCE_PRIORITY.pdfjs,
+      );
+      const requiredPages = [
+        ...(focusPage && focusPage >= 1 ? [Math.round(focusPage)] : []),
+        ...(requestedPages ?? []).map((p) => Math.round(p)).filter((p) => p >= 1),
+      ];
+      const allRequiredCovered =
+        cached?.source === "metadata" ||
+        requiredPages.every((p) => Boolean(cached?.pagesByNumber.has(p)));
 
-      if (docType === "pdf") {
-        // 0. Prefer validated local Vision OCR cache when present (FR-15.3): feeds chat context,
-        //    `read_paper_pages`, inline citations, and local Semantic Index automatically.
-        const ocrRecord = await readCachedOcrForAttachment(attachment);
-        const ocrPages: ExtractedPaperPage[] = ocrRecord
-          ? Object.values(ocrRecord.pages)
-              .sort((a, b) => a.pageNumber - b.pageNumber)
-              .map((p) => ({
-                pageNumber: p.pageNumber,
-                pageIndex: Math.max(0, p.pageNumber - 1),
-                text: p.text,
-              }))
-          : [];
-        const ocrCoversWholePdf = Boolean(
-          ocrRecord && ocrRecord.totalPages > 0 && ocrPages.length >= ocrRecord.totalPages,
-        );
-
-        if (ocrCoversWholePdf && ocrRecord) {
-          freshlyRead = ocrPages;
-          freshSource = "vision_ocr";
-          freshTotal = Math.max(ocrRecord.totalPages, ocrPages.length);
-        } else {
-          // Primary off-the-shelf LLM-tailored Markdown processor (`@opendocsg/pdf2md` + `unpdf`)
-          const mdRes = await readPagesWithPdf2Md(attachment);
-          if (mdRes.pages.length > 0) {
-            freshlyRead = mdRes.pages;
-            freshSource = "pdf2md";
-            freshTotal = mdRes.totalPages;
-          }
-
-          if (freshlyRead.length === 0 && openReader) {
-            const res = await readPagesFromOpenPdfJs(openReader, focusPage, requiredPages);
-            freshlyRead = res.pages;
-            freshSource = res.source;
-            freshTotal = res.totalPages;
-          }
-          if (freshlyRead.length === 0) {
-            const workerRes = await readPagesFromPdfWorker(attachment);
-            if (workerRes.pages.length > 0) {
-              freshlyRead = workerRes.pages;
-              freshSource = "pdfworker";
-              freshTotal = workerRes.totalPages;
-            }
-          }
-
-          // Overlay any partial Vision OCR pages on top of native text-layer pages
-          if (ocrPages.length > 0 && ocrRecord) {
-            const mergedByNum = new Map<number, ExtractedPaperPage>();
-            for (const p of freshlyRead) mergedByNum.set(p.pageNumber, p);
-            for (const p of ocrPages) mergedByNum.set(p.pageNumber, p);
-            freshlyRead = Array.from(mergedByNum.values()).sort(
-              (a, b) => a.pageNumber - b.pageNumber,
-            );
-            freshSource = "vision_ocr";
-            freshTotal = Math.max(freshTotal, ocrRecord.totalPages, freshlyRead.length);
-          }
-        }
-      } else {
-        // EPUB & HTML Web Snapshot extraction (FR-12.3): live reader DOM -> HTML snapshot file -> Zotero fulltext cache
-        if (openReader) {
-          const domPages = extractReaderDomDocumentPages(openReader);
-          if (domPages.length > 0) {
-            freshlyRead = domPages;
-            freshSource = "reader_dom";
-            freshTotal = domPages.length;
-          }
-        }
-        if (freshlyRead.length === 0 && docType === "snapshot") {
-          const htmlPages = await readPagesFromHtmlSnapshotFile(attachment);
-          if (htmlPages.length > 0) {
-            freshlyRead = htmlPages;
-            freshSource = "html_snapshot";
-            freshTotal = htmlPages.length;
-          }
-        }
-      }
-      if (freshlyRead.length === 0) {
-        const cachePages = await readPagesFromZoteroFulltextCache(attachment);
-        if (cachePages.length > 0) {
-          freshlyRead = cachePages;
-          freshSource = "fulltext_cache";
-          freshTotal = cachePages.length;
-        }
-      }
-
-      if (freshlyRead.length > 0) {
-        pages = mergePagesIntoCache(
-          attachment.key,
-          freshlyRead,
-          freshSource,
-          Math.max(freshTotal, freshlyRead.length),
-        );
-        const updated = pageCache.get(attachment.key);
-        totalPages = updated?.totalPages ?? Math.max(freshTotal, pages.length);
-        extractionSource = updated?.source ?? freshSource;
-      } else if (cacheValid && cached) {
+      if (cacheValid && cached && !needsUpgrade && allRequiredCovered) {
         pages = Array.from(cached.pagesByNumber.values()).sort(
           (a, b) => a.pageNumber - b.pageNumber,
         );
         totalPages = cached.totalPages || pages.length;
         extractionSource = cached.source;
+      } else {
+        await acquirePdfExtractionSlot();
+        try {
+          if (!signal?.aborted) {
+            let freshlyRead: ExtractedPaperPage[] = [];
+            let freshSource: PdfExtractionSource = "metadata";
+            let freshTotal = 0;
+
+            const docType = getReaderDocumentType(openReader, attachment);
+
+            if (docType === "pdf") {
+              // 0. Prefer validated local Vision OCR cache when present (FR-15.3)
+              const ocrRecord = await readCachedOcrForAttachment(attachment);
+              const ocrPages: ExtractedPaperPage[] = ocrRecord
+                ? Object.values(ocrRecord.pages)
+                    .sort((a, b) => a.pageNumber - b.pageNumber)
+                    .map((p) => ({
+                      pageNumber: p.pageNumber,
+                      pageIndex: Math.max(0, p.pageNumber - 1),
+                      text: p.text,
+                    }))
+                : [];
+              const ocrCoversWholePdf = Boolean(
+                ocrRecord && ocrRecord.totalPages > 0 && ocrPages.length >= ocrRecord.totalPages,
+              );
+
+              if (ocrCoversWholePdf && ocrRecord) {
+                freshlyRead = ocrPages;
+                freshSource = "vision_ocr";
+                freshTotal = Math.max(ocrRecord.totalPages, ocrPages.length);
+              } else if (skipPdf2Md) {
+                // Fast non-blocking worker/cache pipeline (never runs main-thread `pdf2md`/`unpdf`):
+                if (openReader && !signal?.aborted) {
+                  const res = await readPagesFromOpenPdfJs(
+                    openReader,
+                    focusPage,
+                    requiredPages,
+                    maxPages,
+                    signal,
+                  );
+                  freshlyRead = res.pages;
+                  freshSource = res.source;
+                  freshTotal = res.totalPages;
+                }
+                if (freshlyRead.length === 0 && !signal?.aborted) {
+                  const cachePages = await readPagesFromZoteroFulltextCache(attachment);
+                  if (cachePages.length > 0) {
+                    freshlyRead = cachePages;
+                    freshSource = "fulltext_cache";
+                    freshTotal = cachePages.length;
+                  }
+                }
+                if (freshlyRead.length === 0 && !signal?.aborted) {
+                  const workerRes = await readPagesFromPdfWorker(attachment);
+                  if (workerRes.pages.length > 0) {
+                    freshlyRead = workerRes.pages;
+                    freshSource = "pdfworker";
+                    freshTotal = workerRes.totalPages;
+                  }
+                }
+                if (ocrPages.length > 0 && ocrRecord) {
+                  const mergedByNum = new Map<number, ExtractedPaperPage>();
+                  for (const p of freshlyRead) mergedByNum.set(p.pageNumber, p);
+                  for (const p of ocrPages) mergedByNum.set(p.pageNumber, p);
+                  freshlyRead = Array.from(mergedByNum.values()).sort(
+                    (a, b) => a.pageNumber - b.pageNumber,
+                  );
+                  freshSource = "vision_ocr";
+                  freshTotal = Math.max(freshTotal, ocrRecord.totalPages, freshlyRead.length);
+                }
+              } else {
+                // Full LLM Markdown mode: try `@opendocsg/pdf2md` -> open PDF.js -> PDFWorker
+                if (!signal?.aborted) {
+                  const mdRes = await readPagesWithPdf2Md(attachment);
+                  if (mdRes.pages.length > 0) {
+                    freshlyRead = mdRes.pages;
+                    freshSource = "pdf2md";
+                    freshTotal = mdRes.totalPages;
+                  }
+                }
+
+                if (freshlyRead.length === 0 && openReader && !signal?.aborted) {
+                  const res = await readPagesFromOpenPdfJs(
+                    openReader,
+                    focusPage,
+                    requiredPages,
+                    maxPages,
+                    signal,
+                  );
+                  freshlyRead = res.pages;
+                  freshSource = res.source;
+                  freshTotal = res.totalPages;
+                }
+                if (freshlyRead.length === 0 && !signal?.aborted) {
+                  const workerRes = await readPagesFromPdfWorker(attachment);
+                  if (workerRes.pages.length > 0) {
+                    freshlyRead = workerRes.pages;
+                    freshSource = "pdfworker";
+                    freshTotal = workerRes.totalPages;
+                  }
+                }
+
+                // Overlay any partial Vision OCR pages on top of native text-layer pages
+                if (ocrPages.length > 0 && ocrRecord) {
+                  const mergedByNum = new Map<number, ExtractedPaperPage>();
+                  for (const p of freshlyRead) mergedByNum.set(p.pageNumber, p);
+                  for (const p of ocrPages) mergedByNum.set(p.pageNumber, p);
+                  freshlyRead = Array.from(mergedByNum.values()).sort(
+                    (a, b) => a.pageNumber - b.pageNumber,
+                  );
+                  freshSource = "vision_ocr";
+                  freshTotal = Math.max(freshTotal, ocrRecord.totalPages, freshlyRead.length);
+                }
+              }
+            } else {
+              // EPUB & HTML Web Snapshot extraction (FR-12.3): live reader DOM -> HTML snapshot file -> Zotero fulltext cache
+              if (openReader) {
+                const domPages = extractReaderDomDocumentPages(openReader);
+                if (domPages.length > 0) {
+                  freshlyRead = domPages;
+                  freshSource = "reader_dom";
+                  freshTotal = domPages.length;
+                }
+              }
+              if (freshlyRead.length === 0 && docType === "snapshot" && !signal?.aborted) {
+                const htmlPages = await readPagesFromHtmlSnapshotFile(attachment);
+                if (htmlPages.length > 0) {
+                  freshlyRead = htmlPages;
+                  freshSource = "html_snapshot";
+                  freshTotal = htmlPages.length;
+                }
+              }
+            }
+            if (freshlyRead.length === 0 && !signal?.aborted) {
+              const cachePages = await readPagesFromZoteroFulltextCache(attachment);
+              if (cachePages.length > 0) {
+                freshlyRead = cachePages;
+                freshSource = "fulltext_cache";
+                freshTotal = cachePages.length;
+              }
+            }
+
+            if (freshlyRead.length > 0) {
+              pages = mergePagesIntoCache(
+                attachment.key,
+                freshlyRead,
+                freshSource,
+                Math.max(freshTotal, freshlyRead.length),
+              );
+              const updated = pageCache.get(attachment.key);
+              totalPages = updated?.totalPages ?? Math.max(freshTotal, pages.length);
+              extractionSource = updated?.source ?? freshSource;
+            } else if (cacheValid && cached) {
+              pages = Array.from(cached.pagesByNumber.values()).sort(
+                (a, b) => a.pageNumber - b.pageNumber,
+              );
+              totalPages = cached.totalPages || pages.length;
+              extractionSource = cached.source;
+            } else if (!signal?.aborted) {
+              // Cache negative (scanned/empty-text) result so switching back to a scanned PDF
+              // does not re-parse the entire file from scratch (cleared on Vision OCR completion).
+              pageCache.set(attachment.key, {
+                cachedAt: Date.now(),
+                source: "metadata",
+                totalPages: freshTotal,
+                pagesByNumber: new Map(),
+              });
+              totalPages = freshTotal;
+              extractionSource = "metadata";
+            }
+          }
+        } finally {
+          releasePdfExtractionSlot();
+        }
       }
     }
-  }
 
-  // Always fall back to abstract / metadata on Page 1 if no PDF text exists yet
-  if (pages.length === 0) {
-    const safeField = (field: string): string => {
-      try {
-        return String(paper.getField?.(field) ?? "").trim();
-      } catch {
-        return "";
+    // Always fall back to abstract / metadata on Page 1 if no PDF text exists yet
+    if (pages.length === 0) {
+      const safeField = (field: string): string => {
+        try {
+          return String(paper.getField?.(field) ?? "").trim();
+        } catch {
+          return "";
+        }
+      };
+      const abs = safeField("abstractNote");
+      const venue =
+        safeField("publicationTitle") ||
+        safeField("proceedingsTitle") ||
+        safeField("conferenceName") ||
+        safeField("repository") ||
+        safeField("bookTitle");
+      const fallbackText = [
+        paperTitle,
+        authorYear ? `Authors/Year: ${authorYear}` : "",
+        venue ? `Venue: ${venue}` : "",
+        abs ? `Abstract: ${abs}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      if (fallbackText) {
+        pages = [{ pageNumber: 1, pageIndex: 0, text: fallbackText }];
+        totalPages = Math.max(totalPages, 1);
+        extractionSource = "metadata";
       }
-    };
-    const abs = safeField("abstractNote");
-    const venue =
-      safeField("publicationTitle") ||
-      safeField("proceedingsTitle") ||
-      safeField("conferenceName") ||
-      safeField("repository") ||
-      safeField("bookTitle");
-    const fallbackText = [
+    }
+
+    return {
+      itemKey: paper.key,
+      attachmentKey: attachment?.key,
       paperTitle,
-      authorYear ? `Authors/Year: ${authorYear}` : "",
-      venue ? `Venue: ${venue}` : "",
-      abs ? `Abstract: ${abs}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (fallbackText) {
-      pages = [{ pageNumber: 1, pageIndex: 0, text: fallbackText }];
-      totalPages = Math.max(totalPages, 1);
-      extractionSource = "metadata";
-    }
+      authorYear,
+      totalPages: totalPages || pages.length,
+      extractionSource,
+      pages,
+    };
+  };
+
+  if (!canDedup) {
+    return run();
   }
 
-  return {
-    itemKey: paper.key,
-    attachmentKey: attachment?.key,
-    paperTitle,
-    authorYear,
-    totalPages: totalPages || pages.length,
-    extractionSource,
-    pages,
-  };
+  const promise = run().finally(() => {
+    if (inFlightExtractions.get(dedupKey) === promise) {
+      inFlightExtractions.delete(dedupKey);
+    }
+  });
+  inFlightExtractions.set(dedupKey, promise);
+  return promise;
 }
 
 function tokenizeQuery(query: string): string[] {
@@ -1139,17 +1282,22 @@ export async function buildTurnEvidenceCatalog(
           ? await itemsApi.getAll(libraryID, true, false, false)
           : [];
       const queryTerms = tokenizeQuery(options.userQuery);
-      const scored = allTop
-        .filter((it) => it && !it.deleted && it.isRegularItem?.() && !isPrismInternal(it))
-        .map((it) => {
-          const hay = [
-            String(it.getField?.("title") ?? ""),
-            String(it.getField?.("abstractNote") ?? ""),
-            formatAuthorYear(it) ?? "",
-          ].join(" ");
-          return { item: it, score: scoreTextForQuery(hay, queryTerms) };
-        })
-        .sort((a, b) => b.score - a.score);
+      const scored: Array<{ item: Zotero.Item; score: number }> = [];
+      let scanned = 0;
+      for (const it of allTop) {
+        if (!it || it.deleted || !it.isRegularItem?.() || isPrismInternal(it)) continue;
+        const hay = [
+          String(it.getField?.("title") ?? ""),
+          String(it.getField?.("abstractNote") ?? ""),
+          formatAuthorYear(it) ?? "",
+        ].join(" ");
+        scored.push({ item: it, score: scoreTextForQuery(hay, queryTerms) });
+        scanned += 1;
+        if (scanned % 150 === 0) {
+          await yieldFrame();
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
 
       for (const entry of scored.slice(0, 8)) {
         if (queryTerms.length === 0 || entry.score > 0) {
@@ -1217,6 +1365,8 @@ export async function buildTurnEvidenceCatalog(
       win,
       paper,
       isActivePaper ? options.context.currentPage : null,
+      undefined,
+      crossPaper ? { skipPdf2Md: true, maxPages: 16 } : undefined,
     );
 
     let chosenPages: ExtractedPaperPage[];

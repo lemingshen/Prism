@@ -209,13 +209,21 @@ import {
 } from "./builtinTools";
 import { chatSearchIndexManager } from "./chatSearchIndexManager";
 import {
+  computeTitleSimilarity,
+  normalizeGraphDoi,
+  normalizeGraphTitle,
+} from "../core/citationGraph";
+import {
   chatStoreManager,
+  PRISM_BRIEF_TAG,
   PRISM_CHAT_FILENAME,
   PRISM_CHAT_MEDIA_PREFIX,
   PRISM_CHAT_MEDIA_TAG,
   PRISM_CHAT_STORE_TAG,
   PRISM_WORKSPACE_TAG,
 } from "./chatStore";
+import { citationGraphManager } from "./citationGraphManager";
+import { contradictionRadarManager } from "./contradictionRadarManager";
 import { detectReadingContext } from "./contextDetector";
 import { extractionManager } from "./extractionManager";
 import {
@@ -310,6 +318,7 @@ interface PanelSlot {
   loadedLibraryID?: number;
   hydratedMediaKeys?: Set<string>;
   lastStoreFingerprint?: string;
+  missedLiveStreamDeltas?: boolean;
   disposers: Array<() => void>;
 }
 
@@ -394,6 +403,13 @@ export class SidebarHost {
   private historyWin: Window | null = null;
   private extractionWin: Window | null = null;
   private extractionViewerWin: Window | null = null;
+  private graphWin: Window | null = null;
+  private pendingGraphPreset: {
+    seedItemKeys?: string[];
+    collectionKey?: string;
+    mode?: import("../core/types").CitationGraphMode;
+    selectionMode?: "selected" | "active" | "collection";
+  } | null = null;
   private currentExtractionViewerTableId: string | null = null;
   private currentExtractionViewerTitle: string | null = null;
   private previewWin: Window | null = null;
@@ -441,6 +457,7 @@ export class SidebarHost {
   private modelsRefreshPromise: Promise<void> | null = null;
   private mountRetryTimer: number | null = null;
   private pollTimer: number | null = null;
+  private contextRefreshTimer: number | null = null;
   private notifierId: string | null = null;
   private externalSyncTimer: number | null = null;
   private readonly pendingExternalSyncStoreKeys = new Set<string>();
@@ -449,6 +466,18 @@ export class SidebarHost {
   private lastActivePaperKey: string | null = null;
   private ocrInspectTimer: number | null = null;
   private ocrInspectSeq = 0;
+  private ocrInspectAbort: AbortController | null = null;
+  private readonly loadStoreSeqByWin = new WeakMap<Window, number>();
+  private readonly pendingDeltaBuffers = new Map<
+    string,
+    {
+      replyWin: Window;
+      storeKey?: string;
+      textDelta: string;
+      reasoningDelta: string;
+      timer: number | null;
+    }
+  >();
   private pendingOcrTriggerItemKey: { itemKey: string; libraryID?: number } | null = null;
   private externalFileDragActiveUntil = 0;
   private isHoveringTabBarDuringDrag = false;
@@ -501,6 +530,17 @@ export class SidebarHost {
     mentions: MentionCandidate[];
     totalSelected: number;
     cappedAt: number;
+  } | null = null;
+
+  private pendingContradictionPreset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+    targetStoreKey: string;
+    mentions: MentionCandidate[];
   } | null = null;
 
   private pendingExtractionPreset: {
@@ -577,6 +617,7 @@ export class SidebarHost {
         this.syncHistoryWindowTitle();
         this.syncExtractionWindowTitle();
         this.syncExtractionViewerWindowTitle();
+        this.syncGraphWindowTitle();
         this.syncUpdatePromptWindowTitle();
         this.broadcastProviders();
       }),
@@ -818,6 +859,30 @@ export class SidebarHost {
       return;
     }
 
+    if (action.kind === "citation_graph") {
+      const seedItemKeys = items.map((it) => it.key).filter(Boolean).slice(0, 10);
+      this.openCitationGraphWindow({
+        seedItemKeys,
+        selectionMode: "selected",
+      });
+      return;
+    }
+
+    if (action.kind === "contradiction_radar") {
+      const targetItems = items.slice(0, 30);
+      const mentions = targetItems
+        .slice(0, 15)
+        .map((it) => buildMentionCandidateFromItem(it))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+      this.launchContradictionRadar({
+        itemKeys: targetItems.map((it) => it.key).filter(Boolean),
+        libraryID: targetItems[0]?.libraryID,
+        sourceLabel: `${targetItems.length} selected papers`,
+        mentions,
+      });
+      return;
+    }
+
     const MAX_ACTION_PAPERS = 15;
     const first = items[0]!;
     const firstTitle = String(first.getField?.("title") ?? "").trim();
@@ -935,34 +1000,76 @@ export class SidebarHost {
       this.win.clearTimeout(this.ocrInspectTimer);
       this.ocrInspectTimer = null;
     }
+    if (this.ocrInspectAbort) {
+      try {
+        this.ocrInspectAbort.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.ocrInspectAbort = null;
+    }
     if (!itemKey) {
       this.broadcastOcrStatus(null);
+      return;
+    }
+    if (!options?.requestConfirm && !this.isCurrentTabSlotVisible()) {
       return;
     }
     const seq = ++this.ocrInspectSeq;
     const run = () => {
       this.ocrInspectTimer = null;
+      if (seq !== this.ocrInspectSeq && !options?.requestConfirm) return;
+      if (!options?.requestConfirm && !this.isCurrentTabSlotVisible()) return;
+      const controller = new AbortController();
+      this.ocrInspectAbort = controller;
       void pdfOcrManager
         .inspectPaperOcrStatus(this.win, itemKey, libraryID, {
           requestConfirm: options?.requestConfirm,
           modelsByProvider: this.getModelsByProviderRecord(),
+          signal: controller.signal,
         })
         .then((status) => {
+          if (this.ocrInspectAbort === controller) {
+            this.ocrInspectAbort = null;
+          }
+          if (controller.signal.aborted) return;
           if (seq !== this.ocrInspectSeq && !options?.requestConfirm) return;
           this.broadcastOcrStatus(status);
         })
         .catch((err) => {
+          if (this.ocrInspectAbort === controller) {
+            this.ocrInspectAbort = null;
+          }
+          if (controller.signal.aborted) return;
           logger.debug(`Background Vision OCR inspection failed: ${formatZoteroError(err)}`);
         });
     };
     if (options?.immediate) {
       run();
     } else {
-      this.ocrInspectTimer = this.win.setTimeout(run, 260);
+      this.ocrInspectTimer = this.win.setTimeout(run, 550);
     }
   }
 
   public destroy(): void {
+    if (this.contextRefreshTimer !== null) {
+      this.win.clearTimeout(this.contextRefreshTimer);
+      this.contextRefreshTimer = null;
+    }
+    if (this.ocrInspectAbort) {
+      try {
+        this.ocrInspectAbort.abort();
+      } catch {
+        // Ignore
+      }
+      this.ocrInspectAbort = null;
+    }
+    for (const buf of this.pendingDeltaBuffers.values()) {
+      if (buf.timer !== null) {
+        this.win.clearTimeout(buf.timer);
+      }
+    }
+    this.pendingDeltaBuffers.clear();
     if (this.historyRefreshTimer !== null) {
       this.win.clearTimeout(this.historyRefreshTimer);
       this.historyRefreshTimer = null;
@@ -1014,6 +1121,18 @@ export class SidebarHost {
     this.pendingExtractionViewerState = null;
     this.currentExtractionViewerTableId = null;
     this.currentExtractionViewerTitle = null;
+    citationGraphManager.cancelAllBuilds();
+    contradictionRadarManager.cancelAll();
+    this.pendingContradictionPreset = null;
+    if (this.graphWin && !this.graphWin.closed) {
+      try {
+        this.graphWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.graphWin = null;
+    this.pendingGraphPreset = null;
     if (this.previewWin && !this.previewWin.closed) {
       try {
         this.previewWin.close();
@@ -1367,6 +1486,19 @@ export class SidebarHost {
     }
   }
 
+  private syncGraphWindowTitle(): void {
+    const graphWin = this.getGraphWindow();
+    if (graphWin && !graphWin.closed) {
+      try {
+        if (graphWin.document) {
+          graphWin.document.title = t(this.getResolvedUiLocale(), "graph.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
   private syncExtractionViewerWindowTitle(
     matrixTitle?: string | null,
     tableId?: string | null,
@@ -1406,7 +1538,11 @@ export class SidebarHost {
     this.mountLibrarySlot();
     this.bindExternalFileDragTabGuard();
 
-    if (this.slots.size < 2 && this.mountRetryTimer === null) {
+    const zWin = this.win as Window & { Zotero_Tabs?: { selectedType?: string } };
+    const needRetry =
+      !this.slots.has("library") ||
+      (zWin.Zotero_Tabs?.selectedType === "reader" && !this.slots.has("reader"));
+    if (needRetry && this.mountRetryTimer === null) {
       let attempts = 0;
       this.mountRetryTimer = this.win.setInterval(() => {
         attempts += 1;
@@ -1691,6 +1827,14 @@ export class SidebarHost {
     this.startContextPoll();
 
     if (slot.uiReady) {
+      if (slot.missedLiveStreamDeltas && slot.loadedStoreKey && slot.iframe?.contentWindow) {
+        slot.missedLiveStreamDeltas = false;
+        void this.handleLoadChatStore(
+          slot.iframe.contentWindow,
+          slot.loadedStoreKey,
+          slot.loadedScope ?? (slot.loadedStoreKey === WORKSPACE_STORE_KEY ? "library" : "paper"),
+        );
+      }
       this.flushPendingAttachments(slot);
       this.focusSlotInput(slot);
     }
@@ -1720,6 +1864,11 @@ export class SidebarHost {
       }
     }
     return false;
+  }
+
+  private isCurrentTabSlotVisible(): boolean {
+    const slot = this.getCurrentSlot();
+    return Boolean(slot && slot.active && !this.isSlotPaneCollapsed(slot));
   }
 
   private ensureSlotIframeLoaded(slot: PanelSlot): void {
@@ -1953,6 +2102,45 @@ export class SidebarHost {
     }
   }
 
+  private getGraphWindow(): Window | null {
+    if (this.graphWin && !this.graphWin.closed) {
+      return this.graphWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (
+            candidate &&
+            !candidate.closed &&
+            String(candidate.location?.href ?? "").includes(
+              `chrome://${PLUGIN_REF}/content/graph.html`,
+            )
+          ) {
+            this.graphWin = candidate;
+            return candidate;
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
   private getPreviewWindow(): Window | null {
     if (this.previewWin && !this.previewWin.closed) {
       return this.previewWin;
@@ -2056,6 +2244,10 @@ export class SidebarHost {
       const replyWin = this.getExtractionViewerWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
     }
+    if (sourceKind === "graph") {
+      const replyWin = this.getGraphWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
     if (sourceKind === "preview") {
       const replyWin = this.getPreviewWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
@@ -2086,6 +2278,10 @@ export class SidebarHost {
       const extractionViewerWin = this.getExtractionViewerWindow();
       if (extractionViewerWin && extractionViewerWin === source) {
         return { replyWin: extractionViewerWin };
+      }
+      const graphWin = this.getGraphWindow();
+      if (graphWin && graphWin === source) {
+        return { replyWin: graphWin };
       }
       const previewWin = this.getPreviewWindow();
       if (previewWin && previewWin === source) {
@@ -2322,6 +2518,8 @@ export class SidebarHost {
               void this.sendExtractionCatalogToWindow(replyWin);
             } else if (this.isExtractionViewerWindow(replyWin)) {
               void this.sendExtractionViewerStateToWindow(replyWin);
+            } else if (replyWin === this.getGraphWindow()) {
+              void this.sendGraphCatalogToWindow(replyWin);
             } else if (replyWin === this.getPreviewWindow() && this.pendingVisualPreview) {
               this.postToWindow(replyWin, {
                 channel: BRIDGE_CHANNEL,
@@ -2346,6 +2544,11 @@ export class SidebarHost {
             }
           } else if (this.isExtractionViewerWindow(replyWin)) {
             const shellWin = this.getExtractionViewerWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
+          } else if (replyWin === this.getGraphWindow()) {
+            const shellWin = this.getGraphWindow();
             if (shellWin && !shellWin.closed) {
               shellWin.close();
             }
@@ -2381,6 +2584,105 @@ export class SidebarHost {
           this.openExtractionWindow({
             selectionMode: data.selectionMode,
             preselectedItemKeys: data.preselectedItemKeys,
+          });
+          break;
+        }
+        case "ui:openCitationGraphWindow": {
+          this.openCitationGraphWindow({
+            seedItemKeys: data.seedItemKeys,
+            collectionKey: data.collectionKey,
+            mode: data.mode,
+            selectionMode: data.selectionMode,
+          });
+          break;
+        }
+        case "ui:graphReady": {
+          this.syncGraphWindowTitle();
+          this.sendInitPayloadToWindow(replyWin);
+          void this.sendGraphCatalogToWindow(replyWin);
+          break;
+        }
+        case "ui:buildCitationGraph": {
+          void this.handleBuildCitationGraph(replyWin, data);
+          break;
+        }
+        case "ui:cancelCitationGraph": {
+          citationGraphManager.cancelBuild(data.requestId);
+          break;
+        }
+        case "ui:graphInspectNode": {
+          void this.handleGraphInspectNode(
+            replyWin,
+            data.requestId,
+            data.nodeId,
+            data.itemKey,
+            data.libraryID,
+          );
+          break;
+        }
+        case "ui:graphProposeImport": {
+          void this.handleGraphProposeImport(replyWin, data);
+          break;
+        }
+        case "ui:graphCommitImport": {
+          void this.handleGraphCommitImport(replyWin, data);
+          break;
+        }
+        case "ui:graphUndoImport": {
+          void this.handleGraphUndoImport(replyWin, data);
+          break;
+        }
+        case "ui:graphOpenInChat": {
+          void this.handleGraphOpenInChat(data.itemKeys, Boolean(data.compare), data.libraryID);
+          break;
+        }
+        case "ui:graphAddToExtraction": {
+          if (data.itemKeys.length > 0) {
+            this.openExtractionWindow({
+              selectionMode: "selected",
+              preselectedItemKeys: data.itemKeys,
+            });
+          }
+          break;
+        }
+        case "ui:runContradictionRadar": {
+          void this.handleRunContradictionRadar(replyWin, data);
+          break;
+        }
+        case "ui:cancelContradictionRadar": {
+          contradictionRadarManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:draftContradictionParagraph": {
+          void this.handleDraftContradictionParagraph(replyWin, data);
+          break;
+        }
+        case "ui:exportContradictionRadar": {
+          void this.handleExportContradictionRadar(replyWin, data);
+          break;
+        }
+        case "ui:launchContradictionRadarFromExtraction": {
+          const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+          const libId =
+            data.libraryID ??
+            ctx.libraryID ??
+            (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+          const mentions: MentionCandidate[] = [];
+          if (typeof Zotero !== "undefined") {
+            for (const key of data.itemKeys.slice(0, 15)) {
+              const it = Zotero.Items.getByLibraryAndKey(libId, key);
+              if (it && !it.deleted && it.isRegularItem?.()) {
+                const m = buildMentionCandidateFromItem(it);
+                if (m) mentions.push(m);
+              }
+            }
+          }
+          this.launchContradictionRadar({
+            itemKeys: data.itemKeys.slice(0, 30),
+            libraryID: libId,
+            sourceLabel: data.sourceLabel || `${data.itemKeys.length} papers from Extraction Matrix`,
+            matrixHints: data.matrixHints,
+            mentions,
           });
           break;
         }
@@ -2484,6 +2786,7 @@ export class SidebarHost {
           this.syncHistoryWindowTitle();
           this.syncExtractionWindowTitle();
           this.syncExtractionViewerWindowTitle();
+          this.syncGraphWindowTitle();
           this.broadcastProviders();
           break;
         }
@@ -2677,6 +2980,9 @@ export class SidebarHost {
             mimeType: data.mimeType,
             dataUrl: data.dataUrl,
             textContent: data.textContent,
+            assetId: data.assetId,
+            storeKey: data.storeKey,
+            scope: data.scope,
           });
           break;
         }
@@ -3543,8 +3849,45 @@ export class SidebarHost {
           void this.handleLoadChatStore(replyWin, data.storeKey, data.scope);
           break;
         }
+        case "ui:requestMediaAssets": {
+          void (async () => {
+            try {
+              const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+              const loaded = await chatStoreManager.loadStore(
+                data.storeKey,
+                data.scope,
+                this.getStorageMode(),
+                ctx.libraryID,
+                { hydrateMedia: "none" },
+              );
+              const mediaDataUrls = await chatStoreManager.hydrateSpecificAssets(
+                data.storeKey,
+                loaded.store,
+                data.assetIds,
+                ctx.libraryID,
+              );
+              if (Object.keys(mediaDataUrls).length > 0) {
+                const slot = this.findSlotByWindow(replyWin);
+                if (slot && slot.loadedStoreKey === data.storeKey) {
+                  const keys = new Set(slot.hydratedMediaKeys ?? []);
+                  for (const k of Object.keys(mediaDataUrls)) keys.add(k);
+                  slot.hydratedMediaKeys = keys;
+                }
+                this.postToWindow(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:mediaAssetsLoaded",
+                  storeKey: data.storeKey,
+                  mediaDataUrls,
+                });
+              }
+            } catch (err) {
+              logger.debug(`Lazy media hydration skipped for ${data.storeKey}: ${formatZoteroError(err)}`);
+            }
+          })();
+          break;
+        }
         case "ui:saveChatStore": {
-          const ctx = detectReadingContext(this.win);
+          const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
           const slotForSave = this.findSlotByWindow(replyWin);
           if (slotForSave && slotForSave.loadedStoreKey === data.store.paperItemKey) {
             const mediaKeys = new Set(slotForSave.hydratedMediaKeys ?? []);
@@ -3572,12 +3915,14 @@ export class SidebarHost {
             ctx.libraryID,
             { localOnly: Boolean(data.localOnly) },
           );
-          this.scheduleHistoryWindowRefresh();
+          if (!data.localOnly) {
+            this.scheduleHistoryWindowRefresh();
+          }
           break;
         }
         case "ui:deleteChatHistory": {
           void (async () => {
-            const ctx = detectReadingContext(this.win);
+            const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
             const { purgedItem, finalStore } = await chatStoreManager.deleteSessionAndSync(
               data.store,
               this.getStorageMode(),
@@ -3605,6 +3950,7 @@ export class SidebarHost {
                     finalStore.paperItemKey === WORKSPACE_STORE_KEY ? "library" : "paper",
                     this.getStorageMode(),
                     ctx.libraryID,
+                    { hydrateMedia: "active-visuals" },
                   )
                 ).mediaDataUrls;
             // Broadcast to all other open slots (and also replyWin if reconciliation merged remote sessions)
@@ -3745,7 +4091,7 @@ export class SidebarHost {
           break;
         }
         case "ui:openZoteroPaper": {
-          if (this.isAnyExtractionWindow(replyWin)) {
+          if (this.isAnyExtractionWindow(replyWin) || replyWin === this.getGraphWindow()) {
             try {
               this.win.focus();
             } catch {
@@ -4218,6 +4564,9 @@ export class SidebarHost {
       mimeType?: string;
       dataUrl?: string;
       textContent?: string;
+      assetId?: string;
+      storeKey?: string;
+      scope?: ChatScope;
     },
   ): Promise<void> {
     try {
@@ -4234,7 +4583,19 @@ export class SidebarHost {
             bytes = new TextEncoder().encode(decodeURIComponent(body));
           }
         }
-      } else if (typeof payload.textContent === "string") {
+      }
+      if ((!bytes || bytes.byteLength === 0) && payload.assetId && payload.storeKey) {
+        const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+        bytes = await chatStoreManager.readStoredMediaBytes(
+          payload.storeKey,
+          payload.scope ?? (payload.storeKey === WORKSPACE_STORE_KEY ? "library" : "paper"),
+          payload.assetId,
+          payload.mimeType ?? "application/octet-stream",
+          payload.filename,
+          ctx.libraryID,
+        );
+      }
+      if ((!bytes || bytes.byteLength === 0) && typeof payload.textContent === "string") {
         bytes = new TextEncoder().encode(payload.textContent);
       }
 
@@ -4406,6 +4767,7 @@ export class SidebarHost {
             payload.scope,
             storageMode,
             libraryID,
+            { hydrateMedia: "none" },
           );
           const { store: nextStore, changed } = attachProposalToNodeInStore(
             loaded.store,
@@ -4420,11 +4782,15 @@ export class SidebarHost {
               [],
               false,
               (status) => {
-                this.broadcastStreamMessage(replyWin, {
-                  channel: BRIDGE_CHANNEL,
-                  type: "host:chatSyncStatus",
-                  status,
-                });
+                this.broadcastStreamMessage(
+                  replyWin,
+                  {
+                    channel: BRIDGE_CHANNEL,
+                    type: "host:chatSyncStatus",
+                    status,
+                  },
+                  storeKey,
+                );
               },
               libraryID,
             );
@@ -5236,14 +5602,19 @@ export class SidebarHost {
           textDelta: finalText,
         });
         this.activeStreams.delete(request.requestId);
-        this.broadcastStreamMessage(replyWin, {
-          channel: BRIDGE_CHANNEL,
-          type: "host:streamDone",
-          requestId: request.requestId,
-          model: profile.model,
-          aborted: false,
-          finalText,
-        });
+        this.broadcastStreamMessage(
+          replyWin,
+          {
+            channel: BRIDGE_CHANNEL,
+            type: "host:streamDone",
+            requestId: request.requestId,
+            model: profile.model,
+            aborted: false,
+            finalText,
+            hostPersisted: Boolean(directStreamRun),
+          },
+          directStreamRun?.storeKey,
+        );
         if (directStreamRun) {
           this.queueBackgroundStreamSave(directStreamRun.storeKey, async () => {
             const storageMode = this.getStorageMode();
@@ -5252,6 +5623,7 @@ export class SidebarHost {
               directStreamRun.scope,
               storageMode,
               directStreamRun.libraryID,
+              { hydrateMedia: "none" },
             );
             const updated = applyCompletedStreamToStore(loaded.store, directStreamRun, {
               finalText,
@@ -6284,15 +6656,20 @@ export class SidebarHost {
                   },
                   onProposalCreated: (proposal) => {
                     setStreamPhase(null);
+                    this.flushCoalescedStreamDelta(request.requestId);
                     if (streamRun) {
                       streamRun.proposals = upsertProposalList(streamRun.proposals, proposal);
                     }
-                    this.broadcastStreamMessage(replyWin, {
-                      channel: BRIDGE_CHANNEL,
-                      type: "host:streamDelta",
-                      requestId: request.requestId,
-                      proposal,
-                    });
+                    this.broadcastStreamMessage(
+                      replyWin,
+                      {
+                        channel: BRIDGE_CHANNEL,
+                        type: "host:streamDelta",
+                        requestId: request.requestId,
+                        proposal,
+                      },
+                      streamRun?.storeKey,
+                    );
                   },
                   onAwaitProposalApproval: (proposal) => {
                     setStreamPhase(null);
@@ -6343,12 +6720,17 @@ export class SidebarHost {
                         clarification,
                       );
                     }
-                    this.broadcastStreamMessage(replyWin, {
-                      channel: BRIDGE_CHANNEL,
-                      type: "host:streamDelta",
-                      requestId: request.requestId,
-                      clarification,
-                    });
+                    this.flushCoalescedStreamDelta(request.requestId);
+                    this.broadcastStreamMessage(
+                      replyWin,
+                      {
+                        channel: BRIDGE_CHANNEL,
+                        type: "host:streamDelta",
+                        requestId: request.requestId,
+                        clarification,
+                      },
+                      streamRun?.storeKey,
+                    );
 
                     if (controller.signal.aborted) {
                       const cancelled: ClarificationRequest = {
@@ -6391,7 +6773,7 @@ export class SidebarHost {
                     });
                   },
                   onLibraryMutated: () => {
-                    this.pushContext(true);
+                    this.pushContext(false);
                   },
                   onGenerateImage: imageGenProfile
                     ? async ({ prompt, aspectRatio, caption }) => {
@@ -6485,6 +6867,24 @@ export class SidebarHost {
               }
               setStreamPhase(phase);
             },
+            onAttemptReset: (committedReasoning) => {
+              this.flushCoalescedStreamDelta(request.requestId);
+              markStreamReasoningEnd();
+              if (streamRun) {
+                streamRun.reasoning = committedReasoning;
+              }
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  resetReasoning: committedReasoning,
+                  statusPhase: "connecting_model",
+                },
+                streamRun?.storeKey,
+              );
+            },
             onDiagnostic: (evt) => {
               const stepTag = typeof evt.step === "number" ? `step=${evt.step}` : "step=0";
               if (evt.kind === "retry") {
@@ -6499,31 +6899,37 @@ export class SidebarHost {
             },
             onReasoningStart: () => {
               markStreamReasoningStart();
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                reasoningStarted: true,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  reasoningStarted: true,
+                },
+                streamRun?.storeKey,
+              );
             },
             onReasoningEnd: () => {
+              this.flushCoalescedStreamDelta(request.requestId);
               markStreamReasoningEnd();
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                reasoningEnded: true,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  reasoningEnded: true,
+                },
+                streamRun?.storeKey,
+              );
             },
             onReasoningDelta: (reasoningDelta) => {
               markStreamReasoningStart();
               if (streamRun) {
                 streamRun.reasoning += reasoningDelta;
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
+              this.queueCoalescedStreamDelta(replyWin, request.requestId, streamRun?.storeKey, {
                 reasoningDelta,
               });
             },
@@ -6538,15 +6944,13 @@ export class SidebarHost {
                 if (streamRun) {
                   streamRun.text += safeDelta;
                 }
-                this.broadcastStreamMessage(replyWin, {
-                  channel: BRIDGE_CHANNEL,
-                  type: "host:streamDelta",
-                  requestId: request.requestId,
+                this.queueCoalescedStreamDelta(replyWin, request.requestId, streamRun?.storeKey, {
                   textDelta: safeDelta,
                 });
               }
             },
             onImageOutput: (rawImage) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               const image = {
                 ...rawImage,
                 assetId: rawImage.assetId || `img-${createUuid().slice(0, 12)}`,
@@ -6556,14 +6960,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.ephemeralImages.push(image);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                image,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  image,
+                },
+                streamRun?.storeKey,
+              );
             },
             onAudioOutput: (rawAudio) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               const audio = {
                 ...rawAudio,
                 assetId: rawAudio.assetId || `aud-${createUuid().slice(0, 12)}`,
@@ -6571,14 +6980,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.ephemeralAudios.push(audio);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                audio,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  audio,
+                },
+                streamRun?.storeKey,
+              );
             },
             onFileOutput: (rawFile) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               const file = {
                 ...rawFile,
                 assetId: rawFile.assetId || `file-${createUuid().slice(0, 12)}`,
@@ -6588,14 +7002,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.ephemeralFiles = [...(streamRun.ephemeralFiles ?? []), file];
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                file,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  file,
+                },
+                streamRun?.storeKey,
+              );
             },
             onServerToolActivity: (toolActivity) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               if (toolActivity.status === "running") {
                 setStreamPhase(null);
                 markStreamReasoningEnd();
@@ -6603,14 +7022,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, toolActivity);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                toolActivity,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  toolActivity,
+                },
+                streamRun?.storeKey,
+              );
             },
             onToolStart: (call) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               setStreamPhase(null);
               markStreamReasoningEnd();
               const act = {
@@ -6624,14 +7048,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                toolActivity: act,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  toolActivity: act,
+                },
+                streamRun?.storeKey,
+              );
             },
             onToolDone: (call, toolResult) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               const act = {
                 id: call.id,
                 name: call.name,
@@ -6643,14 +7072,19 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                toolActivity: act,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  toolActivity: act,
+                },
+                streamRun?.storeKey,
+              );
             },
             onToolFallback: (reason) => {
+              this.flushCoalescedStreamDelta(request.requestId);
               logger.debug(`Tool schema rejected by ${profile.name}; retrying without tools: ${reason}`);
               const act = {
                 id: `tool-fallback-${request.requestId}`,
@@ -6661,12 +7095,16 @@ export class SidebarHost {
               if (streamRun) {
                 streamRun.toolActivities = upsertToolActivity(streamRun.toolActivities, act);
               }
-              this.broadcastStreamMessage(replyWin, {
-                channel: BRIDGE_CHANNEL,
-                type: "host:streamDelta",
-                requestId: request.requestId,
-                toolActivity: act,
-              });
+              this.broadcastStreamMessage(
+                replyWin,
+                {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:streamDelta",
+                  requestId: request.requestId,
+                  toolActivity: act,
+                },
+                streamRun?.storeKey,
+              );
             },
           },
         });
@@ -6903,6 +7341,7 @@ export class SidebarHost {
               zItem,
               requested?.[0] ?? null,
               requested,
+              { skipPdf2Md: true, maxPages: 24 },
             );
             const pageMap = new Map(bundle.pages.map((p) => [p.pageNumber, p.text]));
             for (const cit of citationsNeedingQuotes) {
@@ -6993,20 +7432,26 @@ export class SidebarHost {
         });
       }
 
+      this.flushCoalescedStreamDelta(request.requestId);
       logger.debug(
         `Chat request finished: model="${profile.model}", effort="${request.reasoningEffort ?? "default"}", outputTokens=${result.usage?.outputTokens ?? 0}, citations=${citations.length}, webSources=${result.webSources?.length ?? 0}`,
       );
-      this.broadcastStreamMessage(replyWin, {
-        channel: BRIDGE_CHANNEL,
-        type: "host:streamDone",
-        requestId: request.requestId,
-        usage: result.usage,
-        reasoningDurationMs: result.reasoningDurationMs,
-        model: profile.model,
-        aborted: result.aborted,
-        finalText: finalMarkdown,
-        citations: citations.length > 0 ? citations : undefined,
-      });
+      this.broadcastStreamMessage(
+        replyWin,
+        {
+          channel: BRIDGE_CHANNEL,
+          type: "host:streamDone",
+          requestId: request.requestId,
+          usage: result.usage,
+          reasoningDurationMs: result.reasoningDurationMs,
+          model: profile.model,
+          aborted: result.aborted,
+          finalText: finalMarkdown,
+          citations: citations.length > 0 ? citations : undefined,
+          hostPersisted: Boolean(streamRun),
+        },
+        streamRun?.storeKey,
+      );
 
       if (streamRun) {
         this.queueBackgroundStreamSave(streamRun.storeKey, async () => {
@@ -7016,6 +7461,7 @@ export class SidebarHost {
             streamRun.scope,
             storageMode,
             streamRun.libraryID,
+            { hydrateMedia: "none" },
           );
           const updated = applyCompletedStreamToStore(loaded.store, streamRun, {
             finalText: finalMarkdown,
@@ -7039,6 +7485,7 @@ export class SidebarHost {
         });
       }
     } catch (err) {
+      this.flushCoalescedStreamDelta(request.requestId);
       markStreamReasoningEnd();
       this.activeStreams.delete(request.requestId);
 
@@ -7046,14 +7493,19 @@ export class SidebarHost {
       const code = err instanceof ProviderRequestError ? err.code : "unknown";
       const action = err instanceof ProviderRequestError ? err.action : undefined;
       const message = redactSecrets(err instanceof Error ? err.message : String(err));
-      this.broadcastStreamMessage(replyWin, {
-        channel: BRIDGE_CHANNEL,
-        type: "host:streamError",
-        requestId: request.requestId,
-        code,
-        action,
-        error: message,
-      });
+      this.broadcastStreamMessage(
+        replyWin,
+        {
+          channel: BRIDGE_CHANNEL,
+          type: "host:streamError",
+          requestId: request.requestId,
+          code,
+          action,
+          error: message,
+          hostPersisted: Boolean(streamRun),
+        },
+        streamRun?.storeKey,
+      );
 
       if (streamRun) {
         this.queueBackgroundStreamSave(streamRun.storeKey, async () => {
@@ -7063,6 +7515,7 @@ export class SidebarHost {
             streamRun.scope,
             storageMode,
             streamRun.libraryID,
+            { hydrateMedia: "none" },
           );
           const updated = applyFailedStreamToStore(loaded.store, streamRun, {
             error: message,
@@ -7083,6 +7536,7 @@ export class SidebarHost {
         });
       }
     } finally {
+      this.clearCoalescedStreamDelta(request.requestId);
       this.activeRequests.delete(request.requestId);
       this.activeStreams.delete(request.requestId);
       for (const [clarId, entry] of Array.from(this.pendingClarifications.entries())) {
@@ -8036,17 +8490,96 @@ export class SidebarHost {
     });
   }
 
-  private broadcastStreamMessage(replyWin: Window, message: HostToUiMessage): void {
+  private queueCoalescedStreamDelta(
+    replyWin: Window,
+    requestId: string,
+    storeKey: string | undefined,
+    chunk: { textDelta?: string; reasoningDelta?: string },
+  ): void {
+    let buf = this.pendingDeltaBuffers.get(requestId);
+    if (!buf) {
+      buf = {
+        replyWin,
+        storeKey,
+        textDelta: "",
+        reasoningDelta: "",
+        timer: null,
+      };
+      this.pendingDeltaBuffers.set(requestId, buf);
+    }
+    if (chunk.textDelta) buf.textDelta += chunk.textDelta;
+    if (chunk.reasoningDelta) buf.reasoningDelta += chunk.reasoningDelta;
+
+    if (buf.timer === null) {
+      buf.timer = this.win.setTimeout(() => {
+        this.flushCoalescedStreamDelta(requestId);
+      }, 40);
+    }
+  }
+
+  private flushCoalescedStreamDelta(requestId: string): void {
+    const buf = this.pendingDeltaBuffers.get(requestId);
+    if (!buf) return;
+    if (buf.timer !== null) {
+      this.win.clearTimeout(buf.timer);
+      buf.timer = null;
+    }
+    const textDelta = buf.textDelta;
+    const reasoningDelta = buf.reasoningDelta;
+    buf.textDelta = "";
+    buf.reasoningDelta = "";
+    if (!textDelta && !reasoningDelta) return;
+    this.broadcastStreamMessage(
+      buf.replyWin,
+      {
+        channel: BRIDGE_CHANNEL,
+        type: "host:streamDelta",
+        requestId,
+        ...(textDelta ? { textDelta } : {}),
+        ...(reasoningDelta ? { reasoningDelta } : {}),
+      },
+      buf.storeKey,
+    );
+  }
+
+  private clearCoalescedStreamDelta(requestId: string): void {
+    const buf = this.pendingDeltaBuffers.get(requestId);
+    if (!buf) return;
+    if (buf.timer !== null) {
+      this.win.clearTimeout(buf.timer);
+    }
+    this.pendingDeltaBuffers.delete(requestId);
+  }
+
+  private broadcastStreamMessage(
+    replyWin: Window,
+    message: HostToUiMessage,
+    targetStoreKey?: string,
+  ): void {
     const delivered = new Set<Window>();
+    const currentSlot = this.getCurrentSlot();
     for (const slot of this.slots.values()) {
       const win = slot.iframe?.contentWindow;
-      if (slot.uiReady && win) {
-        delivered.add(win);
-        this.postToWindow(win, message);
+      if (!slot.uiReady || !win) continue;
+      // When targetStoreKey is known, skip slots viewing a different paper or inactive hidden slots
+      // so background concurrent agents never wake unrelated iframes with cross-iframe postMessages.
+      if (targetStoreKey && slot.loadedStoreKey && slot.loadedStoreKey !== targetStoreKey) {
+        continue;
       }
+      const isVisible =
+        slot.active && slot === currentSlot && !this.isSlotPaneCollapsed(slot);
+      if (targetStoreKey && !isVisible && message.type === "host:streamDelta") {
+        slot.missedLiveStreamDeltas = true;
+        continue;
+      }
+      delivered.add(win);
+      this.postToWindow(win, message);
     }
     if (replyWin && !delivered.has(replyWin)) {
-      this.postToWindow(replyWin, message);
+      const replySlot = this.findSlotByWindow(replyWin);
+      if (!replySlot) {
+        this.postToWindow(replyWin, message);
+      }
     }
   }
 
@@ -8076,6 +8609,7 @@ export class SidebarHost {
         scope,
         storageMode,
         target.libraryID,
+        { hydrateMedia: "none" },
       );
       const { store: nextStore, changed } = replaceProposalInStore(loaded.store, proposal);
       if (changed) {
@@ -8085,11 +8619,15 @@ export class SidebarHost {
           [],
           false,
           (status) => {
-            this.broadcastStreamMessage(replyWin, {
-              channel: BRIDGE_CHANNEL,
-              type: "host:chatSyncStatus",
-              status,
-            });
+            this.broadcastStreamMessage(
+              replyWin,
+              {
+                channel: BRIDGE_CHANNEL,
+                type: "host:chatSyncStatus",
+                status,
+              },
+              storeKey,
+            );
           },
           target.libraryID,
         );
@@ -8102,19 +8640,28 @@ export class SidebarHost {
     storeKey: string,
     scope: "paper" | "collection" | "library",
   ): Promise<void> {
+    const loadSeq = (this.loadStoreSeqByWin.get(replyWin) ?? 0) + 1;
+    this.loadStoreSeqByWin.set(replyWin, loadSeq);
     try {
       const pendingSave = this.pendingStreamSaves.get(storeKey);
       if (pendingSave) {
         await pendingSave;
       }
+      if (this.loadStoreSeqByWin.get(replyWin) !== loadSeq) {
+        return;
+      }
       const storageMode = this.getStorageMode();
-      const ctx = detectReadingContext(this.win);
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
       const { store, mergedConflict, mediaDataUrls } = await chatStoreManager.loadStore(
         storeKey,
         scope,
         storageMode,
         ctx.libraryID,
+        { hydrateMedia: "active-visuals" },
       );
+      if (this.loadStoreSeqByWin.get(replyWin) !== loadSeq) {
+        return;
+      }
       const activeRun = this.findActiveStreamByStoreKey(storeKey);
       const streamHydrated = activeRun ? overlayActiveStreamOnStore(store, activeRun) : store;
       const reconciled = reconcileStoreProposals(streamHydrated, (proposalId) => ({
@@ -8137,6 +8684,7 @@ export class SidebarHost {
         slotForReply.loadedScope = scope;
         slotForReply.loadedLibraryID = ctx.libraryID;
         slotForReply.hydratedMediaKeys = new Set(Object.keys(mediaDataUrls));
+        slotForReply.missedLiveStreamDeltas = false;
         slotForReply.lastStoreFingerprint = this.computeStoreFingerprint(
           reconciled.store,
           slotForReply.hydratedMediaKeys,
@@ -8609,6 +9157,10 @@ export class SidebarHost {
     if (extractionViewerWin) {
       this.postToWindow(extractionViewerWin, payload);
     }
+    const graphWin = this.getGraphWindow();
+    if (graphWin) {
+      this.postToWindow(graphWin, payload);
+    }
     const previewWin = this.getPreviewWindow();
     if (previewWin) {
       this.postToWindow(previewWin, payload);
@@ -8722,11 +9274,23 @@ export class SidebarHost {
   }
 
   private bindContextObservers(): void {
-    const refresh = () => {
-      this.tryMountSlots();
-      if (this.hasAnyActiveSlot()) {
-        this.pushContext(false);
+    const scheduleRefresh = (mountSlots: boolean) => {
+      if (this.isUnmounted) return;
+      if (mountSlots) {
+        this.tryMountSlots();
       }
+      if (!this.isCurrentTabSlotVisible()) {
+        return;
+      }
+      if (this.contextRefreshTimer !== null) {
+        this.win.clearTimeout(this.contextRefreshTimer);
+      }
+      this.contextRefreshTimer = this.win.setTimeout(() => {
+        this.contextRefreshTimer = null;
+        if (!this.isUnmounted && this.isCurrentTabSlotVisible()) {
+          this.pushContext(false);
+        }
+      }, 90);
     };
 
     try {
@@ -8738,9 +9302,14 @@ export class SidebarHost {
             ids: Array<number | string>,
             extraData?: Record<string, unknown>,
           ) => {
-            refresh();
-            if (type === "item") {
+            if (type === "tab") {
+              scheduleRefresh(true);
+            } else if (type === "item") {
               this.inspectNotifierItemEventsForExternalSync(event, ids, extraData);
+              // Ignore Prism's own chat/media writes so saves don't trigger redundant context refreshes
+              if (!chatStoreManager.isSelfWriteActive()) {
+                scheduleRefresh(false);
+              }
             }
           },
         },
@@ -8751,7 +9320,13 @@ export class SidebarHost {
       logger.error(err, "Failed to register context notifier");
     }
 
-    const onSelect = () => refresh();
+    const onSelect = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase() ?? "";
+      // Ignore text-selection events inside inputs/textareas/browsers outside Zotero trees/tabs
+      if (tag === "input" || tag === "textarea") return;
+      scheduleRefresh(false);
+    };
     this.win.addEventListener("select", onSelect, true);
     this.disposers.push(() => this.win.removeEventListener("select", onSelect, true));
   }
@@ -8862,7 +9437,7 @@ export class SidebarHost {
           this.pendingExternalSyncStoreKeys.add(WORKSPACE_STORE_KEY);
           this.pendingExternalSyncSawDelete = true;
           shouldSchedule = true;
-        } else if (parentKey) {
+        } else if (looksPrismItem && parentKey) {
           if (item?.parentItem?.hasTag?.(PRISM_WORKSPACE_TAG)) {
             this.pendingExternalSyncStoreKeys.add(WORKSPACE_STORE_KEY);
           } else {
@@ -8870,7 +9445,7 @@ export class SidebarHost {
           }
           this.pendingExternalSyncSawDelete = true;
           shouldSchedule = true;
-        } else if (looksPrismItem || !oldMeta) {
+        } else if (looksPrismItem || (!oldMeta && !item)) {
           this.pendingExternalSyncSawDelete = true;
           shouldSchedule = true;
         }
@@ -8882,13 +9457,18 @@ export class SidebarHost {
       if (!item || item.deleted) continue;
 
       const filename = String(item.attachmentFilename ?? "");
-      const isPrismItem =
+      // Avoid calling synchronous `item.getNote()` on ordinary user notes during bulk syncs
+      const hasKnownPrismTag =
         Boolean(item.hasTag?.(PRISM_CHAT_STORE_TAG)) ||
         Boolean(item.hasTag?.(PRISM_CHAT_MEDIA_TAG)) ||
-        Boolean(item.hasTag?.(PRISM_WORKSPACE_TAG)) ||
+        Boolean(item.hasTag?.(PRISM_WORKSPACE_TAG));
+      const isPrismItem =
+        hasKnownPrismTag ||
         (Boolean(item.isAttachment?.()) &&
           (filename === PRISM_CHAT_FILENAME || filename.startsWith(PRISM_CHAT_MEDIA_PREFIX))) ||
-        (Boolean(item.isNote?.()) &&
+        (ids.length <= 10 &&
+          Boolean(item.isNote?.()) &&
+          !item.hasTag?.(PRISM_BRIEF_TAG) &&
           String(item.getNote?.() ?? "").includes("data-prism-payload"));
 
       if (!isPrismItem) continue;
@@ -8947,6 +9527,7 @@ export class SidebarHost {
           scope,
           storageMode,
           slot.loadedLibraryID,
+          { hydrateMedia: "active-visuals" },
         );
         const loadedMediaKeys = new Set(Object.keys(loaded.mediaDataUrls));
         const fingerprint = this.computeStoreFingerprint(loaded.store, loadedMediaKeys);
@@ -8970,19 +9551,36 @@ export class SidebarHost {
       }
     }
 
+    // Incrementally update ONLY affected store keys instead of full-library index rebuilds
     const historyWin = this.getHistoryWindow();
-    const shouldRebuildIndex =
-      affectedStoreKeys.size > 0 || anySlotChanged || Boolean(historyWin && !historyWin.closed);
-    if (shouldRebuildIndex) {
+    if (historyWin && !historyWin.closed && (affectedStoreKeys.size > 0 || anySlotChanged || sawDelete)) {
       try {
-        if (historyWin && !historyWin.closed) {
-          await this.sendHistoryOverviewToWindow(historyWin, this.lastHistoryQuery, undefined, true);
-        } else {
-          await chatSearchIndexManager.rebuildIndex();
-        }
+        await this.sendHistoryOverviewToWindow(historyWin, this.lastHistoryQuery, undefined, true);
       } catch (err) {
-        logger.debug(`External sync search index refresh skipped: ${String(err)}`);
+        logger.debug(`External sync history refresh skipped: ${String(err)}`);
       }
+    } else if (affectedStoreKeys.size > 0) {
+      for (const storeKey of affectedStoreKeys) {
+        if (chatStoreManager.hasPendingLocalWrite(storeKey)) continue;
+        try {
+          const scope: ChatScope = storeKey === WORKSPACE_STORE_KEY ? "library" : "paper";
+          const loaded = await chatStoreManager.loadStore(storeKey, scope, storageMode, undefined, {
+            hydrateMedia: "none",
+          });
+          const hasAnyMsgs = Object.values(loaded.store.sessions).some(
+            (s) => Object.keys(s.nodes).length > 0,
+          );
+          if (hasAnyMsgs) {
+            await chatSearchIndexManager.indexStore(loaded.store);
+          } else if (sawDelete) {
+            await chatSearchIndexManager.removeStore(storeKey);
+          }
+        } catch {
+          // Non-fatal incremental sync update
+        }
+      }
+    } else if (sawDelete) {
+      void chatSearchIndexManager.rebuildIndex().catch(() => {});
     }
   }
 
@@ -9014,6 +9612,10 @@ export class SidebarHost {
       if (extractionViewerWin) {
         this.postToWindow(extractionViewerWin, payload);
       }
+      const graphWin = this.getGraphWindow();
+      if (graphWin) {
+        this.postToWindow(graphWin, payload);
+      }
       const previewWin = this.getPreviewWindow();
       if (previewWin) {
         this.postToWindow(previewWin, payload);
@@ -9031,7 +9633,10 @@ export class SidebarHost {
       return;
     }
     this.pollTimer = this.win.setInterval(() => {
-      if (this.hasAnyActiveSlot()) {
+      // Only poll for page/location changes when the current tab's Prism slot is active & visible
+      // on a Reader tab (Library changes are handled immediately by select + Notifier observers).
+      const zWin = this.win as Window & { Zotero_Tabs?: { selectedType?: string } };
+      if (zWin.Zotero_Tabs?.selectedType === "reader" && this.isCurrentTabSlotVisible()) {
         this.pushContext(false);
       }
     }, 1000);
@@ -9044,9 +9649,24 @@ export class SidebarHost {
     }
   }
 
+  private buildLightweightContextKey(context: ReadingContextSnapshot): string {
+    return [
+      context.source,
+      context.itemKey ?? "",
+      context.attachmentKey ?? "",
+      context.libraryID ?? "",
+      context.collectionKey ?? "",
+      context.currentPage ?? "",
+      context.totalPages ?? "",
+      context.sectionLabel ?? "",
+      context.locationCfi ?? "",
+      context.title ?? "",
+    ].join("|");
+  }
+
   private sendInitPayloadToWindow(targetWin: Window): void {
-    const context = detectReadingContext(this.win);
-    this.lastContextKey = JSON.stringify(context);
+    const context = detectReadingContext(this.win, { includeViewportPassage: false });
+    this.lastContextKey = this.buildLightweightContextKey(context);
 
     const currentVersion = Zotero.Prism?.data.info?.version ?? "1.0.0";
     const activeProvIdForMeta = providerStore.getActiveProviderId();
@@ -9135,8 +9755,8 @@ export class SidebarHost {
         immediate: true,
         requestConfirm: true,
       });
-    } else if (context.itemKey) {
-      this.scheduleOcrInspection(context.itemKey, context.libraryID, { immediate: true });
+    } else if (context.itemKey && this.isCurrentTabSlotVisible()) {
+      this.scheduleOcrInspection(context.itemKey, context.libraryID, { immediate: false });
     }
 
     if (targetWin === this.settingsWin && this.pendingSettingsPreset) {
@@ -9181,12 +9801,18 @@ export class SidebarHost {
   }
 
   private pushContext(force: boolean): void {
-    const context = detectReadingContext(this.win);
-    const serialized = JSON.stringify(context);
+    // Skip expensive `.textLayer` `getBoundingClientRect()` reflows during polling & navigation;
+    // live viewport passages are extracted lazily on demand inside `handleSendChat`.
+    const context = detectReadingContext(this.win, { includeViewportPassage: false });
+    const serialized = this.buildLightweightContextKey(context);
     if (!force && serialized === this.lastContextKey) {
       return;
     }
     this.lastContextKey = serialized;
+    const targetSlotKind: SlotKind = context.source === "reader" ? "reader" : "library";
+    const targetSlot = this.slots.get(targetSlotKind);
+    const targetVisible = Boolean(targetSlot?.active && !this.isSlotPaneCollapsed(targetSlot));
+
     const nextPaperKey = context.itemKey ?? null;
     if (nextPaperKey !== this.lastActivePaperKey) {
       this.lastActivePaperKey = nextPaperKey;
@@ -9194,12 +9820,13 @@ export class SidebarHost {
         exceptPaperKey: nextPaperKey ?? undefined,
         fetchImpl: this.getNonStreamingFetch(),
       });
-      this.scheduleOcrInspection(nextPaperKey, context.libraryID);
+      if (targetVisible) {
+        this.scheduleOcrInspection(nextPaperKey, context.libraryID);
+      }
+      if (context.source === "reader" && context.itemKey) {
+        semanticIndexManager.notifyPaperOpened(this.win, context.itemKey, context.libraryID);
+      }
     }
-    if (context.source === "reader" && context.itemKey) {
-      semanticIndexManager.notifyPaperOpened(this.win, context.itemKey, context.libraryID);
-    }
-    const targetSlotKind: SlotKind = context.source === "reader" ? "reader" : "library";
     const hasTargetSlot = this.slots.has(targetSlotKind);
     for (const slot of this.slots.values()) {
       if (!slot.uiReady) {
@@ -9215,6 +9842,20 @@ export class SidebarHost {
         type: "host:contextUpdated",
         context,
       });
+      if (
+        targetVisible &&
+        slot === targetSlot &&
+        slot.missedLiveStreamDeltas &&
+        slot.loadedStoreKey &&
+        slot.iframe?.contentWindow
+      ) {
+        slot.missedLiveStreamDeltas = false;
+        void this.handleLoadChatStore(
+          slot.iframe.contentWindow,
+          slot.loadedStoreKey,
+          slot.loadedScope ?? (slot.loadedStoreKey === WORKSPACE_STORE_KEY ? "library" : "paper"),
+        );
+      }
     }
   }
 
@@ -9266,6 +9907,15 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runLibraryAction",
         ...actionPayload,
+      });
+    }
+    if (this.pendingContradictionPreset) {
+      const radarPayload = this.pendingContradictionPreset;
+      this.pendingContradictionPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runContradictionRadarPreset",
+        ...radarPayload,
       });
     }
     if (this.pendingLaunchTourMode) {
@@ -9647,6 +10297,755 @@ export class SidebarHost {
       }
     } catch (err) {
       logger.error(err, "Failed to open Prism Research Extraction Matrix window");
+    }
+  }
+
+  private async sendGraphCatalogToWindow(targetWin: Window | null): Promise<void> {
+    if (!targetWin || targetWin.closed) return;
+    try {
+      const preset = this.pendingGraphPreset;
+      this.pendingGraphPreset = null;
+      const { catalog, initialSeedItemKeys } = await citationGraphManager.buildCatalogSnapshot(
+        this.win,
+        preset ?? undefined,
+      );
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphCatalogLoaded",
+        catalog,
+        initialSeedItemKeys,
+        initialMode: preset?.mode,
+        autoBuild: initialSeedItemKeys.length > 0,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to load Prism Citation Graph catalog");
+    }
+  }
+
+  public openCitationGraphWindow(preset?: {
+    seedItemKeys?: string[];
+    collectionKey?: string;
+    mode?: import("../core/types").CitationGraphMode;
+    selectionMode?: "selected" | "active" | "collection";
+  }): void {
+    try {
+      if (
+        preset &&
+        (preset.seedItemKeys?.length ||
+          preset.collectionKey ||
+          preset.mode ||
+          preset.selectionMode)
+      ) {
+        this.pendingGraphPreset = preset;
+      }
+      const existing = this.getGraphWindow();
+      if (existing) {
+        existing.focus();
+        this.syncGraphWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendGraphCatalogToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/graph.html?slot=graph&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(900, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(640, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1360, Math.max(960, availW - 64));
+      const initH = Math.min(860, Math.max(640, availH - 64));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-citation-graph-window", features, this.win)
+          : this.win.open(url, "prism-citation-graph-window", features);
+
+      if (opened) {
+        this.graphWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.graphWin = opened;
+            this.syncGraphWindowTitle();
+            opened.addEventListener(
+              "unload",
+              () => {
+                citationGraphManager.cancelAllBuilds();
+                if (this.graphWin === opened) {
+                  this.graphWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Citation Graph window");
+    }
+  }
+
+  private async handleBuildCitationGraph(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      seedItemKeys: string[];
+      mode: import("../core/types").CitationGraphMode;
+      libraryID?: number;
+      forceRefresh?: boolean;
+      maxNodes?: number;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const graph = await citationGraphManager.buildGraph({
+        requestId: data.requestId,
+        seedItemKeys: data.seedItemKeys,
+        mode: data.mode,
+        libraryID: data.libraryID ?? ctx.libraryID,
+        forceRefresh: data.forceRefresh,
+        maxNodes: data.maxNodes,
+        onProgress: (phase, completed, total, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:graphBuildProgress",
+            requestId: data.requestId,
+            phase,
+            completed,
+            total,
+            detail,
+          });
+        },
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphBuildResult",
+        requestId: data.requestId,
+        ok: true,
+        graph,
+      });
+    } catch (err) {
+      const msg = formatZoteroError(err);
+      if (msg.toLowerCase().includes("abort")) {
+        return;
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphBuildResult",
+        requestId: data.requestId,
+        ok: false,
+        error: msg,
+      });
+    }
+  }
+
+  private async handleGraphInspectNode(
+    replyWin: Window,
+    requestId: string,
+    nodeId: string,
+    itemKey?: string,
+    libraryID?: number,
+  ): Promise<void> {
+    try {
+      if (!itemKey) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:graphNodeDetails",
+          requestId,
+          nodeId,
+          brief: null,
+        });
+        return;
+      }
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const details = await citationGraphManager.inspectLocalNodeDetails(
+        itemKey,
+        libraryID ?? ctx.libraryID,
+      );
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphNodeDetails",
+        requestId,
+        nodeId,
+        brief: details.brief,
+        abstractText: details.abstractText,
+        collectionKeys: details.collectionKeys,
+        collectionNames: details.collectionNames,
+      });
+    } catch (err) {
+      logger.debug(`Graph node inspect failed: ${formatZoteroError(err)}`);
+    }
+  }
+
+  private async handleGraphProposeImport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      nodes: import("../core/types").CitationGraphImportNodeInput[];
+      collectionKey?: string;
+      collectionName?: string;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const libraryID =
+        data.libraryID ??
+        ctx.libraryID ??
+        (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+      const res = await libraryMutationManager.proposeImportPapers({
+        summary:
+          data.nodes.length === 1
+            ? `Import "${data.nodes[0]!.title.slice(0, 72)}" from Citation Graph`
+            : `Import ${data.nodes.length} papers from Citation Graph`,
+        libraryID,
+        papers: data.nodes.slice(0, 10).map((n) => ({
+          doi: n.doi,
+          title: n.title,
+          authors: n.authors,
+          year: n.year,
+          venue: n.venue,
+          abstractText: n.abstractText,
+          url: n.url,
+          openAccessPdfUrl: n.openAccessPdfUrl,
+          collectionKey: data.collectionKey,
+          collectionName: data.collectionName,
+        })),
+      });
+
+      if (!res.proposal || res.error) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:graphImportProposal",
+          requestId: data.requestId,
+          error: res.error || "Could not prepare import proposal.",
+        });
+        return;
+      }
+
+      const nodeIdBySpecId: Record<string, string> = {};
+      const usedNodeIds = new Set<string>();
+      const specs = res.proposal.paperImports ?? [];
+      for (let idx = 0; idx < specs.length; idx += 1) {
+        const spec = specs[idx]!;
+        const specDoi = normalizeGraphDoi(spec.doi);
+        const specTitle = normalizeGraphTitle(spec.title);
+        let match = data.nodes.find((n) => {
+          if (usedNodeIds.has(n.nodeId)) return false;
+          const nDoi = normalizeGraphDoi(n.doi);
+          if (specDoi && nDoi && specDoi === nDoi) return true;
+          const nTitle = normalizeGraphTitle(n.title);
+          return Boolean(specTitle && nTitle && specTitle === nTitle);
+        });
+        if (!match && specTitle) {
+          let bestSim = 0;
+          for (const n of data.nodes) {
+            if (usedNodeIds.has(n.nodeId)) continue;
+            const sim = computeTitleSimilarity(specTitle, n.title);
+            if (sim >= 0.72 && sim > bestSim) {
+              bestSim = sim;
+              match = n;
+            }
+          }
+        }
+        if (!match && specs.length === data.nodes.length && data.nodes[idx] && !usedNodeIds.has(data.nodes[idx]!.nodeId)) {
+          match = data.nodes[idx];
+        }
+        if (match) {
+          usedNodeIds.add(match.nodeId);
+          nodeIdBySpecId[spec.id] = match.nodeId;
+        }
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportProposal",
+        requestId: data.requestId,
+        proposal: res.proposal,
+        nodeIdBySpecId,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportProposal",
+        requestId: data.requestId,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleGraphCommitImport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      proposalId: string;
+      selectedItemIds: string[];
+      proposal: import("../core/types").ApprovalProposal;
+      nodeIdBySpecId: Record<string, string>;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const libraryID =
+        data.libraryID ??
+        data.proposal.libraryID ??
+        ctx.libraryID ??
+        (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+      const committed = await libraryMutationManager.commitProposal(data.proposalId, {
+        selectedItemIds: data.selectedItemIds,
+        fallbackProposal: data.proposal,
+        libraryID,
+        onProgress: (prog) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:graphImportProposal",
+            requestId: data.requestId,
+            proposal: prog,
+            nodeIdBySpecId: data.nodeIdBySpecId,
+          });
+        },
+      });
+      if (!committed) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:graphImportCommitted",
+          requestId: data.requestId,
+          proposal: { ...data.proposal, status: "pending", error: "Import failed." },
+          importedNodes: [],
+          error: "Import failed.",
+        });
+        return;
+      }
+
+      const importedNodes: Array<{
+        nodeId: string;
+        itemKey: string;
+        collectionKeys?: string[];
+        collectionNames?: string[];
+      }> = [];
+      for (const spec of committed.paperImports ?? []) {
+        const nodeId = data.nodeIdBySpecId[spec.id];
+        if (!nodeId || !spec.importedItemKey) continue;
+        const details = await citationGraphManager.inspectLocalNodeDetails(
+          spec.importedItemKey,
+          libraryID,
+        );
+        importedNodes.push({
+          nodeId,
+          itemKey: spec.importedItemKey,
+          collectionKeys: details.collectionKeys,
+          collectionNames: details.collectionNames,
+        });
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportCommitted",
+        requestId: data.requestId,
+        proposal: committed,
+        importedNodes,
+        error: committed.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportCommitted",
+        requestId: data.requestId,
+        proposal: { ...data.proposal, status: "pending", error: formatZoteroError(err) },
+        importedNodes: [],
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleGraphUndoImport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      proposalId: string;
+      proposal: import("../core/types").ApprovalProposal;
+      nodeIdBySpecId: Record<string, string>;
+    },
+  ): Promise<void> {
+    try {
+      const undone = await libraryMutationManager.undoProposal(data.proposalId, data.proposal);
+      const revertedNodeIds: string[] = [];
+      if (undone && undone.status === "undone") {
+        for (const spec of undone.paperImports ?? []) {
+          const nodeId = data.nodeIdBySpecId[spec.id];
+          if (nodeId && spec.importedItemKey) {
+            revertedNodeIds.push(nodeId);
+          }
+        }
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportUndone",
+        requestId: data.requestId,
+        proposal: undone ?? { ...data.proposal, status: "committed", error: "Undo failed." },
+        revertedNodeIds,
+        error: undone?.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:graphImportUndone",
+        requestId: data.requestId,
+        proposal: { ...data.proposal, status: "committed", error: formatZoteroError(err) },
+        revertedNodeIds: [],
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleGraphOpenInChat(
+    itemKeys: string[],
+    compare: boolean,
+    libraryID?: number,
+  ): Promise<void> {
+    if (typeof Zotero === "undefined" || itemKeys.length === 0) return;
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const libId = libraryID ?? ctx.libraryID ?? Zotero.Libraries.userLibraryID;
+      const items = itemKeys
+        .map((k) => Zotero.Items.getByLibraryAndKey(libId, k))
+        .filter((it): it is Zotero.Item => Boolean(it && !it.deleted && it.isRegularItem?.()));
+      if (items.length === 0) return;
+
+      this.win.focus();
+
+      if (compare || items.length >= 2) {
+        const mentions = items
+          .slice(0, 15)
+          .map((it) => buildMentionCandidateFromItem(it))
+          .filter((m): m is MentionCandidate => Boolean(m));
+        if (mentions.length > 0) {
+          this.compareSelectedPapersInPrism(mentions, mentions.length, 15);
+        }
+        return;
+      }
+
+      // Single paper: select in Library pane and activate Prism sidebar
+      const target = items[0]!;
+      try {
+        const tabs = (this.win as unknown as { Zotero_Tabs?: { select?: (id: string) => void } })
+          .Zotero_Tabs;
+        tabs?.select?.("zotero-pane");
+        const zPane = (
+          this.win as unknown as { ZoteroPane?: { selectItem?: (id: number) => Promise<void> } }
+        ).ZoteroPane;
+        await zPane?.selectItem?.(target.id);
+      } catch {
+        // Best-effort item selection
+      }
+      this.tryMountSlots();
+      const slot = this.slots.get("library") ?? this.getCurrentSlot();
+      if (slot) {
+        this.activateSlot(slot);
+        this.pushContext(true);
+      }
+    } catch (err) {
+      logger.error(err, "Failed opening graph paper(s) in Prism chat");
+    }
+  }
+
+  /**
+   * Launches Cross-Paper Contradiction & Consensus Radar (Epic 19) inside Prism's Workspace
+   * chat from Library right-click, Collection right-click, or the Research Extraction Matrix.
+   */
+  public launchContradictionRadar(preset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+    mentions?: MentionCandidate[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore window focus failure
+    }
+    this.pendingContradictionPreset = {
+      itemKeys: preset.itemKeys,
+      collectionKey: preset.collectionKey,
+      libraryID: preset.libraryID,
+      focusQuery: preset.focusQuery,
+      sourceLabel: preset.sourceLabel,
+      matrixHints: preset.matrixHints,
+      targetStoreKey: WORKSPACE_STORE_KEY,
+      mentions: preset.mentions ?? [],
+    };
+    this.tryMountSlots();
+    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async persistContradictionRadarNodeUpdate(
+    storeKey: string,
+    sessionId: string,
+    nodeId: string,
+    libraryID: number | undefined,
+    updater: (node: import("../core/types").ChatNode) => import("../core/types").ChatNode,
+  ): Promise<void> {
+    try {
+      const storageMode = this.getStorageMode();
+      const defaultScope: ChatScope =
+        storeKey === WORKSPACE_STORE_KEY ? "library" : "paper";
+      const loaded = await chatStoreManager.loadStore(
+        storeKey,
+        defaultScope,
+        storageMode,
+        libraryID,
+        { hydrateMedia: "active-visuals" },
+      );
+      const session = loaded.store.sessions[sessionId];
+      const targetNode = session?.nodes[nodeId];
+      if (!session || !targetNode) return;
+
+      const updatedNode = updater(targetNode);
+      const now = Date.now();
+      const nextStore: PaperChatStore = {
+        ...loaded.store,
+        updatedAt: now,
+        sessions: {
+          ...loaded.store.sessions,
+          [sessionId]: {
+            ...session,
+            updatedAt: now,
+            nodes: {
+              ...session.nodes,
+              [nodeId]: updatedNode,
+            },
+          },
+        },
+      };
+      chatStoreManager.scheduleSave(nextStore, storageMode, [], true, undefined, libraryID);
+    } catch (err) {
+      logger.debug(`Host contradiction radar store persistence skipped: ${formatZoteroError(err)}`);
+    }
+  }
+
+  private async handleRunContradictionRadar(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await contradictionRadarManager.runRadarAnalysis(this.win, {
+        requestId: data.requestId,
+        itemKeys: data.itemKeys,
+        collectionKey: data.collectionKey,
+        libraryID: data.libraryID,
+        focusQuery: data.focusQuery,
+        sourceLabel: data.sourceLabel,
+        matrixHints: data.matrixHints,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, completed, total, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:contradictionRadarProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            completed,
+            total,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:contradictionRadarResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.report) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          result.report.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "markdown", text: result.markdownSummary ?? "" }],
+            contradictionRadar: result.report,
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionRadarResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        report: result.report,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionRadarResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleDraftContradictionParagraph(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      report: import("../core/types").ContradictionRadarReport;
+      kind: import("../core/types").ContradictionDraftKind;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await contradictionRadarManager.generateManuscriptDraft(this.win, {
+        requestId: data.requestId,
+        report: data.report,
+        kind: data.kind,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+      });
+
+      if (res.ok && res.draft) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.report.libraryID,
+          (node) => ({
+            ...node,
+            contradictionRadar: node.contradictionRadar
+              ? {
+                  ...node.contradictionRadar,
+                  draftParagraph: res.draft,
+                  updatedAt: Date.now(),
+                }
+              : {
+                  ...data.report,
+                  draftParagraph: res.draft,
+                  updatedAt: Date.now(),
+                },
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionDraftResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        reportId: data.report.id,
+        ok: res.ok,
+        draft: res.draft,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionDraftResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        reportId: data.report.id,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportContradictionRadar(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      report: import("../core/types").ContradictionRadarReport;
+      format: import("../core/types").ContradictionRadarExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await contradictionRadarManager.exportReport(this.win, data.report, data.format);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionExportResult",
+        requestId: data.requestId,
+        ok: res.ok,
+        format: res.format,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contradictionExportResult",
+        requestId: data.requestId,
+        ok: false,
+        format: data.format,
+        message: formatZoteroError(err),
+      });
     }
   }
 
@@ -10081,10 +11480,11 @@ export class SidebarHost {
     };
     for (const slot of this.slots.values()) {
       if (!slot.uiReady) continue;
-      if (slot.loadedStoreKey === store.paperItemKey) {
-        slot.hydratedMediaKeys = new Set(Object.keys(mediaDataUrls));
-        slot.lastStoreFingerprint = fingerprint;
+      if (slot.loadedStoreKey !== store.paperItemKey) {
+        continue;
       }
+      slot.hydratedMediaKeys = new Set(Object.keys(mediaDataUrls));
+      slot.lastStoreFingerprint = fingerprint;
       if (skipWindow && slot.iframe?.contentWindow === skipWindow) {
         continue;
       }
@@ -10112,11 +11512,11 @@ export class SidebarHost {
         defaultScope,
         storageMode,
         data.libraryID,
+        { hydrateMedia: "active-visuals" },
       );
       const nextStore = toggleSessionPin(loaded.store, data.sessionId);
       if (nextStore !== loaded.store) {
         chatStoreManager.scheduleSave(nextStore, storageMode, [], true, undefined, data.libraryID);
-        await chatSearchIndexManager.indexStore(nextStore, data.libraryID);
         this.broadcastUpdatedStoreToSlots(nextStore, loaded.mediaDataUrls);
       }
       const opts = {
@@ -10154,11 +11554,11 @@ export class SidebarHost {
         defaultScope,
         storageMode,
         data.libraryID,
+        { hydrateMedia: "active-visuals" },
       );
       const nextStore = renameSessionInStore(loaded.store, data.sessionId, trimmed);
       if (nextStore === loaded.store) return;
       chatStoreManager.scheduleSave(nextStore, storageMode, [], true, undefined, data.libraryID);
-      await chatSearchIndexManager.indexStore(nextStore, data.libraryID);
       this.broadcastUpdatedStoreToSlots(nextStore, loaded.mediaDataUrls);
       const opts = {
         query: data.query ?? this.lastHistoryQuery.query,
@@ -10193,6 +11593,7 @@ export class SidebarHost {
         defaultScope,
         storageMode,
         data.libraryID,
+        { hydrateMedia: "active-visuals" },
       );
       const { store: nextStore, deletedMediaAssetIds } = deleteSessionsFromStore(loaded.store, {
         sessionId: data.deleteAllInStore ? undefined : data.sessionId,

@@ -312,6 +312,94 @@ export function classifyNetworkError(
   );
 }
 
+const TRANSIENT_STREAM_ERROR_RE =
+  /error in input stream|input stream|body stream|stream (?:closed|aborted|reset|interrupted|ended)|premature close|unexpected (?:eof|end of)|terminated|socket hang up|econnreset|epipe|etimedout|networkerror|network error|failed to fetch|load failed|ns_error_net_|ns_error_connection_|http\/2|protocol error|internal_error|broken pipe/i;
+
+export function isTransientStreamTransportError(err: unknown): boolean {
+  if (err instanceof SseIdleTimeoutError) return true;
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  return TRANSIENT_STREAM_ERROR_RE.test(rawMsg);
+}
+
+/**
+ * Classifies mid-stream `ReadableStream` / transport drops (e.g. Gecko's
+ * `TypeError: Error in input stream` when an upstream proxy or HTTP/2 connection resets
+ * during long reasoning streams) into a clear, retryable `ProviderRequestError`.
+ */
+export function classifyStreamReadError(
+  err: unknown,
+  url: string,
+  options?: { navigatorOnline?: boolean },
+): ProviderRequestError {
+  if (err instanceof SseIdleTimeoutError) {
+    return new ProviderRequestError(err.message, "network", undefined, "retry");
+  }
+  const rawMsg = redactSecrets(err instanceof Error ? err.message : String(err));
+  const onlineFlag =
+    typeof options?.navigatorOnline === "boolean"
+      ? options.navigatorOnline
+      : typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
+        ? navigator.onLine
+        : true;
+  if (
+    !onlineFlag ||
+    /NS_ERROR_OFFLINE|ERR_INTERNET_DISCONNECTED|offline|network is unreachable/i.test(rawMsg)
+  ) {
+    return classifyNetworkError(err, url, { navigatorOnline: false });
+  }
+  let hostLabel = url;
+  try {
+    hostLabel = new URL(url).host || url;
+  } catch {
+    // Keep raw URL fallback
+  }
+  return new ProviderRequestError(
+    `Connection interrupted while streaming from ${hostLabel} (${rawMsg}). This typically happens when the upstream server or proxy drops a long-running stream — click Retry to try again.`,
+    "network",
+    undefined,
+    "retry",
+  );
+}
+
+function classifyStreamEventError(rawMessage: string): ProviderRequestError {
+  const detail = redactSecrets(rawMessage).trim() || "Provider reported a stream error.";
+  if (/rate[_ ]?limit|too many requests|quota|429/i.test(detail)) {
+    return new ProviderRequestError(detail, "rate_limit", 429, "retry");
+  }
+  if (
+    /context[_ ]length|maximum context|too many tokens|prompt is too long|token limit/i.test(detail)
+  ) {
+    return new ProviderRequestError(detail, "context_length", 400, "compact");
+  }
+  if (
+    /overloaded|temporarily unavailable|server error|internal[_ ]error|upstream|bad gateway|gateway timeout|service unavailable|502|503|504|529|try again/i.test(
+      detail,
+    )
+  ) {
+    return new ProviderRequestError(detail, "network", undefined, "retry");
+  }
+  return new ProviderRequestError(detail, "unknown", undefined, "retry");
+}
+
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function extractRejectedNativeTools(
   errMessage: string,
   activeNativeTools: NativeServerToolKind[],
@@ -871,6 +959,7 @@ export async function streamChatCompletion(options: {
   const requestStartedAt = Date.now();
   let sawFirstChunk = false;
   let notifiedPreparingTools = false;
+  let inStreamRead = false;
 
   const AbortCtor =
     runtime?.AbortController ?? (typeof AbortController === "function" ? AbortController : undefined);
@@ -951,9 +1040,15 @@ export async function streamChatCompletion(options: {
     }
 
     if (!response.body) {
-      throw new ProviderRequestError("Provider returned an empty response stream.", "unknown");
+      throw new ProviderRequestError(
+        "Provider returned an empty response stream.",
+        "network",
+        undefined,
+        "retry",
+      );
     }
 
+    inStreamRead = true;
     for await (const evt of parseSseStream(response.body, {
       idleTimeoutMs: effectiveIdleTimeoutMs,
       signal,
@@ -983,7 +1078,8 @@ export async function streamChatCompletion(options: {
         });
       }
       if (chunk.streamError) {
-        throw new ProviderRequestError(chunk.streamError, "unknown");
+        inStreamRead = false;
+        throw classifyStreamEventError(chunk.streamError);
       }
 
       // Lossless Anthropic block recorder: preserves exact index order and every block type
@@ -1285,6 +1381,7 @@ export async function streamChatCompletion(options: {
         break;
       }
     }
+    inStreamRead = false;
 
     const assembledToolCalls: ToolCall[] = [
       ...completedToolCalls,
@@ -1524,8 +1621,11 @@ export async function streamChatCompletion(options: {
     if (err instanceof ProviderRequestError) {
       throw err;
     }
+    if (inStreamRead || isTransientStreamTransportError(err)) {
+      throw classifyStreamReadError(err, built.url);
+    }
     const message = err instanceof Error ? err.message : String(err);
-    throw new ProviderRequestError(message, "unknown");
+    throw new ProviderRequestError(message, "unknown", undefined, "retry");
   } finally {
     if (headerTimer !== null) {
       clearTimeout(headerTimer);
@@ -1557,6 +1657,8 @@ export async function runChatWithTools(options: {
   openAiContainerFileIds?: string[];
   onGeminiCacheInvalidated?: () => void;
   maxSteps?: number;
+  /** Base backoff delay (ms) before automatically retrying a transient mid-stream transport drop. */
+  retryBaseDelayMs?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
   runtime?: ProviderRuntime;
@@ -1564,6 +1666,8 @@ export async function runChatWithTools(options: {
     onToolStart?: (call: ToolCall) => void;
     onToolDone?: (call: ToolCall, result: ToolResult) => void;
     onToolFallback?: (reason: string) => void;
+    /** Invoked before auto-retrying a dropped attempt so UI/host can reset truncated attempt reasoning cleanly. */
+    onAttemptReset?: (committedReasoning: string) => void;
   };
 }): Promise<StreamResult> {
   const {
@@ -1581,6 +1685,7 @@ export async function runChatWithTools(options: {
     openAiContainerFileIds,
     onGeminiCacheInvalidated,
     maxSteps: rawMaxSteps = 6,
+    retryBaseDelayMs = 1200,
     signal,
     fetchImpl,
     runtime,
@@ -1671,6 +1776,7 @@ export async function runChatWithTools(options: {
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let emittedSeparator = false;
     let emittedReasoningSeparator = false;
+    const attemptFlags = { visible: false, reasoning: false };
     const stepCallbacks: StreamCallbacks = {
       onReasoningStart: callbacks?.onReasoningStart,
       onReasoningEnd: callbacks?.onReasoningEnd,
@@ -1680,6 +1786,7 @@ export async function runChatWithTools(options: {
         : undefined,
       onReasoningDelta: (delta) => {
         if (!delta) return;
+        attemptFlags.reasoning = true;
         if (
           !emittedReasoningSeparator &&
           step > 0 &&
@@ -1692,12 +1799,25 @@ export async function runChatWithTools(options: {
         emittedReasoningSeparator = true;
         callbacks?.onReasoningDelta?.(delta);
       },
-      onImageOutput: callbacks?.onImageOutput,
-      onAudioOutput: callbacks?.onAudioOutput,
-      onFileOutput: callbacks?.onFileOutput,
-      onServerToolActivity: callbacks?.onServerToolActivity,
+      onImageOutput: (img) => {
+        attemptFlags.visible = true;
+        callbacks?.onImageOutput?.(img);
+      },
+      onAudioOutput: (audio) => {
+        attemptFlags.visible = true;
+        callbacks?.onAudioOutput?.(audio);
+      },
+      onFileOutput: (file) => {
+        attemptFlags.visible = true;
+        callbacks?.onFileOutput?.(file);
+      },
+      onServerToolActivity: (act) => {
+        attemptFlags.visible = true;
+        callbacks?.onServerToolActivity?.(act);
+      },
       onTextDelta: (delta) => {
         if (!delta) return;
+        attemptFlags.visible = true;
         if (
           !emittedSeparator &&
           step > 0 &&
@@ -1717,7 +1837,10 @@ export async function runChatWithTools(options: {
     let stepResult: StreamResult | undefined;
     let lastAttemptErr: unknown;
     let nativeFallbackRetries = 0;
+    let transientStreamRetries = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
+      attemptFlags.visible = false;
+      attemptFlags.reasoning = false;
       const attemptStartAt = Date.now();
       const logRetry = (reason: string) => {
         callbacks?.onDiagnostic?.({
@@ -1929,6 +2052,51 @@ export async function runChatWithTools(options: {
           toolsEnabled = false;
           nativeToolsEnabled = false;
           callbacks?.onToolFallback?.(err.message);
+          continue;
+        }
+
+        // 5. Automatic transient mid-stream / upstream drop recovery (e.g., Gecko
+        //    `TypeError: Error in input stream` during long reasoning, idle reset, or HTTP 502/503/504/529).
+        //    Safe to retry transparently only when this attempt emitted NO visible answer prose/media yet.
+        const isTransientRetryable =
+          err instanceof ProviderRequestError &&
+          err.action === "retry" &&
+          (err.code === "network" ||
+            err.statusCode === 408 ||
+            err.statusCode === 500 ||
+            err.statusCode === 502 ||
+            err.statusCode === 503 ||
+            err.statusCode === 504 ||
+            err.statusCode === 529);
+        if (
+          isTransientRetryable &&
+          !signal?.aborted &&
+          !attemptFlags.visible &&
+          transientStreamRetries < 2
+        ) {
+          transientStreamRetries += 1;
+          logRetry(`transient_stream_drop_${transientStreamRetries}`);
+          if (attemptFlags.reasoning) {
+            callbacks?.onAttemptReset?.(totalReasoning);
+          }
+          emittedSeparator = false;
+          emittedReasoningSeparator = false;
+          callbacks?.onStreamPhase?.("connecting_model");
+          await sleepAbortable(retryBaseDelayMs * transientStreamRetries, signal);
+          if (signal?.aborted) {
+            return {
+              text: totalText,
+              reasoning: totalReasoning,
+              reasoningDurationMs: totalReasoningDurationMs || undefined,
+              images: totalImages,
+              audios: totalAudios.length > 0 ? totalAudios : undefined,
+              files: totalFiles.length > 0 ? totalFiles : undefined,
+              webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+              toolCalls: [],
+              usage: buildFinalUsage(),
+              aborted: true,
+            };
+          }
           continue;
         }
 
@@ -2194,9 +2362,16 @@ export async function runChatWithTools(options: {
       };
     }
 
-    // Execute parallel tool invocations concurrently (FR-1.7)
-    const toolResults = await Promise.all(
-      stepResult.toolCalls.map(async (tc): Promise<ToolResult> => {
+    // Execute parallel tool invocations with a bounded concurrency pool (max 3) so simultaneous
+    // heavy local Zotero tools never starve Gecko's main thread across concurrent agent chats.
+    const toolCalls = stepResult.toolCalls;
+    const toolResults: ToolResult[] = new Array(toolCalls.length);
+    const maxToolConcurrency = Math.min(3, Math.max(1, toolCalls.length));
+    let nextToolIdx = 0;
+    const runToolWorker = async () => {
+      while (nextToolIdx < toolCalls.length) {
+        const idx = nextToolIdx++;
+        const tc = toolCalls[idx]!;
         callbacks?.onToolStart?.(tc);
         let toolRes: ToolResult;
         try {
@@ -2210,9 +2385,10 @@ export async function runChatWithTools(options: {
           };
         }
         callbacks?.onToolDone?.(tc, toolRes);
-        return toolRes;
-      }),
-    );
+        toolResults[idx] = toolRes;
+      }
+    };
+    await Promise.all(Array.from({ length: maxToolConcurrency }, () => runToolWorker()));
 
     if (signal?.aborted) {
       return {

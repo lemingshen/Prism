@@ -673,7 +673,9 @@ export function ProviderSettings({
     if (!libraryActionDraft) return;
     const cleanLabel = libraryActionDraft.label.trim().slice(0, MAX_LIBRARY_ACTION_LABEL_CHARS);
     const cleanPrompt =
-      libraryActionDraft.kind === "extraction_matrix"
+      libraryActionDraft.kind === "extraction_matrix" ||
+      libraryActionDraft.kind === "citation_graph" ||
+      libraryActionDraft.kind === "contradiction_radar"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -3241,6 +3243,14 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeMatrix")}
                               </span>
+                            ) : action.kind === "citation_graph" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeGraph")}
+                              </span>
+                            ) : action.kind === "contradiction_radar" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeRadar")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3272,7 +3282,11 @@ export function ProviderSettings({
                           <div class="prism-lib-action-desc">
                             {action.kind === "extraction_matrix"
                               ? tr("settings.libraryActionsMatrixDesc")
-                              : action.prompt}
+                              : action.kind === "citation_graph"
+                                ? tr("settings.libraryActionsGraphDesc")
+                                : action.kind === "contradiction_radar"
+                                  ? tr("settings.libraryActionsRadarDesc")
+                                  : action.prompt}
                           </div>
                         </div>
 
@@ -4410,11 +4424,26 @@ export function ProviderSettings({
                               value: "extraction_matrix",
                               label: tr("settings.libraryActionsTypeMatrix"),
                             },
+                            {
+                              value: "citation_graph",
+                              label: tr("settings.libraryActionsTypeGraph"),
+                            },
+                            {
+                              value: "contradiction_radar",
+                              label: tr("settings.libraryActionsTypeRadar"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
                               ...libraryActionDraft,
-                              kind: val === "extraction_matrix" ? "extraction_matrix" : "prompt",
+                              kind:
+                                val === "extraction_matrix"
+                                  ? "extraction_matrix"
+                                  : val === "citation_graph"
+                                    ? "citation_graph"
+                                    : val === "contradiction_radar"
+                                      ? "contradiction_radar"
+                                      : "prompt",
                             })
                           }
                         />

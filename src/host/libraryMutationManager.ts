@@ -1480,28 +1480,79 @@ class LibraryMutationManager {
     });
 
     const tagCounts = new Map<string, number>();
+    let usedSqlTags = false;
     try {
-      const itemsApi = Zotero.Items as unknown as {
-        getAll?: (
-          libId: number,
-          onlyTopLevel?: boolean,
-          includeDeleted?: boolean,
-          asIDs?: boolean,
-        ) => Promise<Zotero.Item[]>;
-      };
-      const allTop =
-        typeof itemsApi.getAll === "function"
-          ? await itemsApi.getAll(libraryID, true, false, false)
-          : [];
-      for (const it of allTop) {
-        if (!it || it.deleted || !it.isRegularItem?.() || isInternalItem(it)) continue;
-        for (const t of it.getTags?.() ?? []) {
-          if (!t.tag || t.tag.startsWith("_ai_")) continue;
-          tagCounts.set(t.tag, (tagCounts.get(t.tag) ?? 0) + 1);
+      const dbApi = (
+        Zotero as unknown as {
+          DB?: {
+            queryAsync?: (
+              sql: string,
+              params?: unknown[],
+            ) => Promise<Array<{ name?: string; cnt?: number }>>;
+          };
+        }
+      ).DB;
+      if (typeof dbApi?.queryAsync === "function") {
+        const rows = await dbApi.queryAsync(
+          `SELECT T.name AS name, COUNT(DISTINCT IT.itemID) AS cnt
+           FROM tags T
+           JOIN itemTags IT ON IT.tagID = T.tagID
+           JOIN items I ON I.itemID = IT.itemID
+           LEFT JOIN deletedItems D ON D.itemID = I.itemID
+           JOIN itemTypes ITY ON ITY.itemTypeID = I.itemTypeID
+           WHERE I.libraryID = ?
+             AND D.itemID IS NULL
+             AND ITY.typeName NOT IN ('attachment', 'note', 'annotation')
+             AND T.name NOT LIKE '\\_ai\\_%' ESCAPE '\\'
+           GROUP BY T.tagID
+           ORDER BY cnt DESC, T.name ASC
+           LIMIT 120`,
+          [libraryID],
+        );
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            const name = String(row?.name ?? "");
+            const cnt = Number(row?.cnt ?? 0);
+            if (name && !name.startsWith("_ai_") && cnt > 0) {
+              tagCounts.set(name, cnt);
+            }
+          }
+          usedSqlTags = true;
         }
       }
     } catch {
-      // Non-fatal
+      usedSqlTags = false;
+    }
+
+    if (!usedSqlTags) {
+      try {
+        const itemsApi = Zotero.Items as unknown as {
+          getAll?: (
+            libId: number,
+            onlyTopLevel?: boolean,
+            includeDeleted?: boolean,
+            asIDs?: boolean,
+          ) => Promise<Zotero.Item[]>;
+        };
+        const allTop =
+          typeof itemsApi.getAll === "function"
+            ? await itemsApi.getAll(libraryID, true, false, false)
+            : [];
+        let scanned = 0;
+        for (const it of allTop) {
+          if (!it || it.deleted || !it.isRegularItem?.() || isInternalItem(it)) continue;
+          for (const t of it.getTags?.() ?? []) {
+            if (!t.tag || t.tag.startsWith("_ai_")) continue;
+            tagCounts.set(t.tag, (tagCounts.get(t.tag) ?? 0) + 1);
+          }
+          scanned += 1;
+          if (scanned % 150 === 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
     }
 
     const tags = Array.from(tagCounts.entries())

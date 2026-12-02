@@ -192,7 +192,11 @@ export interface StarterPromptItem {
   skillId?: string;
 }
 
-export type LibraryActionKind = "prompt" | "extraction_matrix";
+export type LibraryActionKind =
+  | "prompt"
+  | "extraction_matrix"
+  | "citation_graph"
+  | "contradiction_radar";
 export type LibraryActionSelectionScope = "any" | "single" | "multi";
 
 export interface LibraryContextAction {
@@ -1591,6 +1595,8 @@ export interface ChatNode {
   proposals?: ApprovalProposal[];
   /** Interactive agent clarification questions rendered inline mid-turn */
   clarifications?: ClarificationRequest[];
+  /** Grounded Cross-Paper Contradiction & Consensus Radar report rendered as interactive cards (Epic 19) */
+  contradictionRadar?: ContradictionRadarReport;
   usage?: TokenUsage;
   error?: string;
   errorCode?: ProviderErrorCode;
@@ -1983,6 +1989,8 @@ export type HostToUiMessage =
       statusPhase?: StreamStatusPhase | null;
       textDelta?: string;
       reasoningDelta?: string;
+      /** Replaces the node's accumulated reasoning with committed prior-step reasoning when a dropped attempt auto-retries. */
+      resetReasoning?: string;
       reasoningStarted?: boolean;
       reasoningEnded?: boolean;
       image?: GeneratedImageOutput;
@@ -2003,6 +2011,8 @@ export type HostToUiMessage =
       /** Final sanitized Markdown (with hidden citation manifest stripped) + verified citation anchors (FR-4.1) */
       finalText?: string;
       citations?: CitationAnchor[];
+      /** When true, the host already persisted the finalized stream so UI skips duplicate saves. */
+      hostPersisted?: boolean;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2011,6 +2021,14 @@ export type HostToUiMessage =
       error: string;
       code?: ProviderErrorCode;
       action?: ProviderErrorAction;
+      /** When true, the host already persisted the error turn so UI skips duplicate saves. */
+      hostPersisted?: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:mediaAssetsLoaded";
+      storeKey: string;
+      mediaDataUrls: Record<string, string>;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2355,7 +2373,343 @@ export type HostToUiMessage =
   | {
       channel: typeof BRIDGE_CHANNEL;
       type: "host:openInChatFind";
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphCatalogLoaded";
+      catalog: CitationGraphCatalogSnapshot;
+      initialSeedItemKeys: string[];
+      initialMode?: CitationGraphMode;
+      autoBuild?: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphBuildProgress";
+      requestId: string;
+      phase: string;
+      completed: number;
+      total: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphBuildResult";
+      requestId: string;
+      ok: boolean;
+      graph?: CitationGraphData;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphNodeDetails";
+      requestId: string;
+      nodeId: string;
+      brief?: PrismPaperBrief | null;
+      abstractText?: string;
+      collectionKeys?: string[];
+      collectionNames?: string[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphImportProposal";
+      requestId: string;
+      proposal?: ApprovalProposal;
+      nodeIdBySpecId?: Record<string, string>;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphImportCommitted";
+      requestId: string;
+      proposal: ApprovalProposal;
+      importedNodes: Array<{
+        nodeId: string;
+        itemKey: string;
+        collectionKeys?: string[];
+        collectionNames?: string[];
+      }>;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:graphImportUndone";
+      requestId: string;
+      proposal: ApprovalProposal;
+      revertedNodeIds: string[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:contradictionRadarProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: "resolving" | "extracting" | "synthesizing" | "grounding" | "done";
+      completed: number;
+      total: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:contradictionRadarResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      report?: ContradictionRadarReport;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: {
+        providerId?: string;
+        providerName: string;
+        model: string;
+        reason?: "protected_item" | "protected_collection" | "metadata_ambiguous";
+        matches: PrivacyMatchDetail[];
+        localProviders: Array<{ id: string; name: string; model: string }>;
+      };
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:contradictionDraftResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      reportId: string;
+      ok: boolean;
+      draft?: ContradictionRadarDraft;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:contradictionExportResult";
+      requestId: string;
+      ok: boolean;
+      format: ContradictionRadarExportFormat;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runContradictionRadarPreset";
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: ContradictionRadarMatrixHint[];
+      targetStoreKey: string;
+      mentions: MentionCandidate[];
     };
+
+export type ContradictionStance =
+  | "direct_contradiction"
+  | "conditional_divergence"
+  | "consensus";
+
+export type ContradictionDraftKind = "related_work" | "discussion";
+
+export type ContradictionRadarExportFormat = "markdown" | "docx" | "zotero_note";
+
+export interface ContradictionRadarMatrixHint {
+  itemKey: string;
+  paperTitle: string;
+  cells: Array<{
+    columnName: string;
+    value: string;
+    pageNumber?: number;
+    quoteSnippet?: string;
+  }>;
+}
+
+export interface ContradictionRadarPaperMeta {
+  itemKey: string;
+  libraryID?: number;
+  attachmentKey?: string;
+  title: string;
+  authorsYear: string;
+  year?: string;
+  doi?: string;
+  hasFullText: boolean;
+}
+
+export interface ContradictionPosition {
+  id: string;
+  paperItemKey: string;
+  paperTitle: string;
+  authorsYear?: string;
+  stanceLabel?: string;
+  claim: string;
+  conditions?: string;
+  citations: CitationAnchor[];
+  groundingStatus: "verified" | "unverified";
+}
+
+export interface ContradictionTheme {
+  id: string;
+  theme: string;
+  stance: ContradictionStance;
+  summary: string;
+  rootCause?: string;
+  positions: ContradictionPosition[];
+  openQuestions: string[];
+}
+
+export interface ContradictionRadarDraft {
+  kind: ContradictionDraftKind;
+  markdown: string;
+  citations: CitationAnchor[];
+  generatedAt: number;
+  modelLabel?: string;
+}
+
+export interface ContradictionRadarReport {
+  id: string;
+  title: string;
+  scopeLabel: string;
+  focusQuery?: string;
+  papers: ContradictionRadarPaperMeta[];
+  themes: ContradictionTheme[];
+  droppedUngroundedCount: number;
+  modelLabel?: string;
+  libraryID?: number;
+  createdAt: number;
+  updatedAt: number;
+  draftParagraph?: ContradictionRadarDraft;
+}
+
+export type CitationGraphMode =
+  | "references_citations"
+  | "co_citation_related"
+  | "local_only";
+
+export type CitationGraphLayoutMode = "force" | "timeline";
+
+export type CitationGraphEdgeKind =
+  | "cites"
+  | "cited_by"
+  | "co_citation"
+  | "bibliographic_coupling"
+  | "related"
+  | "local_similarity";
+
+export type CitationGraphSource =
+  | "openalex"
+  | "semantic_scholar"
+  | "crossref"
+  | "zotero";
+
+export type CitationGraphRelationTag =
+  | "seed"
+  | "reference"
+  | "citation"
+  | "related"
+  | "local";
+
+export interface CitationGraphNode {
+  id: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  openAlexId?: string;
+  semanticScholarId?: string;
+  citationCount?: number;
+  referenceCount?: number;
+  abstractText?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+  isSeed: boolean;
+  inLibrary: boolean;
+  itemKey?: string;
+  libraryID?: number;
+  collectionKeys?: string[];
+  collectionNames?: string[];
+  relations: CitationGraphRelationTag[];
+  score?: number;
+  sources: CitationGraphSource[];
+}
+
+export interface CitationGraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: CitationGraphEdgeKind;
+  weight: number;
+}
+
+export interface CitationGraphStats {
+  totalNodes: number;
+  totalEdges: number;
+  inLibraryCount: number;
+  missingCount: number;
+  minYear?: number;
+  maxYear?: number;
+  maxCitations: number;
+}
+
+export interface CitationGraphData {
+  libraryID?: number;
+  seedNodeIds: string[];
+  seedItemKeys: string[];
+  mode: CitationGraphMode;
+  nodes: CitationGraphNode[];
+  edges: CitationGraphEdge[];
+  sourcesUsed: CitationGraphSource[];
+  fromCache: boolean;
+  builtAt: number;
+  warnings?: string[];
+  privacyForcedLocal?: boolean;
+  privacyReason?: string;
+  stats: CitationGraphStats;
+}
+
+export interface CitationGraphSeedCandidate {
+  itemKey: string;
+  title: string;
+  authors: string;
+  year?: number;
+  venue?: string;
+  hasDoi: boolean;
+  collectionKeys: string[];
+}
+
+export interface CitationGraphCollectionOption {
+  key: string;
+  name: string;
+  parentKey?: string | null;
+  path: string;
+  itemCount: number;
+}
+
+export interface CitationGraphCatalogSnapshot {
+  libraryID?: number;
+  selectedItemKeys: string[];
+  activeItemKey?: string;
+  activeCollectionKey?: string;
+  collections: CitationGraphCollectionOption[];
+  seedCandidates: CitationGraphSeedCandidate[];
+}
+
+export interface CitationGraphImportNodeInput {
+  nodeId: string;
+  title: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  abstractText?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+}
 
 export interface VisualPreviewItem {
   src: string;
@@ -2382,6 +2736,7 @@ export type UiSourceKind =
   | "preview"
   | "extraction"
   | "extractionViewer"
+  | "graph"
   | "updatePrompt";
 
 export interface UiBridgeEnvelope {
@@ -2478,6 +2833,15 @@ export type UiToHostMessage = UiBridgeEnvelope &
         mimeType?: string;
         dataUrl?: string;
         textContent?: string;
+        assetId?: string;
+        storeKey?: string;
+        scope?: ChatScope;
+      }
+    | {
+        type: "ui:requestMediaAssets";
+        storeKey: string;
+        scope: ChatScope;
+        assetIds: string[];
       }
     | {
         type: "ui:approveProposal";
@@ -2764,4 +3128,110 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setTourCompleted"; completed: boolean }
     | { type: "ui:requestLaunchTour"; mode?: "welcome" | "tour" }
     | { type: "ui:copyText"; text: string }
+    | {
+        type: "ui:openCitationGraphWindow";
+        seedItemKeys?: string[];
+        collectionKey?: string;
+        mode?: CitationGraphMode;
+        selectionMode?: "selected" | "active" | "collection";
+      }
+    | { type: "ui:graphReady" }
+    | {
+        type: "ui:buildCitationGraph";
+        requestId: string;
+        seedItemKeys: string[];
+        mode: CitationGraphMode;
+        libraryID?: number;
+        forceRefresh?: boolean;
+        maxNodes?: number;
+      }
+    | {
+        type: "ui:cancelCitationGraph";
+        requestId: string;
+      }
+    | {
+        type: "ui:graphInspectNode";
+        requestId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:graphProposeImport";
+        requestId: string;
+        nodes: CitationGraphImportNodeInput[];
+        collectionKey?: string;
+        collectionName?: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:graphCommitImport";
+        requestId: string;
+        proposalId: string;
+        selectedItemIds: string[];
+        proposal: ApprovalProposal;
+        nodeIdBySpecId: Record<string, string>;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:graphUndoImport";
+        requestId: string;
+        proposalId: string;
+        proposal: ApprovalProposal;
+        nodeIdBySpecId: Record<string, string>;
+      }
+    | {
+        type: "ui:graphOpenInChat";
+        itemKeys: string[];
+        compare?: boolean;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:graphAddToExtraction";
+        itemKeys: string[];
+        libraryID?: number;
+      }
+    | {
+        type: "ui:runContradictionRadar";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        focusQuery?: string;
+        sourceLabel?: string;
+        matrixHints?: ContradictionRadarMatrixHint[];
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelContradictionRadar";
+        requestId: string;
+      }
+    | {
+        type: "ui:draftContradictionParagraph";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        report: ContradictionRadarReport;
+        kind: ContradictionDraftKind;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:exportContradictionRadar";
+        requestId: string;
+        report: ContradictionRadarReport;
+        format: ContradictionRadarExportFormat;
+      }
+    | {
+        type: "ui:launchContradictionRadarFromExtraction";
+        itemKeys: string[];
+        sourceLabel?: string;
+        libraryID?: number;
+        matrixHints?: ContradictionRadarMatrixHint[];
+      }
   );

@@ -23,7 +23,12 @@ export const DEFAULT_LIBRARY_ACTIONS_CONFIG: LibraryContextActionsConfig = {
   actions: [],
 };
 
-const VALID_KINDS = new Set<LibraryActionKind>(["prompt", "extraction_matrix"]);
+const VALID_KINDS = new Set<LibraryActionKind>([
+  "prompt",
+  "extraction_matrix",
+  "citation_graph",
+  "contradiction_radar",
+]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
 interface BuiltinActionSpec {
@@ -263,6 +268,28 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
     },
   },
   {
+    id: "builtin-action-citation-graph",
+    kind: "citation_graph",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Open Citation Graph",
+      "en-GB": "Open Citation Graph",
+      "zh-CN": "打开引文与相关文献图谱",
+      "zh-HK": "開啟引文與相關文獻圖譜",
+      "ja-JP": "引用・関連論文グラフを開く",
+      "ko-KR": "인용 및 관련 논문 그래프 열기",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
     id: "builtin-action-compare",
     kind: "prompt",
     skillId: "builtin-compare",
@@ -289,6 +316,28 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
         "/compare 選択した複数の論文を、研究課題・手法・データセット/ベンチマーク・主要な定量結果・限界点の観点から論文ごとのページ引用付きで比較してください。",
       "ko-KR":
         "/compare 선택한 논문들을 연구 질문, 방법론, 데이터셋/벤치마크, 핵심 정량 결과 및 한계점 기준으로 논문별 페이지 인용과 함께 비교해 주세요.",
+    },
+  },
+  {
+    id: "builtin-action-contradictions",
+    kind: "contradiction_radar",
+    selectionScope: "multi",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Find Consensus & Contradictions",
+      "en-GB": "Find Consensus & Contradictions",
+      "zh-CN": "查找共识与分歧",
+      "zh-HK": "尋找共識與分歧",
+      "ja-JP": "合意点と矛盾点を検出",
+      "ko-KR": "합의점 및 모순점 찾기",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
     },
   },
 ];
@@ -323,7 +372,7 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     ? (obj.kind as LibraryActionKind)
     : "prompt";
   const prompt =
-    kind === "extraction_matrix"
+    kind === "extraction_matrix" || kind === "citation_graph" || kind === "contradiction_radar"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

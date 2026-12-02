@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import { memo } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { RenderedCodeBlockEntry } from "../../core/markdown/markdownItEngine";
 import type {
@@ -164,7 +165,7 @@ function cloneSafeSvgNode(srcNode: Node, doc: Document): Node | null {
  * allowlist cloning, completely bypassing Gecko's `chrome://` `nsTreeSanitizer` while remaining
  * strictly XSS-safe.
  */
-export function SafeSvgHost({
+export const SafeSvgHost = memo(function SafeSvgHost({
   rawSvg,
   onMeasured,
 }: {
@@ -208,7 +209,7 @@ export function SafeSvgHost({
   }, [rawSvg, onMeasured]);
 
   return <div ref={hostRef} class="prism-inline-svg-host" />;
-}
+});
 
 function encodeUtf8Base64(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -1840,13 +1841,7 @@ function CsvTablePreview({ table }: { table: DelimitedTableSpec }): JSX.Element 
   );
 }
 
-export function InteractiveVisualBlock({
-  entry,
-  onCopy,
-  onOpenImage,
-  onDownloadImage,
-  onSaveImageToNote,
-}: {
+interface InteractiveVisualBlockProps {
   entry: RenderedCodeBlockEntry;
   onCopy: (text: string) => void;
   onOpenImage?: (
@@ -1862,7 +1857,15 @@ export function InteractiveVisualBlock({
   ) => void;
   onDownloadImage?: (src: string, alt: string) => void;
   onSaveImageToNote?: (src: string, alt: string) => void;
-}): JSX.Element {
+}
+
+function InteractiveVisualBlockImpl({
+  entry,
+  onCopy,
+  onOpenImage,
+  onDownloadImage,
+  onSaveImageToNote,
+}: InteractiveVisualBlockProps): JSX.Element {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -2031,3 +2034,20 @@ export function InteractiveVisualBlock({
     </div>
   );
 }
+
+export const InteractiveVisualBlock = memo(
+  InteractiveVisualBlockImpl,
+  (prev, next) =>
+    prev.entry.code === next.entry.code &&
+    prev.entry.language === next.entry.language &&
+    prev.entry.visualLabel === next.entry.visualLabel &&
+    prev.entry.sanitizedSvg === next.entry.sanitizedSvg &&
+    prev.entry.isAsciiDiagram === next.entry.isAsciiDiagram &&
+    Boolean(prev.entry.mermaid) === Boolean(next.entry.mermaid) &&
+    Boolean(prev.entry.chart) === Boolean(next.entry.chart) &&
+    Boolean(prev.entry.table) === Boolean(next.entry.table) &&
+    prev.onCopy === next.onCopy &&
+    prev.onOpenImage === next.onOpenImage &&
+    prev.onDownloadImage === next.onDownloadImage &&
+    prev.onSaveImageToNote === next.onSaveImageToNote,
+);

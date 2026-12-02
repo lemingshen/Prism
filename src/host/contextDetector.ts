@@ -180,7 +180,11 @@ function extractVisibleViewportPassage(
   }
 }
 
-export function detectReadingContext(win: Window): ReadingContextSnapshot {
+export function detectReadingContext(
+  win: Window,
+  options?: { includeViewportPassage?: boolean },
+): ReadingContextSnapshot {
+  const includeViewportPassage = options?.includeViewportPassage !== false;
   const zWin = win as ZoteroWindowLike;
   const empty: ReadingContextSnapshot = {
     source: "empty",
@@ -232,11 +236,12 @@ export function detectReadingContext(win: Window): ReadingContextSnapshot {
         if (rawItem) {
           const { paper, attachment } = resolvePaperAndAttachment(rawItem);
           const loc = getReaderLocationInfo(reader, attachment ?? rawItem);
-          const viewerWin = getReaderPdfViewerWindow(reader);
-          const viewportPassage =
-            loc.readerType === "pdf"
+          const viewerWin = includeViewportPassage ? getReaderPdfViewerWindow(reader) : null;
+          const viewportPassage = includeViewportPassage
+            ? loc.readerType === "pdf"
               ? extractVisibleViewportPassage(viewerWin ?? undefined, loc.currentPage)
-              : extractReaderVisibleNonPdfPassage(reader);
+              : extractReaderVisibleNonPdfPassage(reader)
+            : null;
 
           return {
             source: "reader",

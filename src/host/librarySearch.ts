@@ -369,6 +369,7 @@ export async function searchStructuredLibrary(
     : query;
   const fulltextQuery = effectiveQuery.fulltextQuery?.trim() ?? "";
   const records: StructuredItemRecord[] = [];
+  let scanned = 0;
 
   for (const item of candidates) {
     const title = String(item.getField?.("title") ?? "").trim() || "Untitled";
@@ -389,25 +390,34 @@ export async function searchStructuredLibrary(
       abstractText: String(item.getField?.("abstractNote") ?? "").trim(),
     };
     records.push(record);
+    scanned += 1;
+    if (scanned % 120 === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   // If fulltextQuery is requested, extract exact page-numbered matching snippets from top candidates
   if (fulltextQuery) {
-    // First pre-filter by non-fulltext metadata constraints to avoid unnecessary disk reads
+    // Cap snippet scans cleanly and use fast worker/cache extraction (never main-thread `pdf2md`)
+    const maxSnippetCandidates = Math.min(20, Math.max(8, (effectiveQuery.limit ?? 8) * 2));
     const preFiltered = filterAndRankStructuredItems(records, {
       ...effectiveQuery,
       fulltextQuery: undefined,
-      limit: usedFulltextSearch ? 60 : 24,
+      limit: usedFulltextSearch ? maxSnippetCandidates : Math.min(16, maxSnippetCandidates),
     });
     const itemByKey = new Map(candidates.map((it) => [it.key, it]));
+    const recordByKey = new Map(records.map((r) => [r.itemKey, r]));
     const enriched: StructuredItemRecord[] = [];
 
     for (const hit of preFiltered) {
       const item = itemByKey.get(hit.itemKey);
-      const baseRec = records.find((r) => r.itemKey === hit.itemKey);
+      const baseRec = recordByKey.get(hit.itemKey);
       if (!item || !baseRec) continue;
       try {
-        const bundle = await extractPaperBundle(win, item);
+        const bundle = await extractPaperBundle(win, item, undefined, undefined, {
+          skipPdf2Md: true,
+          maxPages: 24,
+        });
         const snippets = extractMatchingPageSnippets(bundle.pages, fulltextQuery, 3);
         if (snippets.length > 0) {
           enriched.push({ ...baseRec, fulltextSnippets: snippets });
@@ -415,6 +425,7 @@ export async function searchStructuredLibrary(
       } catch {
         // Skip unreadable PDF cache
       }
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
 
     return filterAndRankStructuredItems(enriched, effectiveQuery);

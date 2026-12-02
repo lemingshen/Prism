@@ -814,3 +814,71 @@ export function QueueIcon({ size = 14, class: className }: IconProps): JSX.Eleme
     </svg>
   );
 }
+
+export function NetworkIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="2.1" stroke="currentColor" stroke-width="1.35" />
+      <circle cx="3.3" cy="3.7" r="1.45" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="12.7" cy="3.9" r="1.45" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="3.5" cy="12.4" r="1.45" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="12.6" cy="12.2" r="1.45" stroke="currentColor" stroke-width="1.3" />
+      <path
+        d="M4.45 4.8L6.5 6.6M11.55 4.95L9.5 6.65M4.65 11.3L6.55 9.45M11.45 11.15L9.5 9.45"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}
+
+export function FitViewIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M2.5 5.5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H5.5M10.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V5.5M13.5 10.5V12.5C13.5 13.05 13.05 13.5 12.5 13.5H10.5M5.5 13.5H3.5C2.95 13.5 2.5 13.05 2.5 12.5V10.5"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <circle cx="8" cy="8" r="1.6" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function LassoIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="2.6"
+        y="2.6"
+        width="10.8"
+        height="10.8"
+        rx="2.2"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-dasharray="2.5 2"
+      />
+      <circle cx="6.2" cy="6.4" r="1.3" fill="currentColor" />
+      <circle cx="10.1" cy="9.7" r="1.3" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function RadarIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="8" cy="8" r="3.4" stroke="currentColor" stroke-width="1.15" stroke-opacity="0.7" />
+      <path
+        d="M8 8L12.1 4.1"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+      />
+      <circle cx="8" cy="8" r="1.25" fill="currentColor" />
+    </svg>
+  );
+}

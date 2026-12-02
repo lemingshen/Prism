@@ -316,6 +316,9 @@ class SemanticIndexManager {
   private dirtyItemIds = new Set<number>();
   private deletedItemKeys = new Set<string>();
   private incrementalTimer: ReturnType<typeof setTimeout> | null = null;
+  private isFlushingIncremental = false;
+  private autoIndexTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAutoItemKey: string | null = null;
   private readonly statusListeners = new Set<(status: SemanticIndexStatus) => void>();
 
   public subscribeStatus(listener: (status: SemanticIndexStatus) => void): () => void {
@@ -1051,19 +1054,31 @@ class SemanticIndexManager {
 
   /**
    * Automatically queues on-open Tier 2 PDF indexing when the opt-in setting is active (`FR-6.2`).
+   * Debounced so rapid paper/tab switching never launches redundant PDF extraction & embedding runs.
    */
   public notifyPaperOpened(
     win: Window,
     itemKey: string | null,
     libraryIDOverride?: number | null,
   ): void {
+    if (this.autoIndexTimer !== null) {
+      clearTimeout(this.autoIndexTimer);
+      this.autoIndexTimer = null;
+    }
+    this.pendingAutoItemKey = itemKey;
     if (!itemKey || !this.getAutoIndexTier2OnOpen() || this.isIndexing) return;
     if (!this.resolveEmbeddingProfile()) return;
-    void (async () => {
-      const data = await this.ensureLoaded();
-      if (data.tier2IndexedItemKeys.includes(itemKey)) return;
-      await this.indexItemTier2(win, itemKey, libraryIDOverride);
-    })();
+
+    this.autoIndexTimer = setTimeout(() => {
+      this.autoIndexTimer = null;
+      if (this.pendingAutoItemKey !== itemKey || this.isIndexing) return;
+      void (async () => {
+        const data = await this.ensureLoaded();
+        if (this.pendingAutoItemKey !== itemKey || this.isIndexing) return;
+        if (data.tier2IndexedItemKeys.includes(itemKey)) return;
+        await this.indexItemTier2(win, itemKey, libraryIDOverride);
+      })();
+    }, 2500);
   }
 
   public cancelIndexing(): void {
@@ -1244,166 +1259,209 @@ class SemanticIndexManager {
   }
 
   private async flushIncrementalQueue(): Promise<void> {
-    if (this.isIndexing) return;
+    if (this.isIndexing || this.isFlushingIncremental) return;
     if (this.dirtyItemIds.size === 0 && this.deletedItemKeys.size === 0) return;
 
-    const resolved = this.resolveEmbeddingProfile();
-    const data = await this.ensureLoaded();
-    let mutated = false;
+    // Fast-exit before loading JSON from disk or querying credentials when no local index exists yet
+    if (!this.index) {
+      const io = getIoUtils();
+      const indexPath = this.getProfileIndexPath();
+      if (!io || !indexPath || !(await io.exists(indexPath))) {
+        this.dirtyItemIds.clear();
+        this.deletedItemKeys.clear();
+        return;
+      }
+    }
 
-    // 1. Remove explicitly deleted keys even if no embedding model is active
-    if (this.deletedItemKeys.size > 0) {
-      const toRemove = Array.from(this.deletedItemKeys);
-      this.deletedItemKeys.clear();
-      for (const key of toRemove) {
+    this.isFlushingIncremental = true;
+    try {
+      const resolved = this.resolveEmbeddingProfile();
+      if (!resolved && this.deletedItemKeys.size === 0) {
+        this.dirtyItemIds.clear();
+        return;
+      }
+      const data = await this.ensureLoaded();
+      let mutated = false;
+
+      // 1. Remove explicitly deleted keys even if no embedding model is active
+      if (this.deletedItemKeys.size > 0) {
+        const toRemoveSet = new Set(this.deletedItemKeys);
+        this.deletedItemKeys.clear();
         for (const [cid, chunk] of Object.entries(data.chunks)) {
-          if (chunk.itemKey === key) {
+          if (toRemoveSet.has(chunk.itemKey)) {
             delete data.chunks[cid];
             mutated = true;
           }
         }
         const beforeLen = data.tier2IndexedItemKeys.length;
-        data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter((k) => k !== key);
+        data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter((k) => !toRemoveSet.has(k));
         if (data.tier2IndexedItemKeys.length !== beforeLen) mutated = true;
       }
-    }
 
-    const pendingIds = Array.from(this.dirtyItemIds);
-    this.dirtyItemIds.clear();
+      const pendingIds = Array.from(this.dirtyItemIds);
+      this.dirtyItemIds.clear();
 
-    // Only run incremental background embedding if the user has already initialized the index
-    // and has a compatible embedding profile configured
-    if (
-      resolved &&
-      pendingIds.length > 0 &&
-      Object.keys(data.chunks).length > 0 &&
-      (!data.embeddingModel || data.embeddingModel === resolved.profile.model)
-    ) {
-      const affectedPapers = new Map<string, Zotero.Item>();
-      for (const id of pendingIds) {
-        const raw = Zotero.Items.get(id);
-        if (!raw || raw.deleted) continue;
-        if (isInternalItem(raw)) continue;
-        const parent = resolveRegularParentFromAnyItem(raw);
-        if (parent) affectedPapers.set(parent.key, parent);
-      }
-
-      const toEmbed: Array<{
-        chunkId: string;
-        meta: ReturnType<typeof getPaperMetadataSnapshot>;
-        docText: string;
-        contentHash: string;
-      }> = [];
-
-      const privacyConfig = getPrivacyGuardConfig();
-      const enforceCloudPrivacy =
-        isPrivacyGuardActive(privacyConfig) &&
-        privacyConfig.blockCloudEmbeddings &&
-        !isLocalEndpointUrl(resolved.profile.baseUrl);
-      const hierarchyByLibrary = new Map<
-        number,
-        ReturnType<typeof listLibraryCollectionsWithHierarchyStrict>
-      >();
-
-      for (const paper of affectedPapers.values()) {
-        const paperLibraryId =
-          typeof paper.libraryID === "number" && paper.libraryID > 0
-            ? paper.libraryID
-            : Zotero.Libraries.userLibraryID;
-        let hierarchy = hierarchyByLibrary.get(paperLibraryId);
-        if (enforceCloudPrivacy && !hierarchy) {
-          hierarchy = listLibraryCollectionsWithHierarchyStrict(paperLibraryId);
-          hierarchyByLibrary.set(paperLibraryId, hierarchy);
+      // Only run incremental background embedding if the user has already initialized the index
+      // and has a compatible embedding profile configured
+      if (
+        resolved &&
+        pendingIds.length > 0 &&
+        Object.keys(data.chunks).length > 0 &&
+        (!data.embeddingModel || data.embeddingModel === resolved.profile.model)
+      ) {
+        const affectedPapers = new Map<string, Zotero.Item>();
+        let inspected = 0;
+        for (const id of pendingIds) {
+          const raw = Zotero.Items.get(id);
+          if (!raw || raw.deleted) continue;
+          if (isInternalItem(raw)) continue;
+          const parent = resolveRegularParentFromAnyItem(raw);
+          if (parent) affectedPapers.set(parent.key, parent);
+          inspected += 1;
+          if (inspected % 40 === 0) {
+            await yieldToUi(0);
+          }
         }
-        if (
-          enforceCloudPrivacy &&
-          isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {
-            config: privacyConfig,
-            allCollections: hierarchy?.collections,
-            hierarchyFailed: hierarchy?.failed,
-            forEmbedding: true,
-          })
-        ) {
+
+        const toEmbed: Array<{
+          chunkId: string;
+          meta: ReturnType<typeof getPaperMetadataSnapshot>;
+          docText: string;
+          contentHash: string;
+        }> = [];
+
+        const privacyConfig = getPrivacyGuardConfig();
+        const enforceCloudPrivacy =
+          isPrivacyGuardActive(privacyConfig) &&
+          privacyConfig.blockCloudEmbeddings &&
+          !isLocalEndpointUrl(resolved.profile.baseUrl);
+        const hierarchyByLibrary = new Map<
+          number,
+          ReturnType<typeof listLibraryCollectionsWithHierarchyStrict>
+        >();
+        const protectedToRemove = new Set<string>();
+
+        let processedPapers = 0;
+        for (const paper of affectedPapers.values()) {
+          const paperLibraryId =
+            typeof paper.libraryID === "number" && paper.libraryID > 0
+              ? paper.libraryID
+              : Zotero.Libraries.userLibraryID;
+          let hierarchy = hierarchyByLibrary.get(paperLibraryId);
+          if (enforceCloudPrivacy && !hierarchy) {
+            hierarchy = listLibraryCollectionsWithHierarchyStrict(paperLibraryId);
+            hierarchyByLibrary.set(paperLibraryId, hierarchy);
+          }
+          if (
+            enforceCloudPrivacy &&
+            isZoteroItemBlockedForCloudProvider(paper, resolved.profile.baseUrl, {
+              config: privacyConfig,
+              allCollections: hierarchy?.collections,
+              hierarchyFailed: hierarchy?.failed,
+              forEmbedding: true,
+            })
+          ) {
+            protectedToRemove.add(paper.key);
+            this.skippedProtectedCount = Math.max(1, this.skippedProtectedCount);
+            continue;
+          }
+          const meta = getPaperMetadataSnapshot(paper);
+          const docText = buildTier1DocumentText({
+            title: meta.paperTitle,
+            authorsSummary: meta.authorsSummary,
+            year: meta.year,
+            venue: meta.venue,
+            tags: meta.tags,
+            abstractText: meta.abstractText,
+            notes: meta.notes,
+            annotations: meta.annotations,
+          });
+          if (!docText.trim()) continue;
+          const contentHash = hashTextContent(docText);
+          const chunkId = `${meta.itemKey}:t1`;
+          if (data.chunks[chunkId]?.contentHash === contentHash) continue;
+          toEmbed.push({ chunkId, meta, docText, contentHash });
+          processedPapers += 1;
+          if (processedPapers % 20 === 0) {
+            await yieldToUi(0);
+          }
+        }
+
+        if (protectedToRemove.size > 0) {
           for (const [cid, chunk] of Object.entries(data.chunks)) {
-            if (chunk.itemKey === paper.key) {
+            if (protectedToRemove.has(chunk.itemKey)) {
               delete data.chunks[cid];
               mutated = true;
             }
           }
           const beforeT2 = data.tier2IndexedItemKeys.length;
-          data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter((k) => k !== paper.key);
+          data.tier2IndexedItemKeys = data.tier2IndexedItemKeys.filter(
+            (k) => !protectedToRemove.has(k),
+          );
           if (data.tier2IndexedItemKeys.length !== beforeT2) mutated = true;
-          this.skippedProtectedCount = Math.max(1, this.skippedProtectedCount);
-          continue;
         }
-        const meta = getPaperMetadataSnapshot(paper);
-        const docText = buildTier1DocumentText({
-          title: meta.paperTitle,
-          authorsSummary: meta.authorsSummary,
-          year: meta.year,
-          venue: meta.venue,
-          tags: meta.tags,
-          abstractText: meta.abstractText,
-          notes: meta.notes,
-          annotations: meta.annotations,
-        });
-        if (!docText.trim()) continue;
-        const contentHash = hashTextContent(docText);
-        const chunkId = `${meta.itemKey}:t1`;
-        if (data.chunks[chunkId]?.contentHash === contentHash) continue;
-        toEmbed.push({ chunkId, meta, docText, contentHash });
-      }
 
-      if (toEmbed.length > 0) {
-        try {
-          for (let i = 0; i < toEmbed.length; i += EMBED_BATCH_SIZE) {
-            const batch = toEmbed.slice(i, i + EMBED_BATCH_SIZE);
-            const { vectors, dimensions } = await this.embedBatch(
-              resolved.profile,
-              resolved.apiKey,
-              batch.map((b) => b.docText),
-            );
-            if (dimensions > 0) data.dimensions = dimensions;
-            const now = Date.now();
-            batch.forEach((entry, idx) => {
-              const vec = vectors[idx];
-              if (!vec || vec.length === 0) return;
-              data.chunks[entry.chunkId] = {
-                id: entry.chunkId,
-                itemKey: entry.meta.itemKey,
-                attachmentKey: entry.meta.attachmentKey,
-                tier: "tier1",
-                paperTitle: entry.meta.paperTitle,
-                authorsSummary: entry.meta.authorsSummary,
-                year: entry.meta.year,
-                venue: entry.meta.venue,
-                doi: entry.meta.doi,
-                tags: entry.meta.tags,
-                collectionKeys: entry.meta.collectionKeys,
-                text: entry.docText.slice(0, 1400),
-                contentHash: entry.contentHash,
-                vector: vec,
-                updatedAt: now,
-              };
-              mutated = true;
-            });
-            await yieldToUi(16);
+        if (toEmbed.length > 0) {
+          try {
+            for (let i = 0; i < toEmbed.length; i += EMBED_BATCH_SIZE) {
+              const batch = toEmbed.slice(i, i + EMBED_BATCH_SIZE);
+              const { vectors, dimensions } = await this.embedBatch(
+                resolved.profile,
+                resolved.apiKey,
+                batch.map((b) => b.docText),
+              );
+              if (dimensions > 0) data.dimensions = dimensions;
+              const now = Date.now();
+              batch.forEach((entry, idx) => {
+                const vec = vectors[idx];
+                if (!vec || vec.length === 0) return;
+                data.chunks[entry.chunkId] = {
+                  id: entry.chunkId,
+                  itemKey: entry.meta.itemKey,
+                  attachmentKey: entry.meta.attachmentKey,
+                  tier: "tier1",
+                  paperTitle: entry.meta.paperTitle,
+                  authorsSummary: entry.meta.authorsSummary,
+                  year: entry.meta.year,
+                  venue: entry.meta.venue,
+                  doi: entry.meta.doi,
+                  tags: entry.meta.tags,
+                  collectionKeys: entry.meta.collectionKeys,
+                  text: entry.docText.slice(0, 1400),
+                  contentHash: entry.contentHash,
+                  vector: vec,
+                  updatedAt: now,
+                };
+                mutated = true;
+              });
+              await yieldToUi(16);
+            }
+            logger.debug(`Incremental semantic index updated ${toEmbed.length} changed paper(s)`);
+          } catch (err) {
+            logger.debug(`Incremental background embedding skipped: ${String(err)}`);
           }
-          logger.debug(`Incremental semantic index updated ${toEmbed.length} changed paper(s)`);
-        } catch (err) {
-          logger.debug(`Incremental background embedding skipped: ${String(err)}`);
         }
       }
-    }
 
-    if (mutated) {
-      await this.saveIndexToDisk();
-      this.emitStatus();
+      if (mutated) {
+        await this.saveIndexToDisk();
+        this.emitStatus();
+      }
+    } finally {
+      this.isFlushingIncremental = false;
+      if (this.dirtyItemIds.size > 0 || this.deletedItemKeys.size > 0) {
+        this.scheduleIncrementalFlush();
+      }
     }
   }
 
   public destroy(): void {
     this.cancelIndexing();
+    if (this.autoIndexTimer !== null) {
+      clearTimeout(this.autoIndexTimer);
+      this.autoIndexTimer = null;
+    }
+    this.pendingAutoItemKey = null;
     if (this.incrementalTimer !== null) {
       clearTimeout(this.incrementalTimer);
       this.incrementalTimer = null;

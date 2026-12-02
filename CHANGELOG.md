@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-02
+
+### Added
+- **Interactive Citation & Related-Work Graph Window:**
+  - Launch a dedicated interactive Citation Graph window from the sidebar toolbar, `/graph`, Library right-click (**Prism Actions ▸ Open Citation Graph**), or Collection right-click (**Open Citation Graph in Prism**) seeded with 1–10 papers or a Zotero collection.
+  - Supports **Refs & Citations** and **Related / Co-Cite** (bibliographic coupling & co-citation via OpenAlex + Semantic Scholar with 7-day local TTL caching) alongside a 100% offline **Local Library Only** mode that automatically activates whenever fail-closed **Privacy Guardrails** detect protected items.
+  - Includes smooth **Force Cluster** and **Timeline (Year)** layouts, zoom/pan/fit controls, Shift+click & marquee lasso multi-selection, live filters (In Library / Missing, link direction, publication year range, minimum citations, instant search), an interactive Inspector panel with cached **Prism Brief**, and one-click handoffs (**Open in Reader**, **Chat in Prism**, **Recenter**, **Extraction Matrix**, **Compare in Prism**, and atomic **Import to Zotero** with OA PDF & Undo).
+- **Cross-Paper Contradiction & Consensus Radar:**
+  - Triggerable via `/contradictions`, Library multi-selection (**Prism Actions ▸ Find Consensus & Contradictions**), Collection right-click (**Find Consensus & Contradictions in Prism**), or **Detect Contradictions** inside the Research Extraction Matrix across 2–30 papers or an entire collection.
+  - Synthesizes empirical findings into collapsible **Direct Contradiction**, **Conditional Divergence**, and **Consensus** cards with strict verbatim grounding verification against real PDF pages (or abstract fallback), automatically dropping ungrounded claims and surfacing a grounding audit badge.
+  - Displays side-by-side paper positions with clickable page-jump citation chips, stance filter tabs, open research questions, one-click **Draft Related Work** / **Draft Discussion** manuscript paragraphs with inline clickable `[N]` citations and **LaTeX** / **Obsidian** / **BibTeX** / **Markdown** copy, full `.md` / `.docx` / Zotero Note export, cross-device chat sync persistence, and fail-closed Privacy Guardrail protection.
+
+### Changed
+- **Non-Blocking Anti-Freeze Performance Architecture:**
+  - Optimized opening papers, rapid paper switching, long chat history loading, global search indexing, and multiple concurrent agent streams with generation-guarded async context switching, yielded cooperative loops, coalesced streaming delta updates, memoized message rendering, and non-blocking store/cache loading so Zotero stays smooth and responsive.
+
+### Fixed
+- **Automatic Mid-Stream Connection Drop Recovery (`TypeError: Error in input stream`):**
+  - Classified Gecko/network mid-stream transport resets cleanly as retryable network errors, added automatic abort-aware retry (up to 2 attempts with truncated reasoning reset and warm prompt-cache reuse) when no visible answer prose has been emitted yet, and surfaced a one-click **Retry** button when partial text is already displayed.
+- **Zotero Context Menu Localization (`Prism Actions`):**
+  - Updated all 6 `addon/locale/*/prism.ftl` files to define proper Fluent `.label` attributes for XUL `<menu>` / `<menuitem>` elements (and added missing `prism-menu-run-vision-ocr`), and synchronized `applyLocalizedMenuElem` so right-click menus render cleanly without blank rows on macOS, Windows, and Linux.
+
 ## [1.5.0] - 2026-11-30
 
 ### Added

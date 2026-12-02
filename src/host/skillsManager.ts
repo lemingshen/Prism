@@ -425,6 +425,34 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/citation-graph")) {
+      usedTriggers.add("/citation-graph");
+      out.push({
+        id: "tool:citation_graph",
+        kind: "tool",
+        trigger: "/citation-graph",
+        label: "Citation Graph",
+        description:
+          "Open the interactive Citation & Related-Work Graph window for the active paper or selected collection",
+        badge: "Graph",
+        toolName: "citation_graph",
+      });
+    }
+
+    if (!usedTriggers.has("/contradictions")) {
+      usedTriggers.add("/contradictions");
+      out.push({
+        id: "tool:contradiction_radar",
+        kind: "tool",
+        trigger: "/contradictions",
+        label: "Contradiction & Consensus Radar",
+        description:
+          "Detect consensus, conditional divergences, and direct contradictions across 2–30 papers or a collection with verbatim page citations",
+        badge: "Radar",
+        toolName: "contradiction_radar",
+      });
+    }
+
     out.push(...buildMcpSlashCommandCandidates(externalMcpServers, usedTriggers));
 
     return out;

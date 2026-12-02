@@ -219,6 +219,17 @@ async function reloadOpenReaderForAttachment(
 class PdfOcrManager {
   private activeJob: ActiveOcrJob | null = null;
   private lastStatusByItem = new Map<string, PdfOcrStatusSnapshot>();
+  private readonly inFlightInspections = new Map<string, Promise<PdfOcrStatusSnapshot | null>>();
+  private readonly qualityCacheByAttachment = new Map<
+    string,
+    {
+      fingerprintKey: string;
+      totalPages: number;
+      needsOcr: boolean;
+      reason?: PdfOcrStatusSnapshot["reason"];
+      flaggedPages: number[];
+    }
+  >();
 
   public destroy(): void {
     if (this.activeJob) {
@@ -231,6 +242,8 @@ class PdfOcrManager {
       this.activeJob = null;
     }
     this.lastStatusByItem.clear();
+    this.inFlightInspections.clear();
+    this.qualityCacheByAttachment.clear();
     clearOcrMemoryCache();
   }
 
@@ -339,125 +352,200 @@ class PdfOcrManager {
     options?: {
       requestConfirm?: boolean;
       modelsByProvider?: Record<string, string[]>;
+      signal?: AbortSignal;
     },
   ): Promise<PdfOcrStatusSnapshot | null> {
     if (typeof Zotero === "undefined" || !itemKey) return null;
-    const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
-    const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
-    if (!item || item.deleted) return null;
+    if (options?.signal?.aborted) return null;
 
-    const { paper, attachment } = resolvePrimaryPdfAttachment(item);
-    if (!attachment) return null;
-
-    const paperTitle = String(paper.getField?.("title") ?? attachment.attachmentFilename ?? "Paper").trim();
-    const fp = await statPdfAttachmentFile(attachment);
-    const cachedRecord = await readCachedOcrForAttachment(attachment, { fingerprint: fp });
-    const cachedPageCount = cachedRecord ? Object.keys(cachedRecord.pages).length : 0;
-
-    // Determine page count + run fast quality check only when complete OCR cache does not yet exist
-    let totalPages = cachedRecord?.totalPages ?? 0;
-    let needsOcr = false;
-    let reason: PdfOcrStatusSnapshot["reason"];
-    let flaggedPages: number[] = [];
-
-    // Check open reader page count first (instant, zero disk I/O)
-    const openReader = findReaderForAttachment(win, attachment.id);
-    const openPdfDoc = getReaderPdfDocument(openReader);
-    const openPdfApp = getReaderPdfViewerApp(openReader);
-    if (openPdfDoc?.numPages) {
-      totalPages = Math.max(totalPages, Number(openPdfDoc.numPages));
-    } else if (openPdfApp?.pagesCount) {
-      totalPages = Math.max(totalPages, Number(openPdfApp.pagesCount));
+    const dedupKey = `${libraryIDOverride ?? "user"}:${itemKey}:${options?.requestConfirm ? "confirm" : "passive"}`;
+    const existingInFlight = this.inFlightInspections.get(dedupKey);
+    if (existingInFlight && !options?.signal) {
+      return existingInFlight;
     }
 
-    const isCacheComplete = Boolean(cachedRecord && totalPages > 0 && cachedPageCount >= totalPages);
+    const run = async (): Promise<PdfOcrStatusSnapshot | null> => {
+      if (options?.signal?.aborted) return null;
+      const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
+      if (!item || item.deleted || options?.signal?.aborted) return null;
 
-    if (!isCacheComplete) {
-      const bundle = await extractPaperBundle(win, paper, undefined, undefined);
-      totalPages = Math.max(totalPages, bundle.totalPages ?? bundle.pages.length);
+      const { paper, attachment } = resolvePrimaryPdfAttachment(item);
+      if (!attachment) return null;
 
-      // If metadata fallback was the ONLY source and we still don't know PDF page count, probe PDF header via unpdf
-      if (bundle.extractionSource === "metadata" && totalPages <= 1) {
-        try {
-          const raw = await readPdfAttachmentBytes(paper.key, libraryID);
-          if (raw) {
-            const doc = await openUnpdfDocument(raw.bytes, win);
+      const paperTitle = String(
+        paper.getField?.("title") ?? attachment.attachmentFilename ?? "Paper",
+      ).trim();
+      const fp = await statPdfAttachmentFile(attachment);
+      if (options?.signal?.aborted) return null;
+      const cachedRecord = await readCachedOcrForAttachment(attachment, { fingerprint: fp });
+      if (options?.signal?.aborted) return null;
+      const cachedPageCount = cachedRecord ? Object.keys(cachedRecord.pages).length : 0;
+
+      // Determine page count + run fast quality check only when complete OCR cache does not yet exist
+      let totalPages = cachedRecord?.totalPages ?? 0;
+      let needsOcr = false;
+      let reason: PdfOcrStatusSnapshot["reason"];
+      let flaggedPages: number[] = [];
+
+      // Check open reader page count first (instant, zero disk I/O)
+      const openReader = findReaderForAttachment(win, attachment.id);
+      const openPdfDoc = getReaderPdfDocument(openReader);
+      const openPdfApp = getReaderPdfViewerApp(openReader);
+      if (openPdfDoc?.numPages) {
+        totalPages = Math.max(totalPages, Number(openPdfDoc.numPages));
+      } else if (openPdfApp?.pagesCount) {
+        totalPages = Math.max(totalPages, Number(openPdfApp.pagesCount));
+      }
+
+      const isCacheComplete = Boolean(cachedRecord && totalPages > 0 && cachedPageCount >= totalPages);
+      const fpKey = `${fp?.fileMtime ?? 0}:${fp?.fileSize ?? 0}:${cachedPageCount}:${totalPages}:${options?.requestConfirm ? "c" : "p"}`;
+      const cachedQuality = !isCacheComplete
+        ? this.qualityCacheByAttachment.get(attachment.key)
+        : undefined;
+
+      if (!isCacheComplete) {
+        if (cachedQuality && cachedQuality.fingerprintKey === fpKey) {
+          totalPages = Math.max(totalPages, cachedQuality.totalPages);
+          needsOcr = cachedQuality.needsOcr;
+          reason = cachedQuality.reason;
+          flaggedPages = cachedQuality.flaggedPages;
+        } else {
+          // NEVER invoke main-thread `@opendocsg/pdf2md` during OCR status inspection — use fast
+          // non-blocking worker/cache sources (open PDF.js worker -> .zotero-ft-cache -> PDFWorker).
+          const bundle = await extractPaperBundle(win, paper, undefined, undefined, {
+            skipPdf2Md: true,
+            maxPages: options?.requestConfirm ? 40 : 12,
+            signal: options?.signal,
+          });
+          if (options?.signal?.aborted) return null;
+          totalPages = Math.max(totalPages, bundle.totalPages ?? bundle.pages.length);
+
+          // Only open serverless `unpdf` on the main thread when the user explicitly requests OCR
+          // confirmation (`/ocr` or Run Vision OCR) and page count is still unknown.
+          if (options?.requestConfirm && bundle.extractionSource === "metadata" && totalPages <= 1) {
             try {
-              totalPages = Math.max(totalPages, Number(doc.numPages ?? 0));
-            } finally {
-              await destroyUnpdfDocument(doc);
+              const raw = await readPdfAttachmentBytes(paper.key, libraryID);
+              if (raw && !options?.signal?.aborted) {
+                const doc = await openUnpdfDocument(raw.bytes, win);
+                try {
+                  totalPages = Math.max(totalPages, Number(doc.numPages ?? 0));
+                } finally {
+                  await destroyUnpdfDocument(doc);
+                }
+              }
+            } catch {
+              // Non-fatal probe failure
             }
           }
-        } catch {
-          // Non-fatal probe failure
+
+          let rawPages =
+            bundle.extractionSource === "metadata"
+              ? []
+              : bundle.pages.map((p) => ({
+                  pageNumber: p.pageNumber,
+                  text: options?.requestConfirm ? p.text : p.text.slice(0, 4_000),
+                }));
+
+          // For passive background inspection of very long PDFs (books/theses), evenly sample
+          // up to 16 pages so `analyzePdfTextLayerQuality` stays < 5 ms on Gecko's main thread.
+          if (!options?.requestConfirm && rawPages.length > 16) {
+            const sampled: typeof rawPages = [];
+            const stride = (rawPages.length - 1) / 15;
+            for (let i = 0; i < 16; i += 1) {
+              const idx = Math.round(i * stride);
+              const entry = rawPages[idx];
+              if (entry) sampled.push(entry);
+            }
+            rawPages = sampled;
+          }
+
+          const report = analyzePdfTextLayerQuality(rawPages, {
+            totalPages: Math.max(totalPages, 1),
+          });
+          totalPages = Math.max(totalPages, report.totalPages);
+          needsOcr = report.needsOcr;
+          reason = report.reason;
+          flaggedPages = report.flaggedPages;
+
+          if (this.qualityCacheByAttachment.size >= 64) {
+            const oldest = this.qualityCacheByAttachment.keys().next().value;
+            if (oldest) this.qualityCacheByAttachment.delete(oldest);
+          }
+          this.qualityCacheByAttachment.set(attachment.key, {
+            fingerprintKey: fpKey,
+            totalPages,
+            needsOcr,
+            reason,
+            flaggedPages,
+          });
         }
       }
 
-      const textPagesForCheck =
-        bundle.extractionSource === "metadata"
-          ? []
-          : bundle.pages.map((p) => ({ pageNumber: p.pageNumber, text: p.text }));
-      const report = analyzePdfTextLayerQuality(textPagesForCheck, {
-        totalPages: Math.max(totalPages, 1),
+      const visionResolved = this.resolveVisionProfile({
+        modelsByProvider: options?.modelsByProvider,
       });
-      totalPages = Math.max(totalPages, report.totalPages);
-      needsOcr = report.needsOcr;
-      reason = report.reason;
-      flaggedPages = report.flaggedPages;
-    }
+      const remainingTargetCount =
+        cachedPageCount > 0 && cachedPageCount < totalPages
+          ? Math.max(1, totalPages - cachedPageCount)
+          : Math.max(1, totalPages);
+      const estimatedCostUsd = visionResolved
+        ? estimateOcrRunCostUsd(remainingTargetCount, visionResolved.caps, visionResolved.profile)
+        : undefined;
 
-    const visionResolved = this.resolveVisionProfile({
-      modelsByProvider: options?.modelsByProvider,
-    });
-    const remainingTargetCount =
-      cachedPageCount > 0 && cachedPageCount < totalPages
-        ? Math.max(1, totalPages - cachedPageCount)
-        : Math.max(1, totalPages);
-    const estimatedCostUsd = visionResolved
-      ? estimateOcrRunCostUsd(remainingTargetCount, visionResolved.caps, visionResolved.profile)
-      : undefined;
+      const job =
+        this.activeJob && this.activeJob.attachmentKey === attachment.key ? this.activeJob : null;
 
-    const job =
-      this.activeJob && this.activeJob.attachmentKey === attachment.key ? this.activeJob : null;
+      const snapshot: PdfOcrStatusSnapshot = {
+        itemKey: paper.key,
+        attachmentKey: attachment.key,
+        paperTitle,
+        totalPages: Math.max(1, totalPages),
+        needsOcr: isCacheComplete ? false : needsOcr,
+        ...(reason && !isCacheComplete ? { reason } : {}),
+        flaggedPages: isCacheComplete ? [] : flaggedPages,
+        cachedPageCount,
+        isComplete: Boolean(cachedRecord && totalPages > 0 && cachedPageCount >= totalPages),
+        embeddedPageCount: cachedRecord?.embeddedPages?.length ?? 0,
+        ...(cachedRecord
+          ? {
+              model: cachedRecord.model,
+              providerName: cachedRecord.providerName,
+              updatedAt: cachedRecord.updatedAt,
+            }
+          : {}),
+        jobState: job ? (job.stopMode === "pause" ? "paused" : "running") : "idle",
+        ...(job
+          ? {
+              currentPage: job.currentPage,
+              targetTotalPages: job.targetTotalPages,
+              completedInRun: job.completedInRun,
+            }
+          : {}),
+        ...(visionResolved
+          ? {
+              resolvedVisionLabel: `${visionResolved.profile.name} · ${visionResolved.profile.model}`,
+              resolvedVisionIsLocal: visionResolved.isLocal,
+              estimatedCostUsd,
+            }
+          : {}),
+        ...(options?.requestConfirm ? { requestConfirm: true } : {}),
+      };
 
-    const snapshot: PdfOcrStatusSnapshot = {
-      itemKey: paper.key,
-      attachmentKey: attachment.key,
-      paperTitle,
-      totalPages: Math.max(1, totalPages),
-      needsOcr: isCacheComplete ? false : needsOcr,
-      ...(reason && !isCacheComplete ? { reason } : {}),
-      flaggedPages: isCacheComplete ? [] : flaggedPages,
-      cachedPageCount,
-      isComplete: Boolean(cachedRecord && totalPages > 0 && cachedPageCount >= totalPages),
-      embeddedPageCount: cachedRecord?.embeddedPages?.length ?? 0,
-      ...(cachedRecord
-        ? {
-            model: cachedRecord.model,
-            providerName: cachedRecord.providerName,
-            updatedAt: cachedRecord.updatedAt,
-          }
-        : {}),
-      jobState: job ? (job.stopMode === "pause" ? "paused" : "running") : "idle",
-      ...(job
-        ? {
-            currentPage: job.currentPage,
-            targetTotalPages: job.targetTotalPages,
-            completedInRun: job.completedInRun,
-          }
-        : {}),
-      ...(visionResolved
-        ? {
-            resolvedVisionLabel: `${visionResolved.profile.name} · ${visionResolved.profile.model}`,
-            resolvedVisionIsLocal: visionResolved.isLocal,
-            estimatedCostUsd,
-          }
-        : {}),
-      ...(options?.requestConfirm ? { requestConfirm: true } : {}),
+      this.lastStatusByItem.set(paper.key, snapshot);
+      return snapshot;
     };
 
-    this.lastStatusByItem.set(paper.key, snapshot);
-    return snapshot;
+    if (options?.signal) {
+      return run();
+    }
+    const promise = run().finally(() => {
+      if (this.inFlightInspections.get(dedupKey) === promise) {
+        this.inFlightInspections.delete(dedupKey);
+      }
+    });
+    this.inFlightInspections.set(dedupKey, promise);
+    return promise;
   }
 
   public pauseJob(itemKey?: string): boolean {

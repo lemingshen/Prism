@@ -146,11 +146,26 @@ function sanitizeProfile(raw: LegacyRawProfile): ProviderProfile | null {
   };
 }
 
+let cachedRawProvidersJson: string | null = null;
+let cachedRawProfiles: ProviderProfile[] = [];
+let cachedRawRoutingJson: string | null = null;
+let cachedRoutingProfilesRef: ProviderProfile[] | null = null;
+let cachedTaskRouting: TaskRoutingConfig = {};
+let cachedRawEffortJson: string | null = null;
+let cachedEffortProfilesRef: ProviderProfile[] | null = null;
+let cachedEffortByProvider: Record<string, ReasoningEffort> = {};
+let hasCheckedContextMigration = false;
+
 function readRawProfiles(): ProviderProfile[] {
   const rawJson = getPref<string>("providers", "[]");
+  if (rawJson === cachedRawProvidersJson) {
+    return cachedRawProfiles.slice();
+  }
   try {
     const parsed = JSON.parse(rawJson) as unknown;
     if (!Array.isArray(parsed)) {
+      cachedRawProvidersJson = rawJson;
+      cachedRawProfiles = [];
       return [];
     }
     const profiles = parsed
@@ -159,21 +174,30 @@ function readRawProfiles(): ProviderProfile[] {
 
     // One-time migration: unlock full model context window for profiles previously saved
     // with the old hardcoded 32,000-token default.
-    if (!getPref<boolean>("migratedAutoContextWindow", false)) {
-      let migrated = false;
-      for (const p of profiles) {
-        if (p.maxContextTokens === 32_000) {
-          p.maxContextTokens = undefined;
-          migrated = true;
+    if (!hasCheckedContextMigration) {
+      hasCheckedContextMigration = true;
+      if (!getPref<boolean>("migratedAutoContextWindow", false)) {
+        let migrated = false;
+        for (const p of profiles) {
+          if (p.maxContextTokens === 32_000) {
+            p.maxContextTokens = undefined;
+            migrated = true;
+          }
+        }
+        if (migrated) {
+          writeRawProfiles(profiles);
+        }
+        try {
+          setPref("migratedAutoContextWindow", true);
+        } catch {
+          // Ignore in read-only test mocks
         }
       }
-      if (migrated) {
-        writeRawProfiles(profiles);
-      }
-      setPref("migratedAutoContextWindow", true);
     }
 
-    return profiles;
+    cachedRawProvidersJson = rawJson;
+    cachedRawProfiles = profiles;
+    return profiles.slice();
   } catch (err) {
     logger.error(err, "Failed to parse stored Prism provider profiles");
     return [];
@@ -198,7 +222,10 @@ function writeRawProfiles(profiles: ProviderProfile[]): void {
     addedModels: sanitizeAddedModels(p.addedModels),
     hiddenModels: sanitizeHiddenModels(p.hiddenModels),
   }));
-  setPref("providers", JSON.stringify(clean));
+  const serialized = JSON.stringify(clean);
+  setPref("providers", serialized);
+  cachedRawProvidersJson = serialized;
+  cachedRawProfiles = clean;
 }
 
 export const providerStore = {
@@ -263,8 +290,11 @@ export const providerStore = {
 
   getTaskRouting(): TaskRoutingConfig {
     const profiles = readRawProfiles();
-    const validIds = new Set(profiles.map((p) => p.id));
     const rawJson = getPref<string>("taskRouting", "{}");
+    if (rawJson === cachedRawRoutingJson && cachedRoutingProfilesRef === cachedRawProfiles) {
+      return { ...cachedTaskRouting };
+    }
+    const validIds = new Set(profiles.map((p) => p.id));
     const routing: TaskRoutingConfig = {};
     try {
       const parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -281,7 +311,10 @@ export const providerStore = {
     } catch (err) {
       logger.error(err, "Failed to parse Prism taskRouting preference");
     }
-    return routing;
+    cachedRawRoutingJson = rawJson;
+    cachedRoutingProfilesRef = cachedRawProfiles;
+    cachedTaskRouting = routing;
+    return { ...routing };
   },
 
   setTaskRouting(next: TaskRoutingConfig): TaskRoutingConfig {
@@ -333,8 +366,11 @@ export const providerStore = {
 
   getEffortByProvider(): Record<string, ReasoningEffort> {
     const profiles = readRawProfiles();
-    const validIds = new Set(profiles.map((p) => p.id));
     const rawJson = getPref<string>("effortByProvider", "{}");
+    if (rawJson === cachedRawEffortJson && cachedEffortProfilesRef === cachedRawProfiles) {
+      return { ...cachedEffortByProvider };
+    }
+    const validIds = new Set(profiles.map((p) => p.id));
     const out: Record<string, ReasoningEffort> = {};
     try {
       const parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -348,7 +384,10 @@ export const providerStore = {
     } catch {
       // Ignore malformed pref
     }
-    return out;
+    cachedRawEffortJson = rawJson;
+    cachedEffortProfilesRef = cachedRawProfiles;
+    cachedEffortByProvider = out;
+    return { ...out };
   },
 
   setEffortForProvider(profileId: string, effort: ReasoningEffort): void {

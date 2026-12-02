@@ -113,16 +113,45 @@ function areStoresEquivalent(a: PaperChatStore, b: PaperChatStore): boolean {
   }
 }
 
+export type HydrateMediaMode = "none" | "active-visuals" | "all";
+
+export interface LoadStoreOptions {
+  /**
+   * Controls which media/file assets are eagerly hydrated as base64 data URLs:
+   * - `"none"`: skip all media disk reads & base64 encoding (for internal host mutations/exports).
+   * - `"active-visuals"`: only hydrate visual/audio `media_ref` parts on the active session's active
+   *   branch (never multi-MB `file_ref` binaries or inactive sessions/branches).
+   * - `"all"`: hydrate every referenced media/file asset across all sessions (legacy full mode).
+   */
+  hydrateMedia?: HydrateMediaMode;
+}
+
 export class ChatStoreManager {
   private readonly pendingFlushes = new Map<string, PendingFlushEntry>();
   private readonly inFlightWrites = new Map<string, Promise<void>>();
   private readonly recentSelfWrittenItemIds = new Map<number, number>();
+  private activeSelfWriteCount = 0;
+  private readonly healedAttachmentFingerprints = new Map<number, string>();
+  private readonly localCacheWriteSeq = new Map<string, number>();
   /**
    * In-memory buffer of pending user/assistant media blobs recorded during `localOnly` mid-stream
    * saves so fast completions/errors never race with `writeLocalMediaCache` disk I/O and ALWAYS
    * upload every uploaded/generated file as a synced Zotero `_ai_chat_media` attachment.
    */
   private readonly bufferedLocalMedia = new Map<string, Map<string, PendingMediaBlob>>();
+
+  private async runSelfWrite<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeSelfWriteCount += 1;
+    try {
+      return await fn();
+    } finally {
+      this.activeSelfWriteCount = Math.max(0, this.activeSelfWriteCount - 1);
+    }
+  }
+
+  public isSelfWriteActive(): boolean {
+    return this.activeSelfWriteCount > 0;
+  }
 
   private markItemSelfWritten(itemId: number | undefined): void {
     if (typeof itemId !== "number" || !Number.isInteger(itemId) || itemId <= 0) return;
@@ -138,10 +167,11 @@ export class ChatStoreManager {
   }
 
   /**
-   * Returns `true` when `itemId` was just written/erased locally by Prism so `Zotero.Notifier`
-   * observers can ignore self-triggered echoes and only react to external multi-device sync arrivals.
+   * Returns `true` when `itemId` was just written/erased locally by Prism (or a local Prism write
+   * is currently executing) so `Zotero.Notifier` observers ignore self-triggered echoes.
    */
   public isRecentSelfWrittenItem(itemId: number): boolean {
+    if (this.activeSelfWriteCount > 0) return true;
     const exp = this.recentSelfWrittenItemIds.get(itemId);
     if (exp === undefined) return false;
     if (Date.now() > exp) {
@@ -262,7 +292,11 @@ export class ChatStoreManager {
     }
   }
 
-  private async writeLocalCache(store: PaperChatStore, wasSynced = false): Promise<void> {
+  private async writeLocalCache(
+    store: PaperChatStore,
+    wasSynced = false,
+    alreadySanitized = false,
+  ): Promise<void> {
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     const cachePath = this.getLocalCacheFilePath(store.paperItemKey);
@@ -270,10 +304,16 @@ export class ChatStoreManager {
     if (!io || !pathUtils || !cachePath || !profileDir) {
       return;
     }
+    const seq = (this.localCacheWriteSeq.get(store.paperItemKey) ?? 0) + 1;
+    this.localCacheWriteSeq.set(store.paperItemKey, seq);
     try {
       const dirPath = pathUtils.join(profileDir, "prism-cache", "stores");
       await io.makeDirectory(dirPath, { ignoreExisting: true, createAncestors: true });
-      const clean = sanitizeStoreForPersistence(store);
+      // Skip if a newer write superseded this one while making directory
+      if (this.localCacheWriteSeq.get(store.paperItemKey) !== seq) {
+        return;
+      }
+      const clean = alreadySanitized ? store : sanitizeStoreForPersistence(store);
       await io.writeUTF8(
         cachePath,
         JSON.stringify({ __prismCacheWrapper: 1, wasSynced, store: clean }),
@@ -385,7 +425,9 @@ export class ChatStoreManager {
         "Dedicated Zotero item managed by Prism to sync Collection and Library-wide AI research conversations across your devices.",
       );
       workspaceItem.addTag(PRISM_WORKSPACE_TAG);
-      await workspaceItem.saveTx();
+      await this.runSelfWrite(async () => {
+        await workspaceItem.saveTx();
+      });
       this.markItemSelfWritten(workspaceItem.id);
       return { primary: workspaceItem, all: [workspaceItem] };
     } catch (err) {
@@ -819,8 +861,15 @@ export class ChatStoreManager {
    * Self-heals any existing Prism chat attachment whose on-disk JSON was updated previously while
    * SQLite remained `SYNC_STATE_IN_SYNC (2)` or missed the `_ai_chat_store` tag.
    */
-  private async healStaleInSyncAttachment(att: Zotero.Item): Promise<void> {
+  private async healStaleInSyncAttachment(att: Zotero.Item, contentSig?: string): Promise<void> {
     if (typeof Zotero === "undefined") return;
+    const state = (att as Zotero.Item & { attachmentSyncState?: number | string })
+      .attachmentSyncState;
+    const sig = `${String(state ?? "")}:${contentSig ?? ""}`;
+    if (contentSig && this.healedAttachmentFingerprints.get(att.id) === sig) return;
+    if (contentSig) {
+      this.healedAttachmentFingerprints.set(att.id, sig);
+    }
     try {
       const storageLocal = (
         Zotero as unknown as {
@@ -835,8 +884,6 @@ export class ChatStoreManager {
         }
       ).Sync?.Storage?.Local;
       const inSync = storageLocal?.SYNC_STATE_IN_SYNC ?? 2;
-      const state = (att as Zotero.Item & { attachmentSyncState?: number | string })
-        .attachmentSyncState;
       const missingTag = !att.hasTag?.(PRISM_CHAT_STORE_TAG);
       if (missingTag) {
         att.addTag(PRISM_CHAT_STORE_TAG);
@@ -1146,35 +1193,45 @@ export class ChatStoreManager {
     }
   }
 
-  private findChatStoreNotes(parentItem: Zotero.Item): Zotero.Item[] {
+  private findChatStoreNotesWithHtml(
+    parentItem: Zotero.Item,
+  ): Array<{ note: Zotero.Item; html: string; part: number }> {
     const noteIds = parentItem.getNotes?.() ?? [];
-    const notes: Zotero.Item[] = [];
+    const entries: Array<{ note: Zotero.Item; html: string; part: number }> = [];
     for (const id of noteIds) {
       const note = Zotero.Items.get(id);
       if (!note || note.deleted) continue;
+      // Avoid calling `note.getNote()` on unrelated brief notes; check tag first when available
+      if (note.hasTag?.(PRISM_BRIEF_TAG)) continue;
       const hasTag = note.hasTag?.(PRISM_CHAT_STORE_TAG);
+      if (!hasTag && typeof note.hasTag === "function") {
+        // Fallback only for untagged legacy notes if parent has very few notes
+        if (noteIds.length > 8) continue;
+      }
       const html = String(note.getNote?.() ?? "");
       if (hasTag || html.includes('data-prism-chat-store="1"')) {
-        notes.push(note);
+        const part = Number(html.match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
+        entries.push({ note, html, part });
       }
     }
-    notes.sort((a, b) => {
-      const partA = Number(String(a.getNote?.() ?? "").match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
-      const partB = Number(String(b.getNote?.() ?? "").match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
-      return partA - partB;
-    });
-    return notes;
+    entries.sort((a, b) => a.part - b.part);
+    return entries;
+  }
+
+  private findChatStoreNotes(parentItem: Zotero.Item): Zotero.Item[] {
+    return this.findChatStoreNotesWithHtml(parentItem).map((e) => e.note);
   }
 
   private async readFromAttachmentAdapter(
     parentItem: Zotero.Item,
     storeKey: string,
+    knownAttachments?: Zotero.Item[],
   ): Promise<{
     store: PaperChatStore;
     storageDirPaths: string[];
     attachmentCount: number;
   } | null> {
-    const attachments = this.findAllChatStoreAttachments(parentItem);
+    const attachments = knownAttachments ?? this.findAllChatStoreAttachments(parentItem);
     const io = getIoUtils();
     if (attachments.length === 0 || !io) {
       return null;
@@ -1187,10 +1244,10 @@ export class ChatStoreManager {
       try {
         const filePath = await this.ensureAttachmentFileDownloaded(att, PRISM_CHAT_FILENAME);
         if (!filePath) continue;
-        void this.healStaleInSyncAttachment(att);
         const raw = await io.readUTF8(filePath);
         const parsed = parsePaperChatStore(JSON.parse(raw), storeKey);
         if (!parsed) continue;
+        void this.healStaleInSyncAttachment(att, `${raw.length}:${parsed.updatedAt}`);
         merged = merged ? mergePaperChatStores(merged, parsed) : parsed;
         const dir = filePath.replace(/[\\/][^\\/]+$/, "");
         if (dir) {
@@ -1220,6 +1277,8 @@ export class ChatStoreManager {
     store: PaperChatStore | null;
     legacyStorageDirs: string[];
     hasAnyStoreItem: boolean;
+    hasAttachmentItem: boolean;
+    hasNoteItem: boolean;
     needsConsolidation: boolean;
   }> {
     let merged: PaperChatStore | null = null;
@@ -1230,29 +1289,39 @@ export class ChatStoreManager {
 
     for (const parentItem of parentItems) {
       const attItems = this.findAllChatStoreAttachments(parentItem);
-      const noteItems = this.findChatStoreNotes(parentItem);
+      const noteEntries = this.findChatStoreNotesWithHtml(parentItem);
       totalAttachments += attItems.length;
-      if (noteItems.length > 0) {
+      if (noteEntries.length > 0) {
         totalNoteSets += 1;
         const seenParts = new Set<number>();
-        for (const n of noteItems) {
-          const p = Number(String(n.getNote?.() ?? "").match(/data-prism-part="(\d+)"/)?.[1] ?? 1);
-          if (seenParts.has(p)) {
+        for (const entry of noteEntries) {
+          if (seenParts.has(entry.part)) {
             hasDuplicateNoteParts = true;
           }
-          seenParts.add(p);
+          seenParts.add(entry.part);
         }
       }
 
-      const fromAttachment = await this.readFromAttachmentAdapter(parentItem, storeKey);
-      if (fromAttachment) {
-        legacyStorageDirs.push(...fromAttachment.storageDirPaths);
-        merged = merged ? mergePaperChatStores(merged, fromAttachment.store) : fromAttachment.store;
+      if (attItems.length > 0) {
+        const fromAttachment = await this.readFromAttachmentAdapter(
+          parentItem,
+          storeKey,
+          attItems,
+        );
+        if (fromAttachment) {
+          legacyStorageDirs.push(...fromAttachment.storageDirPaths);
+          merged = merged ? mergePaperChatStores(merged, fromAttachment.store) : fromAttachment.store;
+        }
       }
 
-      const fromNote = this.readFromNoteAdapter(parentItem, storeKey);
-      if (fromNote) {
-        merged = merged ? mergePaperChatStores(merged, fromNote) : fromNote;
+      if (noteEntries.length > 0) {
+        const fromNote = decodeStoreFromNoteHtmlParts(
+          noteEntries.map((e) => e.html),
+          storeKey,
+        );
+        if (fromNote) {
+          merged = merged ? mergePaperChatStores(merged, fromNote) : fromNote;
+        }
       }
     }
 
@@ -1267,6 +1336,8 @@ export class ChatStoreManager {
       store: merged,
       legacyStorageDirs,
       hasAnyStoreItem,
+      hasAttachmentItem: totalAttachments > 0,
+      hasNoteItem: totalNoteSets > 0,
       needsConsolidation,
     };
   }
@@ -1276,18 +1347,30 @@ export class ChatStoreManager {
     legacyStorageDirPaths: string[],
     store: PaperChatStore,
     pendingMedia?: PendingMediaBlob[],
+    mode: HydrateMediaMode = "all",
+    specificAssetIds?: Set<string>,
   ): Promise<Record<string, string>> {
+    if (mode === "none") {
+      return {};
+    }
     const io = getIoUtils();
     const pathUtils = getPathUtils();
     const result: Record<string, string> = {};
 
     const mediaRefs = new Map<string, { mimeType: string; filename?: string }>();
-    for (const session of Object.values(store.sessions)) {
-      for (const node of Object.values(session.nodes)) {
-        for (const part of node.parts) {
-          if (part.type === "media_ref") {
+    const collectFromNode = (node: PaperChatStore["sessions"][string]["nodes"][string]) => {
+      for (const part of node.parts) {
+        if (part.type === "media_ref") {
+          if (!specificAssetIds || specificAssetIds.has(part.assetId)) {
             mediaRefs.set(part.assetId, { mimeType: part.mimeType, filename: part.caption });
-          } else if (part.type === "file_ref" && part.assetId) {
+          }
+        } else if (part.type === "file_ref" && part.assetId) {
+          // Never eagerly base64-encode multi-MB binary `file_ref` attachments on paper open/switch
+          // unless full hydration or explicit `specificAssetIds` was requested.
+          if (mode === "active-visuals" && !specificAssetIds) {
+            continue;
+          }
+          if (!specificAssetIds || specificAssetIds.has(part.assetId)) {
             mediaRefs.set(part.assetId, {
               mimeType:
                 part.mimeType ||
@@ -1301,7 +1384,34 @@ export class ChatStoreManager {
           }
         }
       }
+    };
+
+    if (mode === "active-visuals" && !specificAssetIds) {
+      const activeSession =
+        (store.activeSessionId ? store.sessions[store.activeSessionId] : null) ??
+        Object.values(store.sessions)[0] ??
+        null;
+      if (activeSession) {
+        // Walk only the active branch nodes so opening a paper with 10 sessions / 50 images
+        // doesn't read & base64-encode inactive sessions or archived branches.
+        const visited = new Set<string>();
+        let curId: string | null = activeSession.activeLeafId;
+        while (curId && !visited.has(curId)) {
+          visited.add(curId);
+          const node = activeSession.nodes[curId];
+          if (!node) break;
+          collectFromNode(node);
+          curId = node.parentId;
+        }
+      }
+    } else {
+      for (const session of Object.values(store.sessions)) {
+        for (const node of Object.values(session.nodes)) {
+          collectFromNode(node);
+        }
+      }
     }
+
     if (mediaRefs.size === 0) {
       return result;
     }
@@ -1319,8 +1429,18 @@ export class ChatStoreManager {
       return result;
     }
 
+    // Check if anything still needs disk I/O
+    const hasMissing = () => {
+      for (const assetId of mediaRefs.keys()) {
+        if (!result[assetId]) return true;
+      }
+      return false;
+    };
+    if (!hasMissing()) {
+      return result;
+    }
+
     // 2. Hydrate from first-class synced Zotero child media attachments (`_ai_chat_media`)
-    // across all matching parent items (supports duplicate workspace items created offline)
     if (parentItems.length > 0) {
       const attByAssetId = new Map<string, Zotero.Item>();
       for (const parentItem of parentItems) {
@@ -1352,30 +1472,46 @@ export class ChatStoreManager {
       }
     }
 
-    // 3. Fallback to legacy `storage/<CHAT_ATT_KEY>/media/` directories (pre-existing chats)
-    for (const legacyStorageDirPath of legacyStorageDirPaths) {
-      const legacyMediaDir = pathUtils.join(legacyStorageDirPath, "media");
-      for (const [assetId, info] of mediaRefs.entries()) {
-        if (result[assetId]) continue;
-        const bytes = await this.readMediaBytesFromDir(
-          legacyMediaDir,
-          assetId,
-          info.mimeType,
-          info.filename,
-        );
-        if (bytes) {
-          result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
-        }
-      }
+    if (!hasMissing()) {
+      return result;
     }
 
-    // 4. Fallback to device-local profile media cache (guards against abrupt plugin reload)
-    const localMediaDir = this.getLocalMediaCacheDir();
-    if (localMediaDir) {
+    // Build directory child index once per fallback dir instead of scanning dir per missing asset
+    const readFromIndexedDir = async (dirPath: string): Promise<void> => {
+      if (!hasMissing()) return;
+      if (typeof io.getChildren === "function") {
+        try {
+          if (!(await io.exists(dirPath))) return;
+          const children = await io.getChildren(dirPath);
+          const byStem = new Map<string, string>();
+          for (const childPath of children) {
+            const base = childPath.split(/[\\/]/).pop() ?? "";
+            const stem = base.replace(/\.[^.]+$/, "");
+            if (stem && !byStem.has(stem)) {
+              byStem.set(stem, childPath);
+            }
+          }
+          for (const [assetId, info] of mediaRefs.entries()) {
+            if (result[assetId]) continue;
+            const safeId = assetId.replace(/[^a-zA-Z0-9_-]/g, "");
+            const fullPath = byStem.get(safeId);
+            if (!fullPath) continue;
+            try {
+              const bytes = await io.read(fullPath);
+              result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
+            } catch {
+              // Skip unreadable file
+            }
+          }
+          return;
+        } catch {
+          // Fall through to legacy helper
+        }
+      }
       for (const [assetId, info] of mediaRefs.entries()) {
         if (result[assetId]) continue;
         const bytes = await this.readMediaBytesFromDir(
-          localMediaDir,
+          dirPath,
           assetId,
           info.mimeType,
           info.filename,
@@ -1384,18 +1520,42 @@ export class ChatStoreManager {
           result[assetId] = `data:${info.mimeType};base64,${encodeBase64(bytes)}`;
         }
       }
+    };
+
+    // 3. Fallback to legacy `storage/<CHAT_ATT_KEY>/media/` directories
+    for (const legacyStorageDirPath of legacyStorageDirPaths) {
+      await readFromIndexedDir(pathUtils.join(legacyStorageDirPath, "media"));
+    }
+
+    // 4. Fallback to device-local profile media cache
+    const localMediaDir = this.getLocalMediaCacheDir();
+    if (localMediaDir) {
+      await readFromIndexedDir(localMediaDir);
     }
 
     return result;
   }
 
-  private readFromNoteAdapter(parentItem: Zotero.Item, storeKey: string): PaperChatStore | null {
-    const notes = this.findChatStoreNotes(parentItem);
-    if (notes.length === 0) {
-      return null;
-    }
-    const htmlParts = notes.map((n) => String(n.getNote?.() ?? ""));
-    return decodeStoreFromNoteHtmlParts(htmlParts, storeKey);
+  /**
+   * Lazily hydrates a targeted set of media/file asset IDs for the UI (e.g., when switching to
+   * another session/branch or expanding a preview).
+   */
+  public async hydrateSpecificAssets(
+    storeKey: string,
+    store: PaperChatStore,
+    assetIds: string[],
+    libraryID?: number,
+  ): Promise<Record<string, string>> {
+    const wanted = new Set(assetIds.filter(Boolean));
+    if (wanted.size === 0) return {};
+    const { all: parentItems } = await this.resolveHostItems(storeKey, false, libraryID);
+    const pending = this.pendingFlushes.get(storeKey);
+    const bufferedForKey = this.bufferedLocalMedia.get(storeKey);
+    const inMemoryPendingMedia: PendingMediaBlob[] = [
+      ...(pending?.pendingMedia ?? []),
+      ...(bufferedForKey ? Array.from(bufferedForKey.values()) : []),
+    ];
+    return this.hydrateMediaAssets(parentItems, [], store, inMemoryPendingMedia, "all", wanted);
   }
 
   /**
@@ -1407,6 +1567,7 @@ export class ChatStoreManager {
     defaultScope: ChatScope,
     storageMode: StorageMode,
     libraryID?: number,
+    options?: LoadStoreOptions,
   ): Promise<{
     store: PaperChatStore;
     mergedConflict: boolean;
@@ -1439,14 +1600,14 @@ export class ChatStoreManager {
     if (localCache && syncedStore) {
       if (areStoresEquivalent(localCache, syncedStore)) {
         finalStore = syncedStore;
-        await this.writeLocalCache(finalStore, true);
+        // Skip redundant local cache rewrite when already marked synced and identical
+        if (!localWasPreviouslySynced) {
+          await this.writeLocalCache(finalStore, true);
+        }
         if (needsConsolidation) {
           this.scheduleSave(finalStore, storageMode, [], false, undefined, libraryID);
         }
       } else if (localWasPreviouslySynced) {
-        // Local cache had NO un-flushed edits — `syncedStore` is the authoritative newer state
-        // from another device (e.g., new reply, rename, pin, or deleted session). Accept it
-        // cleanly without a bogus conflict merge or redundant write-back, and evict stale local media!
         finalStore = syncedStore;
         await this.writeLocalCache(finalStore, true);
         const staleLocalIds = collectReferencedMediaAssetIds(localCache);
@@ -1472,13 +1633,8 @@ export class ChatStoreManager {
         this.scheduleSave(finalStore, storageMode, [], false, undefined, libraryID);
       }
     } else if (localCache && (!localWasPreviouslySynced || hasAnyStoreItem)) {
-      // Either unsynced offline local store, OR synced attachment exists in Zotero DB whose file
-      // couldn't be downloaded while offline ("Download files as needed"): preserve local cache!
       finalStore = localCache;
     } else {
-      // Either fresh item OR store was previously synced and deleted remotely on another device:
-      // clear stale local cache, stale local media files, and search index so remote deletion
-      // propagates cleanly without resurrecting deleted chats or leaking cached images.
       if (localCache && localWasPreviouslySynced) {
         const io = getIoUtils();
         const cachePath = this.getLocalCacheFilePath(storeKey);
@@ -1509,6 +1665,7 @@ export class ChatStoreManager {
       void chatSearchIndexManager.indexStore(finalStore, libraryID);
     }
 
+    const hydrateMode = options?.hydrateMedia ?? "all";
     const bufferedForKey = this.bufferedLocalMedia.get(storeKey);
     const inMemoryPendingMedia: PendingMediaBlob[] = [
       ...(pending?.pendingMedia ?? []),
@@ -1519,6 +1676,7 @@ export class ChatStoreManager {
       legacyStorageDirs,
       finalStore,
       inMemoryPendingMedia,
+      hydrateMode,
     );
 
     return { store: finalStore, mergedConflict, mediaDataUrls };
@@ -1562,17 +1720,15 @@ export class ChatStoreManager {
     }
 
     // Fast non-synced local cache updates right away (marked unsynced until Zotero write completes)
-    void this.writeLocalCache(cleanStore, false);
+    void this.writeLocalCache(cleanStore, false, true);
     if (pendingMedia.length > 0) {
       void this.writeLocalMediaCache(pendingMedia);
     }
-    if (hasStoreMeaningfulContent(cleanStore)) {
+    // Skip re-indexing the global chat search JSON on transient `localOnly` mid-stream drafts
+    if (!options?.localOnly && hasStoreMeaningfulContent(cleanStore)) {
       void chatSearchIndexManager.indexStore(cleanStore, libraryID);
     }
 
-    // When `localOnly` is set (e.g. initial empty assistant placeholder before streaming finishes),
-    // keep the draft strictly in the device-local cache so Zotero auto-sync never uploads a
-    // half-empty turn mid-stream. The completed turn flushes immediately when streaming finishes.
     if (options?.localOnly) {
       if (existing?.timer) {
         clearTimeout(existing.timer);
@@ -1612,7 +1768,11 @@ export class ChatStoreManager {
 
     if (shouldFlushNow) {
       this.pendingFlushes.set(storeKey, entry);
-      void this.executeFlush(storeKey);
+      // Coalesce overlapping immediate flushes: if a write is already running for this storeKey,
+      // `executeFlush`'s finally hook will drain the latest pending entry once it finishes.
+      if (!this.inFlightWrites.has(storeKey)) {
+        void this.executeFlush(storeKey);
+      }
       return;
     }
 
@@ -1631,6 +1791,9 @@ export class ChatStoreManager {
   }
 
   private async executeFlush(storeKey: string): Promise<void> {
+    if (this.inFlightWrites.has(storeKey)) {
+      return;
+    }
     const entry = this.pendingFlushes.get(storeKey);
     if (!entry) {
       return;
@@ -1651,78 +1814,106 @@ export class ChatStoreManager {
       return;
     }
 
-    const previousWrite = this.inFlightWrites.get(storeKey) ?? Promise.resolve();
-    const nextWrite = previousWrite
-      .catch(() => {})
-      .then(async () => {
-        entry.onStatus?.({
-          storeKey,
-          state: "saving",
-          storageMode: entry.storageMode,
-        });
+    const nextWrite = (async () => {
+      entry.onStatus?.({
+        storeKey,
+        state: "saving",
+        storageMode: entry.storageMode,
+      });
 
-        try {
-          // Pre-write merge guard: read any newer synced store on disk first so concurrent
-          // background sync arrivals from another device are NEVER blindly overwritten, while
-          // local `deletedSessions` tombstones keep intentional deletions intact.
-          let storeToWrite = entry.store;
-          const { primary: existingPrimary, all: existingParents } = await this.resolveHostItems(
-            storeKey,
-            false,
-            entry.libraryID,
-          );
-          let legacyDirs: string[] = [];
-          if (existingParents.length > 0) {
-            const diskRead = await this.readSyncedStoreFromParents(existingParents, storeKey);
-            legacyDirs = diskRead.legacyStorageDirs;
-            if (diskRead.store && !areStoresEquivalent(storeToWrite, diskRead.store)) {
+      try {
+        // Pre-write merge guard: read any newer synced store on disk first so concurrent
+        // background sync arrivals from another device are NEVER blindly overwritten, while
+        // local `deletedSessions` tombstones keep intentional deletions intact.
+        let storeToWrite = entry.store;
+        const { primary: existingPrimary, all: existingParents } = await this.resolveHostItems(
+          storeKey,
+          false,
+          entry.libraryID,
+        );
+        let legacyDirs: string[] = [];
+        let skipStorageWrite = false;
+        if (existingParents.length > 0) {
+          const diskRead = await this.readSyncedStoreFromParents(existingParents, storeKey);
+          legacyDirs = diskRead.legacyStorageDirs;
+          if (diskRead.store) {
+            const equivalent = areStoresEquivalent(storeToWrite, diskRead.store);
+            const adapterMatches =
+              entry.storageMode === "attachment"
+                ? diskRead.hasAttachmentItem && !diskRead.hasNoteItem
+                : diskRead.hasNoteItem && !diskRead.hasAttachmentItem;
+            if (
+              equivalent &&
+              adapterMatches &&
+              !diskRead.needsConsolidation &&
+              entry.pendingMedia.length === 0
+            ) {
+              // No-op flush guard: skip redundant SQLite/WebDAV re-upload on unchanged stores
+              skipStorageWrite = true;
+            } else if (!equivalent) {
               storeToWrite = sanitizeStoreForPersistence(
                 mergePaperChatStores(storeToWrite, diskRead.store),
               );
             }
           }
+        }
 
-          if (entry.storageMode === "attachment") {
-            await this.writeToAttachmentAdapter(
-              storeToWrite,
-              entry.pendingMedia,
-              entry.libraryID,
-              existingPrimary ? existingParents : [],
-              legacyDirs,
-            );
-          } else {
-            await this.writeToNoteAdapter(
-              storeToWrite,
-              entry.pendingMedia,
-              entry.libraryID,
-              existingPrimary ? existingParents : [],
-              legacyDirs,
-            );
-          }
-          await this.writeLocalCache(storeToWrite, true);
-          if (hasStoreMeaningfulContent(storeToWrite)) {
-            void chatSearchIndexManager.indexStore(storeToWrite, entry.libraryID);
-          }
-
-          entry.onStatus?.({
-            storeKey,
-            state: "saved",
-            storageMode: entry.storageMode,
-            lastSavedAt: Date.now(),
-          });
-        } catch (err) {
-          logger.error(err, `Failed persisting Prism chat store for ${storeKey}`);
-          entry.onStatus?.({
-            storeKey,
-            state: "error",
-            storageMode: entry.storageMode,
-            detail: err instanceof Error ? err.message : String(err),
+        if (!skipStorageWrite) {
+          await this.runSelfWrite(async () => {
+            if (entry.storageMode === "attachment") {
+              await this.writeToAttachmentAdapter(
+                storeToWrite,
+                entry.pendingMedia,
+                entry.libraryID,
+                existingPrimary ? existingParents : [],
+                legacyDirs,
+              );
+            } else {
+              await this.writeToNoteAdapter(
+                storeToWrite,
+                entry.pendingMedia,
+                entry.libraryID,
+                existingPrimary ? existingParents : [],
+                legacyDirs,
+              );
+            }
           });
         }
-      });
+        await this.writeLocalCache(storeToWrite, true, true);
+        if (hasStoreMeaningfulContent(storeToWrite)) {
+          void chatSearchIndexManager.indexStore(storeToWrite, entry.libraryID);
+        }
+
+        entry.onStatus?.({
+          storeKey,
+          state: "saved",
+          storageMode: entry.storageMode,
+          lastSavedAt: Date.now(),
+        });
+      } catch (err) {
+        logger.error(err, `Failed persisting Prism chat store for ${storeKey}`);
+        entry.onStatus?.({
+          storeKey,
+          state: "error",
+          storageMode: entry.storageMode,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
 
     this.inFlightWrites.set(storeKey, nextWrite);
-    await nextWrite;
+    try {
+      await nextWrite;
+    } finally {
+      if (this.inFlightWrites.get(storeKey) === nextWrite) {
+        this.inFlightWrites.delete(storeKey);
+      }
+      // If another immediate save arrived while this write was in flight, coalesce into 1 follow-up flush
+      const queued = this.pendingFlushes.get(storeKey);
+      if (queued && !queued.timer) {
+        void this.executeFlush(storeKey);
+      }
+    }
   }
 
   /**
@@ -1781,7 +1972,7 @@ export class ChatStoreManager {
       return;
     }
 
-    const jsonText = JSON.stringify(sanitizeStoreForPersistence(store), null, 2);
+    const jsonText = JSON.stringify(sanitizeStoreForPersistence(store));
     const allAtts = this.findAllChatStoreAttachments(parentItem);
     let att: Zotero.Item | null = allAtts[0] ?? null;
 
@@ -2055,42 +2246,44 @@ export class ChatStoreManager {
       await chatSearchIndexManager.removeStore(storeKey).catch(() => {});
 
       let purgedItem = false;
-      for (const parentItem of parentItems) {
-        // Erase ALL matching stored JSON attachments (`prism-chat-history.json`) and their storage dirs
-        for (const att of this.findAllChatStoreAttachments(parentItem)) {
-          if (await this.eraseZoteroItemCleanly(att)) {
-            purgedItem = true;
-          }
-        }
-        // Erase ALL synced `_ai_chat_media` child attachments and their local cache files
-        const mediaAssetIdsOnParent: string[] = [];
-        for (const mAtt of this.findAllChatMediaAttachments(parentItem)) {
-          const assetId = this.extractAssetIdFromMediaAttachment(mAtt);
-          if (assetId) mediaAssetIdsOnParent.push(assetId);
-          if (await this.eraseZoteroItemCleanly(mAtt)) {
-            purgedItem = true;
-          }
-        }
-        if (mediaAssetIdsOnParent.length > 0) {
-          await this.removeLocalCachedMediaAssets(mediaAssetIdsOnParent);
-        }
-        // Erase ALL `_ai_chat_store` child notes
-        for (const note of this.findChatStoreNotes(parentItem)) {
-          if (await this.eraseZoteroItemCleanly(note)) {
-            purgedItem = true;
-          }
-        }
-        // If standalone workspace item now has no children left, erase it too
-        if (storeKey === WORKSPACE_STORE_KEY) {
-          const remainingAtts = parentItem.getAttachments?.() ?? [];
-          const remainingNotes = parentItem.getNotes?.() ?? [];
-          if (remainingAtts.length === 0 && remainingNotes.length === 0) {
-            if (await this.eraseZoteroItemCleanly(parentItem)) {
+      await this.runSelfWrite(async () => {
+        for (const parentItem of parentItems) {
+          // Erase ALL matching stored JSON attachments (`prism-chat-history.json`) and their storage dirs
+          for (const att of this.findAllChatStoreAttachments(parentItem)) {
+            if (await this.eraseZoteroItemCleanly(att)) {
               purgedItem = true;
             }
           }
+          // Erase ALL synced `_ai_chat_media` child attachments and their local cache files
+          const mediaAssetIdsOnParent: string[] = [];
+          for (const mAtt of this.findAllChatMediaAttachments(parentItem)) {
+            const assetId = this.extractAssetIdFromMediaAttachment(mAtt);
+            if (assetId) mediaAssetIdsOnParent.push(assetId);
+            if (await this.eraseZoteroItemCleanly(mAtt)) {
+              purgedItem = true;
+            }
+          }
+          if (mediaAssetIdsOnParent.length > 0) {
+            await this.removeLocalCachedMediaAssets(mediaAssetIdsOnParent);
+          }
+          // Erase ALL `_ai_chat_store` child notes
+          for (const note of this.findChatStoreNotes(parentItem)) {
+            if (await this.eraseZoteroItemCleanly(note)) {
+              purgedItem = true;
+            }
+          }
+          // If standalone workspace item now has no children left, erase it too
+          if (storeKey === WORKSPACE_STORE_KEY) {
+            const remainingAtts = parentItem.getAttachments?.() ?? [];
+            const remainingNotes = parentItem.getNotes?.() ?? [];
+            if (remainingAtts.length === 0 && remainingNotes.length === 0) {
+              if (await this.eraseZoteroItemCleanly(parentItem)) {
+                purgedItem = true;
+              }
+            }
+          }
         }
-      }
+      });
 
       onStatus?.({
         storeKey,
@@ -2142,6 +2335,8 @@ export class ChatStoreManager {
     void this.flushAll().finally(() => {
       this.inFlightWrites.clear();
       this.bufferedLocalMedia.clear();
+      this.healedAttachmentFingerprints.clear();
+      this.localCacheWriteSeq.clear();
     });
   }
 
@@ -2154,7 +2349,9 @@ export class ChatStoreManager {
     storageMode: StorageMode,
     libraryID?: number,
   ): Promise<ChatExportResult> {
-    const { store } = await this.loadStore(request.storeKey, "paper", storageMode, libraryID);
+    const { store } = await this.loadStore(request.storeKey, "paper", storageMode, libraryID, {
+      hydrateMedia: "none",
+    });
     const session = store.sessions[request.sessionId];
     if (!session) {
       return {

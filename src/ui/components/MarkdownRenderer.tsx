@@ -2,7 +2,10 @@ import type { JSX } from "preact";
 import { memo } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { renderLatexWithKatex } from "../../core/markdown/katexRenderer";
-import { renderMarkdownDocument } from "../../core/markdown/markdownItEngine";
+import {
+  renderMarkdownDocument,
+  splitStreamingMarkdownBlocks,
+} from "../../core/markdown/markdownItEngine";
 import type { CitationAnchor } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import { InteractiveVisualBlock } from "./DiagramRenderer";
@@ -62,6 +65,7 @@ function splitHtmlByDiagramSlots(html: string): HtmlSegment[] {
 export interface MarkdownRendererProps {
   content: string;
   citations?: CitationAnchor[];
+  isStreaming?: boolean;
   onJumpToCitation: (citation: CitationAnchor) => void;
   onOpenUrl: (url: string) => void;
   onCopy: (text: string) => void;
@@ -99,26 +103,26 @@ function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
   return null;
 }
 
-/**
- * Off-the-shelf `markdown-it` + `KaTeX` + `highlight.js` real-time Markdown renderer
- * for chat messages, preserving interactive Zotero citation chips, hover quote popovers,
- * callout admonitions, footnotes, collapsible details, copyable tables, syntax-highlighted
- * code blocks, rich Mermaid/DOT/SVG/Chart/CSV/ASCII visual cards, and lightbox images.
- */
-function MarkdownRendererImpl({
+interface MarkdownBlockProps extends MarkdownRendererProps {
+  containerClass?: string;
+}
+
+const MarkdownBlock = memo(function MarkdownBlockImpl({
   content,
   citations,
+  isStreaming = false,
+  containerClass = "prism-md",
   onJumpToCitation,
   onOpenUrl,
   onCopy,
   onOpenImage,
   onDownloadImage,
   onSaveImageToNote,
-}: MarkdownRendererProps): JSX.Element {
+}: MarkdownBlockProps): JSX.Element {
   const { t } = useI18n();
   const doc = useMemo(
-    () => renderMarkdownDocument(content, citations),
-    [content, citations],
+    () => renderMarkdownDocument(content, citations, { isStreaming }),
+    [content, citations, isStreaming],
   );
   const segments = useMemo(() => splitHtmlByDiagramSlots(doc.html), [doc.html]);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -367,7 +371,7 @@ function MarkdownRendererImpl({
   return (
     <div
       ref={rootRef}
-      class="prism-md"
+      class={containerClass}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       onMouseOver={handlePointerOver}
@@ -448,6 +452,62 @@ function MarkdownRendererImpl({
       )}
     </div>
   );
+});
+
+/**
+ * Off-the-shelf `markdown-it` + `KaTeX` + `highlight.js` real-time Markdown renderer
+ * for chat messages, preserving interactive Zotero citation chips, hover quote popovers,
+ * callout admonitions, footnotes, collapsible details, copyable tables, syntax-highlighted
+ * code blocks, rich Mermaid/DOT/SVG/Chart/CSV/ASCII visual cards, and lightbox images.
+ *
+ * While streaming long responses, completed preceding blocks are split out into memoized
+ * `<MarkdownBlock>` chunks so each token delta only re-parses and hydrates the final tail block.
+ */
+function MarkdownRendererImpl(props: MarkdownRendererProps): JSX.Element {
+  const { content, citations, isStreaming = false } = props;
+  const streamingSplit = useMemo(
+    () => (isStreaming && content.length > 480 ? splitStreamingMarkdownBlocks(content) : null),
+    [content, isStreaming],
+  );
+
+  if (streamingSplit && streamingSplit.settled.length > 0) {
+    return (
+      <div class="prism-md">
+        {streamingSplit.settled.map((chunk, idx) => (
+          <MarkdownBlock
+            key={`s-${idx}`}
+            content={chunk}
+            citations={citations}
+            isStreaming={false}
+            containerClass="prism-md-chunk"
+            onJumpToCitation={props.onJumpToCitation}
+            onOpenUrl={props.onOpenUrl}
+            onCopy={props.onCopy}
+            onOpenImage={props.onOpenImage}
+            onDownloadImage={props.onDownloadImage}
+            onSaveImageToNote={props.onSaveImageToNote}
+          />
+        ))}
+        {streamingSplit.tail && (
+          <MarkdownBlock
+            key="tail"
+            content={streamingSplit.tail}
+            citations={citations}
+            isStreaming={true}
+            containerClass="prism-md-chunk"
+            onJumpToCitation={props.onJumpToCitation}
+            onOpenUrl={props.onOpenUrl}
+            onCopy={props.onCopy}
+            onOpenImage={props.onOpenImage}
+            onDownloadImage={props.onDownloadImage}
+            onSaveImageToNote={props.onSaveImageToNote}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return <MarkdownBlock {...props} isStreaming={isStreaming} containerClass="prism-md" />;
 }
 
 export const MarkdownRenderer = memo(MarkdownRendererImpl);

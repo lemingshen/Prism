@@ -36,6 +36,7 @@ import {
 import {
   BRIDGE_CHANNEL,
   type CitationAnchor,
+  type ContradictionRadarMatrixHint,
   type ExtractionCatalogSnapshot,
   type ExtractionCell,
   type ExtractionColumn,
@@ -69,6 +70,7 @@ import {
   PinIcon,
   PlusIcon,
   QuoteIcon,
+  RadarIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
@@ -1196,6 +1198,45 @@ export function ExtractionApp(): JSX.Element {
       citations,
     });
   }, [table]);
+
+  const handleDetectContradictions = useCallback(() => {
+    const keys =
+      table && table.rows.length >= 2
+        ? table.rows.map((r) => r.itemKey).filter(Boolean).slice(0, 30)
+        : selectedKeys.slice(0, 30);
+    if (keys.length < 2) {
+      showNotice(false, tr("radar.needAtLeastTwoPapers"));
+      return;
+    }
+    const matrixHints: ContradictionRadarMatrixHint[] | undefined =
+      table && table.rows.length >= 2
+        ? table.rows.slice(0, 30).map((row) => ({
+            itemKey: row.itemKey,
+            paperTitle: row.paperTitle,
+            cells: table.columns
+              .map((col) => {
+                const cell = row.cells[col.id];
+                if (!cell?.value?.trim() || cell.value.trim() === "—") return null;
+                return {
+                  columnName: col.name,
+                  value: cell.value.trim(),
+                  pageNumber: cell.pageNumber,
+                  quoteSnippet: cell.quoteSnippet,
+                };
+              })
+              .filter((c): c is NonNullable<typeof c> => Boolean(c)),
+          }))
+        : undefined;
+
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:launchContradictionRadarFromExtraction",
+      itemKeys: keys,
+      sourceLabel: table?.title || `${keys.length} selected papers`,
+      matrixHints,
+    });
+    showNotice(true, tr("radar.launchedFromMatrixNotice", { count: keys.length }));
+  }, [table, selectedKeys, showNotice, tr]);
 
   const handleJumpToCitation = useCallback((citation: CitationAnchor) => {
     postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation });
@@ -3148,6 +3189,19 @@ export function ExtractionApp(): JSX.Element {
                     <span>Word (.docx)</span>
                   </button>
                 </div>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
+                  disabled={
+                    isRunning ||
+                    ((table?.rows.length ?? 0) < 2 && selectedKeys.length < 2)
+                  }
+                  title={tr("radar.detectFromMatrixTooltip")}
+                  onClick={handleDetectContradictions}
+                >
+                  <RadarIcon size={11} />
+                  <span>{tr("radar.detectFromMatrixBtn")}</span>
+                </button>
                 <span class="prism-ext-export-sep" aria-hidden="true" />
                 <button
                   type="button"

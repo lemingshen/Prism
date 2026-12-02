@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { memo } from "preact/compat";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { formatMarkdownToPlainText } from "../../core/academicExport";
 import { getNodeMarkdownText, type SiblingInfo } from "../../core/chat/tree";
 import { getReasoningEffortLabel } from "../../core/i18n";
@@ -12,6 +13,9 @@ import type {
   ChatNode,
   CitationAnchor,
   ClarificationAnswer,
+  ContradictionDraftKind,
+  ContradictionRadarExportFormat,
+  ContradictionRadarReport,
   MentionCandidate,
   SlashCommandCandidate,
   StreamStatusPhase,
@@ -21,6 +25,7 @@ import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import { ApprovalCard } from "./ApprovalCard";
 import { ClarificationCard } from "./ClarificationCard";
+import { ContradictionRadarCard } from "./ContradictionRadarCard";
 import {
   BookIcon,
   CheckIcon,
@@ -39,6 +44,7 @@ import {
   NoteIcon,
   PrismIcon,
   QuoteIcon,
+  RadarIcon,
   RefreshIcon,
   SparklesIcon,
   TagIcon,
@@ -76,6 +82,7 @@ interface MessageBubbleProps {
   onSaveImageToNote?: (src: string, alt: string) => void;
   onDownloadImage?: (src: string, alt: string) => void;
   onDownloadFile?: (file: {
+    assetId?: string;
     filename: string;
     mimeType: string;
     dataUrl?: string;
@@ -90,8 +97,9 @@ interface MessageBubbleProps {
     dataUrl?: string;
     textContent?: string;
   }) => void;
-  onSwitchBranch: (delta: -1 | 1) => void;
+  onSwitchBranch: (nodeId: string, delta: -1 | 1) => void;
   onEditUserMessage?: (
+    nodeId: string,
     newText: string,
     addedImages?: DraftMediaAttachment[],
     options?: {
@@ -103,7 +111,7 @@ interface MessageBubbleProps {
   mentionLoading?: boolean;
   onSearchMentions?: (query: string) => void;
   slashCommands?: SlashCommandCandidate[];
-  onRegenerate?: () => void;
+  onRegenerate?: (nodeId: string) => void;
   onOpenSettings?: () => void;
   onCompactContext?: () => void;
   onSwitchToLocalProvider?: () => void;
@@ -144,7 +152,27 @@ interface MessageBubbleProps {
     format: AcademicCopyFormat;
     markdown: string;
     citations?: CitationAnchor[];
+    fallbackItemKeys?: string[];
   }) => void;
+  radarProgress?: {
+    requestId: string;
+    phase: "resolving" | "extracting" | "synthesizing" | "grounding" | "done";
+    completed: number;
+    total: number;
+    detail?: string;
+  } | null;
+  radarDraftingKind?: ContradictionDraftKind | null;
+  radarDraftError?: string | null;
+  onDraftContradictionParagraph?: (
+    nodeId: string,
+    report: ContradictionRadarReport,
+    kind: ContradictionDraftKind,
+  ) => void;
+  onExportContradictionRadar?: (
+    report: ContradictionRadarReport,
+    format: ContradictionRadarExportFormat,
+  ) => void;
+  onCancelContradictionRadar?: (requestId: string, nodeId: string) => void;
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -209,23 +237,23 @@ function formatDurationSeconds(ms: number): string {
  * from streaming reasoning text so the live header mirrors ChatGPT / Gemini / Claude.
  */
 function extractLatestReasoningHeading(reasoning: string): string | null {
-  const trimmed = reasoning.trim();
-  if (!trimmed) return null;
-  let lastHeading: string | null = null;
-  const lines = trimmed.split("\n");
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  if (!reasoning) return null;
+  // Scan only the tail window backwards so long reasoning traces stay O(1) during streaming.
+  const windowText = reasoning.length > 2500 ? reasoning.slice(-2500) : reasoning;
+  const lines = windowText.split("\n");
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = (lines[i] ?? "").trim();
+    if (!line) continue;
     const boldLine = line.match(/^\*\*([^*]{3,80})\*\*$/);
     if (boldLine?.[1]) {
-      lastHeading = boldLine[1].trim();
-      continue;
+      return boldLine[1].trim();
     }
     const mdHead = line.match(/^#{1,4}\s+(.{3,80})$/);
     if (mdHead?.[1]) {
-      lastHeading = mdHead[1].replace(/\*\*/g, "").trim();
+      return mdHead[1].replace(/\*\*/g, "").trim();
     }
   }
-  return lastHeading;
+  return null;
 }
 
 function ThinkingDisclosure({
@@ -329,13 +357,15 @@ function ThinkingDisclosure({
     }
     const tick = () => {
       if (segmentStartRef.current !== null) {
-        setLiveElapsedMs(
-          accumulatedMsRef.current + Math.max(0, Date.now() - segmentStartRef.current),
+        const nextMs =
+          accumulatedMsRef.current + Math.max(0, Date.now() - segmentStartRef.current);
+        setLiveElapsedMs((prev) =>
+          formatDurationSeconds(prev) === formatDurationSeconds(nextMs) ? prev : nextMs,
         );
       }
     };
     tick();
-    const timer = setInterval(tick, 100);
+    const timer = setInterval(tick, 250);
     return () => {
       clearInterval(timer);
       if (segmentStartRef.current !== null) {
@@ -366,8 +396,10 @@ function ThinkingDisclosure({
     }
   }, [reasoning, tools.length, isLive, isExpanded]);
 
-  const activeStepHeading =
-    isThinkingActive && reasoning ? extractLatestReasoningHeading(reasoning) : null;
+  const activeStepHeading = useMemo(
+    () => (isThinkingActive && reasoning ? extractLatestReasoningHeading(reasoning) : null),
+    [isThinkingActive, reasoning],
+  );
   const latestRunningTool = runningTools[runningTools.length - 1];
   const displayDurationMs = isThinkingActive
     ? liveElapsedMs
@@ -480,77 +512,80 @@ function ThinkingDisclosure({
 
       {hasExpandableContent && (
         <div class={`prism-thinking-collapse ${isExpanded ? "is-open" : ""}`}>
-          <div class="prism-thinking-collapse-inner">
-            <div
-              ref={bodyScrollRef}
-              class={`prism-thinking-viewport ${isLive ? "is-streaming" : ""}`}
-            >
-              {hasTools && (
-                <div class={`prism-thinking-tools ${hasText ? "has-reasoning" : ""}`}>
-                  <div class="prism-thinking-tools-label">
-                    {t("msg.toolCalls", { count: tools.length })}
-                  </div>
-                  <div class="prism-tool-row">
-                    {tools.map((act) => {
-                      const isAutoRoute = act.name.startsWith("auto_route:");
-                      const displayLabel = isAutoRoute
-                        ? act.summary
-                          ? t("msg.autoRoutedTool", { target: act.summary })
-                          : act.name
-                        : act.name === "generate_image" && act.summary
-                          ? `${t("providers.native.image_generation")} · ${act.summary}`
-                          : act.name;
-                      return (
-                        <span
-                          key={act.id}
-                          class={`prism-tool-chip status-${act.status} ${isAutoRoute ? "is-route" : ""}`}
-                          title={act.summary ?? act.name}
-                        >
-                          <span class="prism-tool-name">{displayLabel}</span>
-                          <span>
-                            {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
+          {isExpanded && (
+            <div class="prism-thinking-collapse-inner">
+              <div
+                ref={bodyScrollRef}
+                class={`prism-thinking-viewport ${isLive ? "is-streaming" : ""}`}
+              >
+                {hasTools && (
+                  <div class={`prism-thinking-tools ${hasText ? "has-reasoning" : ""}`}>
+                    <div class="prism-thinking-tools-label">
+                      {t("msg.toolCalls", { count: tools.length })}
+                    </div>
+                    <div class="prism-tool-row">
+                      {tools.map((act) => {
+                        const isAutoRoute = act.name.startsWith("auto_route:");
+                        const displayLabel = isAutoRoute
+                          ? act.summary
+                            ? t("msg.autoRoutedTool", { target: act.summary })
+                            : act.name
+                          : act.name === "generate_image" && act.summary
+                            ? `${t("providers.native.image_generation")} · ${act.summary}`
+                            : act.name;
+                        return (
+                          <span
+                            key={act.id}
+                            class={`prism-tool-chip status-${act.status} ${isAutoRoute ? "is-route" : ""}`}
+                            title={act.summary ?? act.name}
+                          >
+                            <span class="prism-tool-name">{displayLabel}</span>
+                            <span>
+                              {act.status === "running" ? "…" : act.status === "done" ? "✓" : "✕"}
+                            </span>
                           </span>
-                        </span>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {hasText && (
-                <div class="prism-thinking-timeline">
-                  <MarkdownRenderer
-                    content={reasoning!}
-                    onJumpToCitation={onJumpToCitation}
-                    onOpenUrl={onOpenUrl}
-                    onCopy={onCopy}
-                    onOpenImage={onOpenImage}
-                  />
-                  {isThinkingActive && <span class="prism-thinking-caret" aria-hidden="true" />}
+                {hasText && (
+                  <div class="prism-thinking-timeline">
+                    <MarkdownRenderer
+                      content={reasoning!}
+                      isStreaming={isThinkingActive}
+                      onJumpToCitation={onJumpToCitation}
+                      onOpenUrl={onOpenUrl}
+                      onCopy={onCopy}
+                      onOpenImage={onOpenImage}
+                    />
+                    {isThinkingActive && <span class="prism-thinking-caret" aria-hidden="true" />}
+                  </div>
+                )}
+              </div>
+
+              {!isLive && hasText && (
+                <div class="prism-thinking-footer">
+                  <button
+                    type="button"
+                    class="prism-thinking-copy-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCopy(reasoning!);
+                      setCopiedThoughts(true);
+                      setTimeout(() => setCopiedThoughts(false), 1400);
+                    }}
+                  >
+                    {copiedThoughts ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                    <span>
+                      {copiedThoughts ? t("msg.copiedReasoning") : t("msg.copyReasoning")}
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
-
-            {!isLive && hasText && (
-              <div class="prism-thinking-footer">
-                <button
-                  type="button"
-                  class="prism-thinking-copy-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCopy(reasoning!);
-                    setCopiedThoughts(true);
-                    setTimeout(() => setCopiedThoughts(false), 1400);
-                  }}
-                >
-                  {copiedThoughts ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                  <span>
-                    {copiedThoughts ? t("msg.copiedReasoning") : t("msg.copyReasoning")}
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+          )}
         </div>
       )}
     </div>
@@ -695,7 +730,7 @@ function decodeTextFromDataUrl(dataUrl?: string): string | undefined {
   }
 }
 
-function CodeExecutionCard({
+const CodeExecutionCard = memo(function CodeExecutionCard({
   activity,
   onCopy,
 }: {
@@ -822,9 +857,9 @@ function CodeExecutionCard({
       )}
     </div>
   );
-}
+});
 
-function ChatFileCard({
+const ChatFileCard = memo(function ChatFileCard({
   nodeId,
   file,
   onCopy,
@@ -841,14 +876,29 @@ function ChatFileCard({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [copiedFile, setCopiedFile] = useState(false);
 
-  const previewText =
-    file.textContent !== undefined
-      ? file.textContent
-      : file.kind === "text"
-        ? decodeTextFromDataUrl(file.dataUrl)
-        : undefined;
-  const canPreview = Boolean(previewText && previewText.length > 0);
-  const canSave = Boolean(file.dataUrl || previewText !== undefined);
+  const canDecodeTextPreview = Boolean(
+    file.kind === "text" &&
+      file.dataUrl &&
+      file.dataUrl.startsWith("data:") &&
+      file.dataUrl.length <= 480_000,
+  );
+  const canPreview = Boolean(
+    (file.textContent !== undefined && file.textContent.length > 0) || canDecodeTextPreview,
+  );
+  const previewText = useMemo(() => {
+    if (file.textContent !== undefined) return file.textContent;
+    if (!previewOpen || !canDecodeTextPreview) return undefined;
+    return decodeTextFromDataUrl(file.dataUrl);
+  }, [file.textContent, file.dataUrl, previewOpen, canDecodeTextPreview]);
+
+  const resolveTextForAction = (): string | undefined => {
+    if (file.textContent !== undefined) return file.textContent;
+    if (previewText !== undefined) return previewText;
+    if (canDecodeTextPreview) return decodeTextFromDataUrl(file.dataUrl);
+    return undefined;
+  };
+
+  const canSave = Boolean(file.dataUrl || file.textContent !== undefined || file.assetId);
   const badge = getFileBadgeInfo(file.name, file.mimeType, file.kind);
   const sizeLabel = formatFileByteSize(file.byteSize);
   const modelLabel = file.model
@@ -859,19 +909,21 @@ function ChatFileCard({
 
   const handleSave = () => {
     if (!canSave) return;
+    const resolvedText = resolveTextForAction();
     if (onDownloadFile) {
       onDownloadFile({
+        assetId: file.assetId,
         filename: file.name,
         mimeType: file.mimeType,
         dataUrl: file.dataUrl,
-        textContent: previewText,
+        textContent: resolvedText,
       });
       return;
     }
     const href =
       file.dataUrl ||
-      (previewText !== undefined
-        ? `data:${file.mimeType || "text/plain"};charset=utf-8,${encodeURIComponent(previewText)}`
+      (resolvedText !== undefined
+        ? `data:${file.mimeType || "text/plain"};charset=utf-8,${encodeURIComponent(resolvedText)}`
         : "");
     if (!href) return;
     const a = document.createElement("a");
@@ -919,7 +971,9 @@ function ChatFileCard({
                 class="prism-img-bar-btn"
                 title={t("msg.copyFileContent")}
                 onClick={() => {
-                  onCopy(previewText!);
+                  const text = resolveTextForAction();
+                  if (!text) return;
+                  onCopy(text);
                   setCopiedFile(true);
                   setTimeout(() => setCopiedFile(false), 1400);
                 }}
@@ -942,11 +996,11 @@ function ChatFileCard({
         )}
       </div>
 
-      {previewOpen && canPreview && (
+      {previewOpen && previewText && previewText.length > 0 && (
         <div class="prism-file-preview-wrap">
           <pre class="prism-file-preview-pre">
-            {previewText!.length > 24_000
-              ? `${previewText!.slice(0, 24_000)}\n…`
+            {previewText.length > 24_000
+              ? `${previewText.slice(0, 24_000)}\n…`
               : previewText}
           </pre>
         </div>
@@ -976,7 +1030,7 @@ function ChatFileCard({
                     mimeType: file.mimeType,
                     byteSize: file.byteSize,
                     dataUrl: file.dataUrl,
-                    textContent: previewText,
+                    textContent: resolveTextForAction(),
                   })
                 }
               >
@@ -1000,9 +1054,9 @@ function ChatFileCard({
       )}
     </div>
   );
-}
+});
 
-export function MessageBubble({
+function MessageBubbleImpl({
   node,
   siblingInfo,
   mediaDataUrls,
@@ -1040,6 +1094,12 @@ export function MessageBubble({
   onExportReplyDocx,
   onExportReplyMarkdown,
   onCopyAcademicFormat,
+  radarProgress = null,
+  radarDraftingKind = null,
+  radarDraftError = null,
+  onDraftContradictionParagraph,
+  onExportContradictionRadar,
+  onCancelContradictionRadar,
 }: MessageBubbleProps): JSX.Element {
   const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
@@ -1393,7 +1453,7 @@ export function MessageBubble({
     setEditImages([]);
     setEditMentions([]);
     setEditCommands([]);
-    onEditUserMessage?.(trimmed, added.length > 0 ? added : undefined, {
+    onEditUserMessage?.(node.id, trimmed, added.length > 0 ? added : undefined, {
       attachedMentions: nextMentions,
       attachedCommands: nextCommands,
     });
@@ -1643,7 +1703,7 @@ export function MessageBubble({
               <BranchSwitcher
                 siblingInfo={siblingInfo}
                 disabled={disabledActions}
-                onSwitch={onSwitchBranch}
+                onSwitch={(delta) => onSwitchBranch(node.id, delta)}
               />
               {onEditUserMessage && !disabledActions && (
                 <button
@@ -1727,10 +1787,82 @@ export function MessageBubble({
           </div>
         )}
 
-        {content ? (
+        {node.contradictionRadar ? (
+          <ContradictionRadarCard
+            report={node.contradictionRadar}
+            draftingKind={radarDraftingKind}
+            draftError={radarDraftError}
+            onJumpToCitation={onJumpToCitation}
+            onOpenUrl={onOpenUrl}
+            onCopyText={onCopy}
+            onCopyAcademicFormat={
+              onCopyAcademicFormat
+                ? (format, markdown, citations, fallbackItemKeys) =>
+                    onCopyAcademicFormat({ format, markdown, citations, fallbackItemKeys })
+                : undefined
+            }
+            onDraftParagraph={
+              onDraftContradictionParagraph
+                ? (report, kind) => onDraftContradictionParagraph(node.id, report, kind)
+                : undefined
+            }
+            onExportReport={onExportContradictionRadar}
+          />
+        ) : radarProgress ? (
+          <div class="prism-radar-progress-card">
+            <div class="prism-radar-progress-head">
+              <span class="prism-radar-icon-badge is-spinning" aria-hidden="true">
+                <RadarIcon size={14} />
+              </span>
+              <div class="prism-radar-progress-text">
+                <div class="prism-radar-progress-title">
+                  {radarProgress.phase === "resolving"
+                    ? t("radar.progressResolving")
+                    : radarProgress.phase === "extracting"
+                      ? t("radar.progressExtracting", {
+                          done: radarProgress.completed,
+                          total: radarProgress.total,
+                        })
+                      : radarProgress.phase === "grounding"
+                        ? t("radar.progressGrounding")
+                        : t("radar.progressSynthesizing")}
+                </div>
+                {radarProgress.detail && (
+                  <div class="prism-radar-progress-detail">{radarProgress.detail}</div>
+                )}
+              </div>
+              {onCancelContradictionRadar && (
+                <button
+                  type="button"
+                  class="prism-btn-mini"
+                  onClick={() => onCancelContradictionRadar(radarProgress.requestId, node.id)}
+                >
+                  {t("common.cancel")}
+                </button>
+              )}
+            </div>
+            <div class="prism-radar-progress-track">
+              <div
+                class="prism-radar-progress-fill"
+                style={{
+                  width: `${Math.max(
+                    12,
+                    Math.min(
+                      96,
+                      Math.round(
+                        (radarProgress.completed / Math.max(1, radarProgress.total)) * 100,
+                      ),
+                    ),
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : content ? (
           <MarkdownRenderer
             content={content}
             citations={node.citations}
+            isStreaming={isStreaming}
             onJumpToCitation={onJumpToCitation}
             onOpenUrl={onOpenUrl}
             onCopy={onCopy}
@@ -1940,7 +2072,11 @@ export function MessageBubble({
                 node.errorCode === "rate_limit" ||
                 node.errorCode === "network") &&
                 onRegenerate && (
-                  <button type="button" class="prism-inline-link" onClick={onRegenerate}>
+                  <button
+                    type="button"
+                    class="prism-inline-link"
+                    onClick={() => onRegenerate(node.id)}
+                  >
                     {t("msg.retryRequest")}
                   </button>
                 )}
@@ -1960,7 +2096,7 @@ export function MessageBubble({
             <BranchSwitcher
               siblingInfo={siblingInfo}
               disabled={disabledActions}
-              onSwitch={onSwitchBranch}
+              onSwitch={(delta) => onSwitchBranch(node.id, delta)}
             />
             {content && (
               <button
@@ -1978,7 +2114,7 @@ export function MessageBubble({
                 type="button"
                 class="prism-msg-icon-btn"
                 disabled={disabledActions}
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(node.id)}
                 title={t("msg.retryBranch")}
                 aria-label={t("msg.retryAria")}
               >
@@ -2390,3 +2526,81 @@ export function MessageBubble({
     </article>
   );
 }
+
+function areRelevantMediaUrlsEqual(
+  node: ChatNode,
+  prevUrls?: Record<string, string>,
+  nextUrls?: Record<string, string>,
+): boolean {
+  if (prevUrls === nextUrls) return true;
+  for (let i = 0; i < node.parts.length; i += 1) {
+    const part = node.parts[i]!;
+    if (part.type === "media_ref" || part.type === "file_ref") {
+      if (prevUrls?.[part.assetId] !== nextUrls?.[part.assetId]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function areMessageBubblePropsEqual(
+  prev: MessageBubbleProps,
+  next: MessageBubbleProps,
+): boolean {
+  if (
+    prev.node !== next.node ||
+    prev.siblingInfo.index !== next.siblingInfo.index ||
+    prev.siblingInfo.total !== next.siblingInfo.total ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.isReasoningStreaming !== next.isReasoningStreaming ||
+    prev.streamStatusPhase !== next.streamStatusPhase ||
+    prev.initialReasoningElapsedMs !== next.initialReasoningElapsedMs ||
+    prev.disabledActions !== next.disabledActions ||
+    prev.showCostEstimates !== next.showCostEstimates ||
+    prev.hasActivePaper !== next.hasActivePaper ||
+    prev.onCopy !== next.onCopy ||
+    prev.onOpenUrl !== next.onOpenUrl ||
+    prev.onOpenImage !== next.onOpenImage ||
+    prev.onSaveImageToNote !== next.onSaveImageToNote ||
+    prev.onDownloadImage !== next.onDownloadImage ||
+    prev.onDownloadFile !== next.onDownloadFile ||
+    prev.onSaveFileToZotero !== next.onSaveFileToZotero ||
+    prev.onSwitchBranch !== next.onSwitchBranch ||
+    prev.onEditUserMessage !== next.onEditUserMessage ||
+    prev.onRegenerate !== next.onRegenerate ||
+    prev.onOpenSettings !== next.onOpenSettings ||
+    prev.onCompactContext !== next.onCompactContext ||
+    prev.onSwitchToLocalProvider !== next.onSwitchToLocalProvider ||
+    prev.onJumpToCitation !== next.onJumpToCitation ||
+    prev.onOpenImportedPaper !== next.onOpenImportedPaper ||
+    prev.onApproveProposal !== next.onApproveProposal ||
+    prev.onRejectProposal !== next.onRejectProposal ||
+    prev.onUndoProposal !== next.onUndoProposal ||
+    prev.onSubmitClarification !== next.onSubmitClarification ||
+    prev.onSaveReplyAsNote !== next.onSaveReplyAsNote ||
+    prev.onExportReplyDocx !== next.onExportReplyDocx ||
+    prev.onExportReplyMarkdown !== next.onExportReplyMarkdown ||
+    prev.onCopyAcademicFormat !== next.onCopyAcademicFormat ||
+    prev.radarProgress !== next.radarProgress ||
+    prev.radarDraftingKind !== next.radarDraftingKind ||
+    prev.radarDraftError !== next.radarDraftError ||
+    prev.onDraftContradictionParagraph !== next.onDraftContradictionParagraph ||
+    prev.onExportContradictionRadar !== next.onExportContradictionRadar ||
+    prev.onCancelContradictionRadar !== next.onCancelContradictionRadar
+  ) {
+    return false;
+  }
+  if (
+    next.node.role === "user" &&
+    (prev.mentionCandidates !== next.mentionCandidates ||
+      prev.mentionLoading !== next.mentionLoading ||
+      prev.onSearchMentions !== next.onSearchMentions ||
+      prev.slashCommands !== next.slashCommands)
+  ) {
+    return false;
+  }
+  return areRelevantMediaUrlsEqual(next.node, prev.mediaDataUrls, next.mediaDataUrls);
+}
+
+export const MessageBubble = memo(MessageBubbleImpl, areMessageBubblePropsEqual);

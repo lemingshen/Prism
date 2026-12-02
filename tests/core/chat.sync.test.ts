@@ -1635,4 +1635,140 @@ describe("Multi-device chat history sync & attachment lifecycle (ChatStoreManage
     expect(paper.getNotes()).toHaveLength(0);
     expect(paper.getAttachments()).toHaveLength(0);
   });
+
+  it("lazily hydrates only active-branch visuals on paper open, skips no-op sync flushes, and cleans up inFlightWrites", async () => {
+    const paper = env.createItem({
+      itemType: "journalArticle",
+      key: "PAPER_PERF_1",
+      title: "Fast Switch Paper",
+    });
+
+    const activeImgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const inactiveImgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5, 6, 7, 8]);
+    const heavyPdfBytes = new Uint8Array(64 * 1024).fill(0x25);
+    const toB64 = (bytes: Uint8Array) => {
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 1) s += String.fromCharCode(bytes[i]!);
+      return btoa(s);
+    };
+
+    let activeSess = createEmptySession("paper", "Active Session", 10_000, "sess-active");
+    activeSess = appendNode(activeSess, {
+      id: "u-active",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Inspect figure and heavy attachment" },
+        { type: "media_ref", assetId: "img-active", mimeType: "image/png", caption: "Active fig" },
+        {
+          type: "file_ref",
+          assetId: "pdf-heavy",
+          name: "appendix.pdf",
+          mimeType: "application/pdf",
+          kind: "pdf",
+          byteSize: heavyPdfBytes.byteLength,
+          source: "user",
+        },
+      ],
+      now: 10_001,
+    }).session;
+
+    let inactiveSess = createEmptySession("paper", "Older Session", 9_000, "sess-inactive");
+    inactiveSess = appendNode(inactiveSess, {
+      id: "u-old",
+      parentId: null,
+      role: "user",
+      parts: [
+        { type: "markdown", text: "Older screenshot" },
+        { type: "media_ref", assetId: "img-inactive", mimeType: "image/png", caption: "Old fig" },
+      ],
+      now: 9_001,
+    }).session;
+
+    const store: PaperChatStore = {
+      schemaVersion: 1,
+      paperItemKey: paper.key,
+      activeSessionId: "sess-active",
+      updatedAt: 10_001,
+      sessions: {
+        "sess-active": activeSess,
+        "sess-inactive": inactiveSess,
+      },
+    };
+
+    chatStoreManager.scheduleSave(
+      store,
+      "attachment",
+      [
+        { assetId: "img-active", mimeType: "image/png", dataBase64: toB64(activeImgBytes) },
+        { assetId: "img-inactive", mimeType: "image/png", dataBase64: toB64(inactiveImgBytes) },
+        {
+          assetId: "pdf-heavy",
+          mimeType: "application/pdf",
+          dataBase64: toB64(heavyPdfBytes),
+          caption: "appendix.pdf",
+        },
+      ],
+      true,
+      undefined,
+      1,
+    );
+    await chatStoreManager.flushAll();
+
+    // `inFlightWrites` must not leak entries after settlement and self-write guard must be balanced
+    const internals = chatStoreManager as unknown as {
+      inFlightWrites: Map<string, Promise<void>>;
+    };
+    expect(internals.inFlightWrites.size).toBe(0);
+    expect(chatStoreManager.isSelfWriteActive()).toBe(false);
+
+    // Simulate cloud sync marking JSON attachment IN_SYNC (2)
+    await env.simulateZoteroUploadSync();
+    const jsonAtt = paper.getAttachments().find((id) => {
+      const it = env.items.get(id);
+      return it?.hasTag(PRISM_CHAT_STORE_TAG);
+    });
+    expect(jsonAtt).toBeDefined();
+    expect(env.items.get(jsonAtt!)?.dbSyncState).toBe(2);
+
+    // 1. `hydrateMedia: "none"` skips all media hydration
+    const noneLoaded = await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1, {
+      hydrateMedia: "none",
+    });
+    expect(Object.keys(noneLoaded.mediaDataUrls)).toEqual([]);
+
+    // 2. `hydrateMedia: "active-visuals"` ONLY hydrates `img-active` (skips binary `pdf-heavy` & inactive `img-inactive`)
+    const activeLoaded = await chatStoreManager.loadStore(paper.key, "paper", "attachment", 1, {
+      hydrateMedia: "active-visuals",
+    });
+    expect(Object.keys(activeLoaded.mediaDataUrls)).toEqual(["img-active"]);
+    expect(activeLoaded.mediaDataUrls["img-active"]).toBe(
+      `data:image/png;base64,${toB64(activeImgBytes)}`,
+    );
+
+    // 3. On-demand hydration fetches inactive session images and binary files cleanly when requested
+    const lazyUrls = await chatStoreManager.hydrateSpecificAssets(
+      paper.key,
+      activeLoaded.store,
+      ["img-inactive"],
+      1,
+    );
+    expect(lazyUrls["img-inactive"]).toBe(`data:image/png;base64,${toB64(inactiveImgBytes)}`);
+
+    const downloadedPdf = await chatStoreManager.readStoredMediaBytes(
+      paper.key,
+      "paper",
+      "pdf-heavy",
+      "application/pdf",
+      "appendix.pdf",
+      1,
+    );
+    expect(downloadedPdf?.byteLength).toBe(heavyPdfBytes.byteLength);
+
+    // 4. Scheduling an equivalent save with no pending media & matching adapter is a no-op (never re-dirties SQLite/WebDAV)
+    chatStoreManager.scheduleSave(activeLoaded.store, "attachment", [], true, undefined, 1);
+    await chatStoreManager.flushAll();
+    expect(env.items.get(jsonAtt!)?.dbSyncState).toBe(2);
+    expect(internals.inFlightWrites.size).toBe(0);
+  });
 });

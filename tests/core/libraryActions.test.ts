@@ -25,15 +25,25 @@ describe("libraryActions core engine", () => {
       "Fix metadata",
       "Write a literature review",
       "Create a research table",
+      "Open Citation Graph",
       "Compare selected papers",
+      "Find Consensus & Contradictions",
     ]);
 
     const researchTable = enUS.find((a) => a.id === "builtin-action-research-table");
     expect(researchTable?.kind).toBe("extraction_matrix");
     expect(researchTable?.selectionScope).toBe("any");
 
+    const citationGraph = enUS.find((a) => a.id === "builtin-action-citation-graph");
+    expect(citationGraph?.kind).toBe("citation_graph");
+    expect(citationGraph?.selectionScope).toBe("any");
+
     const compare = enUS.find((a) => a.id === "builtin-action-compare");
     expect(compare?.selectionScope).toBe("multi");
+
+    const contradictions = enUS.find((a) => a.id === "builtin-action-contradictions");
+    expect(contradictions?.kind).toBe("contradiction_radar");
+    expect(contradictions?.selectionScope).toBe("multi");
 
     for (const loc of ["en-US", "en-GB", "zh-CN", "zh-HK", "ja-JP", "ko-KR"] as const) {
       const defaults = getDefaultLibraryActions(loc);

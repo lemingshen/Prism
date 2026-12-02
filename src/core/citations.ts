@@ -27,32 +27,46 @@ const FENCED_CITATION_START = "```prism-citations";
 const CITATION_COMMENT_GLOBAL_RE = /<!--\s*prism-citations\b:?([\s\S]*?)(?:-->|$)/gi;
 const CITATION_FENCE_GLOBAL_RE = /```\s*prism-citations\b[^\n]*\n?([\s\S]*?)(?:```|$)/gi;
 
+const PARTIAL_CITATION_TAIL_RE =
+  /(?:<(?:!(?:-(?:-(?:\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|```(?:\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)$/i;
+
 /**
  * Hides any trailing partial or complete `<!--prism-citations ... -->` or
  * fenced ```` ```prism-citations ... ``` ```` JSON payload during live token
  * streaming so raw JSON never flickers in the chat bubble.
+ * Optimized to O(1) amortized on normal streaming tokens (avoids full-string lowercasing
+ * and global regex passes unless a citation marker is actually present).
  */
 export function stripStreamingCitationsBlock(rawMarkdown: string): string {
   if (!rawMarkdown) return "";
-  // Remove any complete HTML-comment or fenced citation manifests first
-  let cleaned = rawMarkdown
-    .replace(/<!--\s*prism-citations\b[\s\S]*?-->/gi, "")
-    .replace(/```\s*prism-citations\b[\s\S]*?```/gi, "");
 
-  // Hide any incomplete trailing comment or fenced citation block while streaming
-  const lower = cleaned.toLowerCase();
-  const partialCommentIdx = lower.lastIndexOf(CITATION_BLOCK_START);
-  const partialFenceIdx = lower.lastIndexOf(FENCED_CITATION_START);
-  const partialIdx = Math.max(partialCommentIdx, partialFenceIdx);
-  if (partialIdx !== -1) {
-    cleaned = cleaned.slice(0, partialIdx);
-  } else {
-    // Also guard against partial opening prefix right at the tail (`<`, `<!`, `<!-`, `<!--`, `<!--pri...`, ```` ```pri... ````)
-    const tailMatch = cleaned.match(
-      /(?:<(?:!(?:-(?:-(?:\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|```(?:\s*p(?:r(?:i(?:s(?:m(?:-(?:c(?:i(?:t(?:a(?:t(?:i(?:o(?:n(?:s)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)$/i,
-    );
+  // Fast check: only run full-string strip regexes if the text actually contains "prism-citations"
+  let cleaned = rawMarkdown;
+  const hasMarker =
+    rawMarkdown.includes("prism-citations") || /prism-citations/i.test(rawMarkdown);
+  if (hasMarker) {
+    cleaned = rawMarkdown
+      .replace(/<!--\s*prism-citations\b[\s\S]*?-->/gi, "")
+      .replace(/```\s*prism-citations\b[\s\S]*?```/gi, "");
+
+    // Hide any incomplete trailing comment or fenced citation block while streaming
+    const lower = cleaned.toLowerCase();
+    const partialCommentIdx = lower.lastIndexOf(CITATION_BLOCK_START);
+    const partialFenceIdx = lower.lastIndexOf(FENCED_CITATION_START);
+    const partialIdx = Math.max(partialCommentIdx, partialFenceIdx);
+    if (partialIdx !== -1) {
+      return cleaned.slice(0, partialIdx).trimEnd();
+    }
+  }
+
+  // Guard against partial opening prefix right at the tail (`<`, `<!--`, `<!--pri...`, ```` ```pri... ````)
+  // by inspecting only the last 36 chars instead of running a regex across the full accumulated message.
+  const tailStart = Math.max(0, cleaned.length - 36);
+  const tail = cleaned.slice(tailStart);
+  if (tail.includes("<") || tail.includes("```")) {
+    const tailMatch = tail.match(PARTIAL_CITATION_TAIL_RE);
     if (tailMatch && typeof tailMatch.index === "number") {
-      cleaned = cleaned.slice(0, tailMatch.index);
+      return cleaned.slice(0, tailStart + tailMatch.index).trimEnd();
     }
   }
   return cleaned.trimEnd();

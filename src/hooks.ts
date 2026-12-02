@@ -68,7 +68,7 @@ function getHostResolvedLocale(): ResolvedUiLocale {
 
 function applyLocalizedMenuElem(
   menuElem: Element | undefined,
-  l10nId: string,
+  _l10nId: string,
   i18nKey: I18nKey,
 ): void {
   if (!menuElem) return;
@@ -76,17 +76,12 @@ function applyLocalizedMenuElem(
     const pref = sanitizeUiLocalePreference(getPref<string>("uiLocale", "auto"));
     const resolved = resolveUiLocale(pref, getHostZoteroLocale());
     const localizedLabel = t(resolved, i18nKey);
-    if (pref === "auto") {
-      if (menuElem.getAttribute("data-l10n-id") !== l10nId) {
-        menuElem.setAttribute("data-l10n-id", l10nId);
-      }
-      menuElem.setAttribute("label", localizedLabel);
-    } else {
-      if (menuElem.hasAttribute("data-l10n-id")) {
-        menuElem.removeAttribute("data-l10n-id");
-      }
-      menuElem.setAttribute("label", localizedLabel);
+    // Remove data-l10n-id before setting `label` synchronously so Gecko's async DOMLocalization
+    // never races with macOS native menu snapshots or overwrites `<menu>` child `<menupopup>`s.
+    if (menuElem.hasAttribute("data-l10n-id")) {
+      menuElem.removeAttribute("data-l10n-id");
     }
+    menuElem.setAttribute("label", localizedLabel);
   } catch {
     // Never break menu popup opening
   }
@@ -169,6 +164,7 @@ function getTranslateSelectionPrompt(): string {
 
 function resolveSelectedRegularItems(
   rawItems: Zotero.Item[] | undefined,
+  maxItems?: number,
 ): Zotero.Item[] {
   const out: Zotero.Item[] = [];
   const seenKeys = new Set<string>();
@@ -187,6 +183,9 @@ function resolveSelectedRegularItems(
     if (seenKeys.has(resolved.key)) continue;
     seenKeys.add(resolved.key);
     out.push(resolved);
+    if (typeof maxItems === "number" && out.length >= maxItems) {
+      break;
+    }
   }
   return out;
 }
@@ -294,8 +293,8 @@ function registerLibraryItemContextMenu(pluginID: string): void {
             | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
             | undefined;
           const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
-          const regular = resolveSelectedRegularItems(rawItems);
-          const effectiveCount = regular.length > 0 ? regular.length : rawItems.length;
+          const regular = resolveSelectedRegularItems(rawItems, 2);
+          const effectiveCount = regular.length > 0 ? regular.length : Math.min(rawItems.length, 2);
           context.setVisible(isLibraryActionVisibleForSelection(action, effectiveCount));
         } catch {
           // Never break menu popup opening
@@ -365,8 +364,8 @@ function registerLibraryItemContextMenu(pluginID: string): void {
             | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
             | undefined;
           const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
-          const regular = resolveSelectedRegularItems(rawItems);
-          const effectiveCount = regular.length > 0 ? regular.length : rawItems.length;
+          const regular = resolveSelectedRegularItems(rawItems, 2);
+          const effectiveCount = regular.length > 0 ? regular.length : Math.min(rawItems.length, 2);
           context.setVisible(effectiveCount === 1);
         } catch {
           // Non-fatal menu visibility guard
@@ -527,6 +526,68 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             if (!host || !col || typeof col !== "object") return;
             host.attachMentionAndOpen(buildMentionCandidateFromCollection(col), {
               focusInput: true,
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-open-graph-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-open-graph-collection",
+              "host.menuOpenGraphCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.openCitationGraphWindow({
+              collectionKey: col.key,
+              selectionMode: "collection",
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-contradictions-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-contradictions-collection",
+              "host.menuContradictionsCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.launchContradictionRadar({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: `Collection: ${col.name}`,
+              mentions: [buildMentionCandidateFromCollection(col)],
             });
           },
         },

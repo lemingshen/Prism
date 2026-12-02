@@ -38,6 +38,9 @@ interface MountedSectionState {
   lastErrorByKey: Map<string, string>;
   privacyBlockByKey: Map<string, PaperBriefPrivacyBlock>;
   staleByKey: Map<string, boolean>;
+  lastRenderSig?: string;
+  asyncLookupTimer?: number | null;
+  autoGenTimer?: number | null;
 }
 
 const BRIEF_STYLES_CSS = `
@@ -348,6 +351,18 @@ class ItemPaneBriefSectionController {
           });
         },
         onDestroy: ({ body }) => {
+          const prev = this.mounted.get(body);
+          if (prev) {
+            const view = prev.doc.defaultView;
+            if (prev.asyncLookupTimer != null) {
+              view?.clearTimeout(prev.asyncLookupTimer);
+              prev.asyncLookupTimer = null;
+            }
+            if (prev.autoGenTimer != null) {
+              view?.clearTimeout(prev.autoGenTimer);
+              prev.autoGenTimer = null;
+            }
+          }
           this.mounted.delete(body);
         },
         onItemChange: ({ item, setEnabled, setSectionSummary }) => {
@@ -401,20 +416,58 @@ class ItemPaneBriefSectionController {
           const state = this.ensureMountedState(body, doc);
           state.currentItemKey = paper.key;
 
+          // Debounce disk lookup + auto-gen so rapid arrow-key browsing never triggers I/O storms
+          const view = doc.defaultView;
+          if (state.asyncLookupTimer != null) {
+            view?.clearTimeout(state.asyncLookupTimer);
+            state.asyncLookupTimer = null;
+          }
+          if (state.autoGenTimer != null) {
+            view?.clearTimeout(state.autoGenTimer);
+            state.autoGenTimer = null;
+          }
+
+          await new Promise<void>((resolve) => {
+            if (view?.setTimeout) {
+              state.asyncLookupTimer = view.setTimeout(() => {
+                state.asyncLookupTimer = null;
+                resolve();
+              }, 160);
+            } else {
+              resolve();
+            }
+          });
+          if (state.currentItemKey !== paper.key) return;
+
           const lookup = await paperBriefManager.loadCachedBrief(paper);
           if (state.currentItemKey !== paper.key) return;
           state.staleByKey.set(paper.key, lookup.isStale);
           this.renderCard(state, paper, lookup.brief, lookup.isStale, setSectionSummary);
 
-          // Optional opt-in auto-generation for unread/uncached papers (never runs via cloud on protected items)
+          // Optional opt-in auto-generation for unread/uncached papers (debounced & concurrency-capped)
           if (
             !lookup.brief &&
             paperBriefManager.isAutoGenerateBriefEnabled() &&
             !paperBriefManager.hasAutoAttempted(paper.key) &&
-            !paperBriefManager.isGenerating(paper.key)
+            !paperBriefManager.isGenerating(paper.key) &&
+            !paperBriefManager.isAutoGenBusy()
           ) {
-            paperBriefManager.markAutoAttempted(paper.key);
-            void this.triggerGenerate(state, paper, { autoTrigger: true }, setSectionSummary);
+            const targetKey = paper.key;
+            if (view?.setTimeout) {
+              state.autoGenTimer = view.setTimeout(() => {
+                state.autoGenTimer = null;
+                if (
+                  state.currentItemKey !== targetKey ||
+                  paperBriefManager.isAutoGenBusy() ||
+                  paperBriefManager.isGenerating(targetKey) ||
+                  paperBriefManager.hasAutoAttempted(targetKey)
+                ) {
+                  return;
+                }
+                paperBriefManager.markAutoAttempted(targetKey);
+                void this.triggerGenerate(state, paper, { autoTrigger: true }, setSectionSummary);
+              }, 1200);
+            }
           }
         },
       });
@@ -787,7 +840,7 @@ class ItemPaneBriefSectionController {
       const empty = createEl(doc, "div", "prism-brief-empty");
       empty.appendChild(createEl(doc, "p", "prism-brief-hint", tr("brief.emptyDesc")));
 
-      const fastResolved = paperBriefManager.resolveFastProfile({
+      const fastResolved = paperBriefManager.resolveFastProfileSummary({
         modelsByProvider: this.bridge?.getModelsByProvider(),
       });
       const actions = createEl(doc, "div", "prism-brief-actions");

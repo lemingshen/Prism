@@ -1,4 +1,5 @@
 import type { JSX, RefObject } from "preact";
+import { memo } from "preact/compat";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   resolveActiveTurnIdFromPositions,
@@ -16,7 +17,7 @@ interface ChatTurnNavigatorProps {
 const CLOSE_DELAY_MS = 140;
 const CLICK_LOCK_MS = 480;
 
-export function ChatTurnNavigator({
+function ChatTurnNavigatorImpl({
   items,
   scrollContainerRef,
   onJumpToTurn,
@@ -58,7 +59,7 @@ export function ChatTurnNavigator({
       if (items.length < 2) return;
       if (!force && Date.now() < clickLockUntilRef.current) return;
       const container = scrollContainerRef.current;
-      if (!container) return;
+      if (!container || container.clientHeight === 0) return;
 
       const containerRect = container.getBoundingClientRect();
       const entries: TurnOffsetEntry[] = [];
@@ -239,3 +240,5 @@ export function ChatTurnNavigator({
     </nav>
   );
 }
+
+export const ChatTurnNavigator = memo(ChatTurnNavigatorImpl);

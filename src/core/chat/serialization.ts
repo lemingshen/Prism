@@ -15,20 +15,25 @@ import {
 export const NOTE_CHAR_LIMIT = 180_000;
 const NOTE_HEADER_RESERVE = 2_400;
 
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+};
+const HTML_UNESCAPE_MAP: Record<string, string> = {
+  "&quot;": '"',
+  "&gt;": ">",
+  "&lt;": "<",
+  "&amp;": "&",
+};
+
 function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return raw.replace(/[&<>"]/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
 }
 
 function unescapeHtml(raw: string): string {
-  return raw
-    .replace(/&quot;/g, '"')
-    .replace(/&gt;/g, ">")
-    .replace(/&lt;/g, "<")
-    .replace(/&amp;/g, "&");
+  return raw.replace(/&(?:quot|gt|lt|amp);/g, (ent) => HTML_UNESCAPE_MAP[ent] ?? ent);
 }
 
 export interface EncodedNotePart {
@@ -117,18 +122,27 @@ export function decodeStoreFromNoteHtmlParts(
     if (!html || !html.includes("data-prism-payload")) {
       continue;
     }
-    const partMatch = html.match(/data-prism-part="(\d+)"/);
-    const totalMatch = html.match(/data-prism-total="(\d+)"/);
-    const revMatch = html.match(/data-prism-rev="([^"]+)"/);
-    const payloadMatch = html.match(/<pre[^>]*data-prism-payload="1"[^>]*>([\s\S]*?)<\/pre>/i);
-    if (!payloadMatch || typeof payloadMatch[1] !== "string") {
+    const markerIdx = html.indexOf('data-prism-payload="1"');
+    if (markerIdx === -1) {
       continue;
     }
+    const payloadOpenEnd = html.indexOf(">", markerIdx);
+    if (payloadOpenEnd === -1) {
+      continue;
+    }
+    const payloadCloseIdx = html.indexOf("</pre>", payloadOpenEnd + 1);
+    if (payloadCloseIdx === -1) {
+      continue;
+    }
+    const headerSlice = html.slice(0, payloadOpenEnd);
+    const partMatch = headerSlice.match(/data-prism-part="(\d+)"/);
+    const totalMatch = headerSlice.match(/data-prism-total="(\d+)"/);
+    const revMatch = headerSlice.match(/data-prism-rev="([^"]+)"/);
     parsedChunks.push({
       part: partMatch ? Number(partMatch[1]) : 1,
       total: totalMatch ? Number(totalMatch[1]) : 1,
       rev: revMatch?.[1] ?? "",
-      payload: payloadMatch[1],
+      payload: html.slice(payloadOpenEnd + 1, payloadCloseIdx),
     });
   }
 

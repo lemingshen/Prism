@@ -235,11 +235,34 @@ const CALLOUT_META: Record<string, { label: string; badge: string; tone: string 
   quote: { label: "Quote", badge: "”", tone: "quote" },
 };
 
+const HLJS_LRU_MAX = 256;
+const hljsHighlightCache = new Map<string, string>();
+
 function highlightCodeWithHljs(code: string, language: string): string {
   const lang = language.trim().toLowerCase();
   if (lang && hljs.getLanguage(lang)) {
+    const cacheable = code.length <= 64_000;
+    const cacheKey = cacheable ? `${lang}\0${code}` : "";
+    if (cacheable) {
+      const cached = hljsHighlightCache.get(cacheKey);
+      if (cached !== undefined) {
+        hljsHighlightCache.delete(cacheKey);
+        hljsHighlightCache.set(cacheKey, cached);
+        return cached;
+      }
+    }
     try {
-      return hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      const highlighted = hljs.highlight(code, { language: lang, ignoreIllegals: true }).value;
+      if (cacheable) {
+        if (hljsHighlightCache.size >= HLJS_LRU_MAX) {
+          const oldestKey = hljsHighlightCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            hljsHighlightCache.delete(oldestKey);
+          }
+        }
+        hljsHighlightCache.set(cacheKey, highlighted);
+      }
+      return highlighted;
     } catch {
       // Fallback to escaped code
     }
@@ -1101,7 +1124,12 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   const renderCodeBlockToken = (
     code: string,
     language: string,
-    env: { collectedCodeBlocks?: RenderedCodeBlockEntry[] },
+    env: {
+      collectedCodeBlocks?: RenderedCodeBlockEntry[];
+      isStreaming?: boolean;
+      hasUnclosedTrailingFence?: boolean;
+    },
+    isTrailingToken = false,
   ): string => {
     const cleanCode = code.replace(/\n$/, "");
     const lowerLang = language.trim().toLowerCase();
@@ -1113,26 +1141,34 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     let isAsciiDiagram = false;
     let visualLabel: string | undefined;
 
-    if (lowerLang === "mermaid") {
-      mermaid = parseMermaidDiagram(cleanCode);
-      if (mermaid) visualLabel = getMermaidVisualLabel(mermaid, lowerLang);
-    } else if (lowerLang === "dot" || lowerLang === "graphviz") {
-      mermaid = parseGraphvizDot(cleanCode);
-      if (mermaid) visualLabel = "Graphviz DOT";
-    } else if (lowerLang === "svg" || (lowerLang === "xml" && /^<svg[\s>]/i.test(cleanCode.trim()))) {
-      sanitizedSvg = sanitizeInlineSvg(cleanCode);
-      if (sanitizedSvg) visualLabel = "SVG Diagram";
-    } else if (
-      ["chart", "chartjs", "vega-lite", "vega", "plot", "echarts", "json"].includes(lowerLang)
-    ) {
-      chart = parseChartSpec(cleanCode);
-      if (chart) visualLabel = getChartVisualLabel(chart);
-    } else if (lowerLang === "csv" || lowerLang === "tsv") {
-      table = parseDelimitedTable(cleanCode, lowerLang);
-      if (table) visualLabel = lowerLang.toUpperCase() + " Table";
-    } else if (isAsciiArtDiagram(cleanCode, lowerLang)) {
-      isAsciiDiagram = true;
-      visualLabel = "ASCII Diagram";
+    // While actively streaming an unclosed fence at the tail of the message, skip expensive
+    // Mermaid/DOT/SVG/Chart/CSV/ASCII parsers until the closing fence arrives.
+    const skipVisualParse = Boolean(
+      env.isStreaming && env.hasUnclosedTrailingFence && isTrailingToken,
+    );
+
+    if (!skipVisualParse) {
+      if (lowerLang === "mermaid") {
+        mermaid = parseMermaidDiagram(cleanCode);
+        if (mermaid) visualLabel = getMermaidVisualLabel(mermaid, lowerLang);
+      } else if (lowerLang === "dot" || lowerLang === "graphviz") {
+        mermaid = parseGraphvizDot(cleanCode);
+        if (mermaid) visualLabel = "Graphviz DOT";
+      } else if (lowerLang === "svg" || (lowerLang === "xml" && /^<svg[\s>]/i.test(cleanCode.trim()))) {
+        sanitizedSvg = sanitizeInlineSvg(cleanCode);
+        if (sanitizedSvg) visualLabel = "SVG Diagram";
+      } else if (
+        ["chart", "chartjs", "vega-lite", "vega", "plot", "echarts", "json"].includes(lowerLang)
+      ) {
+        chart = parseChartSpec(cleanCode);
+        if (chart) visualLabel = getChartVisualLabel(chart);
+      } else if (lowerLang === "csv" || lowerLang === "tsv") {
+        table = parseDelimitedTable(cleanCode, lowerLang);
+        if (table) visualLabel = lowerLang.toUpperCase() + " Table";
+      } else if (isAsciiArtDiagram(cleanCode, lowerLang)) {
+        isAsciiDiagram = true;
+        visualLabel = "ASCII Diagram";
+      }
     }
 
     const blockIdx = env.collectedCodeBlocks ? env.collectedCodeBlocks.length : 0;
@@ -1171,18 +1207,265 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   md.renderer.rules.fence = (tokens, idx, _options, env) => {
     const token = tokens[idx]!;
     const lang = token.info.trim().split(/\s+/)[0] ?? "";
-    return renderCodeBlockToken(token.content, lang, env as { collectedCodeBlocks?: RenderedCodeBlockEntry[] });
+    const isTrailingToken = idx === tokens.length - 1;
+    return renderCodeBlockToken(
+      token.content,
+      lang,
+      env as {
+        collectedCodeBlocks?: RenderedCodeBlockEntry[];
+        isStreaming?: boolean;
+        hasUnclosedTrailingFence?: boolean;
+      },
+      isTrailingToken,
+    );
   };
 
   md.renderer.rules.code_block = (tokens, idx, _options, env) => {
     const token = tokens[idx]!;
-    return renderCodeBlockToken(token.content, "", env as { collectedCodeBlocks?: RenderedCodeBlockEntry[] });
+    const isTrailingToken = idx === tokens.length - 1;
+    return renderCodeBlockToken(
+      token.content,
+      "",
+      env as {
+        collectedCodeBlocks?: RenderedCodeBlockEntry[];
+        isStreaming?: boolean;
+        hasUnclosedTrailingFence?: boolean;
+      },
+      isTrailingToken,
+    );
   };
 
   return md;
 }
 
 const SHARED_MD_INSTANCE = createPrismMarkdownIt();
+
+export interface RenderMarkdownOptions {
+  isStreaming?: boolean;
+}
+
+export interface StreamingMarkdownSplit {
+  settled: string[];
+  tail: string;
+  hasUnclosedFence: boolean;
+}
+
+function matchOpeningFence(trimmedLine: string): { char: "`" | "~"; len: number } | null {
+  const m = trimmedLine.match(/^(`{3,}|~{3,})(.*)$/);
+  if (!m?.[1]) return null;
+  const char = m[1][0] as "`" | "~";
+  // Backtick info strings cannot contain backticks in CommonMark
+  if (char === "`" && (m[2] ?? "").includes("`")) return null;
+  return { char, len: m[1].length };
+}
+
+function isClosingFence(trimmedLine: string, fence: { char: "`" | "~"; len: number }): boolean {
+  const re = fence.char === "`" ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
+  if (!re.test(trimmedLine)) return false;
+  return trimmedLine.trim().length >= fence.len;
+}
+
+function hasUnclosedFenceInMarkdown(markdown: string): boolean {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let fence: { char: "`" | "~"; len: number } | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = (lines[i] ?? "").trim();
+    if (fence) {
+      if (isClosingFence(trimmed, fence)) {
+        fence = null;
+      }
+      continue;
+    }
+    const opened = matchOpeningFence(trimmed);
+    if (opened) {
+      fence = opened;
+    }
+  }
+  return fence !== null;
+}
+
+/**
+ * Splits a streaming Markdown message into immutable completed top-level blocks (`settled`)
+ * and the actively growing final block (`tail`) so the UI only re-parses and re-hydrates
+ * the final block on each streaming token delta.
+ *
+ * Falls back safely to `{ settled: [], tail: markdown }` whenever reference-style links or
+ * footnote definitions are present, and never splits inside open fences, display math blocks,
+ * `<details>`, `<svg>`, loose lists, blockquotes, or tables.
+ */
+export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdownSplit {
+  if (!markdown) {
+    return { settled: [], tail: "", hasUnclosedFence: false };
+  }
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  // Footnote or link reference definitions can resolve across blocks — keep whole document intact.
+  if (/^\[\^?[A-Za-z0-9_.-]{1,64}\]:/m.test(normalized)) {
+    return {
+      settled: [],
+      tail: normalized,
+      hasUnclosedFence: hasUnclosedFenceInMarkdown(normalized),
+    };
+  }
+
+  const lines = normalized.split("\n");
+  const settled: string[] = [];
+  let blockStart = 0;
+  let hasContentInBlock = false;
+  let fence: { char: "`" | "~"; len: number } | null = null;
+  let mathDelim: "$$" | "\\]" | null = null;
+  let detailsDepth = 0;
+  let inSvg = false;
+
+  const findNextNonBlankLine = (fromIndex: number): string | null => {
+    for (let j = fromIndex; j < lines.length; j += 1) {
+      const l = lines[j] ?? "";
+      if (l.trim() !== "") return l;
+    }
+    return null;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+
+    if (fence) {
+      hasContentInBlock = true;
+      if (isClosingFence(trimmed, fence)) {
+        fence = null;
+      }
+      continue;
+    }
+
+    if (mathDelim) {
+      hasContentInBlock = true;
+      if (trimmed.endsWith(mathDelim)) {
+        mathDelim = null;
+      }
+      continue;
+    }
+
+    if (inSvg) {
+      hasContentInBlock = true;
+      if (/<\/svg>/i.test(trimmed)) {
+        inSvg = false;
+      }
+      continue;
+    }
+
+    const openedFence = matchOpeningFence(trimmed);
+    if (openedFence) {
+      fence = openedFence;
+      hasContentInBlock = true;
+      continue;
+    }
+
+    if (trimmed.startsWith("$$")) {
+      hasContentInBlock = true;
+      if (!(trimmed.length > 4 && trimmed.endsWith("$$"))) {
+        mathDelim = "$$";
+      }
+      continue;
+    }
+
+    if (trimmed === "\\[" || (trimmed.startsWith("\\[") && !trimmed.slice(2).includes("\\]"))) {
+      hasContentInBlock = true;
+      if (!(trimmed.length > 4 && trimmed.endsWith("\\]"))) {
+        mathDelim = "\\]";
+      }
+      continue;
+    }
+
+    if (/^<details(?:\s+open)?\s*>$/i.test(trimmed)) {
+      detailsDepth += 1;
+      hasContentInBlock = true;
+      continue;
+    }
+    if (/^<\/details>$/i.test(trimmed)) {
+      detailsDepth = Math.max(0, detailsDepth - 1);
+      hasContentInBlock = true;
+      continue;
+    }
+
+    if (/^<svg[\s>]/i.test(trimmed)) {
+      hasContentInBlock = true;
+      if (!/<\/svg>/i.test(trimmed)) {
+        inSvg = true;
+      }
+      continue;
+    }
+
+    if (trimmed === "") {
+      if (detailsDepth === 0 && hasContentInBlock) {
+        const nextLine = findNextNonBlankLine(i + 1);
+        if (nextLine !== null) {
+          const nextTrimmed = nextLine.trim();
+          const unsafeBoundary =
+            /^(?: {2,}|\t)/.test(nextLine) ||
+            nextTrimmed.startsWith(">") ||
+            /^(?:[-*+]|\d+[.)])\s/.test(nextTrimmed) ||
+            nextTrimmed.includes("|") ||
+            /^<\/details>$/i.test(nextTrimmed);
+          if (!unsafeBoundary) {
+            const chunk = lines.slice(blockStart, i).join("\n").trim();
+            if (chunk) {
+              settled.push(chunk);
+            }
+            blockStart = i + 1;
+            hasContentInBlock = false;
+          }
+        }
+      }
+      continue;
+    }
+
+    hasContentInBlock = true;
+  }
+
+  const tail = lines.slice(blockStart).join("\n").trimStart();
+  return {
+    settled,
+    tail,
+    hasUnclosedFence: fence !== null,
+  };
+}
+
+const MARKDOWN_DOC_LRU_MAX = 160;
+const markdownDocCache = new Map<
+  string,
+  { citations: CitationAnchor[]; doc: RenderedMarkdownDocument }
+>();
+
+export function clearMarkdownDocumentCache(): void {
+  markdownDocCache.clear();
+  hljsHighlightCache.clear();
+}
+
+function areCitationsEqual(a: CitationAnchor[], b: CitationAnchor[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ca = a[i]!;
+    const cb = b[i]!;
+    if (ca === cb) continue;
+    if (
+      ca.id !== cb.id ||
+      ca.itemKey !== cb.itemKey ||
+      ca.attachmentKey !== cb.attachmentKey ||
+      ca.libraryID !== cb.libraryID ||
+      ca.pageNumber !== cb.pageNumber ||
+      ca.pageIndex !== cb.pageIndex ||
+      ca.label !== cb.label ||
+      ca.authorYear !== cb.authorYear ||
+      ca.paperTitle !== cb.paperTitle ||
+      ca.sectionTitle !== cb.sectionTitle ||
+      ca.quoteSnippet !== cb.quoteSnippet ||
+      (ca.rects?.length ?? 0) !== (cb.rects?.length ?? 0)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Renders full GFM Markdown + KaTeX LaTeX math + highlight.js syntax highlighting +
@@ -1191,9 +1474,21 @@ const SHARED_MD_INSTANCE = createPrismMarkdownIt();
 export function renderMarkdownDocument(
   markdown: string,
   citations: CitationAnchor[] = [],
+  options?: RenderMarkdownOptions,
 ): RenderedMarkdownDocument {
   if (!markdown) {
     return { html: "", codeBlocks: [], citations: [], tables: [] };
+  }
+
+  const isStreaming = Boolean(options?.isStreaming);
+  const canCache = !isStreaming && markdown.length <= 120_000;
+  if (canCache) {
+    const cached = markdownDocCache.get(markdown);
+    if (cached && areCitationsEqual(cached.citations, citations)) {
+      markdownDocCache.delete(markdown);
+      markdownDocCache.set(markdown, cached);
+      return cached.doc;
+    }
   }
 
   const { body: withoutFootnoteDefs, defs: footnoteDefs } = extractMarkdownFootnotes(markdown);
@@ -1212,6 +1507,8 @@ export function renderMarkdownDocument(
     collectedTables,
     footnoteDefs,
     footnoteOrder,
+    isStreaming,
+    hasUnclosedTrailingFence: isStreaming ? hasUnclosedFenceInMarkdown(normalized) : false,
   };
 
   let html = SHARED_MD_INSTANCE.render(normalized, env);
@@ -1227,10 +1524,22 @@ export function renderMarkdownDocument(
     html += `<section class="prism-footnotes" aria-label="Footnotes"><ol class="prism-fn-list">${fnItems}</ol></section>\n`;
   }
 
-  return {
+  const result: RenderedMarkdownDocument = {
     html,
     codeBlocks: collectedCodeBlocks,
     citations: collectedCitations,
     tables: collectedTables,
   };
+
+  if (canCache) {
+    if (markdownDocCache.size >= MARKDOWN_DOC_LRU_MAX) {
+      const oldestKey = markdownDocCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        markdownDocCache.delete(oldestKey);
+      }
+    }
+    markdownDocCache.set(markdown, { citations, doc: result });
+  }
+
+  return result;
 }

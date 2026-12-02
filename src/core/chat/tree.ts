@@ -1,3 +1,4 @@
+import { sanitizeContradictionRadarReport } from "../contradictionRadar";
 import type {
   ApprovalProposal,
   AttachedExternalFile,
@@ -9,6 +10,7 @@ import type {
   CitationAnchor,
   ClarificationRequest,
   ContentPart,
+  ContradictionRadarReport,
   LlmChatMessage,
   MentionKind,
   PaperChatStore,
@@ -350,6 +352,7 @@ export interface AppendNodeInput {
   attachedMentions?: AttachedMentionContext[];
   attachedCommands?: AttachedSlashCommand[];
   toolActivities?: ToolActivityRecord[];
+  contradictionRadar?: ContradictionRadarReport;
   error?: string;
   now?: number;
 }
@@ -388,6 +391,7 @@ export function appendNode(
     attachedMentions: input.attachedMentions,
     attachedCommands: input.attachedCommands,
     toolActivities: input.toolActivities,
+    ...(input.contradictionRadar ? { contradictionRadar: input.contradictionRadar } : {}),
     error: input.error,
     createdAt: now,
     updatedAt: now,
@@ -1206,8 +1210,20 @@ export function buildLlmHistoryFromPath(
   return out;
 }
 
-export function estimateActivePathTokens(path: ChatNode[]): number {
-  const history = buildLlmHistoryFromPath(path);
+const historicalNodeTokenCache = new WeakMap<ChatNode, number>();
+const terminalNodeTokenCache = new WeakMap<ChatNode, number>();
+const TOKEN_ESTIMATE_SENTINEL_NODE: ChatNode = {
+  id: "__prism_tok_sentinel__",
+  parentId: null,
+  role: "assistant",
+  parts: [],
+  childrenIds: [],
+  activeChildIndex: 0,
+  createdAt: 0,
+  updatedAt: 0,
+};
+
+function sumLlmHistoryTextTokens(history: LlmChatMessage[]): number {
   let total = 0;
   for (const msg of history) {
     for (const part of msg.parts) {
@@ -1216,6 +1232,55 @@ export function estimateActivePathTokens(path: ChatNode[]): number {
       }
     }
   }
+  return total;
+}
+
+export function estimateActivePathTokens(path: ChatNode[]): number {
+  if (path.length === 0) return 0;
+
+  let lastCompactionIdx = -1;
+  for (let i = path.length - 1; i >= 0; i -= 1) {
+    if (path[i]?.kind === "compaction") {
+      lastCompactionIdx = i;
+      break;
+    }
+  }
+  const sliceStart = lastCompactionIdx >= 0 ? lastCompactionIdx + 1 : 0;
+
+  // When any assistant turn carries in-memory ephemeralImages, cross-turn visual carry-over
+  // can add synthetic text labels to the next user turn; fall back to full path computation.
+  for (let i = sliceStart; i < path.length; i += 1) {
+    const node = path[i];
+    if (node?.role === "assistant" && node.ephemeralImages && node.ephemeralImages.length > 0) {
+      return sumLlmHistoryTextTokens(buildLlmHistoryFromPath(path));
+    }
+  }
+
+  let total = 0;
+  if (lastCompactionIdx >= 0) {
+    const checkpoint = path[lastCompactionIdx]!;
+    let cached = historicalNodeTokenCache.get(checkpoint);
+    if (cached === undefined) {
+      cached = sumLlmHistoryTextTokens(buildLlmHistoryFromPath([checkpoint]));
+      historicalNodeTokenCache.set(checkpoint, cached);
+    }
+    total += cached;
+  }
+
+  for (let i = sliceStart; i < path.length; i += 1) {
+    const node = path[i];
+    if (!node || node.kind === "compaction") continue;
+    const isHistorical = i < path.length - 1;
+    const cache = isHistorical ? historicalNodeTokenCache : terminalNodeTokenCache;
+    let cached = cache.get(node);
+    if (cached === undefined) {
+      const singlePath = isHistorical ? [node, TOKEN_ESTIMATE_SENTINEL_NODE] : [node];
+      cached = sumLlmHistoryTextTokens(buildLlmHistoryFromPath(singlePath));
+      cache.set(node, cached);
+    }
+    total += cached;
+  }
+
   return total;
 }
 
@@ -1382,6 +1447,21 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     secondary.clarifications,
   );
   const mergedTools = mergeToolActivitiesById(primary.toolActivities, secondary.toolActivities);
+  const mergedRadar = (() => {
+    const pRadar = primary.contradictionRadar;
+    const sRadar = secondary.contradictionRadar;
+    if (!pRadar && !sRadar) return undefined;
+    if (pRadar && !sRadar) return pRadar;
+    if (!pRadar && sRadar) return sRadar;
+    if (pRadar && sRadar && pRadar.id === sRadar.id && !pRadar.draftParagraph && sRadar.draftParagraph) {
+      return {
+        ...pRadar,
+        draftParagraph: sRadar.draftParagraph,
+        updatedAt: Math.max(pRadar.updatedAt, sRadar.updatedAt),
+      };
+    }
+    return pRadar!.updatedAt >= sRadar!.updatedAt ? pRadar : sRadar;
+  })();
 
   return {
     ...secondary,
@@ -1390,6 +1470,7 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ...(mergedTools ? { toolActivities: mergedTools } : {}),
     ...(mergedProposals ? { proposals: mergedProposals } : {}),
     ...(mergedClarifications ? { clarifications: mergedClarifications } : {}),
+    ...(mergedRadar ? { contradictionRadar: mergedRadar } : {}),
     childrenIds: mergedChildrenIds,
     activeChildIndex: clampIndex(resolvedIndex, mergedChildrenIds.length),
     createdAt: Math.min(localNode.createdAt, remoteNode.createdAt),
@@ -2183,16 +2264,18 @@ export function sanitizeStoreForPersistence(
     for (const [nodeId, node] of Object.entries(session.nodes)) {
       const cleanParts: ContentPart[] = node.parts.map((part) => {
         if (part.type === "markdown") {
-          // Never allow giant raw base64 data URLs to bloat synced JSON
-          const sanitizedText = part.text
-            .replace(
-              /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
-              "[omitted-inline-image]",
-            )
-            .replace(
-              /data:audio\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
-              "[omitted-inline-audio]",
-            );
+          // Never allow giant raw base64 data URLs to bloat synced JSON (skip regex scan when absent)
+          const sanitizedText = part.text.includes("data:")
+            ? part.text
+                .replace(
+                  /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
+                  "[omitted-inline-image]",
+                )
+                .replace(
+                  /data:audio\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
+                  "[omitted-inline-audio]",
+                )
+            : part.text;
           return { type: "markdown", text: sanitizedText };
         }
         if (part.type === "media_ref" && options?.stripMediaBinaryMeta) {
@@ -2211,9 +2294,13 @@ export function sanitizeStoreForPersistence(
         if (part.type === "file_ref") {
           const cleanText =
             typeof part.textContent === "string" && part.textContent.trim()
-              ? part.textContent
-                  .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g, "[omitted-inline-image]")
-                  .slice(0, 32_000)
+              ? (part.textContent.includes("data:")
+                  ? part.textContent.replace(
+                      /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g,
+                      "[omitted-inline-image]",
+                    )
+                  : part.textContent
+                ).slice(0, 32_000)
               : undefined;
           return {
             type: "file_ref",
@@ -2295,6 +2382,10 @@ export function sanitizeStoreForPersistence(
         rest.clarifications = node.clarifications.map((c) =>
           c.status === "pending" ? { ...c, status: "cancelled" as const } : c,
         );
+      }
+      if (node.contradictionRadar) {
+        const cleanRadar = sanitizeContradictionRadarReport(node.contradictionRadar);
+        if (cleanRadar) rest.contradictionRadar = cleanRadar;
       }
       if (node.usage) rest.usage = node.usage;
       if (node.error) rest.error = node.error;
@@ -2552,6 +2643,7 @@ export function parsePaperChatStore(
         clarifications: Array.isArray(nObj.clarifications)
           ? (nObj.clarifications as ChatNode["clarifications"])
           : undefined,
+        contradictionRadar: sanitizeContradictionRadarReport(nObj.contradictionRadar),
         createdAt: typeof nObj.createdAt === "number" ? nObj.createdAt : Date.now(),
         updatedAt: typeof nObj.updatedAt === "number" ? nObj.updatedAt : Date.now(),
       };

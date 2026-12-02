@@ -73,6 +73,42 @@ function createLoginInfo(
   return new NsLoginInfoCtor(cfg.origin, null, cfg.realm, entryId, secret, "", "");
 }
 
+const LOGIN_CACHE_TTL_MS = 30_000;
+
+interface NamespaceLoginCache {
+  fetchedAt: number;
+  secretsByUsername: Map<string, string>;
+}
+
+const namespaceLoginCache: Partial<Record<SecretNamespace, NamespaceLoginCache>> = {};
+
+function invalidateNamespaceCache(namespace: SecretNamespace): void {
+  delete namespaceLoginCache[namespace];
+}
+
+function getNamespaceSecrets(namespace: SecretNamespace): Map<string, string> | null {
+  const now = Date.now();
+  const cached = namespaceLoginCache[namespace];
+  if (cached && now - cached.fetchedAt < LOGIN_CACHE_TTL_MS) {
+    return cached.secretsByUsername;
+  }
+  const cfg = LOGIN_CONFIG[namespace];
+  try {
+    const logins = getLoginManager().findLogins(cfg.origin, null, cfg.realm);
+    const map = new Map<string, string>();
+    for (const entry of logins) {
+      if (entry?.username && typeof entry.password === "string") {
+        map.set(entry.username, entry.password);
+      }
+    }
+    namespaceLoginCache[namespace] = { fetchedAt: now, secretsByUsername: map };
+    return map;
+  } catch (err) {
+    logger.error(err, `Failed to query Services.logins for Prism ${namespace} secret`);
+    return null;
+  }
+}
+
 function findEntry(namespace: SecretNamespace, entryId: string): NsLoginInfo | null {
   const cfg = LOGIN_CONFIG[namespace];
   try {
@@ -92,12 +128,16 @@ function findEntry(namespace: SecretNamespace, entryId: string): NsLoginInfo | n
  */
 export const credentialStore = {
   getSecret(namespace: SecretNamespace, entryId: string): string {
+    const cached = getNamespaceSecrets(namespace);
+    if (cached) {
+      return cached.get(entryId) ?? "";
+    }
     return findEntry(namespace, entryId)?.password ?? "";
   },
 
   hasSecret(namespace: SecretNamespace, entryId: string): boolean {
-    const entry = findEntry(namespace, entryId);
-    return Boolean(entry?.password && entry.password.length > 0);
+    const secret = this.getSecret(namespace, entryId);
+    return secret.length > 0;
   },
 
   async setSecret(namespace: SecretNamespace, entryId: string, secret: string): Promise<void> {
@@ -116,17 +156,21 @@ export const credentialStore = {
     } else {
       manager.modifyLogin(existing, nextLogin);
     }
+    invalidateNamespaceCache(namespace);
   },
 
   deleteSecret(namespace: SecretNamespace, entryId: string): void {
     const existing = findEntry(namespace, entryId);
     if (!existing) {
+      invalidateNamespaceCache(namespace);
       return;
     }
     try {
       getLoginManager().removeLogin(existing);
     } catch (err) {
       logger.error(err, `Failed to remove ${namespace} secret from Services.logins`);
+    } finally {
+      invalidateNamespaceCache(namespace);
     }
   },
 
