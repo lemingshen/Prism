@@ -27,6 +27,7 @@ import { itemPaneBriefSection } from "./host/itemPaneBriefSection";
 import { libraryMutationManager } from "./host/libraryMutationManager";
 import { logger } from "./host/logger";
 import { mcpClientManager } from "./host/mcpClientManager";
+import { mcpOAuthManager } from "./host/mcpOAuthManager";
 import { inboundMcpServer } from "./host/mcpServer";
 import {
   buildMentionCandidateFromCollection,
@@ -1086,6 +1087,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
 
   semanticIndexManager.startNotifier();
   inboundMcpServer.syncWithPrefs();
+  mcpOAuthManager.registerCallbackEndpoint();
   mcpClientManager.restoreCachedTools();
   addon.data.initialized = true;
 }
@@ -1147,6 +1149,7 @@ function onShutdown(): void {
   extractionManager.cancelActiveRun();
   semanticIndexManager.destroy();
   inboundMcpServer.destroy();
+  mcpOAuthManager.destroy();
   mcpClientManager.destroy();
   computeWorkerClient.terminate();
   chatStoreManager.destroy();

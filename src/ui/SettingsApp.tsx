@@ -474,6 +474,14 @@ export function SettingsApp(): JSX.Element {
           }));
           break;
         }
+        case "host:mcpOAuthResult": {
+          setTestingMcpIds((prev) => ({ ...prev, [data.serverId]: false }));
+          setMcpTestResults((prev) => ({
+            ...prev,
+            [data.serverId]: { ok: data.ok, message: data.message },
+          }));
+          break;
+        }
         case "host:skillBackupResult": {
           setSkillBackupNotice({ ok: data.ok, message: data.message });
           break;
@@ -1424,6 +1432,25 @@ export function SettingsApp(): JSX.Element {
                 setTestingMcpIds((prev) => ({ ...prev, [serverId]: true }));
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:testMcpServer", serverId });
               }}
+              onStartMcpOAuth={(serverId, saveInput) => {
+                setMcpTestResults((prev) => {
+                  const next = { ...prev };
+                  delete next[serverId];
+                  return next;
+                });
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:startMcpOAuth",
+                  serverId,
+                  saveInput,
+                });
+              }}
+              onCancelMcpOAuth={(serverId) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:cancelMcpOAuth", serverId })
+              }
+              onSignOutMcpOAuth={(serverId) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:signOutMcpOAuth", serverId })
+              }
               onSaveWebSearchConfig={(input) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveWebSearchConfig", input })
               }

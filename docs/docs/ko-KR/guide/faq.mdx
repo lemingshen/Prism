@@ -84,7 +84,7 @@ Prism은 **Better BibTeX** (`KeyManager`) → **Zotero 8+ 네이티브 `citation
 - 개인정보 보호 가드레일은 **철저히 루프백 및 `.local` 호스트**(`localhost`, `127.x.x.x`, `::1`, `0.0.0.0`, `*.local`, `*.localhost`)만 허용하며 원격 LAN IP는 차단합니다.
 
 ### 다른 컴퓨터에서 API 키를 다시 입력해야 하는 이유는 무엇인가요?
-보안 설계상 Prism은 API 키, MCP Bearer 토큰, BYOK 검색 키를 오직 OS 암호화된 **Zotero 로그인 관리자**에만 저장하며 **비밀 정보를 절대 동기화하거나 내보내지 않습니다**. 두 번째 기기에서는 **비밀 키 제외 설정 백업 (`설정 가져오기 (JSON)…`)**을 가져온 뒤 로컬에서 키를 한 번만 다시 입력해 주세요.
+보안 설계상 Prism은 API 키, MCP Bearer 토큰, MCP OAuth 2.1 액세스/리프레시 토큰 및 Client Secret, BYOK 검색 키를 오직 OS 암호화된 **Zotero 로그인 관리자**에만 저장하며 **비밀 정보를 절대 동기화하거나 내보내지 않습니다**. 두 번째 기기에서는 **비밀 키 제외 설정 백업 (`설정 가져오기 (JSON)…`)**을 가져온 뒤 로컬에서 키를 다시 입력하거나 OAuth로 한 번만 다시 로그인해 주세요.
 
 ## 업데이트 및 MCP 문제 해결
 
@@ -98,7 +98,11 @@ Prism은 **Better BibTeX** (`KeyManager`) → **Zotero 8+ 네이티브 `citation
 2. MCP 클라이언트가 Zotero의 활성 HTTP 포트와 일치하는 **`http://127.0.0.1:23119/prism/mcp`**를 가리키고 있는지 확인합니다.
 3. HTTP **`403`**은 루프백이 아닌 호스트나 비루프백 `Origin` 헤더가 전송되었음을 뜻합니다—오직 로컬 루프백 클라이언트(`127.0.0.1`, `::1`, `localhost`)만 허용됩니다.
 
-### 외부 MCP 서버가 타임아웃되거나 세션을 잃습니다
+### 외부 MCP 서버가 타임아웃되거나, 세션을 잃거나, OAuth 브라우저 로그인에 실패합니다
+- **OAuth 2.1 브라우저 로그인:**
+  - 자동 탐색 결과 서버가 `.well-known` 메타데이터나 동적 클라이언트 등록(Dynamic Client Registration)을 제공하지 않는 경우(예: TickTick이나 GitHub의 사용자 지정 OAuth 앱), 서버 설정 모달에서 **`고급 OAuth 옵션 (선택 사항)`**을 펼쳐 **콜백 / 리디렉션 URI**(`http://127.0.0.1:23119/prism/mcp/oauth/callback`)를 앱 등록 설정에 복사한 뒤 **Client ID**(필요 시 **Client Secret**, **권한 범위 Scopes**, 수동 **Authorization / Token URL** 포함)를 입력하세요.
+  - 브라우저 리디렉션이 `127.0.0.1`에 도달할 수 있도록 Zotero 내장 로컬 HTTP 서버가 활성화되어 있는지 확인하세요(Zotero Config Editor에서 `extensions.zotero.httpServer.enabled = true`).
+  - OAuth 세션이 만료되었거나 공급자 측에서 취소된 경우 서버 카드에서 **`브라우저로 로그인`**(또는 **`로그아웃`** 후 다시 로그인)을 클릭하세요.
 - **Streamable HTTP / SSE:** Prism은 만료된 세션을 자동으로 1회 재초기화하고 재시도합니다(타임아웃 `20초`). 서버에서 도구가 추가되거나 이름이 바뀌었다면 **설정 → MCP 및 웹 검색**에서 **`테스트 및 도구 동기화`**를 클릭하세요.
 - **로컬 Stdio 하위 프로세스:** 로컬 CLI 서버가 `20초` 후 타임아웃되거나 현재 환경에서 Gecko의 `Subprocess.sys.mjs`가 프로세스를 실행하지 못할 경우 반환된 `stderr` 메시지를 확인하거나 서버를 **Streamable HTTP / SSE** 방식으로 실행하세요.
 

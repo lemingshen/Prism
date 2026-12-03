@@ -235,6 +235,7 @@ import { getWebSearchConfigSummary, saveWebSearchConfig } from "./externalDiscov
 import { libraryMutationManager } from "./libraryMutationManager";
 import { logger } from "./logger";
 import { mcpClientManager } from "./mcpClientManager";
+import { mcpOAuthManager } from "./mcpOAuthManager";
 import { inboundMcpServer } from "./mcpServer";
 import {
   buildMentionCandidateFromCollection,
@@ -3421,6 +3422,118 @@ export class SidebarHost {
             });
             await this.broadcastEcosystemState();
           })();
+          break;
+        }
+        case "ui:startMcpOAuth": {
+          void (async () => {
+            let serverId = data.serverId;
+            try {
+              if (data.saveInput) {
+                const saved = await mcpClientManager.saveServer({
+                  ...data.saveInput,
+                  server: {
+                    ...data.saveInput.server,
+                    authMode: "oauth",
+                  },
+                });
+                serverId = saved.id;
+              } else {
+                const existing = mcpClientManager.getServer(serverId);
+                if (existing && existing.transport === "http" && existing.authMode !== "oauth") {
+                  await mcpClientManager.saveServer({
+                    server: {
+                      ...existing,
+                      authMode: "oauth",
+                    },
+                  });
+                }
+              }
+
+              const server = mcpClientManager.getServer(serverId);
+              if (!server) {
+                throw new Error("MCP server not found.");
+              }
+
+              const flow = await mcpOAuthManager.startBrowserSignIn(server);
+              // Push pending state immediately so Settings & Sidebar show "Waiting for browser sign-in..."
+              await this.broadcastEcosystemState();
+
+              const result = await flow.completion;
+              let finalMessage = result.message;
+              let finalOk = result.ok;
+              let toolCount: number | undefined;
+
+              if (result.ok) {
+                const discovered = await mcpClientManager.testAndDiscoverServer(serverId);
+                toolCount = discovered.toolCount;
+                if (discovered.ok) {
+                  finalMessage = discovered.message;
+                } else {
+                  finalOk = false;
+                  finalMessage = `${result.message} ${discovered.message}`;
+                }
+              }
+
+              const oauthPayload: HostToUiMessage = {
+                channel: BRIDGE_CHANNEL,
+                type: "host:mcpOAuthResult",
+                serverId,
+                ok: finalOk,
+                status: result.status,
+                message: finalMessage,
+                toolCount,
+              };
+              const settingsWin = this.getSettingsWindow();
+              if (settingsWin) {
+                this.postToWindow(settingsWin, oauthPayload);
+              } else {
+                this.postToWindow(replyWin, oauthPayload);
+              }
+              await this.broadcastEcosystemState();
+            } catch (err) {
+              const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+              const oauthPayload: HostToUiMessage = {
+                channel: BRIDGE_CHANNEL,
+                type: "host:mcpOAuthResult",
+                serverId,
+                ok: false,
+                status: "error",
+                message: msg,
+              };
+              const settingsWin = this.getSettingsWindow();
+              if (settingsWin) {
+                this.postToWindow(settingsWin, oauthPayload);
+              } else {
+                this.postToWindow(replyWin, oauthPayload);
+              }
+              await this.broadcastEcosystemState();
+            }
+          })();
+          break;
+        }
+        case "ui:cancelMcpOAuth": {
+          mcpOAuthManager.cancelSignIn(data.serverId);
+          void this.broadcastEcosystemState();
+          break;
+        }
+        case "ui:signOutMcpOAuth": {
+          mcpOAuthManager.signOut(data.serverId);
+          mcpClientManager.clearRuntimeSession(data.serverId);
+          const settingsWin = this.getSettingsWindow();
+          const signOutPayload: HostToUiMessage = {
+            channel: BRIDGE_CHANNEL,
+            type: "host:mcpOAuthResult",
+            serverId: data.serverId,
+            ok: true,
+            status: "none",
+            message: "Signed out and cleared local OAuth credentials.",
+          };
+          if (settingsWin) {
+            this.postToWindow(settingsWin, signOutPayload);
+          } else {
+            this.postToWindow(replyWin, signOutPayload);
+          }
+          void this.broadcastEcosystemState();
           break;
         }
         case "ui:saveWebSearchConfig": {
@@ -9240,6 +9353,7 @@ export class SidebarHost {
     return {
       inboundMcp: inboundMcpServer.getStatus(),
       externalMcpServers,
+      mcpOAuthRedirectUri: mcpOAuthManager.getRedirectUri(),
       webSearch: getWebSearchConfigSummary(),
       skills,
       slashCommands,

@@ -84,7 +84,7 @@ When **`Block cloud transmission for protected items`** is enabled, Prism fails 
 - Note that Privacy Guardrail allows **strictly loopback & `.local` hosts** (`localhost`, `127.x.x.x`, `::1`, `0.0.0.0`, `*.local`, `*.localhost`) and blocks remote LAN IPs.
 
 ### Why do I have to re-enter API keys on a second computer?
-By design, Prism stores API keys, MCP bearer tokens, and BYOK search keys exclusively in your OS-encrypted **Zotero Login Manager** and **never syncs or exports secrets**. On a second device, import your **Secret-Free Settings Backup (`Import Settings (JSON)…`)** and re-enter your keys once locally.
+By design, Prism stores API keys, MCP bearer tokens, MCP OAuth 2.1 access/refresh tokens & client secrets, and BYOK search keys exclusively in your OS-encrypted **Zotero Login Manager** and **never syncs or exports secrets**. On a second device, import your **Secret-Free Settings Backup (`Import Settings (JSON)…`)** and re-enter your keys or re-sign in via OAuth once locally.
 
 ## Updates & MCP Troubleshooting
 
@@ -98,7 +98,11 @@ By design, Prism stores API keys, MCP bearer tokens, and BYOK search keys exclus
 2. Confirm your MCP client points to **`http://127.0.0.1:23119/prism/mcp`** (matching Zotero's active HTTP port).
 3. HTTP **`403`** means a non-loopback host or non-loopback `Origin` header was sent—only local loopback clients (`127.0.0.1`, `::1`, `localhost`) are permitted.
 
-### External MCP Server times out or loses session
+### External MCP Server times out, loses session, or fails OAuth browser sign-in
+- **OAuth 2.1 Browser Sign-In:**
+  - If discovery says the server does not publish `.well-known` metadata or Dynamic Client Registration (for example, a custom TickTick or GitHub OAuth app), expand **`Advanced OAuth Options (optional)`** in the server modal, copy the **Callback / Redirect URI** (`http://127.0.0.1:23119/prism/mcp/oauth/callback`) into your app registration, and enter your **Client ID** (plus **Client Secret**, **Scopes**, and manual **Authorization / Token URLs** if needed).
+  - Ensure Zotero's built-in local HTTP server is enabled (`extensions.zotero.httpServer.enabled = true` in Zotero Config Editor) so browser redirects can reach `127.0.0.1`.
+  - If an OAuth session expires or is revoked on the provider side, click **`Sign in with Browser`** (or **`Sign out`** then sign in again) on the server card.
 - **Streamable HTTP / SSE:** Prism automatically re-initializes stale sessions once and retries (`20s` timeout). If the server added or renamed tools, click **`Test & Sync Tools`** in **Settings → MCP & Web**.
 - **Local Stdio Subprocess:** If a local CLI server times out after `20s` or Gecko's `Subprocess.sys.mjs` cannot spawn it in your environment, inspect the returned `stderr` message or run the server over **Streamable HTTP / SSE**.
 

@@ -73,7 +73,7 @@ Zotero 동기화가 끝나기 전에 두 대의 컴퓨터에서 오프라인으�
 
 ### 절대 동기화되지 않는 항목(철저한 기기 로컬 전용)
 Zotero 동기화를 켜더라도 다음 데이터는 사용자 컴퓨터의 Zotero 프로필 디렉터리 안에만 보관됩니다:
-- 모든 **API 키**, **MCP Bearer 토큰** 및 **웹 검색 키**(Zotero 로그인 관리자에 OS 암호화 저장)
+- 모든 **API 키**, **MCP Bearer 토큰**, **MCP OAuth 2.1 액세스/리프레시 토큰 및 Client Secret**, 그리고 **웹 검색 키**(Zotero 로그인 관리자에 OS 암호화 저장)
 - **로컬 시맨틱 인덱스** (`prism-cache/semantic-index.v1.json`)
 - **로컬 사용량 및 지출 장부** (`prism-cache/usage-ledger.v1.json`)
 - **연구 추출 매트릭스 기록** (`prism-cache/extraction-history.v1.json`)
@@ -97,5 +97,5 @@ Prism은 6개 UI 언어로 현지화된 **단일 논문용 4개** 및 **다논�
 **Prism 설정 → 일반 설정 → 설정 백업 및 복원 (비밀 키 제외)**에서 **`설정 내보내기 (JSON)…`**를 클릭하면 이식 가능한 구성 스냅샷(`schemaVersion: 1`, `secretFreeGuarantee: true`)을 저장할 수 있습니다:
 
 - **포함 항목:** 공급자 프로필(이름, 패밀리, 프로토콜 방식, 비밀이 제거된 기본 URL, 활성 모델, 기능/추론 재정의, 추가·숨김 모델 목록), 5슬롯 모델 라우팅, 공급자별 추론 강도, 모든 UI/동작 환경설정(Prism 브리프 토글 포함), 연구 페르소나, 새 채팅 시작 프롬프트, 라이브러리 `Prism 작업`, 개인정보 보호 가드레일 규칙, 에이전트 작업 권한, 인바운드/외부 MCP 정의(비밀 제외) 및 사용자 지정 `SKILL.md` 스킬(비활성화된 내장 스킬 상태 포함).
-- **철저히 제외·제거되는 항목:** 모든 API 키, MCP Bearer 토큰, 웹 검색 키, 민감한 HTTP 헤더(`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), 비밀 환경 변수(`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), **웹 검색 엔진 설정**, 채팅 기록, 벡터 인덱스, 지출 장부 및 추출 매트릭스 기록.
+- **철저히 제외·제거되는 항목:** 모든 API 키, MCP Bearer 토큰, MCP OAuth 2.1 액세스/리프레시 토큰 및 Client Secret, 웹 검색 키, 민감한 HTTP 헤더(`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), 비밀 환경 변수(`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), **웹 검색 엔진 설정**, 채팅 기록, 벡터 인덱스, 지출 장부 및 추출 매트릭스 기록.
 - **충돌 방지 가져오기:** 다른 컴퓨터에서 **`설정 가져오기 (JSON)…`**를 클릭해 어떤 공급자가 추가·업데이트되고 어떤 공급자에 로컬 API 키 재입력이 필요한지 요약 미리보기를 확인한 뒤 **`백업 적용`**을 클릭하세요. 기존에 일치하는 공급자 ID에 저장된 로컬 API 키는 자동으로 보존됩니다.

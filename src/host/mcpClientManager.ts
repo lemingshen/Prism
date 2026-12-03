@@ -10,6 +10,7 @@ import {
   doesMcpToolRequireApproval,
   VALID_MCP_SAFETY_POLICIES,
 } from "../core/agentApproval";
+import { parseWwwAuthenticateHeader } from "../core/mcpOAuth";
 import {
   buildMcpJsonRpcRequest,
   extractMcpToolCallText,
@@ -30,14 +31,28 @@ import { createUuid } from "../core/uiHelpers";
 import { getPref, setPref } from "../utils/prefs";
 import { credentialStore } from "./credentialStore";
 import { logger } from "./logger";
+import { mcpOAuthManager } from "./mcpOAuthManager";
 import { isLocalEndpointUrl } from "./zoteroDbHelpers";
 
 const VALID_POLICIES = new Set<McpSafetyPolicy>(VALID_MCP_SAFETY_POLICIES);
+
+export class McpHttpAuthError extends Error {
+  public readonly status: number;
+  public readonly wwwAuthenticate?: string;
+
+  public constructor(status: number, message: string, wwwAuthenticate?: string) {
+    super(message);
+    this.name = "McpHttpAuthError";
+    this.status = status;
+    this.wwwAuthenticate = wwwAuthenticate;
+  }
+}
 
 interface RuntimeServerState {
   health: "idle" | "connected" | "error";
   lastError?: string;
   sessionId?: string;
+  oauthAuthRequired?: boolean;
   tools: McpDiscoveredTool[];
 }
 
@@ -68,6 +83,29 @@ function sanitizeServerConfig(raw: Partial<ExternalMcpServerConfig>): ExternalMc
     }
   }
 
+  const authMode =
+    transport === "http" && (raw.authMode === "oauth" || raw.authMode === "token")
+      ? raw.authMode
+      : undefined;
+  const oauthClientId =
+    transport === "http" && typeof raw.oauthClientId === "string" && raw.oauthClientId.trim()
+      ? raw.oauthClientId.trim()
+      : undefined;
+  const oauthScopes =
+    transport === "http" && typeof raw.oauthScopes === "string" && raw.oauthScopes.trim()
+      ? raw.oauthScopes.trim()
+      : undefined;
+  const oauthAuthorizationUrl =
+    transport === "http" &&
+    typeof raw.oauthAuthorizationUrl === "string" &&
+    raw.oauthAuthorizationUrl.trim()
+      ? raw.oauthAuthorizationUrl.trim()
+      : undefined;
+  const oauthTokenUrl =
+    transport === "http" && typeof raw.oauthTokenUrl === "string" && raw.oauthTokenUrl.trim()
+      ? raw.oauthTokenUrl.trim()
+      : undefined;
+
   return {
     id,
     name,
@@ -76,6 +114,11 @@ function sanitizeServerConfig(raw: Partial<ExternalMcpServerConfig>): ExternalMc
     safetyPolicy,
     url: typeof raw.url === "string" ? raw.url.trim() : undefined,
     customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
+    ...(authMode ? { authMode } : {}),
+    ...(oauthClientId ? { oauthClientId } : {}),
+    ...(oauthScopes ? { oauthScopes } : {}),
+    ...(oauthAuthorizationUrl ? { oauthAuthorizationUrl } : {}),
+    ...(oauthTokenUrl ? { oauthTokenUrl } : {}),
     command: typeof raw.command === "string" ? raw.command.trim() : undefined,
     args: Array.isArray(raw.args) ? raw.args.map(String).filter(Boolean) : undefined,
     env: Object.keys(env).length > 0 ? env : undefined,
@@ -210,6 +253,14 @@ async function sendHttpMcpRpc(
       );
       const text = await resp.text();
       if (!resp.ok && expectResponse) {
+        const wwwAuth = resp.headers.get("www-authenticate") ?? undefined;
+        if (resp.status === 401 || (resp.status === 403 && wwwAuth)) {
+          throw new McpHttpAuthError(
+            resp.status,
+            `MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`,
+            wwwAuth,
+          );
+        }
         throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
       }
       return {
@@ -220,7 +271,7 @@ async function sendHttpMcpRpc(
         status: resp.status,
       };
     } catch (err) {
-      if (!zoteroHttp || typeof zoteroHttp.request !== "function") {
+      if (err instanceof McpHttpAuthError || !zoteroHttp || typeof zoteroHttp.request !== "function") {
         throw err;
       }
     }
@@ -239,6 +290,14 @@ async function sendHttpMcpRpc(
     const contentType = xhr.getResponseHeader?.("content-type") ?? "application/json";
     const nextSession = xhr.getResponseHeader?.("mcp-session-id") ?? sessionId;
     if ((status < 200 || status >= 300) && expectResponse) {
+      const wwwAuth = xhr.getResponseHeader?.("www-authenticate") ?? undefined;
+      if (status === 401 || (status === 403 && wwwAuth)) {
+        throw new McpHttpAuthError(
+          status,
+          `MCP endpoint returned HTTP ${status}: ${(xhr.responseText ?? "").slice(0, 200)}`,
+          wwwAuth,
+        );
+      }
       throw new Error(`MCP endpoint returned HTTP ${status}: ${(xhr.responseText ?? "").slice(0, 200)}`);
     }
     return {
@@ -261,6 +320,14 @@ async function sendHttpMcpRpc(
   );
   const text = await resp.text();
   if (!resp.ok && expectResponse) {
+    const wwwAuth = resp.headers.get("www-authenticate") ?? undefined;
+    if (resp.status === 401 || (resp.status === 403 && wwwAuth)) {
+      throw new McpHttpAuthError(
+        resp.status,
+        `MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`,
+        wwwAuth,
+      );
+    }
     throw new Error(`MCP endpoint returned HTTP ${resp.status}: ${text.slice(0, 200)}`);
   }
   return {
@@ -452,11 +519,27 @@ class McpClientManager {
   public listServers(): ExternalMcpServerSummary[] {
     return readConfigs().map((cfg) => {
       const rt = this.runtime.get(cfg.id);
+      const oauth = mcpOAuthManager.getServerOAuthSummary(cfg.id);
+      const oauthAuthRequired =
+        cfg.transport === "http" &&
+        Boolean(
+          rt?.oauthAuthRequired ||
+            (cfg.authMode === "oauth" && !oauth.hasOAuthTokens) ||
+            oauth.oauthStatus === "expired",
+        );
       return {
         ...cfg,
         hasAuthToken: credentialStore.hasSecret("mcp", cfg.id),
+        hasOAuthTokens: oauth.hasOAuthTokens,
+        hasOAuthClientSecret: oauth.hasOAuthClientSecret,
+        oauthStatus: oauth.oauthStatus,
+        oauthExpiresAt: oauth.oauthExpiresAt,
+        oauthScope: oauth.oauthScope,
+        oauthIssuer: oauth.oauthIssuer,
+        oauthAuthRequired,
+        oauthRedirectUri: oauth.oauthRedirectUri,
         health: rt?.health ?? "idle",
-        lastError: rt?.lastError,
+        lastError: rt?.lastError ?? (oauth.oauthStatus === "error" || oauth.oauthStatus === "expired" ? oauth.lastError : undefined),
         tools: rt?.tools ?? [],
       };
     });
@@ -464,6 +547,62 @@ class McpClientManager {
 
   public getServer(serverId: string): ExternalMcpServerConfig | null {
     return readConfigs().find((s) => s.id === serverId) ?? null;
+  }
+
+  public clearRuntimeSession(serverId: string): void {
+    const prev = this.runtime.get(serverId);
+    if (!prev) return;
+    this.runtime.set(serverId, {
+      ...prev,
+      sessionId: undefined,
+      health: "idle",
+      lastError: undefined,
+      oauthAuthRequired: undefined,
+    });
+  }
+
+  private async resolveHttpAuthToken(
+    server: ExternalMcpServerConfig,
+    forceRefresh = false,
+  ): Promise<{ token: string; usedOAuth: boolean }> {
+    const preferOAuth =
+      server.authMode === "oauth" || mcpOAuthManager.hasStoredTokens(server.id);
+    if (preferOAuth) {
+      const accessToken = await mcpOAuthManager.resolveAccessToken(server, { forceRefresh });
+      if (accessToken) {
+        return { token: accessToken, usedOAuth: true };
+      }
+      if (server.authMode === "oauth") {
+        throw new McpHttpAuthError(
+          401,
+          'OAuth sign-in required. Click "Sign in with Browser" to connect this server.',
+        );
+      }
+    }
+    return { token: credentialStore.getSecret("mcp", server.id), usedOAuth: false };
+  }
+
+  private async runHttpWithAuthRetry<T>(
+    server: ExternalMcpServerConfig,
+    run: (token: string) => Promise<T>,
+  ): Promise<T> {
+    const initial = await this.resolveHttpAuthToken(server, false);
+    try {
+      return await run(initial.token);
+    } catch (err) {
+      if (err instanceof McpHttpAuthError) {
+        mcpOAuthManager.recordWwwAuthenticateHint(server.id, err.wwwAuthenticate);
+        if (err.status === 401 && initial.usedOAuth) {
+          const refreshed = await mcpOAuthManager.resolveAccessToken(server, {
+            forceRefresh: true,
+          });
+          if (refreshed && refreshed !== initial.token) {
+            return run(refreshed);
+          }
+        }
+      }
+      throw err;
+    }
   }
 
   public async saveServer(input: ExternalMcpSaveInput): Promise<ExternalMcpServerSummary> {
@@ -479,17 +618,37 @@ class McpClientManager {
     if (typeof input.authToken === "string") {
       await credentialStore.setSecret("mcp", clean.id, input.authToken);
     }
+    if (typeof input.oauthClientSecret === "string") {
+      await mcpOAuthManager.setClientSecret(clean.id, input.oauthClientSecret);
+    }
+
+    // Never reuse an OAuth token across a different origin if the user changes the server URL
+    if (prev?.url && clean.url && prev.url !== clean.url) {
+      try {
+        if (new URL(prev.url).origin !== new URL(clean.url).origin) {
+          mcpOAuthManager.signOut(clean.id);
+        }
+      } catch {
+        mcpOAuthManager.signOut(clean.id);
+      }
+    }
 
     // Invalidate cached runtime session/tools whenever connection or auth settings change
     const connectionChanged =
       !prev ||
       prev.transport !== clean.transport ||
       prev.url !== clean.url ||
+      prev.authMode !== clean.authMode ||
+      prev.oauthClientId !== clean.oauthClientId ||
+      prev.oauthScopes !== clean.oauthScopes ||
+      prev.oauthAuthorizationUrl !== clean.oauthAuthorizationUrl ||
+      prev.oauthTokenUrl !== clean.oauthTokenUrl ||
       prev.command !== clean.command ||
       JSON.stringify(prev.args ?? []) !== JSON.stringify(clean.args ?? []) ||
       JSON.stringify(prev.env ?? {}) !== JSON.stringify(clean.env ?? {}) ||
       JSON.stringify(prev.customHeaders ?? {}) !== JSON.stringify(clean.customHeaders ?? {}) ||
-      typeof input.authToken === "string";
+      typeof input.authToken === "string" ||
+      typeof input.oauthClientSecret === "string";
     if (connectionChanged) {
       this.runtime.delete(clean.id);
       const cached = readCachedToolsMap();
@@ -505,6 +664,7 @@ class McpClientManager {
     const next = readConfigs().filter((s) => s.id !== serverId);
     writeConfigs(next);
     credentialStore.deleteSecret("mcp", serverId);
+    mcpOAuthManager.deleteServerCredentials(serverId);
     this.runtime.delete(serverId);
     const cached = readCachedToolsMap();
     if (serverId in cached) {
@@ -544,38 +704,46 @@ class McpClientManager {
       let sessionId: string | undefined;
 
       if (server.transport === "http") {
-        const token = credentialStore.getSecret("mcp", server.id);
-        const initRes = await sendHttpMcpRpc(server, token, initReq);
-        sessionId = initRes.sessionId;
-        if (initRes.json?.error) {
-          throw new Error(initRes.json.error.message || "MCP initialize failed.");
-        }
-        // Complete MCP handshake with `notifications/initialized` (non-fatal if server ignores notifications)
-        await sendHttpMcpRpc(server, token, initializedNotification, sessionId, false).catch(() => {});
-        const rawToolsAll: unknown[] = [];
-        let cursor: string | undefined;
-        for (let page = 0; page < 10; page += 1) {
-          const pageReq = buildMcpJsonRpcRequest(
-            2 + page,
-            "tools/list",
-            cursor ? { cursor } : {},
+        const discovered = await this.runHttpWithAuthRetry(server, async (token) => {
+          const initRes = await sendHttpMcpRpc(server, token, initReq);
+          const nextSessionId = initRes.sessionId;
+          if (initRes.json?.error) {
+            throw new Error(initRes.json.error.message || "MCP initialize failed.");
+          }
+          // Complete MCP handshake with `notifications/initialized` (non-fatal if server ignores notifications)
+          await sendHttpMcpRpc(server, token, initializedNotification, nextSessionId, false).catch(
+            () => {},
           );
-          const listRes = await sendHttpMcpRpc(server, token, pageReq, sessionId);
-          if (listRes.json?.error) {
-            throw new Error(listRes.json.error.message || "MCP tools/list failed.");
+          const rawToolsAll: unknown[] = [];
+          let cursor: string | undefined;
+          for (let page = 0; page < 10; page += 1) {
+            const pageReq = buildMcpJsonRpcRequest(
+              2 + page,
+              "tools/list",
+              cursor ? { cursor } : {},
+            );
+            const listRes = await sendHttpMcpRpc(server, token, pageReq, nextSessionId);
+            if (listRes.json?.error) {
+              throw new Error(listRes.json.error.message || "MCP tools/list failed.");
+            }
+            const resultObj = listRes.json?.result as
+              | { tools?: unknown; nextCursor?: unknown }
+              | undefined;
+            if (Array.isArray(resultObj?.tools)) {
+              rawToolsAll.push(...resultObj.tools);
+            }
+            const nextCursor =
+              typeof resultObj?.nextCursor === "string" ? resultObj.nextCursor.trim() : "";
+            if (!nextCursor || nextCursor === cursor) break;
+            cursor = nextCursor;
           }
-          const resultObj = listRes.json?.result as
-            | { tools?: unknown; nextCursor?: unknown }
-            | undefined;
-          if (Array.isArray(resultObj?.tools)) {
-            rawToolsAll.push(...resultObj.tools);
-          }
-          const nextCursor =
-            typeof resultObj?.nextCursor === "string" ? resultObj.nextCursor.trim() : "";
-          if (!nextCursor || nextCursor === cursor) break;
-          cursor = nextCursor;
-        }
-        tools = normalizeDiscoveredMcpTools(server.id, rawToolsAll);
+          return {
+            sessionId: nextSessionId,
+            tools: normalizeDiscoveredMcpTools(server.id, rawToolsAll),
+          };
+        });
+        sessionId = discovered.sessionId;
+        tools = discovered.tools;
       } else {
         const responses = await sendStdioMcpRpcSequence(
           server,
@@ -593,6 +761,7 @@ class McpClientManager {
         health: "connected",
         lastError: undefined,
         sessionId,
+        oauthAuthRequired: false,
         tools,
       });
       const cached = readCachedToolsMap();
@@ -607,11 +776,18 @@ class McpClientManager {
         summary,
       };
     } catch (err) {
+      const isAuthErr = err instanceof McpHttpAuthError;
+      const hasOAuthHint =
+        isAuthErr &&
+        (server.authMode === "oauth" ||
+          err.status === 401 ||
+          Boolean(parseWwwAuthenticateHeader(err.wwwAuthenticate)));
       const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       logger.error(err, `External MCP discovery failed for "${server.name}"`);
       this.runtime.set(server.id, {
         health: "error",
         lastError: msg,
+        oauthAuthRequired: hasOAuthHint ? true : undefined,
         tools: this.runtime.get(server.id)?.tools ?? [],
       });
       return { ok: false, message: msg, toolCount: 0 };
@@ -677,60 +853,75 @@ class McpClientManager {
 
     try {
       if (server.transport === "http") {
-        const token = credentialStore.getSecret("mcp", server.id);
-        const initializeHttpSession = async (): Promise<RuntimeServerState | undefined> => {
-          const initRes = await sendHttpMcpRpc(
-            server,
-            token,
-            buildMcpJsonRpcRequest(1, "initialize", {
-              protocolVersion: MCP_PROTOCOL_VERSION,
-              capabilities: {},
-              clientInfo: {
-                name: "zotero-prism",
-                version: Zotero.Prism?.data.info?.version ?? "1.0.0",
-              },
-            }),
-          );
-          await sendHttpMcpRpc(server, token, initializedNotification, initRes.sessionId, false).catch(
-            () => {},
-          );
-          const nextRt: RuntimeServerState = {
-            health: "connected",
-            tools: this.runtime.get(server.id)?.tools ?? [],
-            sessionId: initRes.sessionId,
+        return await this.runHttpWithAuthRetry(server, async (token) => {
+          const initializeHttpSession = async (): Promise<RuntimeServerState | undefined> => {
+            const initRes = await sendHttpMcpRpc(
+              server,
+              token,
+              buildMcpJsonRpcRequest(1, "initialize", {
+                protocolVersion: MCP_PROTOCOL_VERSION,
+                capabilities: {},
+                clientInfo: {
+                  name: "zotero-prism",
+                  version: Zotero.Prism?.data.info?.version ?? "1.0.0",
+                },
+              }),
+            );
+            await sendHttpMcpRpc(
+              server,
+              token,
+              initializedNotification,
+              initRes.sessionId,
+              false,
+            ).catch(() => {});
+            const nextRt: RuntimeServerState = {
+              health: "connected",
+              tools: this.runtime.get(server.id)?.tools ?? [],
+              sessionId: initRes.sessionId,
+              oauthAuthRequired: false,
+            };
+            this.runtime.set(server.id, nextRt);
+            return nextRt;
           };
-          this.runtime.set(server.id, nextRt);
-          return nextRt;
-        };
 
-        let rt = this.runtime.get(server.id);
-        const hadPriorSession = Boolean(rt?.sessionId);
-        if (!rt?.sessionId) {
-          rt = await initializeHttpSession();
-        }
-        let res: Awaited<ReturnType<typeof sendHttpMcpRpc>>;
-        try {
-          res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          // Auto-recover once if the remote MCP server invalidated a stale session ID (HTTP 404/400)
-          if (hadPriorSession && /\b(?:404|400)\b|session/i.test(msg)) {
+          let rt = this.runtime.get(server.id);
+          const hadPriorSession = Boolean(rt?.sessionId);
+          if (!rt?.sessionId) {
             rt = await initializeHttpSession();
-            res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
-          } else {
-            throw err;
           }
-        }
-        if (res.json?.error) {
-          if (hadPriorSession && /session|not initialized|expired/i.test(res.json.error.message || "")) {
-            rt = await initializeHttpSession();
+          let res: Awaited<ReturnType<typeof sendHttpMcpRpc>>;
+          try {
             res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+          } catch (err) {
+            if (err instanceof McpHttpAuthError) {
+              throw err;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            // Auto-recover once if the remote MCP server invalidated a stale session ID (HTTP 404/400)
+            if (hadPriorSession && /\b(?:404|400)\b|session/i.test(msg)) {
+              rt = await initializeHttpSession();
+              res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+            } else {
+              throw err;
+            }
           }
           if (res.json?.error) {
-            return { text: redactSecrets(res.json.error.message || "MCP tool call failed."), isError: true };
+            if (
+              hadPriorSession &&
+              /session|not initialized|expired/i.test(res.json.error.message || "")
+            ) {
+              rt = await initializeHttpSession();
+              res = await sendHttpMcpRpc(server, token, callReq, rt?.sessionId);
+            }
+            if (res.json?.error) {
+              return {
+                text: redactSecrets(res.json.error.message || "MCP tool call failed."),
+                isError: true,
+              };
+            }
           }
-        }
-        return extractMcpToolCallText(res.json?.result);
+          return extractMcpToolCallText(res.json?.result);
+        });
       }
 
       const initReq = buildMcpJsonRpcRequest(1, "initialize", {

@@ -1036,6 +1036,9 @@ export interface McpDiscoveredTool {
   readOnlyHint?: boolean;
 }
 
+export type McpAuthMode = "token" | "oauth";
+export type McpOAuthStatus = "none" | "pending" | "connected" | "expired" | "error";
+
 export interface ExternalMcpServerConfig {
   id: string;
   name: string;
@@ -1045,6 +1048,16 @@ export interface ExternalMcpServerConfig {
   /** Streamable HTTP / SSE endpoint URL (when transport === "http") */
   url?: string;
   customHeaders?: Record<string, string>;
+  /** Authentication mode for HTTP MCP servers (`"token"` default | `"oauth"` browser OAuth 2.1) */
+  authMode?: McpAuthMode;
+  /** Optional pre-registered OAuth client_id (leave blank to use RFC 7591 Dynamic Client Registration) */
+  oauthClientId?: string;
+  /** Optional space-separated OAuth scopes override */
+  oauthScopes?: string;
+  /** Optional manual OAuth authorization endpoint override */
+  oauthAuthorizationUrl?: string;
+  /** Optional manual OAuth token endpoint override */
+  oauthTokenUrl?: string;
   /** Local stdio executable & arguments (when transport === "stdio") */
   command?: string;
   args?: string[];
@@ -1053,6 +1066,16 @@ export interface ExternalMcpServerConfig {
 
 export interface ExternalMcpServerSummary extends ExternalMcpServerConfig {
   hasAuthToken: boolean;
+  hasOAuthTokens?: boolean;
+  hasOAuthClientSecret?: boolean;
+  oauthStatus?: McpOAuthStatus;
+  oauthExpiresAt?: number;
+  oauthScope?: string;
+  oauthIssuer?: string;
+  /** True when the remote MCP server returned HTTP 401 requesting OAuth authentication */
+  oauthAuthRequired?: boolean;
+  /** Live loopback callback URI served by Zotero's built-in HTTP server */
+  oauthRedirectUri?: string;
   health: "idle" | "connected" | "error";
   lastError?: string;
   tools: McpDiscoveredTool[];
@@ -1062,6 +1085,8 @@ export interface ExternalMcpSaveInput {
   server: ExternalMcpServerConfig;
   /** Undefined = preserve saved token; "" = clear; non-empty = save in Services.logins */
   authToken?: string;
+  /** Undefined = preserve saved OAuth client secret; "" = clear; non-empty = save in Services.logins */
+  oauthClientSecret?: string;
 }
 
 export type WebSearchProviderKind =
@@ -1151,6 +1176,8 @@ export interface AttachedSlashCommand {
 export interface EcosystemStateSnapshot {
   inboundMcp: InboundMcpStatus;
   externalMcpServers: ExternalMcpServerSummary[];
+  /** Loopback OAuth callback URI served by Zotero's built-in local HTTP server */
+  mcpOAuthRedirectUri?: string;
   webSearch: WebSearchConfigSummary;
   skills: PrismSkill[];
   slashCommands: SlashCommandCandidate[];
@@ -2175,6 +2202,15 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:mcpOAuthResult";
+      serverId: string;
+      ok: boolean;
+      status: McpOAuthStatus;
+      message: string;
+      toolCount?: number;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:skillBackupResult";
       ok: boolean;
       message: string;
@@ -2900,6 +2936,9 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:deleteMcpServer"; serverId: string }
     | { type: "ui:toggleMcpServer"; serverId: string; enabled: boolean }
     | { type: "ui:testMcpServer"; serverId: string }
+    | { type: "ui:startMcpOAuth"; serverId: string; saveInput?: ExternalMcpSaveInput }
+    | { type: "ui:cancelMcpOAuth"; serverId: string }
+    | { type: "ui:signOutMcpOAuth"; serverId: string }
     | { type: "ui:saveWebSearchConfig"; input: WebSearchSaveInput }
     | { type: "ui:saveSkill"; skill: PrismSkill }
     | { type: "ui:deleteSkill"; skillId: string }

@@ -188,6 +188,25 @@ function sanitizeMcpServerForBackup(raw: unknown): ExternalMcpServerConfig | nul
   const safetyPolicy: McpSafetyPolicy = VALID_MCP_POLICIES.has(obj.safetyPolicy as McpSafetyPolicy)
     ? (obj.safetyPolicy as McpSafetyPolicy)
     : "ask";
+  const authMode = obj.authMode === "oauth" ? "oauth" : obj.authMode === "token" ? "token" : undefined;
+  const oauthClientId =
+    transport === "http" && typeof obj.oauthClientId === "string" && obj.oauthClientId.trim()
+      ? obj.oauthClientId.trim().slice(0, 200)
+      : undefined;
+  const oauthScopes =
+    transport === "http" && typeof obj.oauthScopes === "string" && obj.oauthScopes.trim()
+      ? obj.oauthScopes.trim().slice(0, 400)
+      : undefined;
+  const oauthAuthorizationUrl =
+    transport === "http" &&
+    typeof obj.oauthAuthorizationUrl === "string" &&
+    obj.oauthAuthorizationUrl.trim()
+      ? stripUrlSecrets(obj.oauthAuthorizationUrl.trim())
+      : undefined;
+  const oauthTokenUrl =
+    transport === "http" && typeof obj.oauthTokenUrl === "string" && obj.oauthTokenUrl.trim()
+      ? stripUrlSecrets(obj.oauthTokenUrl.trim())
+      : undefined;
 
   return {
     id,
@@ -197,6 +216,11 @@ function sanitizeMcpServerForBackup(raw: unknown): ExternalMcpServerConfig | nul
     safetyPolicy,
     url: typeof obj.url === "string" && obj.url.trim() ? stripUrlSecrets(obj.url.trim()) : undefined,
     customHeaders: stripSecretHeaders(obj.customHeaders as Record<string, string> | undefined),
+    ...(transport === "http" && authMode ? { authMode } : {}),
+    ...(oauthClientId ? { oauthClientId } : {}),
+    ...(oauthScopes ? { oauthScopes } : {}),
+    ...(oauthAuthorizationUrl ? { oauthAuthorizationUrl } : {}),
+    ...(oauthTokenUrl ? { oauthTokenUrl } : {}),
     command: typeof obj.command === "string" && obj.command.trim() ? obj.command.trim() : undefined,
     args: Array.isArray(obj.args) ? obj.args.map(String).filter(Boolean) : undefined,
     env: stripSecretEnv(obj.env as Record<string, string> | undefined),

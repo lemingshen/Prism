@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-03
+
+### Added
+- **External MCP OAuth 2.1 Browser Sign-In & Account Binding:**
+  - Added native **OAuth 2.1 + PKCE (`S256`)** browser authorization for remote Streamable HTTP / SSE External MCP servers (**Settings → MCP & Web → External MCP Servers**), supporting one-click browser sign-in for services such as Notion, Linear, Figma, TickTick, and custom OAuth MCP gateways.
+  - Implements **RFC 9728** Protected Resource Metadata discovery (`401` `WWW-Authenticate` + `.well-known`), **RFC 8414** / OpenID Connect Authorization Server Metadata discovery, **RFC 7591** Dynamic Client Registration, **RFC 8707** Resource Indicators, and a built-in Zotero loopback callback endpoint (`http://127.0.0.1:<port>/prism/mcp/oauth/callback`) with single-use cryptographic `state` verification and an offline Light/Dark callback confirmation page.
+  - Added collapsible **Advanced OAuth Options** inside the External MCP modal with a copyable loopback **Callback / Redirect URI**, optional pre-registered **Client ID**, OS-encrypted **Client Secret**, **Scopes**, and manual **Authorization URL** / **Token URL** overrides, plus automatic `client_secret_basic` ↔ `client_secret_post` fallback for confidential OAuth providers (e.g., TickTick).
+  - Stores all OAuth access tokens, refresh tokens, and client secrets strictly OS-encrypted in Zotero Login Manager (`Services.logins`, never synced or exported in Secret-Free Settings Backups), silently refreshes expiring tokens before MCP calls with automatic 1-shot `HTTP 401` retry, surfaces inline **`Sign in with Browser`** / **`Cancel Sign-In`** / **`Sign out`** controls on server cards, and immediately runs tool discovery upon authorization.
+
+### Changed
+- **6-Locale UI & 5-Locale Documentation Sync:**
+  - Localized all new MCP OAuth 2.1 UI strings across all 6 plugin locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`), added Settings Search OAuth keywords, and updated `README.md`, `HomeShowcase`, and all 5 Rspress documentation locales (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+
 ## [1.6.0] - 2026-12-02
 
 ### Added

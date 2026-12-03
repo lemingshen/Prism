@@ -73,7 +73,7 @@ Prism 專為同時管理數千篇文獻、未發佈手稿、基金申請書及�
 
 ### 絕不跨裝置同步的純本機資料
 即使已開啟 Zotero 同步，以下資料仍會嚴格留存於你電腦的 Zotero 設定檔目錄內：
-- 所有 **API 金鑰**、**MCP Bearer 權杖**與**聯網搜尋金鑰**（於 Zotero 密碼管理員進行作業系統級加密）。
+- 所有 **API 金鑰**、**MCP Bearer 權杖**、**MCP OAuth 2.1 存取／重新整理權杖與 Client Secret**，以及**聯網搜尋金鑰**（於 Zotero 密碼管理員進行作業系統級加密）。
 - **本機語義索引**（`prism-cache/semantic-index.v1.json`）。
 - **本機用量與費用帳本**（`prism-cache/usage-ledger.v1.json`）。
 - **研究擷取矩陣歷史紀錄**（`prism-cache/extraction-history.v1.json`）。
@@ -97,5 +97,5 @@ Prism 內建 **4 個單篇精讀快捷提示詞**與 **4 個跨文獻綜合快�
 前往 **Prism 設定 → 一般設定 → 設定備份與還原（零金鑰安全備份）**，點擊 **`匯出設定（JSON）…`** 即可儲存可攜式設定快照（`schemaVersion: 1`，`secretFreeGuarantee: true`）：
 
 - **包含內容：** 服務商設定檔（名稱、系列、協定風格、淨化後的 Base URL、使用中模型、能力與推理覆寫、自訂新增與隱藏的模型）、五槽任務路由、各服務商思考深度、全部介面與行為偏好（包含 Prism 速覽相關開關）、研究人設、新對話快捷提示詞、文獻庫 `Prism 快捷操作`、私隱護欄規則、代理操作權限、入站／外部 MCP 設定（不含機密），以及自訂 `SKILL.md` 技能（連同已停用內建技能的狀態）。
-- **保證排除／淨化項目：** 所有 API 金鑰、MCP Bearer 權杖、聯網搜尋金鑰、敏感 HTTP 標頭（`Authorization`、`x-api-key`、`Cookie`、`Bearer`、`sk-`、`AIza`、`tvly-`）、機密環境變數（`*_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`）、聯網搜尋引擎設定、對話歷史紀錄、向量索引、費用帳本及擷取矩陣歷史。
+- **保證排除／淨化項目：** 所有 API 金鑰、MCP Bearer 權杖、MCP OAuth 2.1 存取／重新整理權杖與 Client Secret、聯網搜尋金鑰、敏感 HTTP 標頭（`Authorization`、`x-api-key`、`Cookie`、`Bearer`、`sk-`、`AIza`、`tvly-`）、機密環境變數（`*_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`）、聯網搜尋引擎設定、對話歷史紀錄、向量索引、費用帳本及擷取矩陣歷史。
 - **防衝突安全匯入：** 在另一部電腦點擊 **`匯入設定（JSON）…`** 後，系統會先展示摘要預覽（列出哪些服務商將新增／更新，以及哪些需要於本機補填 API 金鑰），確認無誤後點擊 **`套用備份`**。既有相符服務商 ID 的本機金鑰均會自動安全保留。

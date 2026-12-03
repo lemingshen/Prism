@@ -24,6 +24,7 @@ import type {
   ExternalMcpServerSummary,
   FreeSearchEngineId,
   InboundMcpMode,
+  McpAuthMode,
   McpSafetyPolicy,
   McpTransportType,
   PrismSkill,
@@ -35,15 +36,19 @@ import { createUuid } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
+  ExternalWindowIcon,
   GlobeIcon,
   NoteIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   TrashIcon,
   ZapIcon,
@@ -62,6 +67,9 @@ interface EcosystemSettingsProps {
   onDeleteMcpServer: (serverId: string) => void;
   onToggleMcpServer: (serverId: string, enabled: boolean) => void;
   onTestMcpServer: (serverId: string) => void;
+  onStartMcpOAuth?: (serverId: string, saveInput?: ExternalMcpSaveInput) => void;
+  onCancelMcpOAuth?: (serverId: string) => void;
+  onSignOutMcpOAuth?: (serverId: string) => void;
   onSaveWebSearchConfig: (input: WebSearchSaveInput) => void;
   onSaveSkill: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
@@ -82,9 +90,18 @@ interface McpDraft {
   safetyPolicy: McpSafetyPolicy;
   url: string;
   headersText: string;
+  authMode: McpAuthMode;
   authTokenInput: string;
   clearAuthToken: boolean;
   hasExistingToken: boolean;
+  oauthClientId: string;
+  oauthClientSecretInput: string;
+  clearOAuthClientSecret: boolean;
+  hasExistingOAuthClientSecret: boolean;
+  oauthScopes: string;
+  oauthAuthorizationUrl: string;
+  oauthTokenUrl: string;
+  showOAuthAdvanced: boolean;
   command: string;
   argsText: string;
   envText: string;
@@ -191,6 +208,9 @@ export function EcosystemSettings({
   onDeleteMcpServer,
   onToggleMcpServer,
   onTestMcpServer,
+  onStartMcpOAuth,
+  onCancelMcpOAuth,
+  onSignOutMcpOAuth,
   onSaveWebSearchConfig,
   onSaveSkill,
   onDeleteSkill,
@@ -203,6 +223,7 @@ export function EcosystemSettings({
 }: EcosystemSettingsProps): JSX.Element {
   const { t, locale } = useI18n();
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedOAuthRedirect, setCopiedOAuthRedirect] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft | null>(null);
 
   const [webProvider, setWebProvider] = useState<WebSearchProviderKind | null>(null);
@@ -324,6 +345,7 @@ export function EcosystemSettings({
   };
 
   const openNewMcpDraft = () => {
+    setCopiedOAuthRedirect(false);
     setMcpDraft({
       id: `mcp-${createUuid().slice(0, 8)}`,
       isNew: true,
@@ -331,11 +353,20 @@ export function EcosystemSettings({
       transport: "http",
       enabled: true,
       safetyPolicy: "ask",
-      url: "http://127.0.0.1:3000/mcp",
+      url: "",
       headersText: "",
+      authMode: "oauth",
       authTokenInput: "",
       clearAuthToken: false,
       hasExistingToken: false,
+      oauthClientId: "",
+      oauthClientSecretInput: "",
+      clearOAuthClientSecret: false,
+      hasExistingOAuthClientSecret: false,
+      oauthScopes: "",
+      oauthAuthorizationUrl: "",
+      oauthTokenUrl: "",
+      showOAuthAdvanced: false,
       command: "",
       argsText: "",
       envText: "",
@@ -343,6 +374,16 @@ export function EcosystemSettings({
   };
 
   const openEditMcpDraft = (srv: ExternalMcpServerSummary) => {
+    setCopiedOAuthRedirect(false);
+    const hasManualOAuth = Boolean(
+      srv.oauthClientId ||
+        srv.hasOAuthClientSecret ||
+        srv.oauthScopes ||
+        srv.oauthAuthorizationUrl ||
+        srv.oauthTokenUrl,
+    );
+    const effectiveAuthMode: McpAuthMode =
+      srv.authMode ?? (srv.hasOAuthTokens || srv.oauthAuthRequired ? "oauth" : "token");
     setMcpDraft({
       id: srv.id,
       isNew: false,
@@ -352,39 +393,78 @@ export function EcosystemSettings({
       safetyPolicy: srv.safetyPolicy,
       url: srv.url ?? "",
       headersText: serializeKeyValLines(srv.customHeaders, ": "),
+      authMode: effectiveAuthMode,
       authTokenInput: "",
       clearAuthToken: false,
       hasExistingToken: srv.hasAuthToken,
+      oauthClientId: srv.oauthClientId ?? "",
+      oauthClientSecretInput: "",
+      clearOAuthClientSecret: false,
+      hasExistingOAuthClientSecret: Boolean(srv.hasOAuthClientSecret),
+      oauthScopes: srv.oauthScopes ?? "",
+      oauthAuthorizationUrl: srv.oauthAuthorizationUrl ?? "",
+      oauthTokenUrl: srv.oauthTokenUrl ?? "",
+      showOAuthAdvanced: hasManualOAuth,
       command: srv.command ?? "",
       argsText: formatShellArgs(srv.args),
       envText: serializeKeyValLines(srv.env, "="),
     });
   };
 
+  const buildMcpSaveInputFromDraft = (
+    draft: McpDraft,
+    forcedAuthMode?: McpAuthMode,
+  ): ExternalMcpSaveInput => {
+    const args = parseShellArgs(draft.argsText.trim());
+    const authMode: McpAuthMode = forcedAuthMode ?? draft.authMode;
+    return {
+      server: {
+        id: draft.id,
+        name: draft.name.trim() || "External MCP Server",
+        transport: draft.transport,
+        enabled: draft.enabled,
+        safetyPolicy: draft.safetyPolicy,
+        url: draft.transport === "http" ? draft.url.trim() : undefined,
+        customHeaders:
+          draft.transport === "http" ? parseKeyValLines(draft.headersText, ":") : undefined,
+        ...(draft.transport === "http"
+          ? {
+              authMode,
+              oauthClientId: draft.oauthClientId.trim() || undefined,
+              oauthScopes: draft.oauthScopes.trim() || undefined,
+              oauthAuthorizationUrl: draft.oauthAuthorizationUrl.trim() || undefined,
+              oauthTokenUrl: draft.oauthTokenUrl.trim() || undefined,
+            }
+          : {}),
+        command: draft.transport === "stdio" ? draft.command.trim() : undefined,
+        args: draft.transport === "stdio" && args.length > 0 ? args : undefined,
+        env: draft.transport === "stdio" ? parseKeyValLines(draft.envText, "=") : undefined,
+      },
+      authToken: draft.authTokenInput.trim()
+        ? draft.authTokenInput.trim()
+        : draft.clearAuthToken
+          ? ""
+          : undefined,
+      oauthClientSecret: draft.oauthClientSecretInput.trim()
+        ? draft.oauthClientSecretInput.trim()
+        : draft.clearOAuthClientSecret
+          ? ""
+          : undefined,
+    };
+  };
+
   const handleSaveMcpForm = (e: Event) => {
     e.preventDefault();
     if (!mcpDraft) return;
-    const args = parseShellArgs(mcpDraft.argsText.trim());
-    onSaveMcpServer({
-      server: {
-        id: mcpDraft.id,
-        name: mcpDraft.name.trim() || "External MCP Server",
-        transport: mcpDraft.transport,
-        enabled: mcpDraft.enabled,
-        safetyPolicy: mcpDraft.safetyPolicy,
-        url: mcpDraft.transport === "http" ? mcpDraft.url.trim() : undefined,
-        customHeaders:
-          mcpDraft.transport === "http" ? parseKeyValLines(mcpDraft.headersText, ":") : undefined,
-        command: mcpDraft.transport === "stdio" ? mcpDraft.command.trim() : undefined,
-        args: mcpDraft.transport === "stdio" && args.length > 0 ? args : undefined,
-        env: mcpDraft.transport === "stdio" ? parseKeyValLines(mcpDraft.envText, "=") : undefined,
-      },
-      authToken: mcpDraft.authTokenInput.trim()
-        ? mcpDraft.authTokenInput.trim()
-        : mcpDraft.clearAuthToken
-          ? ""
-          : undefined,
-    });
+    onSaveMcpServer(buildMcpSaveInputFromDraft(mcpDraft));
+    setMcpDraft(null);
+  };
+
+  const handleSaveAndStartMcpOAuth = () => {
+    if (!mcpDraft || !onStartMcpOAuth || mcpDraft.transport !== "http") return;
+    if (!mcpDraft.url.trim()) return;
+    const input = buildMcpSaveInputFromDraft(mcpDraft, "oauth");
+    onStartMcpOAuth(mcpDraft.id, input);
     setMcpDraft(null);
   };
 
@@ -575,10 +655,50 @@ export function EcosystemSettings({
                           </span>
                           <span>{t("common.enabled")}</span>
                         </label>
+                        {srv.transport === "http" &&
+                          onCancelMcpOAuth &&
+                          srv.oauthStatus === "pending" && (
+                            <button
+                              type="button"
+                              class="prism-btn-mini"
+                              onClick={() => onCancelMcpOAuth(srv.id)}
+                            >
+                              {t("mcp.oauthCancelBtn")}
+                            </button>
+                          )}
+                        {srv.transport === "http" &&
+                          onStartMcpOAuth &&
+                          srv.oauthStatus !== "pending" &&
+                          (srv.authMode === "oauth" || srv.oauthAuthRequired) &&
+                          (!srv.hasOAuthTokens ||
+                            srv.oauthStatus === "expired" ||
+                            srv.oauthAuthRequired) && (
+                            <button
+                              type="button"
+                              class="prism-btn-mini prism-btn-inline-icon is-oauth-primary"
+                              onClick={() => onStartMcpOAuth(srv.id)}
+                            >
+                              <ExternalWindowIcon size={11} />
+                              <span>{t("mcp.oauthSignInBtn")}</span>
+                            </button>
+                          )}
+                        {srv.transport === "http" &&
+                          onSignOutMcpOAuth &&
+                          srv.oauthStatus !== "pending" &&
+                          srv.hasOAuthTokens &&
+                          srv.oauthStatus === "connected" && (
+                            <button
+                              type="button"
+                              class="prism-btn-mini"
+                              onClick={() => onSignOutMcpOAuth(srv.id)}
+                            >
+                              {t("mcp.oauthSignOutBtn")}
+                            </button>
+                          )}
                         <button
                           type="button"
                           class="prism-btn-mini"
-                          disabled={isTesting}
+                          disabled={isTesting || srv.oauthStatus === "pending"}
                           onClick={() => onTestMcpServer(srv.id)}
                         >
                           {isTesting ? t("mcp.discovering") : t("mcp.testSyncTools")}
@@ -622,6 +742,29 @@ export function EcosystemSettings({
                             ? t("mcp.connError")
                             : t("mcp.notTested")}
                       </span>
+                      {srv.transport === "http" && srv.oauthStatus === "pending" && (
+                        <span class="prism-cap-pill is-pending">{t("mcp.oauthWaiting")}</span>
+                      )}
+                      {srv.transport === "http" &&
+                        srv.oauthStatus === "connected" &&
+                        srv.hasOAuthTokens && (
+                          <span
+                            class="prism-cap-pill is-on"
+                            title={srv.oauthIssuer || srv.oauthScope || undefined}
+                          >
+                            {t("mcp.oauthConnectedPill")}
+                          </span>
+                        )}
+                      {srv.transport === "http" && srv.oauthStatus === "expired" && (
+                        <span class="prism-cap-pill is-warn">{t("mcp.oauthExpiredPill")}</span>
+                      )}
+                      {srv.transport === "http" &&
+                        srv.oauthStatus !== "pending" &&
+                        srv.oauthStatus !== "connected" &&
+                        srv.oauthStatus !== "expired" &&
+                        (srv.oauthAuthRequired || srv.authMode === "oauth") && (
+                          <span class="prism-cap-pill is-warn">{t("mcp.oauthRequiredPill")}</span>
+                        )}
                       {srv.hasAuthToken && (
                         <span class="prism-cap-pill">{t("mcp.tokenSaved")}</span>
                       )}
@@ -1054,7 +1197,7 @@ export function EcosystemSettings({
                           type="url"
                           class="prism-input prism-input-mono"
                           required
-                          placeholder="https://example.com/mcp or http://127.0.0.1:8000/mcp"
+                          placeholder="https://mcp.notion.com/mcp or http://127.0.0.1:8000/mcp"
                           value={mcpDraft.url}
                           onInput={(e) =>
                             setMcpDraft({
@@ -1064,45 +1207,318 @@ export function EcosystemSettings({
                           }
                         />
                       </label>
-                      <label class="prism-field">
-                        <span class="prism-field-label">{t("mcp.authTokenLabel")}</span>
-                        <div class="prism-key-row">
-                          <input
-                            type="password"
-                            class="prism-input"
-                            placeholder={
-                              mcpDraft.clearAuthToken
-                                ? t("mcp.tokenClearPh")
-                                : mcpDraft.hasExistingToken
-                                  ? t("mcp.tokenSavedPh")
-                                  : t("mcp.tokenOptionalPh")
-                            }
-                            value={mcpDraft.authTokenInput}
-                            onInput={(e) =>
-                              setMcpDraft({
-                                ...mcpDraft,
-                                authTokenInput: (e.currentTarget as HTMLInputElement).value,
-                                clearAuthToken: false,
-                              })
-                            }
-                          />
-                          {mcpDraft.hasExistingToken && !mcpDraft.clearAuthToken && (
-                            <button
-                              type="button"
-                              class="prism-btn-secondary"
-                              onClick={() =>
+
+                      <div class="prism-field">
+                        <span class="prism-field-label">{t("mcp.authMethod")}</span>
+                        <PrismSelect
+                          value={mcpDraft.authMode}
+                          ariaLabel={t("mcp.authMethodAria")}
+                          options={[
+                            {
+                              value: "oauth",
+                              label: t("mcp.authModeOAuth"),
+                              description: t("mcp.authModeOAuthDesc"),
+                            },
+                            {
+                              value: "token",
+                              label: t("mcp.authModeToken"),
+                              description: t("mcp.authModeTokenDesc"),
+                            },
+                          ]}
+                          onChange={(val) =>
+                            setMcpDraft({
+                              ...mcpDraft,
+                              authMode: val as McpAuthMode,
+                            })
+                          }
+                        />
+                      </div>
+
+                      {mcpDraft.authMode === "oauth" ? (
+                        (() => {
+                          const existingSrv = externalServers.find((s) => s.id === mcpDraft.id);
+                          const redirectUri =
+                            existingSrv?.oauthRedirectUri ||
+                            state?.mcpOAuthRedirectUri ||
+                            "http://127.0.0.1:23119/prism/mcp/oauth/callback";
+                          const isPending = existingSrv?.oauthStatus === "pending";
+                          const isConnected =
+                            Boolean(existingSrv?.hasOAuthTokens) &&
+                            existingSrv?.oauthStatus === "connected";
+                          return (
+                            <div class="prism-mcp-oauth-box">
+                              <div class="prism-mcp-oauth-head">
+                                <div class="prism-mcp-oauth-copy">
+                                  <div class="prism-mcp-oauth-title-row">
+                                    <ShieldCheckIcon size={13} />
+                                    <span class="prism-mcp-oauth-title">
+                                      {t("mcp.oauthBoxTitle")}
+                                    </span>
+                                    {isPending && (
+                                      <span class="prism-cap-pill is-pending">
+                                        {t("mcp.oauthWaiting")}
+                                      </span>
+                                    )}
+                                    {isConnected && (
+                                      <span class="prism-cap-pill is-on">
+                                        {t("mcp.oauthConnectedPill")}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span class="prism-field-hint">{t("mcp.oauthBoxDesc")}</span>
+                                </div>
+                                {isPending && onCancelMcpOAuth ? (
+                                  <button
+                                    type="button"
+                                    class="prism-btn-secondary prism-btn-compact"
+                                    onClick={() => onCancelMcpOAuth(mcpDraft.id)}
+                                  >
+                                    {t("mcp.oauthCancelBtn")}
+                                  </button>
+                                ) : isConnected && onSignOutMcpOAuth ? (
+                                  <div class="prism-mcp-oauth-inline-actions">
+                                    <button
+                                      type="button"
+                                      class="prism-btn-secondary prism-btn-compact"
+                                      onClick={() => onSignOutMcpOAuth(mcpDraft.id)}
+                                    >
+                                      {t("mcp.oauthSignOutBtn")}
+                                    </button>
+                                  </div>
+                                ) : null}
+                              </div>
+
+                              <button
+                                type="button"
+                                class="prism-mcp-oauth-adv-toggle"
+                                aria-expanded={mcpDraft.showOAuthAdvanced}
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    showOAuthAdvanced: !mcpDraft.showOAuthAdvanced,
+                                  })
+                                }
+                              >
+                                {mcpDraft.showOAuthAdvanced ? (
+                                  <ChevronDownIcon size={12} />
+                                ) : (
+                                  <ChevronRightIcon size={12} />
+                                )}
+                                <span>{t("mcp.oauthAdvancedToggle")}</span>
+                              </button>
+
+                              {mcpDraft.showOAuthAdvanced && (
+                                <div class="prism-mcp-oauth-adv-body">
+                                  <div class="prism-field">
+                                    <span class="prism-field-label">
+                                      {t("mcp.oauthRedirectUriLabel")}
+                                    </span>
+                                    <div class="prism-key-row">
+                                      <input
+                                        type="text"
+                                        class="prism-input prism-input-mono"
+                                        readOnly
+                                        value={redirectUri}
+                                      />
+                                      <button
+                                        type="button"
+                                        class="prism-btn-secondary prism-btn-inline-icon"
+                                        onClick={() => {
+                                          onCopyText(redirectUri);
+                                          setCopiedOAuthRedirect(true);
+                                          setTimeout(() => setCopiedOAuthRedirect(false), 1400);
+                                        }}
+                                      >
+                                        {copiedOAuthRedirect ? (
+                                          <CheckIcon size={12} />
+                                        ) : (
+                                          <CopyIcon size={12} />
+                                        )}
+                                        <span>
+                                          {copiedOAuthRedirect
+                                            ? t("mcp.oauthCopiedUri")
+                                            : t("mcp.oauthCopyUri")}
+                                        </span>
+                                      </button>
+                                    </div>
+                                    <span class="prism-field-hint">
+                                      {t("mcp.oauthRedirectUriHint")}
+                                    </span>
+                                  </div>
+
+                                  <div class="prism-eco-grid">
+                                    <label class="prism-field">
+                                      <span class="prism-field-label">
+                                        {t("mcp.oauthClientIdLabel")}
+                                      </span>
+                                      <input
+                                        type="text"
+                                        class="prism-input prism-input-mono"
+                                        placeholder={t("mcp.oauthClientIdPh")}
+                                        value={mcpDraft.oauthClientId}
+                                        onInput={(e) =>
+                                          setMcpDraft({
+                                            ...mcpDraft,
+                                            oauthClientId: (e.currentTarget as HTMLInputElement)
+                                              .value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+
+                                    <label class="prism-field">
+                                      <span class="prism-field-label">
+                                        {t("mcp.oauthScopesLabel")}
+                                      </span>
+                                      <input
+                                        type="text"
+                                        class="prism-input prism-input-mono"
+                                        placeholder={t("mcp.oauthScopesPh")}
+                                        value={mcpDraft.oauthScopes}
+                                        onInput={(e) =>
+                                          setMcpDraft({
+                                            ...mcpDraft,
+                                            oauthScopes: (e.currentTarget as HTMLInputElement)
+                                              .value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                  </div>
+
+                                  <label class="prism-field">
+                                    <span class="prism-field-label">
+                                      {t("mcp.oauthClientSecretLabel")}
+                                    </span>
+                                    <div class="prism-key-row">
+                                      <input
+                                        type="password"
+                                        class="prism-input"
+                                        placeholder={
+                                          mcpDraft.clearOAuthClientSecret
+                                            ? t("mcp.oauthClientSecretClearPh")
+                                            : mcpDraft.hasExistingOAuthClientSecret
+                                              ? t("mcp.oauthClientSecretSavedPh")
+                                              : t("mcp.oauthClientSecretPh")
+                                        }
+                                        value={mcpDraft.oauthClientSecretInput}
+                                        onInput={(e) =>
+                                          setMcpDraft({
+                                            ...mcpDraft,
+                                            oauthClientSecretInput: (
+                                              e.currentTarget as HTMLInputElement
+                                            ).value,
+                                            clearOAuthClientSecret: false,
+                                          })
+                                        }
+                                      />
+                                      {mcpDraft.hasExistingOAuthClientSecret &&
+                                        !mcpDraft.clearOAuthClientSecret && (
+                                          <button
+                                            type="button"
+                                            class="prism-btn-secondary"
+                                            onClick={() =>
+                                              setMcpDraft({
+                                                ...mcpDraft,
+                                                oauthClientSecretInput: "",
+                                                clearOAuthClientSecret: true,
+                                              })
+                                            }
+                                          >
+                                            {t("mcp.oauthRemoveSecret")}
+                                          </button>
+                                        )}
+                                    </div>
+                                  </label>
+
+                                  <div class="prism-eco-grid">
+                                    <label class="prism-field">
+                                      <span class="prism-field-label">
+                                        {t("mcp.oauthAuthUrlLabel")}
+                                      </span>
+                                      <input
+                                        type="url"
+                                        class="prism-input prism-input-mono"
+                                        placeholder="https://provider.com/oauth/authorize"
+                                        value={mcpDraft.oauthAuthorizationUrl}
+                                        onInput={(e) =>
+                                          setMcpDraft({
+                                            ...mcpDraft,
+                                            oauthAuthorizationUrl: (
+                                              e.currentTarget as HTMLInputElement
+                                            ).value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                    <label class="prism-field">
+                                      <span class="prism-field-label">
+                                        {t("mcp.oauthTokenUrlLabel")}
+                                      </span>
+                                      <input
+                                        type="url"
+                                        class="prism-input prism-input-mono"
+                                        placeholder="https://provider.com/oauth/token"
+                                        value={mcpDraft.oauthTokenUrl}
+                                        onInput={(e) =>
+                                          setMcpDraft({
+                                            ...mcpDraft,
+                                            oauthTokenUrl: (e.currentTarget as HTMLInputElement)
+                                              .value,
+                                          })
+                                        }
+                                      />
+                                    </label>
+                                  </div>
+                                  <span class="prism-field-hint">
+                                    {t("mcp.oauthManualUrlsHint")}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        <label class="prism-field">
+                          <span class="prism-field-label">{t("mcp.authTokenLabel")}</span>
+                          <div class="prism-key-row">
+                            <input
+                              type="password"
+                              class="prism-input"
+                              placeholder={
+                                mcpDraft.clearAuthToken
+                                  ? t("mcp.tokenClearPh")
+                                  : mcpDraft.hasExistingToken
+                                    ? t("mcp.tokenSavedPh")
+                                    : t("mcp.tokenOptionalPh")
+                              }
+                              value={mcpDraft.authTokenInput}
+                              onInput={(e) =>
                                 setMcpDraft({
                                   ...mcpDraft,
-                                  authTokenInput: "",
-                                  clearAuthToken: true,
+                                  authTokenInput: (e.currentTarget as HTMLInputElement).value,
+                                  clearAuthToken: false,
                                 })
                               }
-                            >
-                              {t("mcp.removeToken")}
-                            </button>
-                          )}
-                        </div>
-                      </label>
+                            />
+                            {mcpDraft.hasExistingToken && !mcpDraft.clearAuthToken && (
+                              <button
+                                type="button"
+                                class="prism-btn-secondary"
+                                onClick={() =>
+                                  setMcpDraft({
+                                    ...mcpDraft,
+                                    authTokenInput: "",
+                                    clearAuthToken: true,
+                                  })
+                                }
+                              >
+                                {t("mcp.removeToken")}
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      )}
                       <label class="prism-field">
                         <span class="prism-field-label">{t("mcp.customHeaders")}</span>
                         <textarea
@@ -1183,9 +1599,32 @@ export function EcosystemSettings({
                     >
                       {t("common.cancel")}
                     </button>
-                    <button type="submit" class="prism-btn-primary">
-                      {t("mcp.saveServerBtn")}
-                    </button>
+                    {mcpDraft.transport === "http" &&
+                    mcpDraft.authMode === "oauth" &&
+                    onStartMcpOAuth ? (
+                      <>
+                        <button type="submit" class="prism-btn-secondary">
+                          {t("mcp.saveServerBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          class="prism-btn-primary prism-btn-inline-icon"
+                          disabled={!mcpDraft.url.trim()}
+                          onClick={handleSaveAndStartMcpOAuth}
+                        >
+                          <ExternalWindowIcon size={13} />
+                          <span>
+                            {externalServers.find((s) => s.id === mcpDraft.id)?.hasOAuthTokens
+                              ? t("mcp.oauthReconnectBtn")
+                              : t("mcp.oauthSaveAndSignInBtn")}
+                          </span>
+                        </button>
+                      </>
+                    ) : (
+                      <button type="submit" class="prism-btn-primary">
+                        {t("mcp.saveServerBtn")}
+                      </button>
+                    )}
                   </div>
                 </div>
               </form>

@@ -313,7 +313,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         icon: "skills",
         title: "Prism Actions & / Skills",
-        desc: "Customize Library right-click workflows and run 20+ portable SKILL.md commands alongside bidirectional MCP tools.",
+        desc: "Customize Library right-click workflows and run 23 built-in SKILL.md commands alongside bidirectional MCP with OAuth 2.1 browser sign-in.",
         link: "/guide/skills-and-mcp",
       },
       {
@@ -357,7 +357,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "Credentials",
         title: "OS-Encrypted Local-Only Storage",
-        desc: "API keys and MCP tokens live exclusively in Zotero's Login Manager—never synced across devices and never included in settings backups.",
+        desc: "API keys, MCP bearer tokens, and OAuth 2.1 access/refresh tokens live exclusively in Zotero's Login Manager—never synced across devices and never included in settings backups.",
       },
       {
         tag: "Guardrail",
@@ -508,7 +508,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         icon: "skills",
         title: "自定义右键与 / 技能",
-        desc: "自由定制文献库右键 Prism Actions 菜单，畅用 20+ 可移植 SKILL.md 命令与双向 MCP 工具。",
+        desc: "自由定制文献库右键 Prism Actions 菜单，畅用 23 项内置 SKILL.md 命令与支持 OAuth 2.1 浏览器授权绑定的双向 MCP 工具。",
         link: "/zh-CN/guide/skills-and-mcp",
       },
       {
@@ -551,7 +551,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "凭证安全",
         title: "系统级加密的纯本地存储",
-        desc: "API 密钥与 MCP 令牌仅保存在本机 Zotero 密码管理器中，绝不跨设备同步，也不包含在设置备份里。",
+        desc: "API 密钥、MCP Bearer 令牌与 OAuth 2.1 访问/刷新令牌仅保存在本机 Zotero 密码管理器中，绝不跨设备同步，也不包含在设置备份里。",
       },
       {
         tag: "隐私护栏",
@@ -701,7 +701,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         icon: "skills",
         title: "自訂右鍵與 / 技能",
-        desc: "自由訂製文獻庫右鍵 Prism Actions 選單，靈活呼叫 20+ 可移植 SKILL.md 指令與雙向 MCP 工具。",
+        desc: "自由訂製文獻庫右鍵 Prism Actions 選單，靈活呼叫 23 項內建 SKILL.md 指令與支援 OAuth 2.1 瀏覽器授權綁定的雙向 MCP 工具。",
         link: "/zh-HK/guide/skills-and-mcp",
       },
       {
@@ -744,7 +744,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "金鑰安全",
         title: "系統級加密的純本機儲存",
-        desc: "API 金鑰與 MCP 權杖僅存於本機 Zotero 登入管理員，絕不跨裝置同步，亦不會寫入設定備份。",
+        desc: "API 金鑰、MCP Bearer 權杖與 OAuth 2.1 存取/重新整理權杖僅存於本機 Zotero 登入管理員，絕不跨裝置同步，亦不會寫入設定備份。",
       },
       {
         tag: "私隱護欄",
@@ -896,7 +896,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         icon: "skills",
         title: "Prism Actions と / スキル",
-        desc: "右クリックアクションを自由に編集でき、20 種以上の SKILL.md ワークフローや双方向 MCP ツールも連携可能です。",
+        desc: "右クリックアクションを自由に編集でき、23 種の組み込み SKILL.md ワークフローや OAuth 2.1 ブラウザ認証対応の双方向 MCP ツールも連携可能です。",
         link: "/ja-JP/guide/skills-and-mcp",
       },
       {
@@ -939,7 +939,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "認証情報",
         title: "OS 暗号化ローカル専用ストレージ",
-        desc: "API キーと MCP トークンは Zotero ログインマネージャーのみに保存され、同期や設定バックアップには一切含まれません。",
+        desc: "API キー、MCP Bearer トークン、OAuth 2.1 アクセス/リフレッシュトークンは Zotero ログインマネージャーのみに保存され、同期や設定バックアップには一切含まれません。",
       },
       {
         tag: "ガードレール",
@@ -1091,7 +1091,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         icon: "skills",
         title: "Prism Actions & / 스킬",
-        desc: "라이브러리 우클릭 메뉴를 맞춤 구성하고 20개 이상의 SKILL.md 워크플로와 양방향 MCP 도구를 실행하세요.",
+        desc: "라이브러리 우클릭 메뉴를 맞춤 구성하고 23개의 내장 SKILL.md 워크플로와 OAuth 2.1 브라우저 로그인을 지원하는 양방향 MCP 도구를 실행하세요.",
         link: "/ko-KR/guide/skills-and-mcp",
       },
       {
@@ -1134,7 +1134,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
       {
         tag: "자격 증명",
         title: "OS 암호화 로컬 전용 저장소",
-        desc: "API 키와 MCP 토큰은 기기 내 Zotero 로그인 관리자에만 저장되며 동기화되거나 백업 파일에 포함되지 않습니다.",
+        desc: "API 키, MCP Bearer 토큰, OAuth 2.1 액세스/리프레시 토큰은 기기 내 Zotero 로그인 관리자에만 저장되며 동기화되거나 백업 파일에 포함되지 않습니다.",
       },
       {
         tag: "가드레일",

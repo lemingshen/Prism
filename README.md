@@ -163,7 +163,7 @@
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/configure-local-remote-MCP.png" alt="Built-in and External MCP Integration" width="100%" />
-      <p><strong>Bidirectional MCP Integration</strong> — Expose your Zotero library to Claude Code / Cursor / Codex via local loopback MCP, or connect external stdio & HTTP MCP servers.</p>
+      <p><strong>Bidirectional MCP Integration &amp; OAuth 2.1 Browser Sign-In</strong> — Expose your Zotero library to Claude Code / Cursor / Codex via local loopback MCP, or connect external stdio &amp; HTTP MCP servers with one-click OAuth 2.1 browser authorization (Notion, Linear, Figma, TickTick, etc.).</p>
     </td>
   </tr>
   <tr>
@@ -195,7 +195,7 @@
 - **Cross-Paper Contradiction & Consensus Radar:** Synthesize 2–30 papers or an entire collection (`/contradictions`, Library/Collection right-click, or **Detect Contradictions** inside the Extraction Matrix) into collapsible **Direct Contradiction**, **Conditional Divergence**, and **Consensus** cards backed by strict verbatim PDF page-citation verification, clickable page-jump chips, 1-click **Draft Related Work / Discussion** paragraphs (with Overleaf LaTeX, Obsidian/Pandoc, BibTeX & Markdown copy), `.md` / `.docx` / Zotero Note export, and cross-device chat sync.
 - **Persistent Prism Brief in Zotero's Item Info Pane:** A native collapsible card right inside Zotero's right-hand Item Info pane summarizing **Problem**, **Method**, **Key Results**, and **Limitations** — synced across devices via Zotero Data Sync with stale-PDF detection, 1-click **`Ask Follow-Up in Prism`**, and fail-closed Privacy Guardrails.
 - **Automatic Vision OCR & Selectable Embedded PDF Text:** Detects scanned or garbled-math PDFs automatically (`< 5 ms`), transcribes pages into cached Markdown + LaTeX via your cloud or local Vision model (with pause/resume & cost preview), and embeds an invisible, selectable, copyable Unicode text layer directly into the PDF across 14+ scripts (Latin, CJK, vertical Japanese, Korean, Cyrillic, Greek, Devanagari, Thai, and RTL Arabic/Hebrew BiDi) so native Zotero highlighting and citation jumps work seamlessly.
-- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/graph`, `/contradictions`, `/ocr`, and external MCP tools.
+- **Rich `@` Mentions, `/` Skills & OAuth 2.1 MCP:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/graph`, `/contradictions`, `/ocr`, and external MCP servers authenticated via static Bearer tokens or one-click **OAuth 2.1 + PKCE browser sign-in** (RFC 9728 / 8414 discovery + RFC 7591 dynamic registration + custom OAuth app options).
 - **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification, **Detect Contradictions** handoff, and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
 - **Publication-Ready Copy Formats:**
   - **LaTeX / Overleaf:** Compilable headings, tables, math, and `\cite[p.~4]{citekey}`
@@ -241,7 +241,7 @@
 
 | Data Category | Storage Location | Synced Across Devices? |
 | :--- | :--- | :---: |
-| **API Keys & MCP Tokens** | Zotero OS-encrypted Login Manager (`Services.logins`) | ❌ Never synced or exported |
+| **API Keys, MCP Bearer & OAuth 2.1 Tokens** | Zotero OS-encrypted Login Manager (`Services.logins`) | ❌ Never synced or exported |
 | **Paper & Workspace Chats, Radar Reports & Files** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
 | **Prism Brief Cards** | Hidden Zotero Child Note (`_ai_prism_brief`) + local `prism-cache/briefs/` mirror | ✅ Native Zotero Data Sync (zero file quota) |
 | **Vision OCR Text Layer & Cache** | Embedded selectable text layer inside the PDF + local Markdown cache (`prism-cache/ocr/`) | 🌗 Embedded PDF text syncs with PDF; cache stays local |

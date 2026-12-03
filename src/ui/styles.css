@@ -2857,6 +2857,18 @@ select {
   color: var(--prism-accent-text);
 }
 
+.prism-cap-pill.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: var(--prism-warn);
+}
+
+.prism-cap-pill.is-pending {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
 /* Provider Add / Edit Form inside Pop-up Window */
 .prism-editor-surface {
   display: flex;
@@ -14018,6 +14030,95 @@ button.prism-hist-metric-card:hover {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.prism-btn-mini.is-oauth-primary {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+  font-weight: 600;
+}
+
+.prism-btn-mini.is-oauth-primary:hover:not(:disabled) {
+  background: var(--prism-accent);
+  border-color: var(--prism-accent);
+  color: #fff;
+}
+
+.prism-mcp-oauth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--prism-border);
+  border-radius: 9px;
+  background: var(--prism-bg);
+}
+
+.prism-mcp-oauth-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prism-mcp-oauth-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.prism-mcp-oauth-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--prism-text);
+}
+
+.prism-mcp-oauth-title {
+  font-size: calc(12px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-text);
+}
+
+.prism-mcp-oauth-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.prism-mcp-oauth-adv-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--prism-text-secondary);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prism-mcp-oauth-adv-toggle:hover {
+  background: var(--prism-hover);
+  color: var(--prism-text);
+}
+
+.prism-mcp-oauth-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--prism-border);
 }
 
 .prism-agent-approval-row {

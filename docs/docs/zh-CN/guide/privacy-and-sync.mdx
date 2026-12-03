@@ -73,7 +73,7 @@ Prism 专为同时管理数千篇文献、未发表手稿、基金申请书以�
 
 ### 绝不同步的数据（严格仅限当前设备本地）
 即使开启了 Zotero 云同步，以下敏感或缓存数据也仅保留在你电脑的 Zotero 配置目录中：
-- 所有 **API 密钥**、**MCP Bearer 令牌** 与 **BYOK 联网搜索密钥**（本机 Zotero 密码管理器加密存储）。
+- 所有 **API 密钥**、**MCP Bearer 令牌**、**MCP OAuth 2.1 访问/刷新令牌与客户端密钥（Client Secret）** 与 **BYOK 联网搜索密钥**（本机 Zotero 密码管理器加密存储）。
 - **本地语义索引**（`prism-cache/semantic-index.v1.json`）。
 - **本地用量与费用账本**（`prism-cache/usage-ledger.v1.json`）。
 - **科研提取矩阵历史记录**（`prism-cache/extraction-history.v1.json`）。
@@ -97,5 +97,5 @@ Prism 为全部 6 种界面语言内置了 **4 条单篇研读快捷提示词** 
 在 **Prism 设置 → 通用设置 → 配置导出与恢复（零密钥安全备份）** 中点击 **`导出配置（JSON）…`**，即可生成一份安全可移植的配置快照（`schemaVersion: 1`、`secretFreeGuarantee: true`）：
 
 - **备份包含内容：** 服务商配置元信息（名称、家族、协议风格、脱敏后的 Base URL、活跃模型、能力与思考深度覆写、手动添加及隐藏的模型列表）、五槽位模型路由、逐服务商思考深度、全部界面与交互偏好（含 Prism 速览开关）、科研人设、新对话快捷提示词、文献库 `Prism 快捷操作`、纯本地隐私护栏规则、智能体操作权限、入站/外部 MCP 定义（已剔除密钥），以及自定义 `SKILL.md` 技能（含已禁用的内置技能状态）。
-- **绝对排除与自动脱敏内容：** 所有 API 密钥、MCP Bearer 令牌、联网搜索密钥、敏感 HTTP 请求头（`Authorization`、`x-api-key`、`Cookie`、`Bearer`、`sk-`、`AIza`、`tvly-`）、敏感环境变量（`*_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`）、**联网搜索引擎配置**，以及聊天历史、向量索引、费用账本与提取矩阵历史。
+- **绝对排除与自动脱敏内容：** 所有 API 密钥、MCP Bearer 令牌、MCP OAuth 2.1 访问/刷新令牌与客户端密钥（Client Secret）、联网搜索密钥、敏感 HTTP 请求头（`Authorization`、`x-api-key`、`Cookie`、`Bearer`、`sk-`、`AIza`、`tvly-`）、敏感环境变量（`*_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`）、**联网搜索引擎配置**，以及聊天历史、向量索引、费用账本与提取矩阵历史。
 - **无冲突安全导入：** 在新电脑上点击 **`导入配置（JSON）…`** 后，Prism 会先展示详细的导入预览摘要（标明将新增或更新哪些服务商，以及哪些需要你在本机重新填入 API 密钥），确认无误后点击 **`确认导入`** 即可。与现有服务商 ID 匹配的本机密钥将被自动安全保留。

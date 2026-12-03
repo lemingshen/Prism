@@ -9,6 +9,10 @@ const LOGIN_CONFIG = {
     origin: "chrome://prism-mcp",
     realm: "Prism MCP Auth Token",
   },
+  mcpOAuth: {
+    origin: "chrome://prism-mcp-oauth",
+    realm: "Prism MCP OAuth Credentials",
+  },
   websearch: {
     origin: "chrome://prism-websearch",
     realm: "Prism Web Search API Key",

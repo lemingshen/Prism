@@ -175,9 +175,14 @@ Prism은 별도의 Node/Python 사이드카 프로세스 없이 Zotero 내장 HT
 
 ### B. 외부 MCP 클라이언트 (외부 도구를 Prism에 연결)
 
-**설정 → MCP 및 웹 검색 → 외부 MCP 서버 → MCP 서버 추가**를 통해 Obsidian 보관함, Python 샌드박스, 연구실 데이터베이스, 기관 API 등을 Prism에 연결할 수 있습니다:
+**설정 → MCP 및 웹 검색 → 외부 MCP 서버 → MCP 서버 추가**를 통해 Notion 워크스페이스, TickTick/Linear 작업 보드, Obsidian 보관함, Python 샌드박스, 연구실 데이터베이스, 기관 API 등을 Prism에 연결할 수 있습니다:
 
-- **Streamable HTTP / SSE 전송:** 서버 URL, 선택적 **Bearer 토큰**(Zotero 로그인 관리자에 OS 암호화 저장), 선택적 사용자 지정 HTTP 헤더(`Header: Value`)를 입력합니다. `Mcp-Session-Id`를 자동 추적하고 만료된 세션을 자동 복구합니다(타임아웃 `20초`).
+- **OAuth 2.1 브라우저 로그인 및 계정 연동 (`Streamable HTTP / SSE`):**
+  - **인증 방식**에서 **`OAuth 2.1 (브라우저 로그인)`**을 선택하고 서버의 HTTPS MCP URL(예: `https://mcp.notion.com/mcp`, `https://mcp.linear.app/mcp` 또는 원격 OAuth MCP 게이트웨이)을 입력한 뒤 **`저장 후 브라우저로 로그인`**을 클릭합니다.
+  - Prism은 서버의 인증 엔드포인트(**RFC 9728** Protected Resource Metadata + **RFC 8414** / OpenID Connect Authorization Server Metadata)를 자동으로 탐색하고, 지원되는 경우 **RFC 7591** 동적 클라이언트 등록(Dynamic Client Registration)을 수행한 뒤 **PKCE (`S256`)** 및 일회용 암호화 `state` 매개변수와 함께 기본 브라우저에서 공식 인증 페이지를 엽니다. Zotero 내장 루프백 콜백 **`http://127.0.0.1:23119/prism/mcp/oauth/callback`**으로 리디렉션을 수신하면 암호화된 액세스/리프레시 토큰을 Zotero 로그인 관리자에 로컬 저장하고 즉시 도구 탐색을 실행합니다.
+  - **사용자 지정 / DCR 미지원 OAuth 앱 (예: TickTick, GitHub, 사내 게이트웨이):** **`고급 OAuth 옵션 (선택 사항)`**을 펼쳐 정확한 루프백 **콜백 / 리디렉션 URI**를 복사하고, `.well-known` 메타데이터를 제공하지 않는 서비스의 경우 사전 등록된 **Client ID**, OS 암호화된 **Client Secret**, **권한 범위 Scopes**, 그리고 수동 **Authorization URL** / **Token URL**을 선택적으로 지정할 수 있습니다.
+  - **자동 토큰 갱신 및 401 감지:** Prism은 도구 호출 전 만료 예정인 액세스 토큰을 조용히 갱신하고, HTTP `401` 응답 시 자동으로 1회 재시도합니다. OAuth 인증을 요구하는 서버 카드에는 원클릭 **`브라우저로 로그인`** 버튼이 표시되며, **`로그인 취소`**, **`브라우저에서 다시 연결`**, **`로그아웃`** 제어도 함께 제공됩니다.
+- **Bearer 토큰 / 로컬 HTTP 전송:** 정적 API 토큰(Zotero 로그인 관리자에 OS 암호화 저장)이나 인증이 필요 없는 로컬 엔드포인트를 연결하려면 **인증 방식**을 **`Bearer 토큰 / 인증 없음`**으로 전환하고, 필요에 따라 사용자 지정 HTTP 헤더(`Header: Value`)를 입력합니다. `Mcp-Session-Id`를 자동 추적하고 만료된 세션을 자동 복구합니다(타임아웃 `20초`).
 - **로컬 Stdio 하위 프로세스 전송:** Gecko의 `Subprocess.sys.mjs`로 **실행 명령어**, **인수**, **`KEY=VALUE` 환경 변수**를 지정해 데스크톱 MCP 바이너리를 직접 실행합니다(타임아웃 `20초`).
 - **동기화 및 슬래시 호출:** **`테스트 및 도구 동기화`**를 클릭해 도구를 탐색하고 재시작 후에도 유지되도록 캐시합니다(도구 이름은 `mcp_<server>_<tool>` 형식). 활성화된 서버는 입력창의 `/` 메뉴에 **`/<server>`**(스킬 슬러그와 이름이 겹치면 `/mcp-<slug>`)로 즉시 나타나며, 전송 시 필요에 따라 도구를 자동 탐색할 수도 있습니다.
 - **서버별 도구 권한 (`읽기 및 쓰기`):** 서버 설정 모달에서 **`읽기 도구`**와 **`쓰기 도구`**에 대해 각각 독립적으로 **`승인 필요`** *(기본값)* 또는 **`자동 실행`**을 설정할 수 있으며, 서버 카드에 `읽기: 승인/자동`, `쓰기: 승인/자동` 배지로 표시됩니다.

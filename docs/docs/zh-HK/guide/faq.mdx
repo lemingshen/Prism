@@ -84,7 +84,7 @@ Prism 依序查詢引用鍵：**Better BibTeX**（`KeyManager`）→ **Zotero 8+
 - 請注意，私隱護欄**嚴格僅允許本機回環與 `.local` 主機**（`localhost`、`127.x.x.x`、`::1`、`0.0.0.0`、`*.local`、`*.localhost`），遠端區網 LAN IP 亦會被封鎖。
 
 ### 為何在另一部電腦上需要重新輸入 API 金鑰？
-出於嚴格的安全設計，Prism 將所有 API 金鑰、MCP Bearer 權杖與 BYOK 搜尋金鑰僅儲存於作業系統加密的 **Zotero 密碼管理員**，**絕不同步亦絕不匯出任何機密**。在新裝置上，只需匯入你的**零金鑰設定備份（`匯入設定（JSON）…`）**，再於本機補填一次金鑰即可。
+出於嚴格的安全設計，Prism 將所有 API 金鑰、MCP Bearer 權杖、MCP OAuth 2.1 存取／重新整理權杖與 Client Secret，以及 BYOK 搜尋金鑰僅儲存於作業系統加密的 **Zotero 密碼管理員**，**絕不同步亦絕不匯出任何機密**。在新裝置上，只需匯入你的**零金鑰設定備份（`匯入設定（JSON）…`）**，再於本機補填一次金鑰或重新透過 OAuth 授權登入即可。
 
 ## 更新與 MCP 故障排解
 
@@ -98,7 +98,11 @@ Prism 依序查詢引用鍵：**Better BibTeX**（`KeyManager`）→ **Zotero 8+
 2. 確認 MCP 用戶端指向 **`http://127.0.0.1:23119/prism/mcp`**（須與 Zotero 實際啟用的 HTTP 連接埠一致）。
 3. HTTP **`403`** 代表請求來自非本機回環位址或帶有非回環 `Origin` 標頭——本伺服器僅容許本機回環用戶端（`127.0.0.1`、`::1`、`localhost`）連線。
 
-### 外部 MCP 伺服器逾時或工作階段失效
+### 外部 MCP 伺服器逾時、工作階段失效或 OAuth 瀏覽器授權登入失敗
+- **OAuth 2.1 瀏覽器授權登入：**
+  - 若探索時提示伺服器未公開 `.well-known` 中繼資料或不支援動態用戶端註冊（例如自訂的 TickTick 或 GitHub OAuth 應用程式），請在伺服器設定對話框中展開 **`進階 OAuth 選項（可選）`**，複製 **回呼 / 重新導向 URI**（`http://127.0.0.1:23119/prism/mcp/oauth/callback`）至你的應用程式註冊設定中，並填入 **Client ID**（如有需要亦請填寫 **Client Secret**、**權限範圍 Scopes** 以及手動 **Authorization / Token URL**）。
+  - 請確認已啟用 Zotero 內建本機 HTTP 伺服器（在 Zotero 設定編輯器中確認 `extensions.zotero.httpServer.enabled = true`），以便瀏覽器重新導向能正確送達 `127.0.0.1`。
+  - 若 OAuth 工作階段過期或被服務商撤銷，請於伺服器卡片點擊 **`瀏覽器授權登入`**（或先點擊 **`登出綁定`** 再重新授權登入）。
 - **Streamable HTTP / SSE：** Prism 會在工作階段過期時自動重新初始化一次並重試（逾時 `20s`）。若伺服器新增或重新命名了工具，請於 **設定 → MCP 與聯網** 點擊 **`測試並同步工具`**。
 - **本機 Stdio 子程序：** 若本機指令列伺服器逾時 `20s`，或 Gecko 的 `Subprocess.sys.mjs` 在你的系統環境無法啟動該程序，請查閱傳回的 `stderr` 訊息，或改以 **Streamable HTTP / SSE** 方式執行該伺服器。
 

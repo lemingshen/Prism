@@ -73,7 +73,7 @@ If you chat offline on two different computers before Zotero finishes syncing, P
 
 ### What Never Syncs (Strictly Device-Local)
 Even with Zotero Sync enabled, the following stay exclusively on your computer inside your Zotero Profile directory:
-- All **API keys**, **MCP bearer tokens**, and **web-search keys** (OS-encrypted in Zotero Login Manager).
+- All **API keys**, **MCP bearer tokens**, **MCP OAuth 2.1 access/refresh tokens & client secrets**, and **web-search keys** (OS-encrypted in Zotero Login Manager).
 - **Local Semantic Index** (`prism-cache/semantic-index.v1.json`).
 - **Local Usage & Spend Ledger** (`prism-cache/usage-ledger.v1.json`).
 - **Extraction Matrix History** (`prism-cache/extraction-history.v1.json`).
@@ -97,5 +97,5 @@ Prism ships with **4 paper starters** and **4 synthesis starters** localized acr
 Under **Prism Settings → General Settings → Settings Backup & Restore (Secret-Free)**, click **`Export Settings (JSON)…`** to save a portable configuration snapshot (`schemaVersion: 1`, `secretFreeGuarantee: true`):
 
 - **Included:** Provider profiles (name, family, wire style, sanitized Base URL, active model, capability/reasoning overrides, added & hidden models), 5-slot Task Routing, per-provider effort levels, all UI/behavior preferences (including Prism Brief toggles), Research Persona, Empty-State Starter Prompts, Library `Prism Actions`, Privacy Guardrail rules, Agent Operation Permissions, Inbound/External MCP definitions (minus secrets), and custom `SKILL.md` skills (plus disabled built-in skill states).
-- **Guaranteed Excluded / Scrubbed:** All API keys, MCP bearer tokens, web-search keys, sensitive HTTP headers (`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), secret environment variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), web search engine settings, chat histories, vector index, spend ledger, and extraction history.
+- **Guaranteed Excluded / Scrubbed:** All API keys, MCP bearer tokens, MCP OAuth 2.1 access/refresh tokens & client secrets, web-search keys, sensitive HTTP headers (`Authorization`, `x-api-key`, `Cookie`, `Bearer`, `sk-`, `AIza`, `tvly-`), secret environment variables (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`), web search engine settings, chat histories, vector index, spend ledger, and extraction history.
 - **Conflict-Safe Import:** On another computer, click **`Import Settings (JSON)…`** to review a summary preview (showing which providers will be added/updated and which need API keys re-entered locally) and click **`Apply Backup`**. Existing local keys for matching provider IDs are preserved automatically.
