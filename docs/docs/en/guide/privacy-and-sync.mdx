@@ -44,7 +44,8 @@ Open **Prism Settings → Spend & Privacy → Local-Only Privacy Guardrail** to 
 ### Fail-Closed Enforcement & Allowed Local Endpoints
 Whenever any attached paper, collection, mention, or tool lookup touches a protected item—**or if an item's metadata cannot be verified (`metadata_ambiguous`)**—Prism blocks the request **before data leaves your computer**:
 
-- Blocks cloud chat turns, follow-ups, context compaction, Extraction Matrix runs, vision crops, **cloud Vision OCR**, **cloud Prism Brief generation** (and silently skips auto-brief generation on protected items), cloud embeddings, external Crossref lookups, and remote HTTP MCP calls.
+- Blocks cloud chat turns, follow-ups, context compaction, Extraction Matrix runs, **Contradiction & Consensus Radar** synthesis & manuscript drafting, vision crops, **cloud Vision OCR**, **cloud Prism Brief generation** (and silently skips auto-brief generation on protected items), cloud embeddings, external Crossref lookups, and remote HTTP MCP calls.
+- **Citation Graph Safe Degradation:** Whenever any seed paper or collection in the **Citation & Related-Work Graph** matches a protected tag or collection (or has unverifiable metadata), Prism automatically blocks external OpenAlex / Semantic Scholar queries and switches the graph to **100% offline `Local Library Only`** mode.
 - **Strictly allowed endpoints:** Only true local loopback and `.local` hosts (`localhost`, `127.x.x.x`, `::1`, `0.0.0.0`, `*.local`, `*.localhost`—even remote LAN IPs are blocked for fail-closed safety).
 - **One-Click Recovery Banner:** When blocked in the sidebar, Prism displays an inline banner with **`Switch to {localProvider} & Retry`** (showing up to 3 configured local providers), **`Configure Local LLM`**, and **`Privacy Rules`** (the Extraction Matrix window, Vision OCR banner, and Item Info Pane Prism Brief card likewise surface direct local-model fallback buttons).
 
@@ -68,7 +69,7 @@ Choose how Prism persists your branching tree conversations under **Prism Settin
 **Prism Brief** cards are stored separately as lightweight hidden Zotero child notes (tag `_ai_prism_brief`) synced via free **Zotero Data Sync** (zero File Storage / WebDAV quota; works across Personal and Group Libraries) and mirrored locally to `<ZoteroProfile>/prism-cache/briefs/` for instant pane rendering. A device-independent `sourceHash` prevents false stale alerts across machines while surfacing a refresh pill whenever a paper's PDF or abstract genuinely changes.
 
 ### Conflict-Free Cross-Device Chat Auto-Merge
-If you chat offline on two different computers before Zotero finishes syncing, Prism deterministically **merges both chat trees by immutable node UUID** instead of overwriting either history—preserving sessions, sibling branches, media/file attachments, and latest pin timestamps from both machines (showing a merge notice banner) while respecting intentional deletions (with full orphan attachment cleanup) so deleted chats are never resurrected.
+If you chat offline on two different computers before Zotero finishes syncing, Prism deterministically **merges both chat trees by immutable node UUID** instead of overwriting either history—preserving sessions, sibling branches, media/file attachments, **Contradiction & Consensus Radar reports & manuscript drafts**, and latest pin timestamps from both machines (showing a merge notice banner) while respecting intentional deletions (with full orphan attachment cleanup) so deleted chats are never resurrected.
 
 ### What Never Syncs (Strictly Device-Local)
 Even with Zotero Sync enabled, the following stay exclusively on your computer inside your Zotero Profile directory:
@@ -76,6 +77,7 @@ Even with Zotero Sync enabled, the following stay exclusively on your computer i
 - **Local Semantic Index** (`prism-cache/semantic-index.v1.json`).
 - **Local Usage & Spend Ledger** (`prism-cache/usage-ledger.v1.json`).
 - **Extraction Matrix History** (`prism-cache/extraction-history.v1.json`).
+- **7-Day Citation Graph Cache** (`prism-cache/citation-graph-cache.v1.json`).
 - **Local Vision OCR Markdown cache** (`prism-cache/ocr/`) — *(note: once embedded into the PDF via Vision OCR, the invisible selectable Unicode text layer becomes part of the PDF file itself and syncs normally with Zotero File Sync / WebDAV)*.
 - **Local chat search & brief mirrors** (`prism-cache/stores/`, `prism-cache/media/`, `prism-cache/briefs/`).
 

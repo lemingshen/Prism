@@ -9,6 +9,7 @@ description: >-
 # Releasing Prism & Publishing Docs
 
 ## 1. Bump Version & Author Multilingual Release Notes
+
 1. Bump `"version"` in `package.json` and `package-lock.json`.
 2. Add the English Keep-a-Changelog section `## [X.Y.Z] - YYYY-MM-DD` to `CHANGELOG.md`.
 3. Add concise, user-facing release notes for `"X.Y.Z"` in `changelogs/localized.json` across all 5 locales:
@@ -16,6 +17,7 @@ description: >-
    - Use standard `### Added` / `### Fixed` / `### Changed` (and localized equivalents) with crisp single-level bullets.
 
 ## 2. Verify Build, Tests & Embedded `update.json`
+
 Run the full verification gate and confirm all 5 changelog locales are embedded into `.scaffold/build/update.json`:
 
 ```bash
@@ -31,6 +33,7 @@ npm run check && node -e '
 If docs were modified, also verify the VitePress build across all 5 locales (`npm --prefix docs run build`) and ensure embedded walkthrough `<video>` elements omit `controls` (`autoplay loop muted playsinline`).
 
 ## 3. Stage Selectively, Tag & Push
+
 - **Never** stage `.env`, `media/`, or `graphify-out/`.
 - Stage intended tracked files, commit cleanly, create tag `vX.Y.Z` matching `package.json`, and push both `main` and the tag:
 
@@ -42,6 +45,7 @@ git push origin main vX.Y.Z
 ```
 
 ## 4. Verify GitHub Actions Workflows (`CI`, `Release`, `Docs`)
+
 `gh` CLI may not be installed on this machine; poll GitHub Actions with `python3`:
 
 ```bash

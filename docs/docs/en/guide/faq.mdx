@@ -30,6 +30,7 @@ Use this reference to quickly diagnose and resolve common configuration or runti
 | **`404` Model or Endpoint Not Found** | Deprecated model ID or incorrect custom Base URL | Click **`Check Provider Settings`**, verify the Base URL (`/v1`), and click **`Fetch Models`** again |
 | **`unsupported_modality`** | Active model does not accept image input (e.g., cropped figure attached) | Assign a vision model in **Settings → Model Routing → Vision / Multimodal** and enable **Automatic model selection in chat**, or remove the image |
 | **`unsupported_reasoning`** | Gateway or model rejects the selected Reasoning Effort parameter | Set **Reasoning Effort** to **`Off`** in the sidebar footer, or adjust **Custom Reasoning** under **Others** provider settings |
+| **Mid-Stream Connection Drop (`Error in input stream`)** | Upstream API, CDN, or proxy reset an open SSE connection during long reasoning | Prism automatically retries up to 2 times when no answer text was emitted yet (reusing prompt cache); if partial prose already streamed, click **`Retry Request`** on the error banner |
 | **Stalled Cloud Stream (`180s` timeout)** | Upstream cloud SSE connection stopped emitting bytes | Click **`Retry Request`**; if persistent, check network stability or switch models via the sidebar Quick Model Switcher |
 | **Offline Banner (`NS_ERROR_OFFLINE` / DNS)** | Zotero or device has no internet connection | Click **`Use {localProvider}`** or **`Add Local LLM`** on the top banner to continue offline with Ollama / LM Studio |
 
@@ -59,6 +60,14 @@ Prism checks citation keys in order: **Better BibTeX** (`KeyManager`) → **Zote
 
 - Verify **Better BibTeX** is installed, enabled, and has finished indexing (especially after switching into a Group Library).
 - Or pin a manual key in Zotero's `Citation Key` field or `Extra` (`Citation Key: smith2025prism`). Prism's `/tidy-up` skill explicitly preserves `Citation Key:` and `tex.*` lines in `Extra`.
+
+### Citation Graph switched to `Local Offline` mode or shows fewer links
+- **Automatic Privacy Protection:** If any seed paper or collection matches a protected tag/collection under **Local-Only Privacy Guardrail**, Prism intentionally forces **`Local Library Only`** mode so no confidential title or DOI is queried against OpenAlex or Semantic Scholar.
+- **Offline / Missing Identifiers:** External neighborhood lookups work best when papers have a DOI, arXiv ID, or clear title. Click **`Refresh`** in the graph toolbar to bypass the 7-day cache after updating paper metadata, or use **`Local Offline`** anytime without internet access.
+
+### Contradiction & Consensus Radar says "Select at least 2 papers" or dropped ungrounded claims
+- **Minimum Scope (`2–30` papers):** Contradiction Radar requires at least 2 papers. Multi-select 2+ items in Zotero Library, attach 2+ `@` paper mentions (or 1 `@Paper` while reading another paper), mention an `@Collection`, right-click a collection, or launch **`Detect Contradictions`** from an Extraction Matrix with ≥2 papers.
+- **`N ungrounded dropped` audit badge:** To prevent hallucinations, Prism verifies every extracted paper position against verbatim text in the PDF (or abstract fallback). Claims lacking verifiable passage support are automatically discarded rather than displayed with fabricated citations.
 
 ## Semantic Index, Privacy & Multi-Device Setup
 

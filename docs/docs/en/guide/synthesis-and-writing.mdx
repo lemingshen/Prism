@@ -1,17 +1,17 @@
 ---
-title: Multi-Paper Synthesis, Extraction Matrix & Writing
-description: Master all 9 customizable Library Prism Actions, the standalone Research Extraction Matrix studio & Large View, LaTeX/Obsidian/BibTeX copy formats, Better BibTeX, and /translate.
+title: Citation Graph, Contradiction Radar, Matrix & Writing
+description: Master all 11 customizable Library Prism Actions, the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Multi-Paper Synthesis, Extraction Matrix & Writing
+# Citation Graph, Contradiction Radar, Matrix & Writing
 
-Beyond single-paper deep reading, Prism accelerates systematic literature reviews, structured multi-paper extraction, library organization, and manuscript drafting.
+Beyond single-paper deep reading, Prism accelerates literature exploration, systematic contradiction detection, structured multi-paper extraction, library organization, and manuscript drafting.
 
 ## 1. Library Right-Click `Prism Actions ▸`
 
-Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **9 built-in workflows**:
+Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **11 built-in workflows**:
 
 | # | Action | Triggered Workflow | Selection Scope | Best Used For |
 | --- | --- | --- | --- | --- |
@@ -23,14 +23,16 @@ Right-click **one or multiple papers** in your Zotero Library and open **`Prism 
 | 6 | **Fix metadata** | `/tidy-up` | 1+ items | Audits missing DOIs, venues, years, abstracts & messy tags against Crossref |
 | 7 | **Write a literature review** | `/lit-review` | 1+ items | Synthesizes consensus, contradictions, and open gaps with inline citations |
 | 8 | **Create a research table** | **Extraction Matrix** | 1+ items | Opens the standalone Research Extraction Matrix pre-loaded with the selected item(s) |
-| 9 | **Compare selected papers** | `/compare` | **2+ items** | Side-by-side multi-paper comparison table & synthesis in the sidebar |
+| 9 | **Open Citation Graph** | **Citation Graph** | 1+ items | Opens the interactive Citation & Related-Work Graph window seeded with the selected paper(s) |
+| 10 | **Compare selected papers** | `/compare` | **2+ items** | Side-by-side multi-paper comparison table & synthesis in the sidebar |
+| 11 | **Find Consensus & Contradictions** | **Contradiction Radar** | **2+ items** | Runs grounded Cross-Paper Contradiction & Consensus Radar with verbatim PDF page citations |
 
-At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on the selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**.
+At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, and **`Find Consensus & Contradictions in Prism`**.
 
 ### Customizing Your Own Library Actions
 Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **24 custom actions**:
 
-- **Action Kind:** Choose **`Run prompt in Prism Chat`** or **`Open Research Extraction Matrix`**.
+- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, or **`Run Contradiction & Consensus Radar`**.
 - **Selection Scope:** Show on **`Any selection (1 or more papers)`**, **`Single paper only`**, or **`Multiple papers (2+)`**.
 - **Bind to a `/` Skill:** Link directly to any built-in or custom `SKILL.md` command.
 - **Dynamic Placeholders:** Use `{{title}}`, `{{authors}}`, `{{year}}`, and `{{count}}` inside your custom prompt template (up to `1,200` chars).
@@ -40,7 +42,7 @@ Open **Prism Settings → General Settings → Library Right-Click Actions** to 
 <DocScreenshot
   name="library-prism-actions"
   title="Zotero Library — Prism Actions Submenu"
-  caption="Launch all 9 built-in workflows—or your own custom actions—straight from Zotero's Library right-click menu."
+  caption="Launch all 11 built-in workflows—or your own custom actions—straight from Zotero's Library right-click menu."
   hint="Capture or record right-clicking a Zotero library item showing the expanded 'Prism Actions ▸' submenu."
   allowVideo
 />
@@ -73,7 +75,7 @@ Open the **Research Extraction Matrix** from the sidebar header **Table icon** o
 5. **View Controls & Pop-Out `Large View` (`Matrix Viewer`):**
    - Switch between **`Table`** and **`Side-by-Side`** (transposed) views, toggle inline **`Quotes`** / **`Full text`** / **`Compact` vs `Comfortable`** density, and drag column dividers (**`Reset widths`**).
    - Pop out **`Large View`** (from the toolbar or any History card) for full-screen reading with a saved-matrix switcher dropdown, **`A−` / `100%` / `A+`** zoom buttons (`85%–130%`, also `⌘=` / `⌘-` / `⌘0`), and an **`Open Studio`** return button.
-6. **Saved History & Reuse:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, and click **`Reuse Setup`** to reload a matrix's papers and column schema when you want to add new papers and re-extract.
+6. **Saved History, Reuse & Contradiction Handoff:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, click **`Reuse Setup`** to reload a matrix's papers and column schema, or click **`Detect Contradictions`** in the footer to launch **Cross-Paper Contradiction & Consensus Radar** seeded with your matrix papers and extracted cells.
 
 ### Five Offline Export Formats (Zero External Services)
 | Export Format | Best For | Special Capabilities |
@@ -92,7 +94,65 @@ Open the **Research Extraction Matrix** from the sidebar header **Table icon** o
   allowVideo
 />
 
-## 3. Publication-Ready Copy & Export Formats
+## 3. Interactive Citation & Related-Work Graph Window
+
+Explore foundational backward references, forward citations, co-citation clusters, and missing literature right inside Zotero without paying for external graph subscriptions:
+
+### Four Ways to Open the Citation Graph
+1. Click the **Graph icon** in the Prism sidebar header toolbar.
+2. Type **`/graph`** in the Prism composer (automatically seeds from `@` mentioned papers/collections, the active paper, or the active collection).
+3. Right-click 1–10 papers in Zotero's Library → **`Prism Actions ▸ Open Citation Graph`**.
+4. Right-click any Zotero collection → **`Open Citation Graph in Prism`**.
+
+### Three Graph Modes & Local Privacy Protection
+| Mode | Data Sources | Best For |
+| --- | --- | --- |
+| **`Refs & Citations`** | Free **OpenAlex** & **Semantic Scholar** APIs (zero API key required), deduplicated against your Zotero library by DOI, arXiv ID, and normalized title | Tracing backward foundational references and forward follow-up citations from 1–10 seed papers |
+| **`Related / Co-Cite`** | OpenAlex related works + computed **co-citation** and **bibliographic coupling** edges | Discovering thematically tight clusters and parallel work even when papers don't directly cite each other |
+| **`Local Offline`** | **100% local Zotero library only** (DOIs, explicit citations, shared tags, collections, and lexical similarity) | Working completely offline or exploring sensitive/unpublished papers — **automatically enforced by Prism's Privacy Guardrail** whenever any seed item is marked Local-Only |
+
+### Interactive Canvas, Filters, Inspector & One-Click Handoffs
+- **Dual Layouts:** Switch smoothly between **`Force Cluster`** (community-grouped spring layout) and **`Timeline (Year)`** (chronological publication axis with Older → Newer markers).
+- **Color-Coded Membership & Sizing:** Nodes immediately distinguish **`Seed`** papers, papers already **`In Zotero Library`**, and **`Missing`** external candidates, with node radius scaled by citation count.
+- **Navigation & Multi-Select:** Pan, zoom, **`Fit view`**, search instantly by title/author/venue/DOI, filter by **`In Library` / `Missing`**, link direction (`All links`, `References`, `Citations`, `Related`), earliest **publication year**, and **minimum citations**. Hold **`Shift+Click`** or drag with the **Marquee Lasso** tool to multi-select a cluster.
+- **Inspector & Cached Prism Brief:** Click any node to view its abstract, venue, citation count, connected graph neighbors, and **cached Prism Brief** (if already generated), or double-click an in-library node to open it in Zotero Reader.
+- **Direct Workflow Actions:**
+  - Single node: **`Open in Reader`**, **`Chat in Prism`**, **`Recenter Here`**, **`Add to Matrix`**, **`Open PDF` / `Open DOI`**, or **`Import to Zotero`** (stages a reviewed import modal with target collection picker, OA PDF detection, and atomic **Undo** that updates the graph live).
+  - Multi-selected nodes: **`Compare in Prism (N)`**, **`Extraction Matrix`**, or batch **`Import Missing (N)`**.
+- **7-Day Local Cache:** Resolved external neighborhoods are cached locally at `<ZoteroProfile>/prism-cache/citation-graph-cache.v1.json` for 7 days (click **`Refresh`** anytime to bypass the cache).
+
+<DocScreenshot
+  name="citation-graph"
+  title="Prism Citation & Related-Work Graph"
+  caption="Explore backward references, forward citations, and co-citation clusters with Force Cluster & Timeline layouts, library-membership badges, and the live paper Inspector."
+/>
+
+## 4. Cross-Paper Contradiction & Consensus Radar
+
+Instead of manually flipping across dozens of PDFs to check where studies agree or clash, run Prism's **Contradiction & Consensus Radar** across **2 to 30 papers** (or an entire collection):
+
+### Four Ways to Launch Contradiction Radar
+1. Type **`/contradictions`** in the Prism composer (works with `@` paper mentions, `@` collection mentions, auto-pairing a single `@Paper` with the active paper, Zotero Library multi-selection, or falling back to the active collection; append an optional focus question after `/contradictions`).
+2. Multi-select 2+ papers in Zotero's Library → right-click → **`Prism Actions ▸ Find Consensus & Contradictions`**.
+3. Right-click any Zotero collection → **`Find Consensus & Contradictions in Prism`**.
+4. Inside the **Research Extraction Matrix**, select or extract ≥2 papers and click **`Detect Contradictions`** in the footer (automatically passes your extracted matrix cells as structured hints).
+
+### Strict Verbatim Grounding & Interactive Radar Cards
+- **Stance Classification:** Synthesizes empirical findings into collapsible cards prioritized as **`Direct Contradiction`**, **`Conditional Divergence`** (diverging due to dataset scale, metric choice, model capacity, or population), and **`Consensus`**, each tagged with a short **root-cause label**, synthesis summary, and **Open Research Questions**.
+- **Strict Grounding Audit:** Every extracted paper position is verified deterministically against real extracted PDF page text (or abstract fallback when no PDF is attached). Any claim lacking verbatim textual support is automatically dropped and counted in the header audit badge (**`100% grounded`** or **`N ungrounded dropped`**).
+- **Side-by-Side Evidence & Click-to-Jump:** Filter themes via **`All` / `Contradictions` / `Conditional` / `Consensus`** tabs, expand/collapse all cards, compare each paper's stance label, claim, experimental conditions, and verbatim excerpt side-by-side, and click any **`p. N`** citation chip to jump directly to that passage in Zotero Reader.
+- **One-Click Manuscript Handoff & Exports:**
+  - Click **`Draft Related Work`** or **`Draft Discussion`** at the bottom of the Radar card to generate publication-ready academic prose strictly grounded in the verified citation catalog, complete with clickable inline `[1]`, `[2]` citations and one-click **`LaTeX`**, **`Obsidian`**, **`BibTeX`**, and **`Markdown`** copy buttons.
+  - Export the complete Radar report (including any generated draft) offline as **Markdown (`.md`)**, citation-aware **Word (`.docx`)**, or a standalone **Zotero Note**.
+- **Synced History & Privacy Guardrails:** Radar reports and manuscript drafts persist inside your branching Chat History (`prism-chat-history.json`) and auto-merge cleanly across devices via Zotero Sync. Both initial analysis and paragraph drafting strictly enforce Prism's fail-closed **Local-Only Privacy Guardrail**.
+
+<DocScreenshot
+  name="contradiction-radar"
+  title="Cross-Paper Contradiction & Consensus Radar"
+  caption="Review 100% verbatim-grounded Direct Contradiction, Conditional Divergence, and Consensus cards side-by-side with clickable page jumps, open research questions, and 1-click Related Work / Discussion drafts."
+/>
+
+## 5. Publication-Ready Copy & Export Formats
 
 Prism offers academic export actions in two places:
 - **Per-Message `⋯` Menu:** `Copy` (Markdown), `Copy plain text`, **`Copy for writing ▸`** (`LaTeX / Overleaf`, `Obsidian / Pandoc`, `Cited BibTeX`), **`Save as Note ▸`** (`Child Note` / `Standalone Note` — embeds generated or attached images and automatically saves as a Standalone Note when no paper is active), and **`Export ▸`** (`Word (.docx)…` / `Markdown (.md)…`).
@@ -118,7 +178,7 @@ Prism automatically resolves citation keys in this exact priority order:
   hint="Capture a Prism assistant message with the '⋯ → Copy for writing' submenu open."
 />
 
-## 4. Independent Bilingual Translation (`/translate`)
+## 6. Independent Bilingual Translation (`/translate`)
 
 Open **Prism Settings → General Settings → Research Persona & Response Language**:
 

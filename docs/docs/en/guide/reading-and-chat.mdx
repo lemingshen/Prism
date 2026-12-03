@@ -132,9 +132,11 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
   caption="Turn paper tables into crisp, theme-aware grouped bar charts and diagrams right inside the sidebar—complete with Zoom, Save to Note, SVG export, and inline citations."
 />
 
-## 7. Streaming: Background Execution, Queue Mode & Auto-Follow Scroll
+## 7. Streaming: Background Execution, Queue Mode, Anti-Freeze & Drop Recovery
 
+- **Non-Blocking Anti-Freeze Engine & Concurrent Multi-Chat Streaming:** Opening papers, switching rapidly between papers or tabs, loading long chat histories, indexing, and running multiple concurrent agent streams all execute asynchronously with generation-guarded context switches, cooperative yielding, and coalesced UI delta updates so Zotero stays smooth and responsive.
 - **Background Streaming Across Paper / Tab Switches:** Switching to another paper, collection, or Zotero tab while Prism is replying **never aborts the stream**—generation continues bound to the originating session and smoothly restores live text, thinking timer, tool activities, and proposals when you switch back.
+- **Automatic Mid-Stream Connection Drop Recovery:** If an upstream API or proxy resets a long-running SSE stream (for example, Gecko's `TypeError: Error in input stream` during extended high-effort reasoning) before any visible answer prose has been emitted, Prism automatically resets the truncated thinking buffer and retries transparently (reusing the warm prompt cache). If visible answer prose was already streaming, Prism preserves all partial text and displays a clear one-click **`Retry Request`** action.
 - **Smart Auto-Follow Scroll:** Scrolling up while Prism streams pauses auto-scroll without fighting you and shows a floating **`Scroll to latest`** (`↓`) button to jump back and resume following.
 - **Sending While Assistant Is Replying (`Settings → General Settings → Agent & Cost Guardrails`):**
   - **`Queue` *(Default)*:** Follow-ups collect in the **Queue Tray** above the composer and auto-send in FIFO order. Inside the tray you can **Move up**, **Edit in composer** (restoring text, mentions, skills, quotes, and images), **Send now**, **Remove**, or **Clear**. The queue pauses safely if you click **Stop** / press `Esc`, or on an **error** or **Privacy Guardrail block** (resume with **`Send next`**).

@@ -50,11 +50,13 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/sort-collections` | Sort Papers into Collections（智能归入分类文件夹） | 结合理由推荐最匹配的现有 Zotero 分类，并生成分类调整审批卡片 |
 | `/tidy-up` | Audit & Clean Metadata/Tags（元数据与标签体检清理） | 核查缺失的 DOI、期刊/会议、摘要、杂乱标签与未归档条目（严格保留 `Extra` 中的 Better BibTeX `Citation Key:` 与 `tex.*` 字段） |
 
-### 科研发现与极速通道（2 项技能 + 内置 `/ocr` 指令）
+### 科研发现与极速通道（2 项技能 + 内置 `/graph`、`/contradictions` 与 `/ocr` 指令）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online（在线发现相关研究） | 检索开放学术数据库中的相关/奠基性文献，与 Zotero 现有库自动去重并提供一键开放获取导入 |
 | `/quick` | Quick Direct Answer (No Tools)（无工具极速直答） | 启用 `无工具极速模式`（`disableTools: true`），跳过全部文献库与联网工具循环，以最快速度直接作答 |
+| `/graph` | 引文与相关文献图谱 *（内置工具指令）* | 以 `@` 引用的文献/分类、当前活跃论文或当前分类为种子，打开交互式引文与相关文献图谱窗口 |
+| `/contradictions` | 共识与矛盾雷达 *（内置工具指令）* | 跨 2–30 篇论文（支持 `@` 引用、文献库多选或分类文件夹）综合提炼带逐字核验页码引用的直接矛盾、条件分歧与达成共识卡片，并支持一键起草学术段落 |
 | `/ocr` | 视觉 OCR *（内置工具指令）* | 针对扫描版或公式密集的 PDF 页面启动可断点续跑的视觉 OCR，缓存为本地 Markdown + LaTeX 并将可选 Unicode 文本层嵌入 PDF |
 
 ## 2. 编写、编辑与备份自定义 `SKILL.md` 技能文件

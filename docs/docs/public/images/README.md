@@ -23,13 +23,15 @@ Real Zotero screenshots (`.png`, `.jpg`, `.webp`, `.gif`) live in `docs/docs/pub
 | 13 | `queue-tray-streaming` | Reading & Chat §7 | Composer in **Queue** mode with Queue Tray while streaming |
 | 14 | `chat-history` | Reading & Chat §8 | Sidebar **Chat sessions** drawer & standalone **All Chat History** window |
 | 15 | `agent-clarification-card` | Reading & Chat §8 | Tabbed **Quick clarification** question card before acting |
-| 16 | `library-prism-actions` | Homepage Spotlight 3 + Synthesis Guide §1 | Library right-click `Prism Actions ▸` submenu |
+| 16 | `library-prism-actions` | Homepage Spotlight + Synthesis Guide §1 | Library right-click `Prism Actions ▸` submenu (all 11 actions) |
 | 17 | `add-edit-custom-action` | Synthesis & Writing §1 | **Add Library Action** modal with skill binding & prompt placeholders |
-| 18 | `extraction-matrix` | Homepage Spotlight 2 + Synthesis Guide §2 | Standalone **Research Extraction Matrix** window & offline exports |
-| 19 | `academic-copy-menu` | Synthesis & Writing §3 | Message menu **Copy for writing → LaTeX · Obsidian · Cited BibTeX** |
-| 20 | `skills` | Skills & MCP §2 | **Settings → Skills** research skills directory & `SKILL.md` management |
-| 21 | `approval-card` | Skills & MCP §3 | Inline **PDF Annotations** Approval Card (`Exact` match, `Preview`, `Approve & Apply`) |
-| 22 | `skills-and-approval-card` | Homepage Spotlight 4 + Skills & MCP §3 | Inline **Import Papers to Zotero** Approval Card (`PDF ready`, collections) |
-| 23 | `configure-local-remote-MCP` | Skills & MCP §5 | **Settings → MCP & Web** Inbound Local MCP Server & External MCP Servers |
-| 24 | `semantic-index` | Privacy & Sync §1 | **Settings → Semantic Index** Tier 1 & Tier 2 local vector index |
-| 25 | `privacy-guardrail` | Privacy & Sync §2 | **Settings → Spend & Privacy** Local-Only Privacy Guardrail |
+| 18 | `extraction-matrix` | Homepage Spotlight + Synthesis Guide §2 | Standalone **Research Extraction Matrix** window & offline exports |
+| 19 | `citation-graph` | Homepage Spotlight + Synthesis Guide §3 | Standalone **Citation & Related-Work Graph** window with Force Cluster & Inspector |
+| 20 | `contradiction-radar` | Homepage Spotlight + Synthesis Guide §4 | **Contradiction & Consensus Radar** cards (`100% grounded`, side-by-side positions & `p. N` jumps) |
+| 21 | `academic-copy-menu` | Synthesis & Writing §5 | Message menu **Copy for writing → LaTeX · Obsidian · Cited BibTeX** |
+| 22 | `skills` | Skills & MCP §2 | **Settings → Skills** research skills directory & `SKILL.md` management |
+| 23 | `approval-card` | Skills & MCP §3 | Inline **PDF Annotations** Approval Card (`Exact` match, `Preview`, `Approve & Apply`) |
+| 24 | `skills-and-approval-card` | Homepage Spotlight + Skills & MCP §3 | Inline **Import Papers to Zotero** Approval Card (`PDF ready`, collections) |
+| 25 | `configure-local-remote-MCP` | Skills & MCP §5 | **Settings → MCP & Web** Inbound Local MCP Server & External MCP Servers |
+| 26 | `semantic-index` | Privacy & Sync §1 | **Settings → Semantic Index** Tier 1 & Tier 2 local vector index |
+| 27 | `privacy-guardrail` | Privacy & Sync §2 | **Settings → Spend & Privacy** Local-Only Privacy Guardrail |

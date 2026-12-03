@@ -8,7 +8,7 @@
 
 **The local-first, BYOK multimodal AI research workspace built natively for Zotero 7–10.**
 
-*Read papers with click-to-jump inline citations, extract multi-paper matrices, automate Zotero annotations & organization safely, and export straight to LaTeX or Obsidian — with zero external accounts and zero telemetry.*
+*Read papers with click-to-jump inline citations, explore interactive citation graphs, detect cross-paper contradictions & consensus, extract multi-paper matrices, automate Zotero annotations safely, and export straight to LaTeX or Obsidian — with zero external accounts and zero telemetry.*
 
 <p>
   <a href="https://github.com/lemingshen/Prism/releases/latest">
@@ -94,6 +94,18 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/docs/public/images/citation-graph.png" alt="Interactive Citation and Related-Work Graph Window" width="100%" />
+      <p><strong>🕸️ Interactive Citation &amp; Related-Work Graph</strong><br />
+      Explore backward references, forward citations, and co-citation clusters (OpenAlex + Semantic Scholar, or 100% offline Local Library mode) with <strong>Force Cluster</strong> &amp; <strong>Timeline</strong> layouts, Inspector, and 1-click OA import.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/contradiction-radar.png" alt="Cross-Paper Contradiction and Consensus Radar" width="100%" />
+      <p><strong>📡 Contradiction &amp; Consensus Radar</strong><br />
+      Synthesize 2–30 papers into collapsible <strong>Direct Contradiction</strong>, <strong>Conditional Divergence</strong>, and <strong>Consensus</strong> cards with strict <code>100% grounded</code> verbatim PDF page jumps and 1-click Related Work / Discussion drafts.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="docs/docs/public/images/extraction-matrix.png" alt="Standalone Research Extraction Matrix" width="100%" />
       <p><strong>📊 Research Extraction Matrix</strong><br />
       Select multiple papers to extract structured, citation-backed comparison tables in a dedicated window — and export to <strong>CSV, Excel (.xlsx), Markdown, Word (.docx), or Zotero Notes</strong>.</p>
@@ -108,7 +120,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/library-prism-actions.png" alt="Library Prism Actions Right-Click Menu" width="100%" />
       <p><strong>⚡ One-Click Library <code>Prism Actions ▸</code></strong><br />
-      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Sort Collections</em>, <em>Fix Metadata</em>, or run your own custom workflows.</p>
+      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Open Citation Graph</em>, <em>Find Consensus &amp; Contradictions</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Fix Metadata</em>, or run custom workflows.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/approval-card.png" alt="Preview Approve Commit Approval Card" width="100%" />
@@ -176,13 +188,15 @@
 - **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix layout + `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching — slashing repeat reading costs by up to 80–90%.
 - **Native Code Execution, Sandbox Mounting & File Cards:** Run Python/Bash directly inside OpenAI, Claude, and Gemini sandboxes with automatic mounting of uploaded CSV, Excel, Parquet, or ZIP datasets — rendering collapsible code & console output, inline plots, and downloadable file cards with one-click **`Save to Zotero`** (via `Preview → Approve → Commit` + Undo).
 - **Free Zero-Key Academic Search:** Built-in discovery across **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed**, **Wikipedia**, and **DuckDuckGo** (plus optional Tavily / Brave / SearXNG BYOK).
-- **Queued & Interruptible Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode.
+- **Queued, Concurrent & Resilient Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode. Non-blocking async loading and coalesced stream updates keep Zotero smooth across rapid paper switches and concurrent multi-chat streams, with automatic recovery from transient mid-stream connection drops.
 
-### 📚 Deep Reading, OCR, Briefs & Academic Writing
+### 📚 Deep Reading, Synthesis, Graph & Academic Writing
+- **Interactive Citation & Related-Work Graph Window:** Launch a dedicated interactive graph from the toolbar, `/graph`, Library right-click (**Prism Actions ▸ Open Citation Graph**), or Collection right-click seeded with 1–10 papers or a collection. Explore **Refs & Citations** and **Related / Co-Cite** clusters (OpenAlex + Semantic Scholar, 7-day local cache) or **100% offline Local Library Only** mode (auto-enforced by Privacy Guardrails) with **Force Cluster** and **Timeline (Year)** layouts, marquee lasso selection, live filters, cached Prism Brief inspection, and 1-click **Compare in Prism**, **Extraction Matrix**, and atomic **Import to Zotero** (with OA PDF & Undo).
+- **Cross-Paper Contradiction & Consensus Radar:** Synthesize 2–30 papers or an entire collection (`/contradictions`, Library/Collection right-click, or **Detect Contradictions** inside the Extraction Matrix) into collapsible **Direct Contradiction**, **Conditional Divergence**, and **Consensus** cards backed by strict verbatim PDF page-citation verification, clickable page-jump chips, 1-click **Draft Related Work / Discussion** paragraphs (with Overleaf LaTeX, Obsidian/Pandoc, BibTeX & Markdown copy), `.md` / `.docx` / Zotero Note export, and cross-device chat sync.
 - **Persistent Prism Brief in Zotero's Item Info Pane:** A native collapsible card right inside Zotero's right-hand Item Info pane summarizing **Problem**, **Method**, **Key Results**, and **Limitations** — synced across devices via Zotero Data Sync with stale-PDF detection, 1-click **`Ask Follow-Up in Prism`**, and fail-closed Privacy Guardrails.
 - **Automatic Vision OCR & Selectable Embedded PDF Text:** Detects scanned or garbled-math PDFs automatically (`< 5 ms`), transcribes pages into cached Markdown + LaTeX via your cloud or local Vision model (with pause/resume & cost preview), and embeds an invisible, selectable, copyable Unicode text layer directly into the PDF across 14+ scripts (Latin, CJK, vertical Japanese, Korean, Cyrillic, Greek, Devanagari, Thai, and RTL Arabic/Hebrew BiDi) so native Zotero highlighting and citation jumps work seamlessly.
-- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/ocr`, and external MCP tools.
-- **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
+- **Rich `@` Mentions & `/` Skills:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/graph`, `/contradictions`, `/ocr`, and external MCP tools.
+- **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification, **Detect Contradictions** handoff, and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
 - **Publication-Ready Copy Formats:**
   - **LaTeX / Overleaf:** Compilable headings, tables, math, and `\cite[p.~4]{citekey}`
   - **Obsidian / Pandoc:** Clean `[@citekey, p. 4]`, `$...$` math, and foldable callouts
@@ -228,10 +242,10 @@
 | Data Category | Storage Location | Synced Across Devices? |
 | :--- | :--- | :---: |
 | **API Keys & MCP Tokens** | Zotero OS-encrypted Login Manager (`Services.logins`) | ❌ Never synced or exported |
-| **Paper & Workspace Chats + Files/Media** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
+| **Paper & Workspace Chats, Radar Reports & Files** | Zotero Child Attachments (`prism-chat-history.json` + `_ai_chat_media`) or Child Notes | ✅ Native Zotero Storage / WebDAV / Data Sync |
 | **Prism Brief Cards** | Hidden Zotero Child Note (`_ai_prism_brief`) + local `prism-cache/briefs/` mirror | ✅ Native Zotero Data Sync (zero file quota) |
 | **Vision OCR Text Layer & Cache** | Embedded selectable text layer inside the PDF + local Markdown cache (`prism-cache/ocr/`) | 🌗 Embedded PDF text syncs with PDF; cache stays local |
-| **Semantic Index & Search Cache** | Local Zotero Profile (`prism-cache/`) | ❌ Device-local only |
+| **Semantic Index & Citation Graph Cache** | Local Zotero Profile (`prism-cache/`, 7-day graph TTL) | ❌ Device-local only |
 | **Usage & Spend Ledger** | Local Zotero Profile (metadata only — zero prompt/paper text) | ❌ Device-local only |
 | **Telemetry / Analytics** | None — Prism has zero backend servers | ❌ Never collected |
 
