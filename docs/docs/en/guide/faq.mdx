@@ -62,8 +62,8 @@ Prism checks citation keys in order: **Better BibTeX** (`KeyManager`) → **Zote
 - Or pin a manual key in Zotero's `Citation Key` field or `Extra` (`Citation Key: smith2025prism`). Prism's `/tidy-up` skill explicitly preserves `Citation Key:` and `tex.*` lines in `Extra`.
 
 ### Citation Graph switched to `Local Offline` mode or shows fewer links
-- **Automatic Privacy Protection:** If any seed paper or collection matches a protected tag/collection under **Local-Only Privacy Guardrail**, Prism intentionally forces **`Local Library Only`** mode so no confidential title or DOI is queried against OpenAlex or Semantic Scholar.
-- **Offline / Missing Identifiers:** External neighborhood lookups work best when papers have a DOI, arXiv ID, or clear title. Click **`Refresh`** in the graph toolbar to bypass the 7-day cache after updating paper metadata, or use **`Local Offline`** anytime without internet access.
+- **Automatic Privacy Protection:** If any seed paper or collection matches a protected tag/collection under **Local-Only Privacy Guardrail**, Prism intentionally forces **`Local Library Only`** mode so no confidential title or DOI is queried against OpenAlex, Crossref, OpenCitations, or Semantic Scholar.
+- **Offline / Missing Identifiers:** External bidirectional lookups (both **References** and **Cited By**) work best when papers have a DOI, arXiv ID, or clear title; Prism automatically falls back across OpenAlex, Crossref, OpenCitations, and Semantic Scholar per direction if either side is empty. Click **`Refresh`** in the graph toolbar to bypass the 7-day cache after updating paper metadata, or use **`Local Offline`** anytime without internet access.
 
 ### Contradiction & Consensus Radar says "Select at least 2 papers" or dropped ungrounded claims
 - **Minimum Scope (`2–30` papers):** Contradiction Radar requires at least 2 papers. Multi-select 2+ items in Zotero Library, attach 2+ `@` paper mentions (or 1 `@Paper` while reading another paper), mention an `@Collection`, right-click a collection, or launch **`Detect Contradictions`** from an Extraction Matrix with ≥2 papers.

@@ -176,12 +176,22 @@ function applyUiFontSize(px: number): void {
 function recomputeGraphStats(graph: CitationGraphData): CitationGraphData {
   let inLibraryCount = 0;
   let missingCount = 0;
+  let referencesCount = 0;
+  let citationsCount = 0;
+  let relatedCount = 0;
   let minYear: number | undefined;
   let maxYear: number | undefined;
   let maxCitations = 0;
   for (const n of graph.nodes) {
     if (n.inLibrary) inLibraryCount += 1;
     else missingCount += 1;
+    if (!n.isSeed) {
+      if (n.relations.includes("reference")) referencesCount += 1;
+      if (n.relations.includes("citation")) citationsCount += 1;
+      if (n.relations.includes("related") || n.relations.includes("local")) {
+        relatedCount += 1;
+      }
+    }
     if (typeof n.year === "number" && Number.isFinite(n.year)) {
       if (minYear === undefined || n.year < minYear) minYear = n.year;
       if (maxYear === undefined || n.year > maxYear) maxYear = n.year;
@@ -197,6 +207,9 @@ function recomputeGraphStats(graph: CitationGraphData): CitationGraphData {
       totalEdges: graph.edges.length,
       inLibraryCount,
       missingCount,
+      referencesCount,
+      citationsCount,
+      relatedCount,
       minYear,
       maxYear,
       maxCitations,
@@ -218,7 +231,7 @@ export function GraphApp(): JSX.Element {
   const [catalog, setCatalog] = useState<CitationGraphCatalogSnapshot | null>(null);
   const [seedKeys, setSeedKeys] = useState<string[]>([]);
   const [graphMode, setGraphMode] = useState<CitationGraphMode>("references_citations");
-  const [layoutMode, setLayoutMode] = useState<CitationGraphLayoutMode>("force");
+  const [layoutMode, setLayoutMode] = useState<CitationGraphLayoutMode>("flow");
   const [lassoMode, setLassoMode] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(100);
 
@@ -647,38 +660,79 @@ export function GraphApp(): JSX.Element {
     });
   }, [activeNode, nodeDetailsById]);
 
-  const connectedNeighbors = useMemo(() => {
-    if (!activeNode || !graph) return [];
-    const seen = new Set<string>();
-    const list: Array<{
+  const directionCounts = useMemo(() => {
+    let refs = 0;
+    let cits = 0;
+    let rel = 0;
+    for (const n of graph?.nodes ?? []) {
+      if (n.isSeed) continue;
+      if (n.relations.includes("reference")) refs += 1;
+      if (n.relations.includes("citation")) cits += 1;
+      if (
+        (n.relations.includes("related") || n.relations.includes("local")) &&
+        !n.relations.includes("reference") &&
+        !n.relations.includes("citation")
+      ) {
+        rel += 1;
+      }
+    }
+    return { refs, cits, rel };
+  }, [graph]);
+
+  const splitNeighbors = useMemo(() => {
+    const references: CitationGraphNode[] = [];
+    const citedBy: CitationGraphNode[] = [];
+    const related: Array<{
       node: CitationGraphNode;
-      relationKind: "cites" | "cited_by" | "co_citation" | "bibliographic_coupling" | "local_similarity" | "related";
+      relationKind: "co_citation" | "bibliographic_coupling" | "local_similarity" | "related";
     }> = [];
+    if (!activeNode || !graph) {
+      return { references, citedBy, related };
+    }
+    const seenRefs = new Set<string>();
+    const seenCitedBy = new Set<string>();
+    const seenRel = new Set<string>();
+
     for (const e of graph.edges) {
-      const isDirect = e.kind === "cites" || e.kind === "cited_by";
-      if (e.source === activeNode.id && !seen.has(e.target)) {
+      if (e.source === activeNode.id) {
         const target = nodeById.get(e.target);
-        if (target) {
-          seen.add(e.target);
-          list.push({
-            node: target,
-            relationKind: isDirect ? "cites" : e.kind,
-          });
+        if (!target) continue;
+        if (e.kind === "cites" || e.kind === "cited_by") {
+          if (!seenRefs.has(target.id)) {
+            seenRefs.add(target.id);
+            references.push(target);
+          }
+        } else if (!seenRel.has(target.id)) {
+          seenRel.add(target.id);
+          related.push({ node: target, relationKind: e.kind });
         }
-      } else if (e.target === activeNode.id && !seen.has(e.source)) {
+      } else if (e.target === activeNode.id) {
         const src = nodeById.get(e.source);
-        if (src) {
-          seen.add(e.source);
-          list.push({
-            node: src,
-            relationKind: isDirect ? "cited_by" : e.kind,
-          });
+        if (!src) continue;
+        if (e.kind === "cites" || e.kind === "cited_by") {
+          if (!seenCitedBy.has(src.id)) {
+            seenCitedBy.add(src.id);
+            citedBy.push(src);
+          }
+        } else if (!seenRel.has(src.id)) {
+          seenRel.add(src.id);
+          related.push({ node: src, relationKind: e.kind });
         }
       }
     }
-    return list
-      .sort((a, b) => (b.node.citationCount ?? 0) - (a.node.citationCount ?? 0))
-      .slice(0, 20);
+
+    const byImpact = (a: CitationGraphNode, b: CitationGraphNode) =>
+      (b.inLibrary ? 1 : 0) - (a.inLibrary ? 1 : 0) ||
+      (b.citationCount ?? 0) - (a.citationCount ?? 0) ||
+      (b.year ?? 0) - (a.year ?? 0);
+
+    return {
+      references: references.sort(byImpact).slice(0, 60),
+      citedBy: citedBy.sort(byImpact).slice(0, 60),
+      related: related
+        .sort((a, b) => byImpact(a.node, b.node))
+        .slice(0, 30),
+    };
   }, [activeNode, graph, nodeById]);
 
   const handleSelectNode = useCallback((nodeId: string | null, additive: boolean) => {
@@ -915,6 +969,13 @@ export function GraphApp(): JSX.Element {
             <div class="prism-graph-seg" role="group" aria-label={tr("graph.layoutAria")}>
               <button
                 type="button"
+                class={`prism-graph-seg-btn ${layoutMode === "flow" ? "is-active" : ""}`}
+                onClick={() => setLayoutMode("flow")}
+              >
+                {tr("graph.layoutFlow")}
+              </button>
+              <button
+                type="button"
                 class={`prism-graph-seg-btn ${layoutMode === "force" ? "is-active" : ""}`}
                 onClick={() => setLayoutMode("force")}
               >
@@ -996,13 +1057,18 @@ export function GraphApp(): JSX.Element {
                 class={`prism-graph-chip-btn ${directionFilter === df ? "is-active" : ""}`}
                 onClick={() => setDirectionFilter(df)}
               >
-                {df === "all"
-                  ? tr("graph.dirAll")
-                  : df === "references"
-                    ? tr("graph.dirReferences")
-                    : df === "citations"
-                      ? tr("graph.dirCitations")
-                      : tr("graph.dirRelated")}
+                {df === "references" && <span class="prism-graph-dir-dot is-ref" />}
+                {df === "citations" && <span class="prism-graph-dir-dot is-cit" />}
+                {df === "related" && <span class="prism-graph-dir-dot is-rel" />}
+                <span>
+                  {df === "all"
+                    ? tr("graph.dirAll")
+                    : df === "references"
+                      ? `${tr("graph.dirReferences")}${graph ? ` (${directionCounts.refs})` : ""}`
+                      : df === "citations"
+                        ? `${tr("graph.dirCitations")}${graph ? ` (${directionCounts.cits})` : ""}`
+                        : `${tr("graph.dirRelated")}${graph ? ` (${directionCounts.rel})` : ""}`}
+                </span>
               </button>
             ))}
           </div>
@@ -1232,6 +1298,19 @@ export function GraphApp(): JSX.Element {
                 <span class="prism-graph-legend-item">
                   <span class="prism-graph-dot is-missing" />
                   {tr("graph.legendMissing")}
+                </span>
+                <span class="prism-graph-legend-sep" aria-hidden="true" />
+                <span class="prism-graph-legend-item">
+                  <span class="prism-graph-edge-swatch is-cites" />
+                  {tr("graph.legendCites")}
+                </span>
+                <span class="prism-graph-legend-item">
+                  <span class="prism-graph-edge-swatch is-citedby" />
+                  {tr("graph.legendCitedBy")}
+                </span>
+                <span class="prism-graph-legend-item">
+                  <span class="prism-graph-edge-swatch is-related" />
+                  {tr("graph.legendRelated")}
                 </span>
                 <span class="prism-graph-legend-hint">{tr("graph.legendSizeHint")}</span>
               </div>
@@ -1584,34 +1663,128 @@ export function GraphApp(): JSX.Element {
                   </section>
                 )}
 
-                {/* Connected Neighbors in Graph */}
-                {connectedNeighbors.length > 0 && (
+                {/* Dedicated Split Sections: References (What this paper cites) & Cited By (What cites this paper) */}
+                {(activeNode.isSeed || splitNeighbors.references.length > 0) && (
                   <section class="prism-graph-inspector-section">
                     <div class="prism-graph-section-head">
-                      <NetworkIcon size={12} />
+                      <span class="prism-graph-dir-dot is-ref" />
                       <span>
-                        {tr("graph.connectedNeighborsTitle", {
-                          count: connectedNeighbors.length,
+                        {tr("graph.inspectorRefsTitle", {
+                          count: splitNeighbors.references.length,
+                        })}
+                      </span>
+                    </div>
+                    {splitNeighbors.references.length === 0 ? (
+                      <div class="prism-graph-neighbor-empty">{tr("graph.inspectorNoRefs")}</div>
+                    ) : (
+                      <div class="prism-graph-neighbor-list">
+                        {splitNeighbors.references.map((nb) => (
+                          <button
+                            key={`ref-${nb.id}`}
+                            type="button"
+                            class="prism-graph-neighbor-item"
+                            onClick={() => {
+                              setActiveNodeId(nb.id);
+                              setSelectedNodeIds(new Set([nb.id]));
+                              canvasCtrlRef.current?.focusNode(nb.id);
+                            }}
+                          >
+                            <span
+                              class={`prism-graph-dot ${nb.isSeed ? "is-seed" : nb.inLibrary ? "is-inlib" : "is-missing"}`}
+                            />
+                            <span class="prism-graph-neighbor-text">
+                              <span class="prism-graph-neighbor-title">{nb.title}</span>
+                              <span class="prism-graph-neighbor-sub">
+                                <span class="prism-graph-rel-tag is-cites">
+                                  {tr("graph.relCites")}
+                                </span>
+                                <span>
+                                  {nb.year ?? "—"}
+                                  {typeof nb.citationCount === "number"
+                                    ? ` · ${nb.citationCount.toLocaleString()} cit.`
+                                    : ""}
+                                </span>
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {(activeNode.isSeed || splitNeighbors.citedBy.length > 0) && (
+                  <section class="prism-graph-inspector-section">
+                    <div class="prism-graph-section-head">
+                      <span class="prism-graph-dir-dot is-cit" />
+                      <span>
+                        {tr("graph.inspectorCitedByTitle", {
+                          count: splitNeighbors.citedBy.length,
+                        })}
+                      </span>
+                    </div>
+                    {splitNeighbors.citedBy.length === 0 ? (
+                      <div class="prism-graph-neighbor-empty">{tr("graph.inspectorNoCitedBy")}</div>
+                    ) : (
+                      <div class="prism-graph-neighbor-list">
+                        {splitNeighbors.citedBy.map((nb) => (
+                          <button
+                            key={`cit-${nb.id}`}
+                            type="button"
+                            class="prism-graph-neighbor-item"
+                            onClick={() => {
+                              setActiveNodeId(nb.id);
+                              setSelectedNodeIds(new Set([nb.id]));
+                              canvasCtrlRef.current?.focusNode(nb.id);
+                            }}
+                          >
+                            <span
+                              class={`prism-graph-dot ${nb.isSeed ? "is-seed" : nb.inLibrary ? "is-inlib" : "is-missing"}`}
+                            />
+                            <span class="prism-graph-neighbor-text">
+                              <span class="prism-graph-neighbor-title">{nb.title}</span>
+                              <span class="prism-graph-neighbor-sub">
+                                <span class="prism-graph-rel-tag is-cited_by">
+                                  {tr("graph.relCitedBy")}
+                                </span>
+                                <span>
+                                  {nb.year ?? "—"}
+                                  {typeof nb.citationCount === "number"
+                                    ? ` · ${nb.citationCount.toLocaleString()} cit.`
+                                    : ""}
+                                </span>
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {splitNeighbors.related.length > 0 && (
+                  <section class="prism-graph-inspector-section">
+                    <div class="prism-graph-section-head">
+                      <span class="prism-graph-dir-dot is-rel" />
+                      <span>
+                        {tr("graph.inspectorRelatedTitle", {
+                          count: splitNeighbors.related.length,
                         })}
                       </span>
                     </div>
                     <div class="prism-graph-neighbor-list">
-                      {connectedNeighbors.map(({ node: nb, relationKind }) => {
+                      {splitNeighbors.related.map(({ node: nb, relationKind }) => {
                         const relLabel =
-                          relationKind === "cites"
-                            ? tr("graph.relCites")
-                            : relationKind === "cited_by"
-                              ? tr("graph.relCitedBy")
-                              : relationKind === "co_citation"
-                                ? tr("graph.relCoCitation")
-                                : relationKind === "bibliographic_coupling"
-                                  ? tr("graph.relCoupling")
-                                  : relationKind === "local_similarity"
-                                    ? tr("graph.relLocal")
-                                    : tr("graph.relRelated");
+                          relationKind === "co_citation"
+                            ? tr("graph.relCoCitation")
+                            : relationKind === "bibliographic_coupling"
+                              ? tr("graph.relCoupling")
+                              : relationKind === "local_similarity"
+                                ? tr("graph.relLocal")
+                                : tr("graph.relRelated");
                         return (
                           <button
-                            key={nb.id}
+                            key={`rel-${nb.id}`}
                             type="button"
                             class="prism-graph-neighbor-item"
                             onClick={() => {

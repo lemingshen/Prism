@@ -2624,7 +2624,7 @@ export type CitationGraphMode =
   | "co_citation_related"
   | "local_only";
 
-export type CitationGraphLayoutMode = "force" | "timeline";
+export type CitationGraphLayoutMode = "flow" | "force" | "timeline";
 
 export type CitationGraphEdgeKind =
   | "cites"
@@ -2638,6 +2638,7 @@ export type CitationGraphSource =
   | "openalex"
   | "semantic_scholar"
   | "crossref"
+  | "opencitations"
   | "zotero";
 
 export type CitationGraphRelationTag =
@@ -2687,6 +2688,9 @@ export interface CitationGraphStats {
   totalEdges: number;
   inLibraryCount: number;
   missingCount: number;
+  referencesCount?: number;
+  citationsCount?: number;
+  relatedCount?: number;
   minYear?: number;
   maxYear?: number;
   maxCitations: number;

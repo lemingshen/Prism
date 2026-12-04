@@ -4,6 +4,7 @@ description: Send bug reports, feature requests, or general feedback directly to
 ---
 
 import { DocsFeedbackPanel } from "../../../components/DocsFeedbackPanel";
+import { SupportCard } from "../../../components/SupportCard";
 
 # Feedback
 
@@ -19,3 +20,7 @@ Inside Zotero, open **Prism Settings → Feedback** to submit feedback with auto
 - **Inspectable Anonymous Diagnostics:** Check **`Include anonymous environment info`** and click **`Preview included info`** to inspect the exact 6 fields included (`Prism version`, `Zotero version`, `OS platform`, `UI locale`, `Zotero locale`, and `active provider category`)—zero API keys, zero Base URLs, zero library items, and zero chat history.
 - **Automatic Secret Scrubbing:** All feedback text and subjects pass through Prism's local secret redactor (`sk-*`, `AIza*`, `ghp_*`, `tvly-*`, `Bearer` tokens, auth headers, and URL credentials are automatically scrubbed before sending or copying).
 - **Direct Delivery + Fallbacks:** Supports direct HTTPS submission (with 1-click **`Mail App`**, **`Gmail Web`**, **`Copy Feedback`**, **`GitHub Issues`**, and 1-click recipient copy fallbacks).
+
+## Support Prism
+
+<SupportCard lang="en" compact />

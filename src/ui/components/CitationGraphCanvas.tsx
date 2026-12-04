@@ -1,16 +1,25 @@
 /**
- * Offline-bundled HiDPI Canvas Force-Directed & Timeline Citation Graph Renderer
- * (Epic 18: FR-18.1 & FR-18.3).
+ * Off-the-Shelf Cytoscape.js Citation & Related-Work Graph Canvas Renderer
+ * (Epic 18 — powered by `cytoscape` + `@dagrejs/dagre` + `d3-force`).
  *
- * - Smooth 60fps interaction at 150 nodes / 600 edges with zero external CDN dependencies
+ * - Offline-bundled Canvas2D rendering via Cytoscape.js (zero CDN, zero WebGL failures in Gecko)
  * - Native Zotero Light & Dark theme token aware
- * - Stable full-graph layout across interactive filters (filtering never scrambles nodes)
- * - 360ms cubic ease-out node morph animation when toggling Force ↔ Timeline
- * - 240ms smooth camera tween for Fit View, Zoom buttons, and Neighbor Focus
- * - Directional color-coded 1-hop ego-network highlight, collision-free pill labels,
- *   double-click open/import, Shift+Click multi-select, and Shift+Drag / Lasso selection
+ * - Three layouts: Citation Flow (`@dagrejs/dagre`), Force Cluster (`d3-force`), Timeline (`d3-force`)
+ * - Always-visible color-coded directional arrows distinguishing:
+ *     - Blue arrows: References ("what this paper cites")
+ *     - Amber arrows: Cited By ("papers citing this paper")
+ *     - Dashed violet: Related / Co-Cited
+ * - Smooth animated layout morphing, camera Fit/Zoom/Focus, hover tooltip, double-click
+ *   open/import, Shift+Click multi-select, and Shift+Drag / Lasso box selection
  */
 
+import cytoscape, {
+  type Core as CytoscapeCore,
+  type EdgeDefinition,
+  type EventObject,
+  type NodeDefinition,
+  type StylesheetJsonBlock,
+} from "cytoscape";
 import type { JSX, RefObject } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
@@ -54,24 +63,17 @@ interface CitationGraphCanvasProps {
 interface CanvasPalette {
   isDark: boolean;
   bg: string;
-  axisBarBg: string;
-  axisBand: string;
-  gridDot: string;
-  axisLine: string;
-  axisText: string;
-  axisPillBg: string;
   seedFill: string;
-  seedFillLight: string;
-  seedHaloOuter: string;
-  seedHaloInner: string;
+  seedBorder: string;
   inLibFill: string;
-  inLibFillLight: string;
-  inLibRing: string;
+  inLibBorder: string;
   missingFill: string;
   missingStroke: string;
-  selectedRing: string;
-  selectedHalo: string;
-  edgeCite: string;
+  activeBorder: string;
+  selectedBorder: string;
+  edgeCites: string;
+  edgeCitedBy: string;
+  edgeCiteOther: string;
   edgeRelated: string;
   edgeFocusCites: string;
   edgeFocusCitedBy: string;
@@ -83,15 +85,12 @@ interface CanvasPalette {
   lassoStroke: string;
 }
 
-interface CameraState {
-  tx: number;
-  ty: number;
-  scale: number;
-}
-
-function easeOutCubic(t: number): number {
-  const inv = 1 - Math.max(0, Math.min(1, t));
-  return 1 - inv * inv * inv;
+interface ViewportState {
+  panX: number;
+  panY: number;
+  zoom: number;
+  width: number;
+  height: number;
 }
 
 function readCanvasPalette(): CanvasPalette {
@@ -102,71 +101,56 @@ function readCanvasPalette(): CanvasPalette {
     (!schemeAttr && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true);
   const cs = window.getComputedStyle(root);
   const accent = cs?.getPropertyValue("--prism-accent").trim() || (isDark ? "#60a5fa" : "#4072e5");
-  const paneBg = cs?.getPropertyValue("--prism-pane-bg").trim();
   const text = cs?.getPropertyValue("--prism-text").trim() || (isDark ? "#eef2f7" : "#111827");
 
   return isDark
     ? {
         isDark: true,
-        bg: paneBg && paneBg !== "transparent" ? "#191b20" : "#191b20",
-        axisBarBg: "rgba(25, 27, 32, 0.88)",
-        axisBand: "rgba(255, 255, 255, 0.022)",
-        gridDot: "rgba(148, 163, 184, 0.14)",
-        axisLine: "rgba(148, 163, 184, 0.18)",
-        axisText: "rgba(203, 213, 225, 0.86)",
-        axisPillBg: "rgba(38, 42, 52, 0.92)",
+        bg: "#191b20",
         seedFill: accent,
-        seedFillLight: "#7cb3ff",
-        seedHaloOuter: "rgba(96, 165, 250, 0.16)",
-        seedHaloInner: "rgba(96, 165, 250, 0.34)",
+        seedBorder: "#bfdbfe",
         inLibFill: "#10b981",
-        inLibFillLight: "#34d399",
-        inLibRing: "rgba(52, 211, 153, 0.24)",
-        missingFill: "rgba(100, 116, 139, 0.56)",
-        missingStroke: "rgba(148, 163, 184, 0.78)",
-        selectedRing: "#f59e0b",
-        selectedHalo: "rgba(245, 158, 11, 0.26)",
-        edgeCite: "rgba(148, 163, 184, 0.28)",
-        edgeRelated: "rgba(167, 139, 250, 0.24)",
+        inLibBorder: "rgba(167, 243, 208, 0.72)",
+        missingFill: "#475569",
+        missingStroke: "#94a3b8",
+        activeBorder: "#ffffff",
+        selectedBorder: "#f59e0b",
+        edgeCites: "rgba(96, 165, 250, 0.56)",
+        edgeCitedBy: "rgba(251, 191, 36, 0.58)",
+        edgeCiteOther: "rgba(148, 163, 184, 0.25)",
+        edgeRelated: "rgba(167, 139, 250, 0.34)",
         edgeFocusCites: "#60a5fa",
         edgeFocusCitedBy: "#fbbf24",
         edgeFocusRelated: "#a78bfa",
         labelText: text,
-        labelBg: "rgba(22, 25, 32, 0.9)",
-        labelBorder: "rgba(255, 255, 255, 0.12)",
-        lassoFill: "rgba(96, 165, 250, 0.14)",
-        lassoStroke: "rgba(96, 165, 250, 0.88)",
+        labelBg: "#161920",
+        labelBorder: "rgba(255, 255, 255, 0.16)",
+        lassoFill: "rgba(96, 165, 250, 0.16)",
+        lassoStroke: "rgba(96, 165, 250, 0.9)",
       }
     : {
         isDark: false,
         bg: "#f6f8fb",
-        axisBarBg: "rgba(246, 248, 251, 0.92)",
-        axisBand: "rgba(15, 23, 42, 0.022)",
-        gridDot: "rgba(100, 116, 139, 0.18)",
-        axisLine: "rgba(100, 116, 139, 0.2)",
-        axisText: "rgba(51, 65, 85, 0.88)",
-        axisPillBg: "rgba(255, 255, 255, 0.94)",
         seedFill: accent,
-        seedFillLight: "#6f9bff",
-        seedHaloOuter: "rgba(64, 114, 229, 0.11)",
-        seedHaloInner: "rgba(64, 114, 229, 0.25)",
+        seedBorder: "#1d4ed8",
         inLibFill: "#059669",
-        inLibFillLight: "#10b981",
-        inLibRing: "rgba(16, 185, 129, 0.22)",
-        missingFill: "rgba(148, 163, 184, 0.34)",
-        missingStroke: "rgba(71, 85, 105, 0.68)",
-        selectedRing: "#d97706",
-        selectedHalo: "rgba(217, 119, 6, 0.22)",
-        edgeCite: "rgba(100, 116, 139, 0.28)",
-        edgeRelated: "rgba(99, 102, 241, 0.24)",
+        inLibBorder: "#ffffff",
+        missingFill: "#cbd5e1",
+        missingStroke: "#64748b",
+        activeBorder: "#0f172a",
+        selectedBorder: "#d97706",
+        edgeCites: "rgba(37, 99, 235, 0.5)",
+        edgeCitedBy: "rgba(217, 119, 6, 0.54)",
+        edgeCiteOther: "rgba(100, 116, 139, 0.24)",
+        edgeRelated: "rgba(124, 58, 237, 0.3)",
         edgeFocusCites: "#2563eb",
         edgeFocusCitedBy: "#d97706",
         edgeFocusRelated: "#7c3aed",
         labelText: text,
-        labelBg: "rgba(255, 255, 255, 0.92)",
-        labelBorder: "rgba(15, 23, 42, 0.1)",
-        lassoFill: "rgba(64, 114, 229, 0.11)",
-        lassoStroke: "rgba(64, 114, 229, 0.84)",
+        labelBg: "#ffffff",
+        labelBorder: "rgba(15, 23, 42, 0.14)",
+        lassoFill: "rgba(64, 114, 229, 0.12)",
+        lassoStroke: "rgba(64, 114, 229, 0.88)",
       };
 }
 
@@ -188,22 +172,213 @@ function formatNodeShortLabel(node: CitationGraphNode): string {
   return cleanTitle.length > 20 ? `${cleanTitle.slice(0, 19)}…` : cleanTitle;
 }
 
-function drawRoundedRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
+function buildCytoscapeStylesheet(p: CanvasPalette): StylesheetJsonBlock[] {
+  return [
+    {
+      selector: "core",
+      style: {
+        "selection-box-color": p.lassoFill,
+        "selection-box-border-color": p.lassoStroke,
+        "selection-box-border-width": 1.5,
+        "selection-box-opacity": 0.9,
+        "active-bg-opacity": 0,
+      } as Record<string, unknown>,
+    },
+    {
+      selector: "node",
+      style: {
+        width: "data(diameter)",
+        height: "data(diameter)",
+        "background-color": p.missingFill,
+        "border-width": 1.6,
+        "border-color": p.missingStroke,
+        "border-style": "dashed",
+        label: "",
+        color: p.labelText,
+        "font-family": '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
+        "font-size": 10.5,
+        "font-weight": 600,
+        "text-valign": "bottom",
+        "text-halign": "center",
+        "text-margin-y": 5,
+        "text-background-color": p.labelBg,
+        "text-background-opacity": 0.9,
+        "text-background-shape": "roundrectangle",
+        "text-background-padding": "3px",
+        "text-border-width": 0.8,
+        "text-border-color": p.labelBorder,
+        "text-border-opacity": 0.9,
+        "overlay-opacity": 0,
+        "z-index": 10,
+      },
+    },
+    {
+      selector: 'node[kind = "inlib"]',
+      style: {
+        "background-color": p.inLibFill,
+        "border-color": p.inLibBorder,
+        "border-style": "solid",
+        "border-width": 2,
+        "z-index": 15,
+      },
+    },
+    {
+      selector: 'node[kind = "seed"]',
+      style: {
+        shape: "diamond",
+        "background-color": p.seedFill,
+        "border-color": p.seedBorder,
+        "border-style": "solid",
+        "border-width": 3,
+        label: "data(label)",
+        "font-weight": 700,
+        "text-border-color": p.seedFill,
+        "z-index": 30,
+      },
+    },
+    {
+      selector: "node.is-prominent",
+      style: {
+        label: "data(label)",
+      },
+    },
+    {
+      selector: "node.show-all-labels",
+      style: {
+        label: "data(label)",
+      },
+    },
+    {
+      selector: "node.is-neighbor",
+      style: {
+        label: "data(label)",
+        "z-index": 24,
+      },
+    },
+    {
+      selector: "node.is-selected",
+      style: {
+        "border-color": p.selectedBorder,
+        "border-style": "solid",
+        "border-width": 3.2,
+        label: "data(label)",
+        "z-index": 28,
+      },
+    },
+    {
+      selector: "node.is-active, node.is-hovered",
+      style: {
+        "border-color": p.activeBorder,
+        "border-style": "solid",
+        "border-width": 3,
+        label: "data(label)",
+        "text-border-color": p.seedFill,
+        "z-index": 40,
+      },
+    },
+    {
+      selector: "edge",
+      style: {
+        "curve-style": "bezier",
+        "control-point-step-size": 24,
+        width: 1.35,
+        "line-color": p.edgeCiteOther,
+        "target-arrow-color": p.edgeCiteOther,
+        "target-arrow-shape": "triangle",
+        "arrow-scale": 0.78,
+        opacity: 0.78,
+        "z-index": 2,
+      },
+    },
+    {
+      selector: 'edge[role = "cites"]',
+      style: {
+        "line-color": p.edgeCites,
+        "target-arrow-color": p.edgeCites,
+        "target-arrow-shape": "triangle",
+        width: 1.65,
+        opacity: 0.84,
+        "z-index": 5,
+      },
+    },
+    {
+      selector: 'edge[role = "cited_by"]',
+      style: {
+        "line-color": p.edgeCitedBy,
+        "target-arrow-color": p.edgeCitedBy,
+        "target-arrow-shape": "triangle",
+        width: 1.65,
+        opacity: 0.86,
+        "z-index": 6,
+      },
+    },
+    {
+      selector: 'edge[role = "related"]',
+      style: {
+        "line-color": p.edgeRelated,
+        "line-style": "dashed",
+        "line-dash-pattern": [5, 4],
+        "target-arrow-shape": "none",
+        width: 1.2,
+        opacity: 0.68,
+        "z-index": 1,
+      },
+    },
+    {
+      selector: "edge.focus-cites",
+      style: {
+        "line-color": p.edgeFocusCites,
+        "target-arrow-color": p.edgeFocusCites,
+        "target-arrow-shape": "triangle",
+        width: 2.5,
+        "arrow-scale": 0.95,
+        opacity: 0.96,
+        "z-index": 22,
+      },
+    },
+    {
+      selector: "edge.focus-cited-by",
+      style: {
+        "line-color": p.edgeFocusCitedBy,
+        "target-arrow-color": p.edgeFocusCitedBy,
+        "target-arrow-shape": "triangle",
+        width: 2.5,
+        "arrow-scale": 0.95,
+        opacity: 0.96,
+        "z-index": 23,
+      },
+    },
+    {
+      selector: "edge.focus-related",
+      style: {
+        "line-color": p.edgeFocusRelated,
+        "line-style": "dashed",
+        "target-arrow-shape": "none",
+        width: 2.1,
+        opacity: 0.92,
+        "z-index": 21,
+      },
+    },
+    {
+      selector: "node.is-dimmed",
+      style: {
+        opacity: 0.16,
+        label: "",
+      },
+    },
+    {
+      selector: "edge.is-dimmed",
+      style: {
+        opacity: 0.09,
+      },
+    },
+    {
+      selector: ".is-filtered-out",
+      style: {
+        display: "none",
+      },
+    },
+  ];
 }
 
 export function CitationGraphCanvas({
@@ -224,1122 +399,662 @@ export function CitationGraphCanvas({
 }: CitationGraphCanvasProps): JSX.Element {
   const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  const [size, setSize] = useState<{ width: number; height: number }>({ width: 820, height: 560 });
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
-  const [isDraggingCanvas, setIsDraggingCanvas] = useState(false);
-  const [lassoRect, setLassoRect] = useState<{
-    x0: number;
-    y0: number;
-    x1: number;
-    y1: number;
-  } | null>(null);
-
-  // Camera state: screenX = worldX * scale + tx
-  const cameraRef = useRef<CameraState>({ tx: 410, ty: 280, scale: 1 });
-  const positionsRef = useRef<Map<string, PositionedGraphNode>>(new Map());
+  const cyContainerRef = useRef<HTMLDivElement>(null);
+  const cyRef = useRef<CytoscapeCore | null>(null);
   const layoutRef = useRef<GraphLayoutResult | null>(null);
-  const renderRafRef = useRef<number | null>(null);
+  const positionsRef = useRef<Map<string, PositionedGraphNode>>(new Map());
   const lastGraphSignatureRef = useRef<string>("");
-  const lastClickRef = useRef<{ nodeId: string; ts: number } | null>(null);
+  const lastLayoutModeRef = useRef<CitationGraphLayoutMode>(layoutMode);
+  const lastTapRef = useRef<{ nodeId: string; ts: number } | null>(null);
   const lastReportedZoomRef = useRef<number>(100);
+  const showAllLabelsRef = useRef<boolean>(false);
+  const overlayRafRef = useRef<number | null>(null);
+  const boxDraftRef = useRef<string[]>([]);
+
+  const onSelectNodeRef = useRef(onSelectNode);
+  onSelectNodeRef.current = onSelectNode;
+  const onSelectNodeSetRef = useRef(onSelectNodeSet);
+  onSelectNodeSetRef.current = onSelectNodeSet;
+  const onDoubleClickNodeRef = useRef(onDoubleClickNode);
+  onDoubleClickNodeRef.current = onDoubleClickNode;
   const onZoomChangeRef = useRef(onZoomChange);
   onZoomChangeRef.current = onZoomChange;
 
-  // Active smooth morph / camera animation state
-  const animRef = useRef<{
-    startTime: number;
-    duration: number;
-    fromCam: CameraState;
-    toCam: CameraState;
-    fromPos?: Map<string, { x: number; y: number }>;
-    toPos?: Map<string, PositionedGraphNode>;
-  } | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
+  const [viewport, setViewport] = useState<ViewportState>({
+    panX: 0,
+    panY: 0,
+    zoom: 1,
+    width: 820,
+    height: 560,
+  });
 
-  // Pointer drag state
-  const dragRef = useRef<
-    | { kind: "none" }
-    | { kind: "pan"; startX: number; startY: number; startTx: number; startTy: number; moved: boolean }
-    | { kind: "node"; nodeId: string; startX: number; startY: number; moved: boolean }
-    | { kind: "lasso"; startX: number; startY: number; additive: boolean }
-  >({ kind: "none" });
-
-  const nodeById = useMemo(() => {
+  const allNodeById = useMemo(() => {
     const m = new Map<string, CitationGraphNode>();
-    for (const n of nodes) m.set(n.id, n);
+    for (const n of allNodes) m.set(n.id, n);
     return m;
-  }, [nodes]);
+  }, [allNodes]);
+  const allNodeByIdRef = useRef(allNodeById);
+  allNodeByIdRef.current = allNodeById;
 
-  const adjacencyMap = useMemo(() => {
-    const m = new Map<string, Set<string>>();
-    for (const e of edges) {
-      let s = m.get(e.source);
-      if (!s) {
-        s = new Set();
-        m.set(e.source, s);
-      }
-      s.add(e.target);
-      let tg = m.get(e.target);
-      if (!tg) {
-        tg = new Set();
-        m.set(e.target, tg);
-      }
-      tg.add(e.source);
+  const seedIdSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const n of allNodes) {
+      if (n.isSeed) s.add(n.id);
     }
-    return m;
-  }, [edges]);
+    return s;
+  }, [allNodes]);
 
   const prominentLabelIds = useMemo(() => {
-    const sorted = [...nodes]
-      .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0))
-      .slice(0, 16);
     const set = new Set<string>();
-    for (const n of nodes) {
+    for (const n of allNodes) {
       if (n.isSeed) set.add(n.id);
     }
-    for (const n of sorted) set.add(n.id);
+    const topRefs = allNodes
+      .filter((n) => !n.isSeed && n.relations.includes("reference"))
+      .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0))
+      .slice(0, 8);
+    const topCits = allNodes
+      .filter((n) => !n.isSeed && n.relations.includes("citation"))
+      .sort((a, b) => (b.citationCount ?? 0) - (a.citationCount ?? 0))
+      .slice(0, 8);
+    for (const n of [...topRefs, ...topCits]) set.add(n.id);
+    if (allNodes.length <= 24) {
+      for (const n of allNodes) set.add(n.id);
+    }
     return set;
-  }, [nodes]);
+  }, [allNodes]);
 
-  const reportZoomIfChanged = useCallback((scale: number) => {
-    const pct = Math.round(scale * 100);
-    if (pct !== lastReportedZoomRef.current) {
-      lastReportedZoomRef.current = pct;
-      onZoomChangeRef.current?.(pct);
-    }
-  }, []);
+  const visibleNodeIdSet = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+  const visibleNodeIdSetRef = useRef(visibleNodeIdSet);
+  visibleNodeIdSetRef.current = visibleNodeIdSet;
+  const visibleEdgeIdSet = useMemo(() => new Set(edges.map((e) => e.id)), [edges]);
 
-  const computeFitCamera = useCallback(
-    (
-      targetPositions: Map<string, PositionedGraphNode>,
-      targetNodes: CitationGraphNode[],
-      mode: CitationGraphLayoutMode,
-    ): CameraState => {
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      const subset = targetNodes.length > 0 ? targetNodes : allNodes;
-      for (const node of subset) {
-        const p = targetPositions.get(node.id);
-        if (!p) continue;
-        minX = Math.min(minX, p.x - p.radius - 32);
-        maxX = Math.max(maxX, p.x + p.radius + 32);
-        minY = Math.min(minY, p.y - p.radius - 24);
-        maxY = Math.max(maxY, p.y + p.radius + 36);
-      }
-      if (!Number.isFinite(minX)) {
-        return { scale: 1, tx: size.width / 2, ty: size.height / 2 };
-      }
-      const spanW = Math.max(140, maxX - minX);
-      const spanH = Math.max(140, maxY - minY);
-      const padX = 56;
-      const padY = mode === "timeline" ? 64 : 52;
-      const availW = Math.max(140, size.width - padX * 2);
-      const availH = Math.max(140, size.height - padY * 2);
-      const nextScale = Math.max(0.24, Math.min(1.65, Math.min(availW / spanW, availH / spanH)));
-      const cx = (minX + maxX) / 2;
-      const cy = (minY + maxY) / 2;
-      return {
-        scale: nextScale,
-        tx: size.width / 2 - cx * nextScale,
-        ty: (size.height - (mode === "timeline" ? 26 : 6)) / 2 - cy * nextScale,
-      };
-    },
-    [allNodes, size.width, size.height],
-  );
-
-  const drawFrame = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    // Step smooth animations if active
-    let keepAnimating = false;
-    const anim = animRef.current;
-    if (anim) {
-      const elapsed = performance.now() - anim.startTime;
-      const rawT = anim.duration > 0 ? Math.min(1, elapsed / anim.duration) : 1;
-      const k = easeOutCubic(rawT);
-
-      cameraRef.current = {
-        tx: anim.fromCam.tx + (anim.toCam.tx - anim.fromCam.tx) * k,
-        ty: anim.fromCam.ty + (anim.toCam.ty - anim.fromCam.ty) * k,
-        scale: anim.fromCam.scale + (anim.toCam.scale - anim.fromCam.scale) * k,
-      };
-      reportZoomIfChanged(cameraRef.current.scale);
-
-      if (anim.fromPos && anim.toPos) {
-        for (const [id, target] of anim.toPos.entries()) {
-          const from = anim.fromPos.get(id);
-          const cur = positionsRef.current.get(id);
-          if (cur && from) {
-            cur.x = from.x + (target.x - from.x) * k;
-            cur.y = from.y + (target.y - from.y) * k;
-            cur.radius = target.radius;
-          } else if (cur) {
-            cur.x = target.x;
-            cur.y = target.y;
-            cur.radius = target.radius;
-          }
-        }
-      }
-
-      if (rawT < 1) {
-        keepAnimating = true;
-      } else {
-        cameraRef.current = { ...anim.toCam };
-        reportZoomIfChanged(cameraRef.current.scale);
-        if (anim.toPos) {
-          for (const [id, target] of anim.toPos.entries()) {
-            const cur = positionsRef.current.get(id);
-            if (cur) {
-              cur.x = target.x;
-              cur.y = target.y;
-              cur.radius = target.radius;
-            }
-          }
-        }
-        animRef.current = null;
-      }
-    }
-
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.max(100, size.width);
-    const height = Math.max(100, size.height);
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-    }
-
-    const palette = readCanvasPalette();
-    const { tx, ty, scale } = cameraRef.current;
-    const positions = positionsRef.current;
-    const layout = layoutRef.current;
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
-    // 1. Background
-    ctx.fillStyle = palette.bg;
-    ctx.fillRect(0, 0, width, height);
-
-    // 2. Subtle dot matrix (Force) or Year Bands + Timeline Axis (Timeline)
-    const axisBarH = 34;
-    if (layoutMode === "timeline" && layout?.timelineTicks) {
-      ctx.save();
-      const ticks = layout.timelineTicks;
-      // Alternating ultra-subtle year bands
-      for (let i = 0; i < ticks.length - 1; i += 2) {
-        const x0 = ticks[i]!.x * scale + tx;
-        const x1 = ticks[i + 1]!.x * scale + tx;
-        if (x1 < 0 || x0 > width) continue;
-        ctx.fillStyle = palette.axisBand;
-        ctx.fillRect(Math.max(0, x0), 0, Math.min(width, x1) - Math.max(0, x0), height - axisBarH);
-      }
-
-      // Dashed vertical guides
-      ctx.strokeStyle = palette.axisLine;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 4]);
-      for (const tick of ticks) {
-        const sx = tick.x * scale + tx;
-        if (sx < -40 || sx > width + 40) continue;
-        ctx.beginPath();
-        ctx.moveTo(sx, 26);
-        ctx.lineTo(sx, height - axisBarH);
-        ctx.stroke();
-      }
-      if (typeof layout.undatedColumnX === "number") {
-        const ux = layout.undatedColumnX * scale + tx;
-        if (ux >= -40 && ux <= width + 40) {
-          ctx.beginPath();
-          ctx.moveTo(ux, 26);
-          ctx.lineTo(ux, height - axisBarH);
-          ctx.stroke();
-        }
-      }
-      ctx.setLineDash([]);
-
-      // Subtle Older -> Newer top indicator
-      ctx.font = `600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
-      ctx.fillStyle = palette.axisText;
-      ctx.globalAlpha = 0.65;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(`← ${t("graph.timelineOlder")}`, 14, 10);
-      ctx.textAlign = "right";
-      ctx.fillText(`${t("graph.timelineNewer")} →`, width - 14, 10);
-      ctx.globalAlpha = 1;
-      ctx.restore();
-    } else {
-      const spacing = Math.max(26, 42 * Math.min(1.45, Math.max(0.65, scale)));
-      const offsetX = ((tx % spacing) + spacing) % spacing;
-      const offsetY = ((ty % spacing) + spacing) % spacing;
-      ctx.fillStyle = palette.gridDot;
-      for (let gx = offsetX; gx < width; gx += spacing) {
-        for (let gy = offsetY; gy < height; gy += spacing) {
-          ctx.beginPath();
-          ctx.arc(gx, gy, 0.9, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-
-    const focusId = hoveredNodeId ?? activeNodeId;
-    const focusNeighbors = focusId ? adjacencyMap.get(focusId) : undefined;
-
-    // 3. Draw Curved Edges (background first, then focused ego-network edges on top)
-    ctx.save();
-    ctx.translate(tx, ty);
-    ctx.scale(scale, scale);
-
-    const focusedEdges: CitationGraphEdge[] = [];
-    const drawEdge = (edge: CitationGraphEdge, isFocusedEdge: boolean) => {
-      const pa = positions.get(edge.source);
-      const pb = positions.get(edge.target);
-      if (!pa || !pb) return;
-
-      const isDirectCite = edge.kind === "cites" || edge.kind === "cited_by";
-      const dx = pb.x - pa.x;
-      const dy = pb.y - pa.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const curveOffset = Math.min(26, dist * 0.11);
-      const mx = (pa.x + pb.x) / 2 - (dy / dist) * curveOffset;
-      const my = (pa.y + pb.y) / 2 + (dx / dist) * curveOffset;
-
-      let strokeColor = isDirectCite ? palette.edgeCite : palette.edgeRelated;
-      if (isFocusedEdge) {
-        if (!isDirectCite) {
-          strokeColor = palette.edgeFocusRelated;
-        } else if (edge.source === focusId) {
-          // Direct citation edges are always oriented citing -> cited
-          strokeColor = palette.edgeFocusCites;
-        } else {
-          strokeColor = palette.edgeFocusCitedBy;
-        }
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(pa.x, pa.y);
-      ctx.quadraticCurveTo(mx, my, pb.x, pb.y);
-      ctx.strokeStyle = strokeColor;
-      ctx.lineCap = "round";
-      if (isFocusedEdge) {
-        ctx.lineWidth = Math.min(2.6, 1.45 + edge.weight * 0.24) / Math.max(0.75, Math.sqrt(scale));
-        ctx.globalAlpha = 0.88;
-      } else {
-        ctx.lineWidth = Math.min(1.65, 0.82 + edge.weight * 0.14) / Math.max(0.75, Math.sqrt(scale));
-        ctx.globalAlpha = focusId ? 0.1 : 0.68;
-      }
-
-      if (!isDirectCite) {
-        ctx.setLineDash([4.5 / Math.max(0.6, scale), 4 / Math.max(0.6, scale)]);
-      } else {
-        ctx.setLineDash([]);
-      }
-      ctx.stroke();
-
-      // Crisp directional arrowhead for direct citation edges
-      if (isDirectCite && (isFocusedEdge || scale >= 0.85)) {
-        const tAngle = Math.atan2(pb.y - my, pb.x - mx);
-        const arrowTipX = pb.x - Math.cos(tAngle) * (pb.radius + 3.5);
-        const arrowTipY = pb.y - Math.sin(tAngle) * (pb.radius + 3.5);
-        const arrowLen = isFocusedEdge ? 7.5 : 5.2;
-        ctx.setLineDash([]);
-        ctx.fillStyle = strokeColor;
-        ctx.beginPath();
-        ctx.moveTo(arrowTipX, arrowTipY);
-        ctx.lineTo(
-          arrowTipX - arrowLen * Math.cos(tAngle - 0.38),
-          arrowTipY - arrowLen * Math.sin(tAngle - 0.38),
-        );
-        ctx.lineTo(
-          arrowTipX - arrowLen * Math.cos(tAngle + 0.38),
-          arrowTipY - arrowLen * Math.sin(tAngle + 0.38),
-        );
-        ctx.closePath();
-        ctx.fill();
-      }
-    };
-
-    for (let i = 0; i < edges.length; i += 1) {
-      const edge = edges[i]!;
-      const isFocusedEdge =
-        Boolean(focusId) && (edge.source === focusId || edge.target === focusId);
-      if (isFocusedEdge) {
-        focusedEdges.push(edge);
-      } else {
-        drawEdge(edge, false);
-      }
-    }
-    for (let i = 0; i < focusedEdges.length; i += 1) {
-      drawEdge(focusedEdges[i]!, true);
-    }
-    ctx.setLineDash([]);
-
-    // 4. Draw Nodes (lowest priority first so active/hovered/seeds render crisp on top)
-    const orderedNodes = [...nodes].sort((a, b) => {
-      const rank = (n: CitationGraphNode) =>
-        n.id === hoveredNodeId
-          ? 5
-          : n.id === activeNodeId
-            ? 4
-            : n.isSeed
-              ? 3
-              : selectedNodeIds.has(n.id)
-                ? 2
-                : n.inLibrary
-                  ? 1
-                  : 0;
-      return rank(a) - rank(b);
-    });
-
-    for (let i = 0; i < orderedNodes.length; i += 1) {
-      const node = orderedNodes[i]!;
-      const p = positions.get(node.id);
-      if (!p) continue;
-
-      const isHovered = node.id === hoveredNodeId;
-      const isActive = node.id === activeNodeId;
-      const isSelected = selectedNodeIds.has(node.id);
-      const isNeighbor = Boolean(focusNeighbors?.has(node.id));
-      const dimmed = Boolean(focusId) && !isHovered && !isActive && !isNeighbor && !isSelected;
-
-      ctx.globalAlpha = dimmed ? 0.18 : 1;
-
-      // Multi-select amber halo
-      if (isSelected && selectedNodeIds.size >= 2) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 6.5, 0, Math.PI * 2);
-        ctx.fillStyle = palette.selectedHalo;
-        ctx.fill();
-      }
-
-      // Outer luminous halos for Seeds and In-Library nodes
-      if (node.isSeed) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 9, 0, Math.PI * 2);
-        ctx.fillStyle = palette.seedHaloOuter;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = palette.seedHaloInner;
-        ctx.fill();
-      } else if (node.inLibrary) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 3.4, 0, Math.PI * 2);
-        ctx.fillStyle = palette.inLibRing;
-        ctx.fill();
-      } else if (isHovered || isActive) {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius + 4, 0, Math.PI * 2);
-        ctx.fillStyle = palette.seedHaloOuter;
-        ctx.fill();
-      }
-
-      // Main circle fill with subtle depth gradient
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      if (node.isSeed) {
-        const grad = ctx.createRadialGradient(
-          p.x - p.radius * 0.3,
-          p.y - p.radius * 0.3,
-          p.radius * 0.1,
-          p.x,
-          p.y,
-          p.radius,
-        );
-        grad.addColorStop(0, palette.seedFillLight);
-        grad.addColorStop(1, palette.seedFill);
-        ctx.fillStyle = grad;
-      } else if (node.inLibrary) {
-        const grad = ctx.createRadialGradient(
-          p.x - p.radius * 0.28,
-          p.y - p.radius * 0.28,
-          p.radius * 0.1,
-          p.x,
-          p.y,
-          p.radius,
-        );
-        grad.addColorStop(0, palette.inLibFillLight);
-        grad.addColorStop(1, palette.inLibFill);
-        ctx.fillStyle = grad;
-      } else {
-        ctx.fillStyle = palette.missingFill;
-      }
-      ctx.fill();
-
-      // Ring stroke
-      if (isSelected && selectedNodeIds.size >= 2) {
-        ctx.lineWidth = 2.8 / Math.max(0.7, Math.sqrt(scale));
-        ctx.strokeStyle = palette.selectedRing;
-        ctx.setLineDash([]);
-        ctx.stroke();
-      } else if (isHovered || isActive) {
-        ctx.lineWidth = 2.4 / Math.max(0.7, Math.sqrt(scale));
-        ctx.strokeStyle = palette.isDark ? "#ffffff" : "#0f172a";
-        ctx.setLineDash([]);
-        ctx.stroke();
-      } else if (!node.inLibrary && !node.isSeed) {
-        ctx.lineWidth = 1.45 / Math.max(0.7, Math.sqrt(scale));
-        ctx.strokeStyle = palette.missingStroke;
-        ctx.setLineDash([3, 2.4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      } else {
-        ctx.lineWidth = 1.4 / Math.max(0.7, Math.sqrt(scale));
-        ctx.strokeStyle = palette.isDark ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.92)";
-        ctx.stroke();
-      }
-
-      // Crisp inner diamond badge on Seeds (instant visual & colorblind distinction)
-      if (node.isSeed) {
-        const d = Math.max(3.4, p.radius * 0.3);
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y - d);
-        ctx.lineTo(p.x + d * 0.85, p.y);
-        ctx.lineTo(p.x, p.y + d);
-        ctx.lineTo(p.x - d * 0.85, p.y);
-        ctx.closePath();
-        ctx.fillStyle = "#ffffff";
-        ctx.fill();
-      }
-    }
-
-    ctx.restore();
-
-    // 5. Screen-space collision-free pill labels (always razor-sharp regardless of zoom!)
-    const showAllLabels = scale >= 1.2 || nodes.length <= 22;
-    const labelFontSize = 11;
-    ctx.font = `600 ${labelFontSize}px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    // Iterate highest priority first so hovered/active/seed labels ALWAYS win space
-    const labelCandidates = [...orderedNodes].reverse();
-    const placedRects: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
-
-    for (let i = 0; i < labelCandidates.length; i += 1) {
-      const node = labelCandidates[i]!;
-      const p = positions.get(node.id);
-      if (!p) continue;
-
-      const isPrimary =
-        node.id === hoveredNodeId || node.id === activeNodeId || node.isSeed;
-      const isNeighbor = Boolean(focusNeighbors?.has(node.id));
-      const isSelected = selectedNodeIds.has(node.id);
-      const shouldLabel =
-        isPrimary ||
-        isSelected ||
-        isNeighbor ||
-        (showAllLabels && !focusId) ||
-        (!focusId && prominentLabelIds.has(node.id) && scale >= 0.55);
-      if (!shouldLabel) continue;
-
-      const sx = p.x * scale + tx;
-      const sy = p.y * scale + ty;
-      const sr = p.radius * scale;
-      if (sx < -80 || sx > width + 80 || sy < -40 || sy > height + 40) continue;
-
-      const label = formatNodeShortLabel(node);
-      const textW = ctx.measureText(label).width;
-      const padX = 6;
-      const pillW = textW + padX * 2;
-      const pillH = 18;
-      const x0 = sx - pillW / 2;
-      const y0 = sy + sr + 5;
-      const x1 = x0 + pillW;
-      const y1 = y0 + pillH;
-
-      // Avoid overlapping higher-priority labels (except hovered/active node which always draws)
-      if (!isPrimary) {
-        let collides = false;
-        for (let rIdx = 0; rIdx < placedRects.length; rIdx += 1) {
-          const r = placedRects[rIdx]!;
-          if (x0 < r.x1 + 3 && x1 > r.x0 - 3 && y0 < r.y1 + 2 && y1 > r.y0 - 2) {
-            collides = true;
-            break;
-          }
-        }
-        if (collides) continue;
-      }
-
-      placedRects.push({ x0, y0, x1, y1 });
-
-      ctx.globalAlpha = isPrimary ? 0.98 : isNeighbor || isSelected ? 0.92 : 0.85;
-      drawRoundedRectPath(ctx, x0, y0, pillW, pillH, 5);
-      ctx.fillStyle = palette.labelBg;
-      ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = isPrimary ? palette.seedFill : palette.labelBorder;
-      ctx.stroke();
-
-      ctx.fillStyle = palette.labelText;
-      ctx.fillText(label, sx, y0 + pillH / 2 + 0.5);
-    }
-
-    ctx.globalAlpha = 1;
-
-    // 6. Sticky Frosted Timeline Bottom Axis Bar (drawn ON TOP of edges/nodes so ticks stay crystal clear)
-    if (layoutMode === "timeline" && layout?.timelineTicks) {
-      ctx.save();
-      ctx.fillStyle = palette.axisBarBg;
-      ctx.fillRect(0, height - axisBarH, width, axisBarH);
-      ctx.strokeStyle = palette.axisLine;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, height - axisBarH);
-      ctx.lineTo(width, height - axisBarH);
-      ctx.stroke();
-
-      ctx.font = `600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      const drawAxisTick = (label: string, sx: number) => {
-        if (sx < 18 || sx > width - 18) return;
-        const tw = ctx.measureText(label).width + 12;
-        const th = 20;
-        const tyPos = height - axisBarH / 2;
-        drawRoundedRectPath(ctx, sx - tw / 2, tyPos - th / 2, tw, th, 999);
-        ctx.fillStyle = palette.axisPillBg;
-        ctx.fill();
-        ctx.strokeStyle = palette.axisLine;
-        ctx.stroke();
-        ctx.fillStyle = palette.axisText;
-        ctx.fillText(label, sx, tyPos + 0.5);
-      };
-
-      let lastTickRight = -Infinity;
-      for (const tick of layout.timelineTicks) {
-        const sx = tick.x * scale + tx;
-        if (sx - 24 < lastTickRight) continue;
-        drawAxisTick(tick.label, sx);
-        lastTickRight = sx + 24;
-      }
-      if (typeof layout.undatedColumnX === "number") {
-        const ux = layout.undatedColumnX * scale + tx;
-        if (ux - 34 >= lastTickRight) {
-          drawAxisTick(t("graph.undated"), ux);
-        }
-      }
-      ctx.restore();
-    }
-
-    // 7. Lasso marquee rectangle (screen coordinates)
-    if (lassoRect) {
-      const x = Math.min(lassoRect.x0, lassoRect.x1);
-      const y = Math.min(lassoRect.y0, lassoRect.y1);
-      const w = Math.abs(lassoRect.x1 - lassoRect.x0);
-      const h = Math.abs(lassoRect.y1 - lassoRect.y0);
-      ctx.fillStyle = palette.lassoFill;
-      ctx.strokeStyle = palette.lassoStroke;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 3]);
-      ctx.fillRect(x, y, w, h);
-      ctx.strokeRect(x, y, w, h);
-      ctx.setLineDash([]);
-    }
-
-    ctx.restore();
-
-    if (keepAnimating) {
-      renderRafRef.current = window.requestAnimationFrame(() => {
-        renderRafRef.current = null;
-        drawFrame();
+  const scheduleOverlaySync = useCallback(() => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = window.requestAnimationFrame(() => {
+      overlayRafRef.current = null;
+      const cy = cyRef.current;
+      const wrap = wrapRef.current;
+      if (!cy || !wrap) return;
+      const pan = cy.pan();
+      const zoom = cy.zoom();
+      const rect = wrap.getBoundingClientRect();
+      setViewport({
+        panX: pan.x,
+        panY: pan.y,
+        zoom,
+        width: Math.max(100, rect.width),
+        height: Math.max(100, rect.height),
       });
-    }
-  }, [
-    size,
-    layoutMode,
-    nodes,
-    edges,
-    hoveredNodeId,
-    activeNodeId,
-    selectedNodeIds,
-    adjacencyMap,
-    prominentLabelIds,
-    lassoRect,
-    t,
-    reportZoomIfChanged,
-  ]);
 
-  const scheduleDraw = useCallback(() => {
-    if (renderRafRef.current !== null) return;
-    renderRafRef.current = window.requestAnimationFrame(() => {
-      renderRafRef.current = null;
-      drawFrame();
-    });
-  }, [drawFrame]);
-
-  const animateCameraTo = useCallback(
-    (target: CameraState, duration = 240) => {
-      if (duration <= 0) {
-        animRef.current = null;
-        cameraRef.current = { ...target };
-        reportZoomIfChanged(target.scale);
-        scheduleDraw();
-        return;
+      const pct = Math.round(zoom * 100);
+      if (pct !== lastReportedZoomRef.current) {
+        lastReportedZoomRef.current = pct;
+        onZoomChangeRef.current?.(pct);
       }
-      animRef.current = {
-        startTime: performance.now(),
-        duration,
-        fromCam: { ...cameraRef.current },
-        toCam: { ...target },
-      };
-      scheduleDraw();
-    },
-    [reportZoomIfChanged, scheduleDraw],
-  );
 
-  const fitToView = useCallback(
-    (animated = true) => {
-      if (positionsRef.current.size === 0) return;
-      const targetCam = computeFitCamera(positionsRef.current, nodes, layoutMode);
-      animateCameraTo(targetCam, animated ? 260 : 0);
-    },
-    [computeFitCamera, nodes, layoutMode, animateCameraTo],
-  );
-
-  const zoomBy = useCallback(
-    (factor: number, anchorX?: number, anchorY?: number, animated = false) => {
-      const cam = animRef.current ? animRef.current.toCam : cameraRef.current;
-      const ax = anchorX ?? size.width / 2;
-      const ay = anchorY ?? size.height / 2;
-      const worldX = (ax - cam.tx) / cam.scale;
-      const worldY = (ay - cam.ty) / cam.scale;
-      const nextScale = Math.max(0.2, Math.min(4.2, cam.scale * factor));
-      const targetCam: CameraState = {
-        scale: nextScale,
-        tx: ax - worldX * nextScale,
-        ty: ay - worldY * nextScale,
-      };
-      animateCameraTo(targetCam, animated ? 180 : 0);
-    },
-    [size.width, size.height, animateCameraTo],
-  );
-
-  const focusNode = useCallback(
-    (nodeId: string) => {
-      const p = positionsRef.current.get(nodeId);
-      if (!p) return;
-      const nextScale = Math.max(cameraRef.current.scale, 1.15);
-      animateCameraTo(
-        {
-          scale: nextScale,
-          tx: size.width / 2 - p.x * nextScale,
-          ty: size.height / 2 - p.y * nextScale,
-        },
-        260,
-      );
-    },
-    [size.width, size.height, animateCameraTo],
-  );
-
-  // Expose imperative controls
-  useEffect(() => {
-    if (!controlRef) return;
-    (controlRef as { current: CitationGraphCanvasHandle | null }).current = {
-      zoomIn: () => zoomBy(1.28, undefined, undefined, true),
-      zoomOut: () => zoomBy(1 / 1.28, undefined, undefined, true),
-      fitToView: (animated = true) => fitToView(animated),
-      focusNode,
-    };
-    return () => {
-      (controlRef as { current: CitationGraphCanvasHandle | null }).current = null;
-    };
-  }, [controlRef, zoomBy, fitToView, focusNode]);
-
-  // Track responsive container size via ResizeObserver
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.max(240, Math.round(rect.width));
-      const h = Math.max(220, Math.round(rect.height));
-      setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
-    };
-    measure();
-    if (typeof ResizeObserver !== "undefined") {
-      const ro = new ResizeObserver(measure);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  // Canonical full-graph signature — stays CONSTANT while user filters nodes/edges!
-  const graphSignature = useMemo(
-    () => `${allNodes.map((n) => n.id).join(",")}|${allEdges.length}`,
-    [allNodes, allEdges.length],
-  );
-
-  // Compute layout ONLY when the canonical graph or layoutMode changes (smooth morph on Force ↔ Timeline!)
-  useEffect(() => {
-    const result = computeCitationGraphLayout(allNodes, allEdges, layoutMode);
-    layoutRef.current = result;
-
-    const isSameGraphMorph =
-      lastGraphSignatureRef.current === graphSignature && positionsRef.current.size > 0;
-    lastGraphSignatureRef.current = graphSignature;
-
-    if (isSameGraphMorph) {
-      const fromPos = new Map<string, { x: number; y: number }>();
-      for (const [id, p] of positionsRef.current.entries()) {
-        fromPos.set(id, { x: p.x, y: p.y });
-      }
-      // Clone live positions map so animation mutates smoothly toward target positions
-      const liveMap = new Map<string, PositionedGraphNode>();
-      for (const [id, target] of result.positions.entries()) {
-        const prev = fromPos.get(id);
-        liveMap.set(id, {
-          ...target,
-          x: prev ? prev.x : target.x,
-          y: prev ? prev.y : target.y,
+      const wantAll = zoom >= 1.05;
+      if (wantAll !== showAllLabelsRef.current) {
+        showAllLabelsRef.current = wantAll;
+        cy.batch(() => {
+          if (wantAll) {
+            cy.nodes().addClass("show-all-labels");
+          } else {
+            cy.nodes().removeClass("show-all-labels");
+          }
         });
       }
-      positionsRef.current = liveMap;
-      const targetCam = computeFitCamera(result.positions, nodes, layoutMode);
-      animRef.current = {
-        startTime: performance.now(),
-        duration: 360,
-        fromCam: { ...cameraRef.current },
-        toCam: targetCam,
-        fromPos,
-        toPos: result.positions,
-      };
-      scheduleDraw();
-    } else {
-      const cloned = new Map<string, PositionedGraphNode>();
-      for (const [id, p] of result.positions.entries()) {
-        cloned.set(id, { ...p });
-      }
-      positionsRef.current = cloned;
-      animRef.current = null;
-      const targetCam = computeFitCamera(cloned, nodes, layoutMode);
-      cameraRef.current = targetCam;
-      reportZoomIfChanged(targetCam.scale);
-      scheduleDraw();
-    }
-  }, [graphSignature, layoutMode]);
-
-  // Redraw when visual states, filters, theme, or canvas size change (without recomputing layout!)
-  useEffect(() => {
-    scheduleDraw();
-  }, [
-    scheduleDraw,
-    themeKey,
-    nodes,
-    edges,
-    hoveredNodeId,
-    activeNodeId,
-    selectedNodeIds,
-    lassoRect,
-    size,
-  ]);
-
-  useEffect(() => {
-    return () => {
-      if (renderRafRef.current !== null) {
-        window.cancelAnimationFrame(renderRafRef.current);
-      }
-    };
+    });
   }, []);
 
-  const hitTestNode = useCallback(
-    (clientX: number, clientY: number): { node: CitationGraphNode; sx: number; sy: number } | null => {
-      const canvas = canvasRef.current;
-      if (!canvas) return null;
-      const rect = canvas.getBoundingClientRect();
-      const sx = clientX - rect.left;
-      const sy = clientY - rect.top;
-      const { tx, ty, scale } = cameraRef.current;
-      const wx = (sx - tx) / scale;
-      const wy = (sy - ty) / scale;
+  // Initialize single Cytoscape instance cleanly on mount
+  useEffect(() => {
+    const container = cyContainerRef.current;
+    if (!container) return;
 
-      let best: CitationGraphNode | null = null;
-      let bestDist = Infinity;
-      for (const node of nodes) {
-        const p = positionsRef.current.get(node.id);
-        if (!p) continue;
-        const dx = wx - p.x;
-        const dy = wy - p.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        const hitR = p.radius + Math.max(4, 5.5 / Math.max(0.6, scale));
-        if (dist <= hitR && dist < bestDist) {
-          bestDist = dist;
-          best = node;
-        }
-      }
-      return best ? { node: best, sx, sy } : null;
-    },
-    [nodes],
-  );
+    const palette = readCanvasPalette();
+    const cy = cytoscape({
+      container,
+      elements: [],
+      style: buildCytoscapeStylesheet(palette),
+      layout: { name: "preset" },
+      minZoom: 0.2,
+      maxZoom: 3.0,
+      boxSelectionEnabled: true,
+      selectionType: "additive",
+      autoungrabify: false,
+      pixelRatio: Math.min(2, window.devicePixelRatio || 1),
+    });
 
-  const handleWheel = (e: WheelEvent) => {
-    e.preventDefault();
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    // Proportional zoom step so trackpad pinch/smooth scroll feels fluid instead of jumpy
-    const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
-    const factor = Math.pow(1.0018, -clampedDelta);
-    zoomBy(factor, sx, sy, false);
-  };
+    cyRef.current = cy;
 
-  const handlePointerDown = (e: PointerEvent) => {
-    if (e.button !== 0) return;
-    animRef.current = null;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    cy.on("pan zoom resize", () => {
+      scheduleOverlaySync();
+    });
 
-    const hit = hitTestNode(e.clientX, e.clientY);
-    if ((lassoMode || e.shiftKey) && !hit) {
-      dragRef.current = { kind: "lasso", startX: sx, startY: sy, additive: e.shiftKey };
-      setLassoRect({ x0: sx, y0: sy, x1: sx, y1: sy });
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore capture failure
-      }
-      return;
-    }
-
-    if (hit) {
-      dragRef.current = {
-        kind: "node",
-        nodeId: hit.node.id,
-        startX: e.clientX,
-        startY: e.clientY,
-        moved: false,
-      };
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-      return;
-    }
-
-    dragRef.current = {
-      kind: "pan",
-      startX: e.clientX,
-      startY: e.clientY,
-      startTx: cameraRef.current.tx,
-      startTy: cameraRef.current.ty,
-      moved: false,
-    };
-    setIsDraggingCanvas(true);
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore
-    }
-  };
-
-  const handlePointerMove = (e: PointerEvent) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const drag = dragRef.current;
-
-    if (drag.kind === "lasso") {
-      setLassoRect({ x0: drag.startX, y0: drag.startY, x1: sx, y1: sy });
-      setHoveredNodeId(null);
-      setTooltipPos(null);
-      return;
-    }
-
-    if (drag.kind === "node") {
-      const distMoved = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
-      if (distMoved > 3) drag.moved = true;
-      if (drag.moved) {
-        const pos = positionsRef.current.get(drag.nodeId);
-        if (pos) {
-          const { tx, ty, scale } = cameraRef.current;
-          if (layoutMode !== "timeline") {
-            pos.x = (sx - tx) / scale;
-          }
-          pos.y = (sy - ty) / scale;
-          pos.pinned = true;
-          scheduleDraw();
-        }
-        setTooltipPos(null);
-      }
-      return;
-    }
-
-    if (drag.kind === "pan") {
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      if (Math.hypot(dx, dy) > 3) drag.moved = true;
-      cameraRef.current.tx = drag.startTx + dx;
-      cameraRef.current.ty = drag.startTy + dy;
-      setTooltipPos(null);
-      scheduleDraw();
-      return;
-    }
-
-    const hit = hitTestNode(e.clientX, e.clientY);
-    if (hit) {
-      setHoveredNodeId(hit.node.id);
-      setTooltipPos({ x: sx, y: sy });
-    } else {
-      setHoveredNodeId((prev) => (prev === null ? null : null));
-      setTooltipPos(null);
-    }
-  };
-
-  const handlePointerUp = (e: PointerEvent) => {
-    const canvas = canvasRef.current;
-    const drag = dragRef.current;
-    dragRef.current = { kind: "none" };
-    setIsDraggingCanvas(false);
-    if (canvas) {
-      try {
-        canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore
-      }
-    }
-
-    if (drag.kind === "lasso" && canvas) {
-      const rect = canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const minX = Math.min(drag.startX, sx);
-      const maxX = Math.max(drag.startX, sx);
-      const minY = Math.min(drag.startY, sy);
-      const maxY = Math.max(drag.startY, sy);
-      setLassoRect(null);
-      if (maxX - minX > 6 && maxY - minY > 6) {
-        const { tx, ty, scale } = cameraRef.current;
-        const captured: string[] = [];
-        for (const node of nodes) {
-          const p = positionsRef.current.get(node.id);
-          if (!p) continue;
-          const nx = p.x * scale + tx;
-          const ny = p.y * scale + ty;
-          if (nx >= minX && nx <= maxX && ny >= minY && ny <= maxY) {
-            captured.push(node.id);
-          }
-        }
-        onSelectNodeSet(captured, drag.additive);
-      }
-      return;
-    }
-
-    if (drag.kind === "node" && !drag.moved) {
-      const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    cy.on("tap", "node", (evt: EventObject) => {
+      const nodeId = evt.target.id();
+      const orig = evt.originalEvent as MouseEvent | undefined;
+      const additive = Boolean(orig && (orig.shiftKey || orig.metaKey || orig.ctrlKey));
       const now = Date.now();
-      const prevClick = lastClickRef.current;
-      if (!additive && prevClick && prevClick.nodeId === drag.nodeId && now - prevClick.ts < 340) {
-        lastClickRef.current = null;
-        const targetNode = nodeById.get(drag.nodeId);
-        if (targetNode) {
-          onDoubleClickNode?.(targetNode);
-        }
+      const prevTap = lastTapRef.current;
+      cy.nodes().unselect();
+      if (!additive && prevTap && prevTap.nodeId === nodeId && now - prevTap.ts < 320) {
+        lastTapRef.current = null;
+        const nodeObj = allNodeByIdRef.current.get(nodeId);
+        if (nodeObj) onDoubleClickNodeRef.current?.(nodeObj);
         return;
       }
-      lastClickRef.current = { nodeId: drag.nodeId, ts: now };
-      onSelectNode(drag.nodeId, additive);
+      lastTapRef.current = { nodeId, ts: now };
+      onSelectNodeRef.current(nodeId, additive);
+    });
+
+    cy.on("tap", (evt: EventObject) => {
+      if (evt.target === cy) {
+        const orig = evt.originalEvent as MouseEvent | undefined;
+        const additive = Boolean(orig && (orig.shiftKey || orig.metaKey || orig.ctrlKey));
+        cy.nodes().unselect();
+        onSelectNodeRef.current(null, additive);
+      }
+    });
+
+    cy.on("boxstart", () => {
+      boxDraftRef.current = [];
+    });
+
+    cy.on("boxselect", "node", (evt: EventObject) => {
+      if (!evt.target.hasClass("is-filtered-out")) {
+        boxDraftRef.current.push(evt.target.id());
+      }
+    });
+
+    cy.on("boxend", () => {
+      window.setTimeout(() => {
+        const currentCy = cyRef.current;
+        if (!currentCy) return;
+        const boxedIds = Array.from(new Set(boxDraftRef.current));
+        boxDraftRef.current = [];
+        if (boxedIds.length > 0) {
+          onSelectNodeSetRef.current(boxedIds, false);
+        }
+        // Clear Cytoscape's internal selection so React `selectedNodeIds` remains single source of truth
+        currentCy.nodes().unselect();
+      }, 0);
+    });
+
+    cy.on("mouseover", "node", (evt: EventObject) => {
+      const nodeId = evt.target.id();
+      setHoveredNodeId(nodeId);
+      const rp = evt.target.renderedPosition();
+      setTooltipPos({ x: rp.x, y: rp.y });
+    });
+
+    cy.on("mouseout", "node", () => {
+      setHoveredNodeId(null);
+      setTooltipPos(null);
+    });
+
+    cy.on("drag", "node", (evt: EventObject) => {
+      const nodeId = evt.target.id();
+      const pos = evt.target.position();
+      const existing = positionsRef.current.get(nodeId);
+      if (existing) {
+        existing.x = pos.x;
+        existing.y = pos.y;
+        existing.pinned = true;
+      }
+    });
+
+    const ro =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(() => {
+            cy.resize();
+            scheduleOverlaySync();
+          })
+        : null;
+    if (ro && wrapRef.current) {
+      ro.observe(wrapRef.current);
+    }
+
+    return () => {
+      if (overlayRafRef.current !== null) {
+        window.cancelAnimationFrame(overlayRafRef.current);
+        overlayRafRef.current = null;
+      }
+      ro?.disconnect();
+      cy.destroy();
+      cyRef.current = null;
+    };
+  }, [scheduleOverlaySync]);
+
+  // Sync Cytoscape stylesheet on Zotero Light / Dark theme switches
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    const palette = readCanvasPalette();
+    cy.style(buildCytoscapeStylesheet(palette));
+  }, [themeKey]);
+
+  // Toggle lasso box-selection vs canvas drag-pan
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.userPanningEnabled(!lassoMode);
+    cy.boxSelectionEnabled(true);
+  }, [lassoMode]);
+
+  // Sync elements & compute layout via `@dagrejs/dagre` (flow) / `d3-force` (force & timeline)
+  const graphSignature = useMemo(
+    () =>
+      `${allNodes.map((n) => `${n.id}:${n.inLibrary ? 1 : 0}:${n.isSeed ? 1 : 0}`).join(",")}|${allEdges.length}`,
+    [allNodes, allEdges],
+  );
+
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+
+    const isNewGraph = lastGraphSignatureRef.current !== graphSignature;
+    const isLayoutSwitch = !isNewGraph && lastLayoutModeRef.current !== layoutMode;
+    lastGraphSignatureRef.current = graphSignature;
+    lastLayoutModeRef.current = layoutMode;
+
+    const computed = computeCitationGraphLayout(allNodes, allEdges, layoutMode, {
+      iterations: layoutMode === "force" ? 180 : undefined,
+    });
+    layoutRef.current = computed;
+    positionsRef.current = computed.positions;
+
+    if (isNewGraph || cy.nodes().length !== allNodes.length) {
+      const nodeDefs: NodeDefinition[] = allNodes.map((node) => {
+        const pos = computed.positions.get(node.id);
+        const radius = pos?.radius ?? 12;
+        const kind = node.isSeed ? "seed" : node.inLibrary ? "inlib" : "missing";
+        const classes: string[] = [];
+        if (prominentLabelIds.has(node.id)) classes.push("is-prominent");
+        if (showAllLabelsRef.current) classes.push("show-all-labels");
+        return {
+          group: "nodes",
+          data: {
+            id: node.id,
+            label: formatNodeShortLabel(node),
+            diameter: Math.round(radius * 2),
+            kind,
+          },
+          position: { x: pos?.x ?? 0, y: pos?.y ?? 0 },
+          classes: classes.join(" "),
+        };
+      });
+
+      const edgeDefs: EdgeDefinition[] = [];
+      for (const edge of allEdges) {
+        if (!allNodeById.has(edge.source) || !allNodeById.has(edge.target)) continue;
+        const isDirect = edge.kind === "cites" || edge.kind === "cited_by";
+        let role: "cites" | "cited_by" | "cite_other" | "related" = "related";
+        if (isDirect) {
+          const srcSeed = seedIdSet.has(edge.source);
+          const tgtSeed = seedIdSet.has(edge.target);
+          if (srcSeed && !tgtSeed) role = "cites";
+          else if (!srcSeed && tgtSeed) role = "cited_by";
+          else role = "cite_other";
+        }
+        edgeDefs.push({
+          group: "edges",
+          data: {
+            id: edge.id,
+            source: edge.source,
+            target: edge.target,
+            kind: edge.kind,
+            role,
+            weight: edge.weight,
+          },
+        });
+      }
+
+      cy.batch(() => {
+        cy.elements().remove();
+        cy.add([...nodeDefs, ...edgeDefs]);
+      });
+
+      cy.resize();
+      const visibleEles = cy.nodes().filter((n) => visibleNodeIdSetRef.current.has(n.id()));
+      cy.fit(visibleEles.length > 0 ? visibleEles : cy.elements(), 54);
+      if (cy.zoom() > 1.35) {
+        cy.zoom({
+          level: 1.35,
+          renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 },
+        });
+      }
+      scheduleOverlaySync();
       return;
     }
 
-    if (drag.kind === "pan" && !drag.moved && !e.shiftKey) {
-      onSelectNode(null, false);
+    if (isLayoutSwitch) {
+      cy.nodes().forEach((ele) => {
+        const targetPos = computed.positions.get(ele.id());
+        if (!targetPos) return;
+        ele.stop(true, false);
+        ele.animate(
+          { position: { x: targetPos.x, y: targetPos.y } },
+          { duration: 280, easing: "ease-out-cubic" },
+        );
+      });
+      window.setTimeout(() => {
+        const currentCy = cyRef.current;
+        if (!currentCy) return;
+        const vis = currentCy.nodes().filter((n) => !n.hasClass("is-filtered-out"));
+        currentCy.animate(
+          {
+            fit: {
+              eles: vis.length > 0 ? vis : currentCy.elements(),
+              padding: 56,
+            },
+          },
+          {
+            duration: 240,
+            easing: "ease-out-cubic",
+            complete: () => scheduleOverlaySync(),
+          },
+        );
+      }, 295);
     }
-  };
+  }, [
+    allNodes,
+    allEdges,
+    allNodeById,
+    seedIdSet,
+    prominentLabelIds,
+    graphSignature,
+    layoutMode,
+    scheduleOverlaySync,
+  ]);
 
-  const hoveredNode = hoveredNodeId ? nodeById.get(hoveredNodeId) ?? null : null;
-  const cursorStyle = lassoMode
-    ? "crosshair"
-    : isDraggingCanvas
-      ? "grabbing"
-      : hoveredNode
-        ? "pointer"
-        : "grab";
+  // Apply filter visibility cleanly without recomputing positions
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    cy.batch(() => {
+      cy.nodes().forEach((n) => {
+        if (visibleNodeIdSet.has(n.id())) n.removeClass("is-filtered-out");
+        else n.addClass("is-filtered-out");
+      });
+      cy.edges().forEach((e) => {
+        if (visibleEdgeIdSet.has(e.id())) e.removeClass("is-filtered-out");
+        else e.addClass("is-filtered-out");
+      });
+    });
+  }, [visibleNodeIdSet, visibleEdgeIdSet]);
 
-  const clampedTooltip = useMemo(() => {
-    if (!hoveredNode || !tooltipPos) return null;
-    const tipW = 300;
-    const tipH = 136;
-    const left = Math.max(12, Math.min(size.width - tipW - 12, tooltipPos.x + 16));
-    const top =
-      tooltipPos.y + 16 + tipH <= size.height - 44
-        ? tooltipPos.y + 16
-        : Math.max(12, tooltipPos.y - tipH - 14);
-    return { left, top };
-  }, [hoveredNode, tooltipPos, size.width, size.height]);
+  // Apply active / selected / hover ego-network directional highlighting
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy) return;
+    const focusId = hoveredNodeId ?? activeNodeId;
+
+    cy.batch(() => {
+      cy.elements().removeClass(
+        "is-active is-hovered is-selected is-neighbor is-dimmed focus-cites focus-cited-by focus-related",
+      );
+
+      for (const sid of selectedNodeIds) {
+        const el = cy.getElementById(sid);
+        if (el.nonempty()) el.addClass("is-selected");
+      }
+      if (activeNodeId) {
+        const el = cy.getElementById(activeNodeId);
+        if (el.nonempty()) el.addClass("is-active");
+      }
+      if (hoveredNodeId) {
+        const el = cy.getElementById(hoveredNodeId);
+        if (el.nonempty()) el.addClass("is-hovered");
+      }
+
+      if (focusId) {
+        const focusEl = cy.getElementById(focusId);
+        if (focusEl.nonempty() && !focusEl.hasClass("is-filtered-out")) {
+          const connectedEdges = focusEl.connectedEdges().filter((e) => !e.hasClass("is-filtered-out"));
+          const neighborNodes = connectedEdges
+            .connectedNodes()
+            .filter((n) => n.id() !== focusId && !n.hasClass("is-filtered-out"));
+
+          neighborNodes.addClass("is-neighbor");
+
+          connectedEdges.forEach((edge) => {
+            const role = String(edge.data("role") ?? "");
+            if (role === "related") {
+              edge.addClass("focus-related");
+            } else if (edge.source().id() === focusId) {
+              // Direct citation edges are always oriented citing -> cited
+              edge.addClass("focus-cites");
+            } else {
+              edge.addClass("focus-cited-by");
+            }
+          });
+
+          const keepIds = new Set<string>([focusId, ...selectedNodeIds]);
+          neighborNodes.forEach((n) => {
+            keepIds.add(n.id());
+          });
+          const keepEdgeIds = new Set<string>();
+          connectedEdges.forEach((e) => {
+            keepEdgeIds.add(e.id());
+          });
+
+          cy.nodes().forEach((n) => {
+            if (!keepIds.has(n.id())) n.addClass("is-dimmed");
+          });
+          cy.edges().forEach((e) => {
+            if (!keepEdgeIds.has(e.id())) e.addClass("is-dimmed");
+          });
+        }
+      }
+    });
+  }, [activeNodeId, hoveredNodeId, selectedNodeIds, visibleNodeIdSet, visibleEdgeIdSet]);
+
+  // Expose imperative camera controls to GraphApp HUD
+  useEffect(() => {
+    if (!controlRef) return;
+    controlRef.current = {
+      zoomIn: () => {
+        const cy = cyRef.current;
+        if (!cy) return;
+        const next = Math.min(3.0, cy.zoom() * 1.24);
+        cy.animate(
+          { zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } } },
+          { duration: 200, easing: "ease-out-cubic" },
+        );
+      },
+      zoomOut: () => {
+        const cy = cyRef.current;
+        if (!cy) return;
+        const next = Math.max(0.2, cy.zoom() * 0.8);
+        cy.animate(
+          { zoom: { level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } } },
+          { duration: 200, easing: "ease-out-cubic" },
+        );
+      },
+      fitToView: (animated = true) => {
+        const cy = cyRef.current;
+        if (!cy) return;
+        const vis = cy.nodes().filter((n) => !n.hasClass("is-filtered-out"));
+        const target = vis.length > 0 ? vis : cy.elements();
+        if (animated) {
+          cy.animate({ fit: { eles: target, padding: 54 } }, { duration: 260, easing: "ease-out-cubic" });
+        } else {
+          cy.fit(target, 54);
+          scheduleOverlaySync();
+        }
+      },
+      focusNode: (nodeId: string) => {
+        const cy = cyRef.current;
+        if (!cy) return;
+        const el = cy.getElementById(nodeId);
+        if (el.empty()) return;
+        const targetZoom = Math.max(cy.zoom(), 1.05);
+        cy.animate(
+          { center: { eles: el }, zoom: targetZoom },
+          { duration: 240, easing: "ease-out-cubic" },
+        );
+      },
+    };
+  }, [controlRef, scheduleOverlaySync]);
+
+  const hoveredNode = hoveredNodeId ? allNodeById.get(hoveredNodeId) ?? null : null;
+  const layout = layoutRef.current;
+
+  const hoverDirectionTag = useMemo(() => {
+    if (!hoveredNode || hoveredNode.isSeed) return null;
+    const isRef = hoveredNode.relations.includes("reference");
+    const isCit = hoveredNode.relations.includes("citation");
+    if (isRef && isCit) return `${t("graph.tooltipRelRef")} · ${t("graph.tooltipRelCitedBy")}`;
+    if (isRef) return t("graph.tooltipRelRef");
+    if (isCit) return t("graph.tooltipRelCitedBy");
+    return t("graph.tooltipRelRelated");
+  }, [hoveredNode, t]);
 
   return (
-    <div ref={wrapRef} class="prism-graph-canvas-wrap">
-      <canvas
-        ref={canvasRef}
-        class="prism-graph-canvas"
-        style={{ width: `${size.width}px`, height: `${size.height}px`, cursor: cursorStyle }}
-        onWheel={handleWheel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={() => {
-          if (dragRef.current.kind === "none") {
-            setHoveredNodeId(null);
-            setTooltipPos(null);
-          }
-        }}
-      />
+    <div
+      ref={wrapRef}
+      class={`prism-graph-canvas-wrap ${lassoMode ? "is-lasso" : ""}`}
+      data-layout-mode={layoutMode}
+    >
+      {/* Subtle Background Grid */}
+      <div class="prism-graph-bg-pattern" aria-hidden="true" />
 
-      {hoveredNode && clampedTooltip && (
+      {/* Cytoscape.js Mount Container */}
+      <div ref={cyContainerRef} class="prism-graph-cy-container" />
+
+      {/* Citation Flow Directional Column Headers (Left: References | Center: Seed | Right: Cited By) */}
+      {layoutMode === "flow" && layout?.flowZones && (
+        <div class="prism-graph-flow-zones" aria-hidden="true">
+          {typeof layout.flowZones.referencesX === "number" && (
+            <div
+              class="prism-graph-flow-pill is-refs"
+              style={{
+                left: `${Math.max(108, Math.min(viewport.width - 108, layout.flowZones.referencesX * viewport.zoom + viewport.panX))}px`,
+              }}
+            >
+              <span>← {t("graph.zoneReferences")}</span>
+            </div>
+          )}
+          <div
+            class="prism-graph-flow-pill is-seed"
+            style={{
+              left: `${Math.max(70, Math.min(viewport.width - 70, layout.flowZones.seedX * viewport.zoom + viewport.panX))}px`,
+            }}
+          >
+            <span>◆ {t("graph.zoneSeed")}</span>
+          </div>
+          {typeof layout.flowZones.citationsX === "number" && (
+            <div
+              class="prism-graph-flow-pill is-cits"
+              style={{
+                left: `${Math.max(108, Math.min(viewport.width - 108, layout.flowZones.citationsX * viewport.zoom + viewport.panX))}px`,
+              }}
+            >
+              <span>{t("graph.zoneCitedBy")} →</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Timeline Year Guides & Sticky Bottom Axis */}
+      {layoutMode === "timeline" && layout?.timelineTicks && (
+        <>
+          <div class="prism-graph-timeline-guides" aria-hidden="true">
+            <span class="prism-graph-timeline-dir is-older">← {t("graph.timelineOlder")}</span>
+            <span class="prism-graph-timeline-dir is-newer">{t("graph.timelineNewer")} →</span>
+            {layout.timelineTicks.map((tick) => {
+              const sx = tick.x * viewport.zoom + viewport.panX;
+              if (sx < -20 || sx > viewport.width + 20) return null;
+              return (
+                <div
+                  key={tick.year}
+                  class="prism-graph-timeline-line"
+                  style={{ left: `${sx}px` }}
+                />
+              );
+            })}
+          </div>
+          <div class="prism-graph-timeline-axis" aria-hidden="true">
+            {layout.timelineTicks.map((tick) => {
+              const sx = tick.x * viewport.zoom + viewport.panX;
+              if (sx < 14 || sx > viewport.width - 14) return null;
+              return (
+                <span
+                  key={tick.year}
+                  class="prism-graph-timeline-tick"
+                  style={{ left: `${sx}px` }}
+                >
+                  {tick.label}
+                </span>
+              );
+            })}
+            {typeof layout.undatedColumnX === "number" &&
+              (() => {
+                const ux = layout.undatedColumnX * viewport.zoom + viewport.panX;
+                if (ux < 18 || ux > viewport.width - 18) return null;
+                return (
+                  <span class="prism-graph-timeline-tick" style={{ left: `${ux}px` }}>
+                    {t("graph.undated")}
+                  </span>
+                );
+              })()}
+          </div>
+        </>
+      )}
+
+      {/* Hover Tooltip */}
+      {hoveredNode && tooltipPos && (
         <div
           class="prism-graph-tooltip"
-          style={{ left: `${clampedTooltip.left}px`, top: `${clampedTooltip.top}px` }}
-          role="tooltip"
+          style={{
+            left: `${Math.min(Math.max(12, tooltipPos.x + 16), Math.max(12, viewport.width - 304))}px`,
+            top: `${Math.min(Math.max(12, tooltipPos.y - 12), Math.max(12, viewport.height - 134))}px`,
+          }}
         >
+          <div class="prism-graph-tooltip-title">{hoveredNode.title}</div>
+          <div class="prism-graph-tooltip-meta">
+            {hoveredNode.authors.length > 0 && (
+              <span>{hoveredNode.authors.slice(0, 2).join(", ")}</span>
+            )}
+            {hoveredNode.year && <span>{hoveredNode.year}</span>}
+            {hoveredNode.venue && <span>{hoveredNode.venue}</span>}
+            {typeof hoveredNode.citationCount === "number" && (
+              <span>
+                {t("graph.citationsCount", {
+                  count: hoveredNode.citationCount.toLocaleString(),
+                })}
+              </span>
+            )}
+          </div>
           <div class="prism-graph-tooltip-badges">
             {hoveredNode.isSeed && (
               <span class="prism-graph-pill is-seed">{t("graph.badgeSeed")}</span>
             )}
-            <span class={`prism-graph-pill ${hoveredNode.inLibrary ? "is-inlib" : "is-missing"}`}>
-              {hoveredNode.inLibrary ? t("graph.badgeInLibrary") : t("graph.badgeMissing")}
-            </span>
-            {hoveredNode.openAccessPdfUrl && (
-              <span class="prism-graph-pill is-oa">{t("graph.oaPdfBadge")}</span>
-            )}
-            {typeof hoveredNode.year === "number" && (
-              <span class="prism-graph-tooltip-year">{hoveredNode.year}</span>
-            )}
-          </div>
-          <div class="prism-graph-tooltip-title">{hoveredNode.title}</div>
-          {hoveredNode.authors.length > 0 && (
-            <div class="prism-graph-tooltip-meta">
-              {hoveredNode.authors.slice(0, 3).join(", ")}
-              {hoveredNode.authors.length > 3 ? " et al." : ""}
-            </div>
-          )}
-          <div class="prism-graph-tooltip-foot">
-            {hoveredNode.venue && <span class="prism-graph-tooltip-venue">{hoveredNode.venue}</span>}
-            {typeof hoveredNode.citationCount === "number" && (
-              <span>
-                {t("graph.citationsCount", { count: hoveredNode.citationCount.toLocaleString() })}
+            {hoverDirectionTag && (
+              <span
+                class={`prism-graph-pill ${
+                  hoveredNode.relations.includes("reference") &&
+                  !hoveredNode.relations.includes("citation")
+                    ? "is-ref"
+                    : hoveredNode.relations.includes("citation") &&
+                        !hoveredNode.relations.includes("reference")
+                      ? "is-cit"
+                      : "is-related"
+                }`}
+              >
+                {hoverDirectionTag}
               </span>
             )}
+            <span
+              class={`prism-graph-pill ${hoveredNode.inLibrary ? "is-inlib" : "is-missing"}`}
+            >
+              {hoveredNode.inLibrary ? t("graph.badgeInLibrary") : t("graph.badgeMissing")}
+            </span>
           </div>
-          <div class="prism-graph-tooltip-hint">{t("graph.tooltipHint")}</div>
         </div>
       )}
     </div>

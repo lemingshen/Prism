@@ -764,6 +764,9 @@ export function normalizeCrossrefWork(raw: unknown): {
 function computeStats(nodes: CitationGraphNode[], edges: CitationGraphEdge[]): CitationGraphStats {
   let inLibraryCount = 0;
   let missingCount = 0;
+  let referencesCount = 0;
+  let citationsCount = 0;
+  let relatedCount = 0;
   let minYear: number | undefined;
   let maxYear: number | undefined;
   let maxCitations = 0;
@@ -771,6 +774,17 @@ function computeStats(nodes: CitationGraphNode[], edges: CitationGraphEdge[]): C
   for (const n of nodes) {
     if (n.inLibrary) inLibraryCount += 1;
     else missingCount += 1;
+    if (!n.isSeed) {
+      if (n.relations.includes("reference")) referencesCount += 1;
+      if (n.relations.includes("citation")) citationsCount += 1;
+      if (
+        (n.relations.includes("related") || n.relations.includes("local")) &&
+        !n.relations.includes("reference") &&
+        !n.relations.includes("citation")
+      ) {
+        relatedCount += 1;
+      }
+    }
     if (typeof n.year === "number" && Number.isFinite(n.year)) {
       if (minYear === undefined || n.year < minYear) minYear = n.year;
       if (maxYear === undefined || n.year > maxYear) maxYear = n.year;
@@ -785,6 +799,9 @@ function computeStats(nodes: CitationGraphNode[], edges: CitationGraphEdge[]): C
     totalEdges: edges.length,
     inLibraryCount,
     missingCount,
+    referencesCount,
+    citationsCount,
+    relatedCount,
     minYear,
     maxYear,
     maxCitations,
@@ -1047,6 +1064,24 @@ export function buildGraphFromExternalNeighborhood(input: {
       kind === "related" ||
       kind === "local_similarity";
     const [a, b] = undirected && source > target ? [target, source] : [source, target];
+    // Prevent duplicate parallel direct citation edges (`cites` + `cited_by`) for the exact same (citing -> cited) pair
+    if (kind === "cites") {
+      const existingCitedBy = edgesByKey.get(`${a}|${b}|cited_by`);
+      if (existingCitedBy) {
+        existingCitedBy.weight = Math.min(10, existingCitedBy.weight + weight);
+        return;
+      }
+    } else if (kind === "cited_by") {
+      const existingCitesKey = `${a}|${b}|cites`;
+      const existingCites = edgesByKey.get(existingCitesKey);
+      if (existingCites) {
+        edgesByKey.delete(existingCitesKey);
+        existingCites.kind = "cited_by";
+        existingCites.weight = Math.min(10, existingCites.weight + weight);
+        edgesByKey.set(`${a}|${b}|cited_by`, existingCites);
+        return;
+      }
+    }
     const key = `${a}|${b}|${kind}`;
     const existing = edgesByKey.get(key);
     if (existing) {
@@ -1201,9 +1236,46 @@ export function buildGraphFromExternalNeighborhood(input: {
 
   let keptNodes = allNodes;
   if (allNodes.length > maxNodes) {
-    keptNodes = [...allNodes]
-      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.title.localeCompare(b.title))
-      .slice(0, maxNodes);
+    // Direction-balanced pruning: always keep all seeds, and reserve balanced slots for BOTH
+    // References ("what the paper cites") and Citations ("what papers cite this paper") so
+    // high-citation classics never starve out newer forward-citing papers.
+    const byScoreDesc = (a: CitationGraphNode, b: CitationGraphNode) =>
+      (b.score ?? 0) - (a.score ?? 0) || a.title.localeCompare(b.title);
+
+    const chosen: CitationGraphNode[] = [];
+    const chosenIds = new Set<string>();
+    const addNode = (n: CitationGraphNode) => {
+      if (chosenIds.has(n.id) || chosen.length >= maxNodes) return;
+      chosenIds.add(n.id);
+      chosen.push(n);
+    };
+
+    const seedList = allNodes.filter((n) => n.isSeed).sort(byScoreDesc);
+    for (const s of seedList) addNode(s);
+
+    const nonSeedBudget = Math.max(0, maxNodes - chosen.length);
+    const refQuota = Math.floor(nonSeedBudget * 0.42);
+    const citQuota = Math.floor(nonSeedBudget * 0.42);
+
+    const refCandidates = allNodes
+      .filter((n) => !n.isSeed && n.relations.includes("reference"))
+      .sort(byScoreDesc);
+    const citCandidates = allNodes
+      .filter((n) => !n.isSeed && n.relations.includes("citation"))
+      .sort(byScoreDesc);
+
+    for (const r of refCandidates.slice(0, refQuota)) addNode(r);
+    for (const c of citCandidates.slice(0, citQuota)) addNode(c);
+
+    // Fill any remaining slots across all remaining candidates by overall score
+    if (chosen.length < maxNodes) {
+      const remaining = allNodes.filter((n) => !chosenIds.has(n.id)).sort(byScoreDesc);
+      for (const n of remaining) {
+        if (chosen.length >= maxNodes) break;
+        addNode(n);
+      }
+    }
+    keptNodes = chosen;
   }
   const keptIdSet = new Set(keptNodes.map((n) => n.id));
 
@@ -1535,7 +1607,7 @@ export function buildGraphCacheKey(
       return `${s.itemKey}:${doi ?? title}`;
     })
     .sort();
-  return `v1:${mode}:${parts.join("|")}`;
+  return `v2:${mode}:${parts.join("|")}`;
 }
 
 export function createEmptyGraphCacheStore(): CitationGraphCacheStore {

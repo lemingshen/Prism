@@ -35,3 +35,4 @@ Real Zotero screenshots (`.png`, `.jpg`, `.webp`, `.gif`) live in `docs/docs/pub
 | 25 | `configure-local-remote-MCP` | Skills & MCP §5 | **Settings → MCP & Web** Inbound Local MCP Server & External MCP Servers |
 | 26 | `semantic-index` | Privacy & Sync §1 | **Settings → Semantic Index** Tier 1 & Tier 2 local vector index |
 | 27 | `privacy-guardrail` | Privacy & Sync §2 | **Settings → Spend & Privacy** Local-Only Privacy Guardrail |
+| 28 | `buy-me-a-coffee` | Homepage Support Card, Feedback Guide & README | Buy Me a Coffee QR code (`buymeacoffee.com/lemingshen`) |

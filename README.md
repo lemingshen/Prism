@@ -33,6 +33,9 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/github/license/lemingshen/Prism?style=flat-square&color=6366F1" alt="MIT License" />
   </a>
+  <a href="https://buymeacoffee.com/lemingshen">
+    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=000000" alt="Buy Me a Coffee" />
+  </a>
 </p>
 
 <p>
@@ -43,6 +46,8 @@
   <a href="./CHANGELOG.md"><strong>📋 Changelog</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/lemingshen/Prism/issues"><strong>💬 Feedback & Issues</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#-support-prism"><strong>☕ Buy Me a Coffee</strong></a>
 </p>
 
 <p>
@@ -96,7 +101,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/citation-graph.png" alt="Interactive Citation and Related-Work Graph Window" width="100%" />
       <p><strong>🕸️ Interactive Citation &amp; Related-Work Graph</strong><br />
-      Explore backward references, forward citations, and co-citation clusters (OpenAlex + Semantic Scholar, or 100% offline Local Library mode) with <strong>Force Cluster</strong> &amp; <strong>Timeline</strong> layouts, Inspector, and 1-click OA import.</p>
+      Explore both <strong>References (what a paper cites)</strong> and <strong>Cited By (papers citing it)</strong> plus co-citation clusters across <strong>OpenAlex + Crossref + OpenCitations + Semantic Scholar</strong> (or 100% offline Local Library mode) on an offline <strong>Cytoscape.js</strong> canvas with <strong>Citation Flow</strong> (Dagre), <strong>Force Cluster</strong> (<code>d3-force</code>), and <strong>Timeline</strong> layouts, split Inspector sections, and 1-click OA import.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/contradiction-radar.png" alt="Cross-Paper Contradiction and Consensus Radar" width="100%" />
@@ -191,7 +196,7 @@
 - **Queued, Concurrent & Resilient Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode. Non-blocking async loading and coalesced stream updates keep Zotero smooth across rapid paper switches and concurrent multi-chat streams, with automatic recovery from transient mid-stream connection drops.
 
 ### 📚 Deep Reading, Synthesis, Graph & Academic Writing
-- **Interactive Citation & Related-Work Graph Window:** Launch a dedicated interactive graph from the toolbar, `/graph`, Library right-click (**Prism Actions ▸ Open Citation Graph**), or Collection right-click seeded with 1–10 papers or a collection. Explore **Refs & Citations** and **Related / Co-Cite** clusters (OpenAlex + Semantic Scholar, 7-day local cache) or **100% offline Local Library Only** mode (auto-enforced by Privacy Guardrails) with **Force Cluster** and **Timeline (Year)** layouts, marquee lasso selection, live filters, cached Prism Brief inspection, and 1-click **Compare in Prism**, **Extraction Matrix**, and atomic **Import to Zotero** (with OA PDF & Undo).
+- **Interactive Citation & Related-Work Graph Window:** Launch a dedicated interactive graph from the toolbar, `/graph`, Library right-click (**Prism Actions ▸ Open Citation Graph**), or Collection right-click seeded with 1–10 papers or a collection. Powered offline by **Cytoscape.js**, **Dagre**, and **`d3-force`**, with per-direction multi-source backfill (**OpenAlex + Crossref + OpenCitations + Semantic Scholar**, 7-day local cache) and direction-balanced pruning so both **References (what the paper cites)** and **Cited By (papers citing it)** stay balanced and visible (or **100% offline Local Library Only** mode auto-enforced by Privacy Guardrails). Switch smoothly between **Citation Flow** (References ← Seed → Cited By), **Force Cluster**, and **Timeline (Year)** layouts with color-coded directional arrows, live direction counts, split **References / Cited By** Inspector sections, cached Prism Briefs, marquee lasso selection, and 1-click **Compare in Prism**, **Extraction Matrix**, and atomic **Import to Zotero** (with OA PDF & Undo).
 - **Cross-Paper Contradiction & Consensus Radar:** Synthesize 2–30 papers or an entire collection (`/contradictions`, Library/Collection right-click, or **Detect Contradictions** inside the Extraction Matrix) into collapsible **Direct Contradiction**, **Conditional Divergence**, and **Consensus** cards backed by strict verbatim PDF page-citation verification, clickable page-jump chips, 1-click **Draft Related Work / Discussion** paragraphs (with Overleaf LaTeX, Obsidian/Pandoc, BibTeX & Markdown copy), `.md` / `.docx` / Zotero Note export, and cross-device chat sync.
 - **Persistent Prism Brief in Zotero's Item Info Pane:** A native collapsible card right inside Zotero's right-hand Item Info pane summarizing **Problem**, **Method**, **Key Results**, and **Limitations** — synced across devices via Zotero Data Sync with stale-PDF detection, 1-click **`Ask Follow-Up in Prism`**, and fail-closed Privacy Guardrails.
 - **Automatic Vision OCR & Selectable Embedded PDF Text:** Detects scanned or garbled-math PDFs automatically (`< 5 ms`), transcribes pages into cached Markdown + LaTeX via your cloud or local Vision model (with pause/resume & cost preview), and embeds an invisible, selectable, copyable Unicode text layer directly into the PDF across 14+ scripts (Latin, CJK, vertical Japanese, Korean, Cyrillic, Greek, Devanagari, Thai, and RTL Arabic/Hebrew BiDi) so native Zotero highlighting and citation jumps work seamlessly.
@@ -287,11 +292,36 @@ npm run dev          # Launch Zotero dev sandbox with hot reload
 
 ---
 
+## ☕ Support Prism
+
+<div align="center">
+
+**Prism** is 100% free, open-source (MIT), zero-telemetry, and independently built for Zotero researchers.  
+If Prism saves you hours of reading, synthesizing, and writing, you can support ongoing development by buying me a coffee!
+
+<p>
+  <a href="https://buymeacoffee.com/lemingshen">
+    <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-buymeacoffee.com%2Flemingshen-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000" alt="Buy Me a Coffee — buymeacoffee.com/lemingshen" />
+  </a>
+</p>
+
+<p>
+  <a href="https://buymeacoffee.com/lemingshen">
+    <img src="docs/docs/public/images/buy-me-a-coffee.png" alt="Buy Me a Coffee QR Code (buymeacoffee.com/lemingshen)" width="180" />
+  </a>
+</p>
+
+<p><sub>Scan the QR code or visit <a href="https://buymeacoffee.com/lemingshen"><strong>buymeacoffee.com/lemingshen</strong></a></sub></p>
+
+</div>
+
+---
+
 <div align="center">
 
 If **Prism** makes reading and writing research faster, consider giving the repo a ⭐ on GitHub!
 
-[📖 Read the Full Guide](https://lemingshen.github.io/Prism/) · [⬇ Download Latest Release](https://github.com/lemingshen/Prism/releases/latest) · [🐛 Report an Issue](https://github.com/lemingshen/Prism/issues)
+[📖 Read the Full Guide](https://lemingshen.github.io/Prism/) · [⬇ Download Latest Release](https://github.com/lemingshen/Prism/releases/latest) · [🐛 Report an Issue](https://github.com/lemingshen/Prism/issues) · [☕ Buy Me a Coffee](https://buymeacoffee.com/lemingshen)
 
 MIT License © [lemingshen](./LICENSE)
 

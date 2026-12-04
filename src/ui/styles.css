@@ -19991,6 +19991,221 @@ mark.prism-inchat-find-mark.is-active {
   border: 1.3px dashed #64748b;
 }
 
+.prism-graph-legend-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--prism-border-strong);
+}
+
+.prism-graph-edge-swatch {
+  width: 16px;
+  height: 2.5px;
+  border-radius: 999px;
+  display: inline-block;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.prism-graph-edge-swatch.is-cites {
+  background: #3b82f6;
+}
+
+.prism-graph-edge-swatch.is-citedby {
+  background: #f59e0b;
+}
+
+.prism-graph-edge-swatch.is-related {
+  background: repeating-linear-gradient(
+    90deg,
+    #8b5cf6 0 4px,
+    transparent 4px 7px
+  );
+}
+
+.prism-graph-dir-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.prism-graph-dir-dot.is-ref {
+  background: #3b82f6;
+}
+
+.prism-graph-dir-dot.is-cit {
+  background: #f59e0b;
+}
+
+.prism-graph-dir-dot.is-rel {
+  background: #8b5cf6;
+}
+
+.prism-graph-pill.is-ref {
+  background: color-mix(in srgb, #3b82f6 16%, var(--prism-surface));
+  color: #2563eb;
+}
+
+:root[data-color-scheme="dark"] .prism-graph-pill.is-ref {
+  color: #60a5fa;
+}
+
+.prism-graph-pill.is-cit {
+  background: color-mix(in srgb, #f59e0b 16%, var(--prism-surface));
+  color: #b45309;
+}
+
+:root[data-color-scheme="dark"] .prism-graph-pill.is-cit {
+  color: #fbbf24;
+}
+
+.prism-graph-pill.is-related {
+  background: color-mix(in srgb, #8b5cf6 16%, var(--prism-surface));
+  color: #7c3aed;
+}
+
+:root[data-color-scheme="dark"] .prism-graph-pill.is-related {
+  color: #a78bfa;
+}
+
+.prism-graph-cy-container {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.prism-graph-bg-pattern {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background-color: #f6f8fb;
+  background-image: radial-gradient(rgba(100, 116, 139, 0.22) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+:root[data-color-scheme="dark"] .prism-graph-bg-pattern {
+  background-color: #191b20;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+}
+
+.prism-graph-flow-zones {
+  position: absolute;
+  top: 10px;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 14;
+  pointer-events: none;
+}
+
+.prism-graph-flow-pill {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3.5px 10px;
+  border-radius: 999px;
+  font-size: calc(10.8px * var(--prism-ui-scale));
+  font-weight: 650;
+  white-space: nowrap;
+  border: 1px solid var(--prism-border-strong);
+  background: color-mix(in srgb, var(--prism-card-bg) 92%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+
+.prism-graph-flow-pill.is-refs {
+  color: #2563eb;
+  border-color: color-mix(in srgb, #3b82f6 38%, var(--prism-border-strong));
+}
+
+:root[data-color-scheme="dark"] .prism-graph-flow-pill.is-refs {
+  color: #60a5fa;
+}
+
+.prism-graph-flow-pill.is-seed {
+  color: var(--prism-accent-text);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-graph-flow-pill.is-cits {
+  color: #b45309;
+  border-color: color-mix(in srgb, #f59e0b 40%, var(--prism-border-strong));
+}
+
+:root[data-color-scheme="dark"] .prism-graph-flow-pill.is-cits {
+  color: #fbbf24;
+}
+
+.prism-graph-timeline-guides {
+  position: absolute;
+  inset: 0 0 34px 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.prism-graph-timeline-line {
+  position: absolute;
+  top: 26px;
+  bottom: 0;
+  width: 1px;
+  border-left: 1px dashed rgba(100, 116, 139, 0.24);
+}
+
+.prism-graph-timeline-dir {
+  position: absolute;
+  top: 8px;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-muted);
+}
+
+.prism-graph-timeline-dir.is-older {
+  left: 14px;
+}
+
+.prism-graph-timeline-dir.is-newer {
+  right: 14px;
+}
+
+.prism-graph-timeline-axis {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 34px;
+  z-index: 14;
+  pointer-events: none;
+  border-top: 1px solid var(--prism-border-strong);
+  background: color-mix(in srgb, var(--prism-card-bg) 92%, transparent);
+  overflow: hidden;
+}
+
+.prism-graph-timeline-tick {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: calc(10.8px * var(--prism-ui-scale));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--prism-text-secondary);
+  background: var(--prism-surface);
+  border: 1px solid var(--prism-border);
+}
+
+.prism-graph-neighbor-empty {
+  font-size: calc(11.3px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  padding: 4px 2px;
+  line-height: 1.45;
+}
+
 /* Floating Canvas Controls HUD (bottom-right) */
 .prism-graph-hud {
   position: absolute;

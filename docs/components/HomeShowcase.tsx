@@ -2,6 +2,7 @@ import { withBase } from "@rspress/core/runtime";
 import type { JSX } from "react";
 import type { DocLang } from "./DocFlagIcons";
 import { DocScreenshot } from "./DocScreenshot";
+import { SupportCard } from "./SupportCard";
 
 declare const __PRISM_VERSION__: string;
 
@@ -212,9 +213,9 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "Explore references, citations & co-citation clusters visually",
         desc: "Seed the dedicated Citation & Related-Work Graph window with 1–10 papers or any collection to map foundational references, forward citations, and missing literature—without paid graph subscriptions.",
         points: [
-          "Force Cluster & Timeline (Year) layouts with zoom, pan, filters & marquee lasso multi-selection",
-          "Free OpenAlex + Semantic Scholar neighborhoods (7-day cache) or 100% offline Local Library mode enforced by Privacy Guardrails",
-          "Inspect abstracts & cached Prism Briefs and launch Compare, Matrix, or atomic OA PDF Import in one click",
+          "Citation Flow (References ← Seed → Cited By via Dagre), Force Cluster & Timeline (d3-force) on an offline Cytoscape.js canvas with color-coded arrows",
+          "Bidirectional OpenAlex + Crossref + OpenCitations + Semantic Scholar backfill (7-day cache) or 100% offline Local Library mode enforced by Privacy Guardrails",
+          "Split References & Cited By Inspector with cached Prism Briefs, marquee lasso selection, and 1-click Compare, Matrix, or atomic OA PDF Import",
         ],
         link: "/guide/synthesis-and-writing",
         linkLabel: "Explore Citation Graph →",
@@ -413,9 +414,9 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "可视化探索参考文献、后续引用与共被引集群",
         desc: "从 1–10 篇种子论文或整个分类启动独立引文与相关文献图谱窗口，直观梳理奠基工作、最新跟进与尚未入库的遗漏文献——零付费订阅。",
         points: [
-          "力导向聚类与年份时间轴双布局，支持缩放、多维筛选与套索框选多选",
-          "免密钥 OpenAlex + Semantic Scholar 邻域（7 天缓存），涉密文献由隐私护栏自动切换 100% 离线本地库模式",
-          "右侧详情面板即刻查看摘要与已缓存 Prism 速览，一键对比、加入矩阵或原子撤销导入 OA PDF",
+          "引文脉络（Dagre 左参考文献 ← 种子 → 右施引文献）、力导向聚类与年份时间轴（d3-force）三布局，基于离线 Cytoscape.js 彩色方向箭头渲染",
+          "免密钥 OpenAlex + Crossref + OpenCitations + Semantic Scholar 双向补全（7 天缓存），涉密文献由隐私护栏自动切换 100% 离线本地库模式",
+          "详情面板分栏展示「参考文献」与「施引文献」及已缓存 Prism 速览，支持套索多选与一键对比、加入矩阵或撤销导入 OA PDF",
         ],
         link: "/zh-CN/guide/synthesis-and-writing",
         linkLabel: "探索引文图谱 →",
@@ -606,9 +607,9 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "視覺化探索參考文獻、後續引用與共被引叢集",
         desc: "從 1–10 篇種子論文或整個分類啟動獨立引文與相關文獻圖譜視窗，一眼梳理奠基文獻、最新跟進與尚未入庫的候選論文——零付費訂閱。",
         points: [
-          "力導向聚類與年份時間軸雙佈局，支援縮放、多維篩選與套索框選多選",
-          "免金鑰 OpenAlex + Semantic Scholar 鄰域（7 天快取），機密文獻由私隱護欄自動切換 100% 離線本機庫模式",
-          "右側詳情檢視面板即時查閱摘要與快取 Prism 速覽，一鍵對比、加入矩陣或支援復原匯入 OA PDF",
+          "引文脈絡（Dagre 左參考文獻 ← 種子 → 右施引文獻）、力導向聚類與年份時間軸（d3-force）三佈局，基於離線 Cytoscape.js 彩色方向箭頭渲染",
+          "免金鑰 OpenAlex + Crossref + OpenCitations + Semantic Scholar 雙向補全（7 天快取），機密文獻由私隱護欄自動切換 100% 離線本機庫模式",
+          "詳情面板分欄顯示「參考文獻」與「施引文獻」及快取 Prism 速覽，支援套索多選與一鍵對比、加入矩陣或復原匯入 OA PDF",
         ],
         link: "/zh-HK/guide/synthesis-and-writing",
         linkLabel: "探索引文圖譜 →",
@@ -801,9 +802,9 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "参考文献・被引用・共引用クラスターを視覚的に探索",
         desc: "1〜10 本のシード論文やコレクションから専用の引用・関連論文グラフを起動。重要先行研究・後続引用・未所蔵論文を無料かつ直感的に俯瞰できます。",
         points: [
-          "力学クラスター＆年表（出版年）レイアウト、検索・フィルター・投げ縄複数選択に対応",
-          "無料 OpenAlex + Semantic Scholar 連携（7 日キャッシュ）、機密論文時はプライバシー保護により 100% オフラインへ自動切替",
-          "インスペクターで要旨やキャッシュ済みブリーフを確認し、比較・マトリクス追加・Undo 付き OA PDF インポートへ即接続",
+          "引用フロー（Dagre で左に参考文献 ← 起点 → 右に被引用）・力学クラスター・年表（d3-force）の 3 レイアウトをオフライン Cytoscape.js＋色分け矢印で描画",
+          "無料 OpenAlex + Crossref + OpenCitations + Semantic Scholar の双方向補完（7 日キャッシュ）、機密論文時はプライバシー保護で 100% オフラインへ自動切替",
+          "インスペクターで参考文献と被引用論文を分けて表示し、キャッシュ済みブリーフ確認から比較・マトリクス・Undo 付き OA PDF インポートへ即接続",
         ],
         link: "/ja-JP/guide/synthesis-and-writing",
         linkLabel: "引用グラフを見る →",
@@ -996,9 +997,9 @@ const COPY: Record<HomeLang, HomeCopy> = {
         title: "참고문헌·후속 인용·동시인용 클러스터를 한눈에 탐색",
         desc: "1~10편의 시드 논문이나 컬렉션으로 전용 인용 및 관련 논문 그래프 창을 열어 핵심 선행 연구, 후속 인용, 미보유 문헌을 유료 구독 없이 탐색하세요.",
         points: [
-          "포스 클러스터 및 연도 타임라인 레이아웃, 실시간 필터링, 올가미 다중 선택 지원",
-          "무키 OpenAlex + Semantic Scholar(7일 캐시) 및 개인정보 가드레일 자동 연동 100% 오프라인 로컬 모드",
-          "인스펙터에서 초록·캐시된 브리프를 확인하고 비교·매트릭스 추가·Undo 지원 OA PDF 가져오기를 원클릭 실행",
+          "인용 흐름(Dagre: 좌측 참고문헌 ← 시드 → 우측 후속 인용), 포스 클러스터, 연도 타임라인(d3-force) 3종 레이아웃과 오프라인 Cytoscape.js 색상 화살표",
+          "무키 OpenAlex + Crossref + OpenCitations + Semantic Scholar 양방향 보완(7일 캐시) 및 개인정보 가드레일 자동 연동 100% 오프라인 로컬 모드",
+          "참고문헌·후속 인용 분리 인스펙터와 캐시된 브리프 확인, 올가미 다중 선택 및 원클릭 비교·매트릭스·Undo 지원 OA PDF 가져오기",
         ],
         link: "/ko-KR/guide/synthesis-and-writing",
         linkLabel: "인용 그래프 살펴보기 →",
@@ -1312,6 +1313,11 @@ export function HomeShowcase({ lang = "en" }: { lang?: HomeLang }): JSX.Element 
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Support Prism — Buy Me a Coffee Card + QR Code */}
+      <section className="prism-home-section">
+        <SupportCard lang={lang} />
       </section>
 
       {/* Understated Editorial CTA */}

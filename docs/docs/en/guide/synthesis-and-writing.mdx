@@ -107,15 +107,18 @@ Explore foundational backward references, forward citations, co-citation cluster
 ### Three Graph Modes & Local Privacy Protection
 | Mode | Data Sources | Best For |
 | --- | --- | --- |
-| **`Refs & Citations`** | Free **OpenAlex** & **Semantic Scholar** APIs (zero API key required), deduplicated against your Zotero library by DOI, arXiv ID, and normalized title | Tracing backward foundational references and forward follow-up citations from 1–10 seed papers |
+| **`Refs & Citations`** | Free **OpenAlex**, **Crossref**, **OpenCitations**, and **Semantic Scholar** APIs (zero API key required), with per-direction backfill, complementary DOI/arXiv resolution, direction-balanced pruning, and Zotero library deduplication | Tracing both **References (what a paper cites)** and **Cited By (what papers cite it)** from 1–10 seed papers without high-citation classics starving newer citing works |
 | **`Related / Co-Cite`** | OpenAlex related works + computed **co-citation** and **bibliographic coupling** edges | Discovering thematically tight clusters and parallel work even when papers don't directly cite each other |
 | **`Local Offline`** | **100% local Zotero library only** (DOIs, explicit citations, shared tags, collections, and lexical similarity) | Working completely offline or exploring sensitive/unpublished papers — **automatically enforced by Prism's Privacy Guardrail** whenever any seed item is marked Local-Only |
 
-### Interactive Canvas, Filters, Inspector & One-Click Handoffs
-- **Dual Layouts:** Switch smoothly between **`Force Cluster`** (community-grouped spring layout) and **`Timeline (Year)`** (chronological publication axis with Older → Newer markers).
-- **Color-Coded Membership & Sizing:** Nodes immediately distinguish **`Seed`** papers, papers already **`In Zotero Library`**, and **`Missing`** external candidates, with node radius scaled by citation count.
-- **Navigation & Multi-Select:** Pan, zoom, **`Fit view`**, search instantly by title/author/venue/DOI, filter by **`In Library` / `Missing`**, link direction (`All links`, `References`, `Citations`, `Related`), earliest **publication year**, and **minimum citations**. Hold **`Shift+Click`** or drag with the **Marquee Lasso** tool to multi-select a cluster.
-- **Inspector & Cached Prism Brief:** Click any node to view its abstract, venue, citation count, connected graph neighbors, and **cached Prism Brief** (if already generated), or double-click an in-library node to open it in Zotero Reader.
+### Interactive Cytoscape Canvas, Three Layouts, Split Inspector & One-Click Handoffs
+- **Three Off-the-Shelf Offline Layouts (`Cytoscape.js` + `Dagre` + `d3-force`):**
+  - **`Citation Flow`** *(default)*: Left-to-right Dagre flow placing **References (Cites)** on the left, **Seed** paper(s) in the center, and **Cited By** follow-up papers on the right, complete with pan/zoom-synced column banners.
+  - **`Force Cluster`**: Physics-driven `d3-force` community layout with directional polarity and collision avoidance.
+  - **`Timeline (Year)`**: Chronological publication-year axis with Older → Newer markers and year ticks.
+- **Color-Coded Membership & Directional Arrows:** Nodes clearly distinguish **`Seed`** diamonds, papers **`In Zotero Library`**, and **`Missing`** external candidates (sized by citations). Always-visible directional edges color-code **Blue arrows** (`Cites / References`), **Amber arrows** (`Cited By`), and **Dashed Violet** (`Related / Co-Cited`), with automatic ego-network focus on hover or click.
+- **Navigation, Live Counts & Multi-Select:** Pan, zoom, **`Fit view`**, search instantly by title/author/venue/DOI, filter by **`In Library` / `Missing`**, link direction with live counts (`All links`, `References (N)`, `Cited By (M)`, `Related (K)`), earliest **publication year**, and **minimum citations**. Hold **`Shift+Click`** or drag with the **Marquee Lasso** tool to multi-select a cluster.
+- **Split Inspector & Cached Prism Brief:** Click any node to view its abstract, venue, citation count, **cached Prism Brief** (if already generated), and dedicated **`References — Cites (N)`**, **`Cited By — Citations (M)`**, and **`Related / Co-Cited (K)`** lists—or double-click an in-library node to open it in Zotero Reader.
 - **Direct Workflow Actions:**
   - Single node: **`Open in Reader`**, **`Chat in Prism`**, **`Recenter Here`**, **`Add to Matrix`**, **`Open PDF` / `Open DOI`**, or **`Import to Zotero`** (stages a reviewed import modal with target collection picker, OA PDF detection, and atomic **Undo** that updates the graph live).
   - Multi-selected nodes: **`Compare in Prism (N)`**, **`Extraction Matrix`**, or batch **`Import Missing (N)`**.
@@ -124,7 +127,7 @@ Explore foundational backward references, forward citations, co-citation cluster
 <DocScreenshot
   name="citation-graph"
   title="Prism Citation & Related-Work Graph"
-  caption="Explore backward references, forward citations, and co-citation clusters with Force Cluster & Timeline layouts, library-membership badges, and the live paper Inspector."
+  caption="Explore References (what the paper cites), Cited By (papers citing it), and co-citation clusters with Citation Flow, Force Cluster & Timeline layouts, library-membership badges, and the split paper Inspector."
 />
 
 ## 4. Cross-Paper Contradiction & Consensus Radar

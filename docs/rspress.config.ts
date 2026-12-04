@@ -134,7 +134,8 @@ export default defineConfig({
       },
     ],
     footer: {
-      message: "MIT Licensed · Built for Zotero 7–10 Researchers",
+      message:
+        'MIT Licensed · Built for Zotero 7–10 Researchers · <a href="https://buymeacoffee.com/lemingshen" target="_blank" rel="noreferrer">Buy Me a Coffee</a>',
     },
     editLink: {
       docRepoBaseUrl: "https://github.com/lemingshen/Prism/tree/main/docs/docs",

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-04
+
+### Added
+- **Bidirectional Citation Graph Engine (`Cytoscape.js` + `Dagre` + `d3-force`):**
+  - Rebuilt the interactive Citation & Related-Work Graph canvas on offline-bundled **`cytoscape`**, **`@dagrejs/dagre`**, and **`d3-force`** (pure Canvas2D for Zotero/Gecko reliability, zero external CDNs, Zotero Light & Dark theme reactive).
+  - Added **`Citation Flow`** *(new default Dagre layout)* placing **References (Cites)** on the left, **Seed** diamond(s) in the center, and **Cited By** papers on the right with pan/zoom-synced zone headers, alongside upgraded `d3-force` **`Force Cluster`** (with directional polarity + collision avoidance) and **`Timeline (Year)`** layouts.
+  - Added **OpenCitations Index v2** (`/references` & `/citations`, batch-enriched via OpenAlex DOIs) and per-direction multi-source backfill across **OpenAlex**, **Crossref**, **OpenCitations**, and **Semantic Scholar** (plus complementary DOI/arXiv OpenAlex record resolution) so both **"what the paper cites" (`References`)** and **"what papers cite this paper" (`Cited By`)** are reliably displayed.
+  - Added color-coded always-visible directional arrows (**Blue** = `Cites / References`, **Amber** = `Cited By`, **Dashed Violet** = `Related / Co-Cited`), ego-network hover/click highlighting, live per-direction filter counts (`References (N)`, `Cited By (M)`, `Related (K)`), and dedicated split Inspector lists (**`References — Cites (N)`**, **`Cited By — Citations (M)`**, **`Related / Co-Cited (K)`**).
+- **Project Support Links & QR Code:**
+  - Embedded Buy Me a Coffee (`buymeacoffee.com/lemingshen`) link and QR code across `README.md` and all 5 Prism documentation locales (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+
+### Fixed
+- **Citation Graph Direction Starvation & Edge Deduplication:**
+  - Replaced pure citation-count pruning with **direction-balanced pruning** so heavily cited classic references no longer crowd out newer citing papers (`Cited By`), deduplicated parallel `cites`/`cited_by` edges for the same `(source, target)` pair, and bumped graph cache keys to `v2:` so stale caches refresh automatically.
+
+### Changed
+- **6-Locale UI & 5-Locale Documentation Sync:**
+  - Localized all 15 new Citation Flow, direction legend, tooltip, and split Inspector strings across all 6 plugin locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`) and updated `README.md`, `HomeShowcase`, and all 5 Rspress documentation locales.
+
 ## [1.6.1] - 2026-12-03
 
 ### Added

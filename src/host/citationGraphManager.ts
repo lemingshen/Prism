@@ -674,12 +674,14 @@ class CitationGraphManager {
   }
 
   /**
-   * Fetches a single OpenAlex work by DOI, arXiv DOI, PMID, or verified title search.
+   * Resolves OpenAlex seed work candidate(s) by DOI, arXiv DOI, PMID, or verified title search.
+   * Returns up to 2 distinct OpenAlex work records when e.g. a conference DOI record and an
+   * arXiv preprint record exist separately and complement each other's references / citations.
    */
-  private async resolveOpenAlexSeedWork(
+  private async resolveOpenAlexSeedWorks(
     seed: LocalLibraryPaperRecord,
     signal?: AbortSignal,
-  ): Promise<ExternalWorkRecord | null> {
+  ): Promise<ExternalWorkRecord[]> {
     const doi = normalizeGraphDoi(seed.doi);
     const arxiv = extractArxivId(seed.arxivId) ?? extractArxivId(seed.url);
     const pmid = normalizePmid(seed.pmid);
@@ -701,35 +703,65 @@ class CitationGraphManager {
       );
     }
 
+    const found: ExternalWorkRecord[] = [];
+    const seenIds = new Set<string>();
+    const pushWork = (w: ExternalWorkRecord | null) => {
+      if (!w?.openAlexId || seenIds.has(w.openAlexId)) return;
+      seenIds.add(w.openAlexId);
+      found.push(w);
+    };
+
     for (const url of lookupUrls) {
       const res = await this.politeGetJson(url, signal);
       if (res.ok && res.data) {
-        const work = normalizeOpenAlexWork(res.data);
-        if (work) return work;
+        pushWork(normalizeOpenAlexWork(res.data));
+        // If our primary lookup already has both references and citations, skip redundant lookups
+        const primary = found[0];
+        if (
+          primary &&
+          (primary.referenceCount ?? primary.referencedOpenAlexIds?.length ?? 0) > 0 &&
+          (primary.citationCount ?? 0) > 0
+        ) {
+          break;
+        }
       }
     }
 
-    // Verified title search fallback when paper has no DOI/arXiv/PMID
-    if (seed.title && seed.title.length >= 8) {
-      const searchUrl = `https://api.openalex.org/works?search=${encodeURIComponent(seed.title)}&per-page=4&select=${OPENALEX_WORK_SELECT}${OPENALEX_MAILTO_PARAM}`;
+    // Verified title search fallback when no record found OR one citation direction is missing
+    const needsTitleComplement =
+      found.length === 0 ||
+      !found.some((w) => (w.referenceCount ?? w.referencedOpenAlexIds?.length ?? 0) > 0) ||
+      !found.some((w) => (w.citationCount ?? 0) > 0);
+
+    if (needsTitleComplement && seed.title && seed.title.length >= 8) {
+      const searchUrl = `https://api.openalex.org/works?search=${encodeURIComponent(seed.title)}&per-page=5&select=${OPENALEX_WORK_SELECT}${OPENALEX_MAILTO_PARAM}`;
       const res = await this.politeGetJson(searchUrl, signal);
       if (res.ok && res.data && typeof res.data === "object") {
         const results = (res.data as { results?: unknown[] }).results;
         if (Array.isArray(results)) {
           for (const raw of results) {
             const candidate = normalizeOpenAlexWork(raw);
-            if (!candidate) continue;
+            if (!candidate?.openAlexId || seenIds.has(candidate.openAlexId)) continue;
             const sim = computeTitleSimilarity(seed.title, candidate.title);
             const yearOk =
-              !seed.year || !candidate.year || Math.abs(seed.year - candidate.year) <= 1;
-            if (sim >= 0.78 && yearOk) {
-              return candidate;
+              !seed.year || !candidate.year || Math.abs(seed.year - candidate.year) <= 2;
+            const threshold = found.length === 0 ? 0.78 : 0.88;
+            if (sim >= threshold && yearOk) {
+              pushWork(candidate);
+              if (found.length >= 2) break;
             }
           }
         }
       }
     }
-    return null;
+
+    // Sort richest OpenAlex work record first
+    found.sort(
+      (a, b) =>
+        ((b.citationCount ?? 0) + (b.referenceCount ?? 0)) -
+        ((a.citationCount ?? 0) + (a.referenceCount ?? 0)),
+    );
+    return found.slice(0, 2);
   }
 
   private async fetchOpenAlexWorksByIds(
@@ -761,16 +793,49 @@ class CitationGraphManager {
     return out;
   }
 
+  private async fetchOpenAlexWorksByDois(
+    dois: string[],
+    signal?: AbortSignal,
+    maxDois = 45,
+  ): Promise<ExternalWorkRecord[]> {
+    const unique = Array.from(
+      new Set(dois.map((d) => normalizeGraphDoi(d)).filter((d): d is string => Boolean(d))),
+    ).slice(0, maxDois);
+    if (unique.length === 0) return [];
+
+    const out: ExternalWorkRecord[] = [];
+    // Batch up to 40 pipe-delimited DOIs per OpenAlex filter call
+    for (let i = 0; i < unique.length; i += 40) {
+      const batch = unique.slice(i, i + 40);
+      const doiFilter = batch.map((d) => `https://doi.org/${d}`).join("|");
+      const url =
+        `https://api.openalex.org/works?filter=doi:${encodeURIComponent(doiFilter)}` +
+        `&per-page=${batch.length}&select=${OPENALEX_NODE_SELECT}${OPENALEX_MAILTO_PARAM}`;
+      const res = await this.politeGetJson(url, signal);
+      if (res.ok && res.data && typeof res.data === "object") {
+        const results = (res.data as { results?: unknown[] }).results;
+        if (Array.isArray(results)) {
+          for (const raw of results) {
+            const work = normalizeOpenAlexWork(raw);
+            if (work) out.push(work);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   private async fetchOpenAlexReferences(
     openAlexId: string,
     fallbackRefIds: string[],
     limit: number,
     signal?: AbortSignal,
   ): Promise<ExternalWorkRecord[]> {
-    // `filter=cited_by:<W...>&sort=cited_by_count:desc` surfaces the highest-impact foundational references in 1 call
+    // `filter=cited_by:<W...>&sort=cited_by_count:desc` surfaces the highest-impact references (what this paper cites)
+    const perPage = Math.min(50, Math.max(5, limit));
     const url =
       `https://api.openalex.org/works?filter=cited_by:${encodeURIComponent(openAlexId)}` +
-      `&sort=cited_by_count:desc&per-page=${Math.min(50, Math.max(5, limit))}` +
+      `&sort=cited_by_count:desc&per-page=${perPage}` +
       `&select=${OPENALEX_NODE_SELECT}${OPENALEX_MAILTO_PARAM}`;
     const res = await this.politeGetJson(url, signal);
     if (res.ok && res.data && typeof res.data === "object") {
@@ -793,17 +858,135 @@ class CitationGraphManager {
     limit: number,
     signal?: AbortSignal,
   ): Promise<ExternalWorkRecord[]> {
-    const url =
+    const perPage = Math.min(50, Math.max(5, limit));
+    // `filter=cites:<W...>` returns works that CITE this paper ("what papers cite this paper")
+    const urls = [
       `https://api.openalex.org/works?filter=cites:${encodeURIComponent(openAlexId)}` +
-      `&sort=cited_by_count:desc&per-page=${Math.min(50, Math.max(5, limit))}` +
-      `&select=${OPENALEX_NODE_SELECT}${OPENALEX_MAILTO_PARAM}`;
-    const res = await this.politeGetJson(url, signal);
-    if (!res.ok || !res.data || typeof res.data !== "object") return [];
-    const results = (res.data as { results?: unknown[] }).results;
-    if (!Array.isArray(results)) return [];
-    return results
-      .map((r) => normalizeOpenAlexWork(r))
-      .filter((w): w is ExternalWorkRecord => Boolean(w));
+        `&sort=cited_by_count:desc&per-page=${perPage}` +
+        `&select=${OPENALEX_NODE_SELECT}${OPENALEX_MAILTO_PARAM}`,
+      `https://api.openalex.org/works?filter=cites:${encodeURIComponent(openAlexId)}` +
+        `&per-page=${perPage}&select=${OPENALEX_NODE_SELECT}${OPENALEX_MAILTO_PARAM}`,
+    ];
+    for (const url of urls) {
+      const res = await this.politeGetJson(url, signal);
+      if (!res.ok || !res.data || typeof res.data !== "object") continue;
+      const results = (res.data as { results?: unknown[] }).results;
+      if (Array.isArray(results) && results.length > 0) {
+        const normalized = results
+          .map((r) => normalizeOpenAlexWork(r))
+          .filter((w): w is ExternalWorkRecord => Boolean(w));
+        if (normalized.length > 0) return normalized;
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Extracts a clean DOI from an OpenCitations Index v2 `citing`/`cited` field
+   * (e.g. `"omid:br/06101234 doi:10.1109/cvpr.2016.90 openalex:W..."`).
+   */
+  private extractOpenCitationsDoi(rawField: unknown): string | undefined {
+    if (typeof rawField !== "string" || !rawField) return undefined;
+    const m = rawField.match(/\bdoi:([^\s]+)/i);
+    return normalizeGraphDoi(m?.[1]);
+  }
+
+  /**
+   * Fetches missing References ("what the paper cites") or Forward Citations ("what papers cite this paper")
+   * from OpenCitations Index v2 (`https://api.opencitations.net/index/v2/...`) and batch-enriches
+   * returned DOIs into full scholarly records via OpenAlex.
+   */
+  private async fetchOpenCitationsDirection(
+    doiCandidates: string[],
+    direction: "references" | "citations",
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<ExternalWorkRecord[]> {
+    const cleanDois = Array.from(
+      new Set(doiCandidates.map((d) => normalizeGraphDoi(d)).filter((d): d is string => Boolean(d))),
+    );
+    if (cleanDois.length === 0) return [];
+
+    const collectedDois: string[] = [];
+    const seen = new Set<string>();
+    const fieldName = direction === "references" ? "cited" : "citing";
+
+    for (const doi of cleanDois) {
+      const url = `https://api.opencitations.net/index/v2/${direction}/doi:${encodeURIComponent(doi)}`;
+      const res = await this.politeGetJson(url, signal, 10_000);
+      if (!res.ok || !Array.isArray(res.data)) continue;
+
+      // Sort by creation date descending when available so recent citing papers are prioritized
+      const entries = (res.data as Array<Record<string, unknown>>).slice();
+      if (direction === "citations") {
+        entries.sort((a, b) => String(b.creation ?? "").localeCompare(String(a.creation ?? "")));
+      }
+      for (const row of entries) {
+        const targetDoi = this.extractOpenCitationsDoi(row?.[fieldName]);
+        if (!targetDoi || targetDoi === doi || seen.has(targetDoi)) continue;
+        seen.add(targetDoi);
+        collectedDois.push(targetDoi);
+        if (collectedDois.length >= Math.min(40, limit)) break;
+      }
+      if (collectedDois.length > 0) break;
+    }
+
+    if (collectedDois.length === 0) return [];
+
+    // Enrich collected DOIs in 1 batch via OpenAlex so nodes have full titles, authors, years & OA PDFs
+    const enriched = await this.fetchOpenAlexWorksByDois(collectedDois, signal, limit);
+    const enrichedDois = new Set(enriched.map((w) => w.doi).filter(Boolean));
+    const merged: ExternalWorkRecord[] = enriched.map((w) => ({
+      ...w,
+      source: "opencitations",
+    }));
+
+    // Keep lightweight DOI records for any OpenCitations edges not yet indexed in OpenAlex
+    for (const d of collectedDois) {
+      if (merged.length >= limit) break;
+      if (enrichedDois.has(d)) continue;
+      merged.push({
+        doi: d,
+        arxivId: extractArxivId(d),
+        title: `DOI ${d}`,
+        authors: [],
+        url: `https://doi.org/${d}`,
+        source: "opencitations",
+      });
+    }
+    return merged.slice(0, limit);
+  }
+
+  private mergeExternalWorks(
+    primary: ExternalWorkRecord[],
+    secondary: ExternalWorkRecord[],
+    limit: number,
+  ): ExternalWorkRecord[] {
+    if (secondary.length === 0) return primary.slice(0, limit);
+    if (primary.length === 0) return secondary.slice(0, limit);
+    const out: ExternalWorkRecord[] = [...primary];
+    const seenOa = new Set(primary.map((w) => w.openAlexId).filter(Boolean));
+    const seenDoi = new Set(primary.map((w) => w.doi).filter(Boolean));
+    const seenArxiv = new Set(primary.map((w) => w.arxivId).filter(Boolean));
+    const seenS2 = new Set(primary.map((w) => w.semanticScholarId).filter(Boolean));
+
+    for (const w of secondary) {
+      if (out.length >= limit) break;
+      if (
+        (w.openAlexId && seenOa.has(w.openAlexId)) ||
+        (w.doi && seenDoi.has(w.doi)) ||
+        (w.arxivId && seenArxiv.has(w.arxivId)) ||
+        (w.semanticScholarId && seenS2.has(w.semanticScholarId))
+      ) {
+        continue;
+      }
+      if (w.openAlexId) seenOa.add(w.openAlexId);
+      if (w.doi) seenDoi.add(w.doi);
+      if (w.arxivId) seenArxiv.add(w.arxivId);
+      if (w.semanticScholarId) seenS2.add(w.semanticScholarId);
+      out.push(w);
+    }
+    return out.slice(0, limit);
   }
 
   private async fetchSemanticScholarNeighborhood(
@@ -938,56 +1121,125 @@ class CitationGraphManager {
     perSideLimit: number,
     signal?: AbortSignal,
   ): Promise<ExternalSeedNeighborhood> {
-    // 1. OpenAlex primary
-    const oaSeed = await this.resolveOpenAlexSeedWork(seed, signal);
-    if (oaSeed?.openAlexId) {
-      const refIds = (oaSeed.referencedOpenAlexIds ?? []).slice(0, perSideLimit);
-      const relatedCap =
-        mode === "co_citation_related"
-          ? Math.min(25, perSideLimit)
-          : Math.min(10, perSideLimit);
-      const relatedIds = (oaSeed.relatedOpenAlexIds ?? []).slice(0, relatedCap);
+    let seedWork: ExternalWorkRecord | null = null;
+    let references: ExternalWorkRecord[] = [];
+    let citations: ExternalWorkRecord[] = [];
+    let related: ExternalWorkRecord[] = [];
 
-      const [references, citations, related] = await Promise.all([
-        this.fetchOpenAlexReferences(oaSeed.openAlexId, refIds, perSideLimit, signal),
-        this.fetchOpenAlexCitations(oaSeed.openAlexId, perSideLimit, signal),
-        relatedIds.length > 0
-          ? this.fetchOpenAlexWorksByIds(relatedIds, signal, relatedCap)
-          : Promise.resolve([]),
-      ]);
+    // 1. OpenAlex primary (plus alternate DOI/arXiv version merge when one direction is empty)
+    const oaSeeds = await this.resolveOpenAlexSeedWorks(seed, signal);
+    if (oaSeeds.length > 0) {
+      seedWork = oaSeeds[0]!;
+      for (const oaSeed of oaSeeds) {
+        if (!oaSeed.openAlexId) continue;
+        const needRefs = references.length < perSideLimit;
+        const needCits = citations.length < perSideLimit;
+        const relatedCap =
+          mode === "co_citation_related"
+            ? Math.min(25, perSideLimit)
+            : Math.min(10, perSideLimit);
+        const needRel = related.length === 0 && (oaSeed.relatedOpenAlexIds?.length ?? 0) > 0;
 
-      if (references.length > 0 || citations.length > 0 || related.length > 0) {
-        return {
-          seedItemKey: seed.itemKey,
-          seedWork: oaSeed,
-          references,
-          citations,
-          related,
-        };
+        const refIds = (oaSeed.referencedOpenAlexIds ?? []).slice(0, perSideLimit);
+        const relatedIds = (oaSeed.relatedOpenAlexIds ?? []).slice(0, relatedCap);
+
+        const [oaRefs, oaCits, oaRel] = await Promise.all([
+          needRefs
+            ? this.fetchOpenAlexReferences(oaSeed.openAlexId, refIds, perSideLimit, signal)
+            : Promise.resolve([]),
+          needCits
+            ? this.fetchOpenAlexCitations(oaSeed.openAlexId, perSideLimit, signal)
+            : Promise.resolve([]),
+          needRel
+            ? this.fetchOpenAlexWorksByIds(relatedIds, signal, relatedCap)
+            : Promise.resolve([]),
+        ]);
+
+        references = this.mergeExternalWorks(references, oaRefs, perSideLimit);
+        citations = this.mergeExternalWorks(citations, oaCits, perSideLimit);
+        related = this.mergeExternalWorks(related, oaRel, relatedCap);
       }
     }
 
-    // 2. Semantic Scholar fallback
-    const s2 = await this.fetchSemanticScholarNeighborhood(seed, mode, perSideLimit, signal);
-    if (s2 && (s2.references.length > 0 || s2.citations.length > 0 || s2.related.length > 0)) {
-      return s2;
+    // Collect every known DOI (including arXiv DOI) for Crossref / OpenCitations directional backfill
+    const doiCandidates: string[] = [];
+    const pushDoi = (d?: string) => {
+      const norm = normalizeGraphDoi(d);
+      if (norm && !doiCandidates.includes(norm)) doiCandidates.push(norm);
+    };
+    pushDoi(seed.doi);
+    pushDoi(seedWork?.doi);
+    const seedArxiv =
+      extractArxivId(seed.arxivId) ?? extractArxivId(seed.url) ?? seedWork?.arxivId;
+    if (seedArxiv) pushDoi(`10.48550/arXiv.${seedArxiv}`);
+
+    // 2. Per-direction backfill for missing References ("what this paper cites") via Crossref & OpenCitations
+    if (references.length === 0 && doiCandidates.length > 0) {
+      for (const candDoi of doiCandidates) {
+        const cr = await this.fetchCrossrefReferencesFallback(
+          { ...seed, doi: candDoi },
+          perSideLimit,
+          signal,
+        );
+        if (cr) {
+          if (!seedWork && cr.seedWork) seedWork = cr.seedWork;
+          if (cr.references.length > 0) {
+            // Batch-enrich Crossref reference DOIs via OpenAlex for citation counts & OA PDFs
+            const refDois = cr.references.map((r) => r.doi).filter((d): d is string => Boolean(d));
+            const enriched =
+              refDois.length > 0
+                ? await this.fetchOpenAlexWorksByDois(refDois, signal, perSideLimit)
+                : [];
+            references = this.mergeExternalWorks(enriched, cr.references, perSideLimit);
+            break;
+          }
+        }
+      }
+      if (references.length === 0) {
+        const ocRefs = await this.fetchOpenCitationsDirection(
+          doiCandidates,
+          "references",
+          perSideLimit,
+          signal,
+        );
+        references = this.mergeExternalWorks(references, ocRefs, perSideLimit);
+      }
     }
 
-    // 3. Crossref DOI references fallback
-    const cr = await this.fetchCrossrefReferencesFallback(seed, perSideLimit, signal);
-    if (cr) {
-      return {
-        ...cr,
-        seedWork: oaSeed ?? s2?.seedWork ?? cr.seedWork,
-      };
+    // 3. Per-direction backfill for missing Forward Citations ("what papers cite this paper") via OpenCitations
+    if (citations.length === 0 && doiCandidates.length > 0) {
+      const ocCits = await this.fetchOpenCitationsDirection(
+        doiCandidates,
+        "citations",
+        perSideLimit,
+        signal,
+      );
+      citations = this.mergeExternalWorks(citations, ocCits, perSideLimit);
+    }
+
+    // 4. Semantic Scholar backfill whenever EITHER references OR forward citations are still missing
+    if (references.length === 0 || citations.length === 0) {
+      const s2 = await this.fetchSemanticScholarNeighborhood(seed, mode, perSideLimit, signal);
+      if (s2) {
+        if (!seedWork && s2.seedWork) seedWork = s2.seedWork;
+        if (references.length === 0 && s2.references.length > 0) {
+          references = this.mergeExternalWorks(references, s2.references, perSideLimit);
+        }
+        if (citations.length === 0 && s2.citations.length > 0) {
+          citations = this.mergeExternalWorks(citations, s2.citations, perSideLimit);
+        }
+        if (related.length === 0 && s2.related.length > 0) {
+          related = this.mergeExternalWorks(related, s2.related, perSideLimit);
+        }
+      }
     }
 
     return {
       seedItemKey: seed.itemKey,
-      seedWork: oaSeed ?? s2?.seedWork ?? null,
-      references: [],
-      citations: [],
-      related: [],
+      seedWork,
+      references,
+      citations,
+      related,
     };
   }
 

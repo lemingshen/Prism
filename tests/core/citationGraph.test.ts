@@ -441,6 +441,103 @@ describe("Epic 18 — Citation & Related-Work Graph Engine", () => {
     expect((timeline.timelineTicks ?? []).length).toBeGreaterThanOrEqual(3);
   });
 
+  it("preserves both References and Cited By under tight pruning, deduplicates parallel citation edges, and lays out Citation Flow left-to-right via Dagre", () => {
+    const highCitRefs: ExternalWorkRecord[] = [];
+    const lowCitFollowups: ExternalWorkRecord[] = [];
+    for (let i = 0; i < 45; i += 1) {
+      highCitRefs.push({
+        openAlexId: `W_CLASSIC_REF_${i}`,
+        doi: `10.1000/classic.${i}`,
+        title: `Classic Highly Cited Reference Paper ${i}`,
+        authors: [`ClassicAuthor${i}`],
+        year: 2012 + (i % 8),
+        citationCount: 50_000 + i * 100,
+        source: "openalex",
+      });
+    }
+    for (let i = 0; i < 30; i += 1) {
+      lowCitFollowups.push({
+        openAlexId: `W_NEW_CIT_${i}`,
+        doi: `10.1000/newcit.${i}`,
+        title: `Brand New Citing Followup Paper ${i}`,
+        authors: [`NewAuthor${i}`],
+        year: 2025,
+        citationCount: 2 + (i % 5),
+        source: "openalex",
+        // Also includes the seed OpenAlex ID — must NOT produce a duplicate parallel edge alongside `cited_by`
+        referencedOpenAlexIds: ["W_SEED_MAIN"],
+      });
+    }
+
+    const graph = buildGraphFromExternalNeighborhood({
+      seeds: [SAMPLE_LIBRARY[0]!],
+      neighborhoods: [
+        {
+          seedItemKey: "SEED_FEDCONV",
+          seedWork: {
+            openAlexId: "W_SEED_MAIN",
+            doi: "10.1145/3643832.3661868",
+            title: SAMPLE_LIBRARY[0]!.title,
+            authors: SAMPLE_LIBRARY[0]!.authors,
+            year: 2024,
+            citationCount: 42,
+            source: "openalex",
+          },
+          references: highCitRefs,
+          citations: lowCitFollowups,
+          related: [],
+        },
+      ],
+      libraryItems: SAMPLE_LIBRARY,
+      mode: "references_citations",
+      maxNodes: 40,
+    });
+
+    expect(graph.nodes.length).toBeLessThanOrEqual(40);
+    // Direction-balanced pruning prevents 50k-citation classics from starving low-citation newer citing papers
+    expect(graph.stats.referencesCount).toBeGreaterThanOrEqual(12);
+    expect(graph.stats.citationsCount).toBeGreaterThanOrEqual(12);
+
+    // No duplicate parallel citation edges (`cites` + `cited_by`) for the exact same (source, target) pair
+    const directPairs = new Set<string>();
+    for (const edge of graph.edges) {
+      if (edge.kind === "cites" || edge.kind === "cited_by") {
+        const pair = `${edge.source}->${edge.target}`;
+        expect(directPairs.has(pair)).toBe(false);
+        directPairs.add(pair);
+      }
+    }
+
+    // Dagre Citation Flow layout places References to the left of Seed and Cited By to the right of Seed
+    const flowLayout = computeCitationGraphLayout(graph.nodes, graph.edges, "flow");
+    expect(flowLayout.positions.size).toBe(graph.nodes.length);
+    for (const p of flowLayout.positions.values()) {
+      expect(Number.isFinite(p.x)).toBe(true);
+      expect(Number.isFinite(p.y)).toBe(true);
+    }
+
+    const seedId = graph.seedNodeIds[0]!;
+    const seedPos = flowLayout.positions.get(seedId)!;
+    const refNodes = graph.nodes.filter(
+      (n) => !n.isSeed && n.relations.includes("reference") && !n.relations.includes("citation"),
+    );
+    const citNodes = graph.nodes.filter(
+      (n) => !n.isSeed && n.relations.includes("citation") && !n.relations.includes("reference"),
+    );
+    expect(refNodes.length).toBeGreaterThan(0);
+    expect(citNodes.length).toBeGreaterThan(0);
+
+    for (const r of refNodes) {
+      expect(flowLayout.positions.get(r.id)!.x).toBeLessThan(seedPos.x);
+    }
+    for (const c of citNodes) {
+      expect(flowLayout.positions.get(c.id)!.x).toBeGreaterThan(seedPos.x);
+    }
+    expect(flowLayout.flowZones).toBeDefined();
+    expect(flowLayout.flowZones!.referencesX!).toBeLessThan(flowLayout.flowZones!.seedX);
+    expect(flowLayout.flowZones!.seedX).toBeLessThan(flowLayout.flowZones!.citationsX!);
+  });
+
   describe("CitationGraphManager host orchestration & fallbacks", () => {
     const origZotero = (globalThis as { Zotero?: unknown }).Zotero;
     const origFetch = globalThis.fetch;
@@ -604,6 +701,145 @@ describe("Epic 18 — Citation & Related-Work Graph Engine", () => {
       expect(secretGraph.mode).toBe("local_only");
       expect(secretGraph.privacyForcedLocal).toBe(true);
       expect(calledUrls.length).toBe(callCountBeforeSecret);
+    });
+
+    it("backfills missing forward Citations via OpenCitations when OpenAlex only returns References", async () => {
+      const seedItem = {
+        id: 201,
+        key: "SEED_BACKFILL",
+        libraryID: 1,
+        deleted: false,
+        isRegularItem: () => true,
+        getField: (f: string) => {
+          if (f === "title") return "Deep Residual Learning for Image Recognition";
+          if (f === "DOI") return "10.1109/cvpr.2016.90";
+          if (f === "year" || f === "date") return "2016";
+          return "";
+        },
+        getCreators: () => [{ firstName: "Kaiming", lastName: "He" }],
+        getTags: () => [],
+        getCollections: () => [],
+      };
+
+      (globalThis as { Zotero?: unknown }).Zotero = {
+        Libraries: { userLibraryID: 1 },
+        Prefs: { get: () => undefined },
+        Collections: { getByLibrary: () => [] },
+        Items: {
+          getAll: async () => [seedItem],
+          getByLibraryAndKey: (_libId: number, key: string) =>
+            key === seedItem.key ? seedItem : false,
+          getByLibraryAndKeyAsync: async (_libId: number, key: string) =>
+            key === seedItem.key ? seedItem : false,
+        },
+      };
+
+      globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+        // 1. OpenAlex seed lookup by DOI succeeds with references, 0 cited_by_count
+        if (url.includes("api.openalex.org/works/https://doi.org/10.1109%2Fcvpr.2016.90")) {
+          return new Response(
+            JSON.stringify({
+              id: "https://openalex.org/W2194775991",
+              doi: "https://doi.org/10.1109/cvpr.2016.90",
+              display_name: "Deep Residual Learning for Image Recognition",
+              publication_year: 2016,
+              cited_by_count: 0,
+              referenced_works_count: 1,
+              referenced_works: ["https://openalex.org/W2163605009"],
+              authorships: [{ author: { display_name: "Kaiming He" } }],
+            }),
+            { status: 200 },
+          );
+        }
+
+        // 2. OpenAlex References (`filter=cited_by:W2194775991`) returns VGG
+        if (url.includes("api.openalex.org/works?filter=cited_by:W2194775991")) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: "https://openalex.org/W2163605009",
+                  doi: "https://doi.org/10.48550/arxiv.1409.1556",
+                  display_name: "Very Deep Convolutional Networks for Large-Scale Image Recognition",
+                  publication_year: 2015,
+                  cited_by_count: 90000,
+                  authorships: [{ author: { display_name: "Karen Simonyan" } }],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+
+        // 3. OpenAlex Citations (`filter=cites:W2194775991`) returns empty!
+        if (url.includes("api.openalex.org/works?filter=cites:W2194775991")) {
+          return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        }
+
+        // 4. OpenAlex title search returns empty
+        if (url.includes("api.openalex.org/works?search=")) {
+          return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        }
+
+        // 5. OpenCitations Index v2 `/citations` backfills a citing paper DOI!
+        if (url.includes("api.opencitations.net/index/v2/citations/doi:10.1109%2Fcvpr.2016.90")) {
+          return new Response(
+            JSON.stringify([
+              {
+                citing: "omid:br/061 doi:10.1109/cvpr.2017.243",
+                cited: "omid:br/060 doi:10.1109/cvpr.2016.90",
+                creation: "2017-07",
+              },
+            ]),
+            { status: 200 },
+          );
+        }
+
+        // 6. OpenAlex batch DOI enrichment resolves the OpenCitations citing DOI
+        if (url.includes("api.openalex.org/works?filter=doi:") && url.includes("cvpr.2017.243")) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: "https://openalex.org/W2549139847",
+                  doi: "https://doi.org/10.1109/cvpr.2017.243",
+                  display_name: "Densely Connected Convolutional Networks",
+                  publication_year: 2017,
+                  cited_by_count: 45000,
+                  authorships: [{ author: { display_name: "Gao Huang" } }],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+
+        return new Response("{}", { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const graph = await citationGraphManager.buildGraph({
+        requestId: "test-req-opencitations-backfill",
+        seedItemKeys: ["SEED_BACKFILL"],
+        mode: "references_citations",
+        libraryID: 1,
+        forceRefresh: true,
+      });
+
+      expect(graph.stats.referencesCount).toBe(1);
+      expect(graph.stats.citationsCount).toBe(1);
+      expect(graph.sourcesUsed).toContain("openalex");
+      expect(graph.sourcesUsed).toContain("opencitations");
+      expect(graph.nodes.some((n) => n.title.includes("Very Deep Convolutional Networks"))).toBe(
+        true,
+      );
+      expect(graph.nodes.some((n) => n.title.includes("Densely Connected Convolutional"))).toBe(
+        true,
+      );
+      // Verify directional edges: seed -> VGG (`cites`) AND DenseNet -> seed (`cited_by`)
+      expect(graph.edges.some((e) => e.kind === "cites")).toBe(true);
+      expect(graph.edges.some((e) => e.kind === "cited_by")).toBe(true);
     });
   });
 });

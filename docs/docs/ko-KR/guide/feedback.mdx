@@ -4,6 +4,7 @@ description: 버그 제보, 기능 제안 및 일반 의견을 이 온라인 페
 ---
 
 import { DocsFeedbackPanel } from "../../../components/DocsFeedbackPanel";
+import { SupportCard } from "../../../components/SupportCard";
 
 # 피드백
 
@@ -19,3 +20,7 @@ Zotero 내부에서 **Prism 설정 → 피드백**을 열면 자동 환경 진�
 - **직접 확인 가능한 익명 환경 정보:** **`익명 환경 정보 포함`**을 체크하고 **`포함될 정보 미리보기`**를 클릭하면 전송되는 정확한 6개 필드(`Prism 버전`, `Zotero 버전`, `OS 플랫폼`, `UI 언어`, `Zotero 언어`, `활성 공급자 카테고리`)를 미리 확인할 수 있습니다—API 키, 기본 URL, 라이브러리 논문, 채팅 기록은 절대 포함되지 않습니다.
 - **자동 비밀 정보 제거:** 모든 피드백 본문과 제목은 전송하거나 복사하기 전에 Prism의 로컬 비밀 제거기를 통과합니다(`sk-*`, `AIza*`, `ghp_*`, `tvly-*`, `Bearer` 토큰, 인증 헤더, URL 자격 증명이 자동으로 마스킹됩니다).
 - **직접 전송 및 폴백 수단:** 직접 HTTPS 전송을 지원하며, 원클릭 **`메일 앱`**, **`Gmail 웹`**, **`피드백 복사`**, **`GitHub Issues`** 및 받는 사람 이메일 원클릭 복사 폴백을 제공합니다.
+
+## Prism 후원하기
+
+<SupportCard lang="ko-KR" compact />
