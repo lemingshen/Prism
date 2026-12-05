@@ -953,6 +953,7 @@ export function buildMcpSlashCommandCandidates(
 
 function slashCandidatePriority(item: SlashCommandCandidate): number {
   if (item.kind === "skill") return 5;
+  if (item.kind === "tool") return 4.8;
   if (item.kind === "mcp") return item.toolName ? 4 : 4.5;
   return 3;
 }

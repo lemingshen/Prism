@@ -154,6 +154,10 @@ import {
   type EcosystemStateSnapshot,
   type HostToUiMessage,
   type LibraryCollectionOption,
+  type MathAuditPrivacyBlocked,
+  type MathAuditProgressPhase,
+  type MathTableAuditExportFormat,
+  type MathTableAuditReport,
   type MentionCandidate,
   type PaperChatStore,
   type PaperTriageOptions,
@@ -178,6 +182,9 @@ import {
   type StorageMode,
   type StreamStatusPhase,
   type ThemeSnapshot,
+  type ToyReproExportFormat,
+  type ToyReproNotebookPayload,
+  type ToyReproProgressPhase,
   type UiSourceKind,
   type UiToHostMessage,
   type VisualPreviewItem,
@@ -217,6 +224,7 @@ import { VisionOcrBanner } from "./components/VisionOcrBanner";
 import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
   ArrowDownIcon,
+  BenchmarkIcon,
   CheckIcon,
   ChevronUpIcon,
   CloseIcon,
@@ -498,6 +506,54 @@ export function App(): JSX.Element {
   >({});
   const [xrayPrivacyBlockedByNode, setXRayPrivacyBlockedByNode] = useState<
     Record<string, XRayPrivacyBlocked>
+  >({});
+  const [mathAuditProgressByNode, setMathAuditProgressByNode] = useState<
+    Record<string, { requestId: string; phase: MathAuditProgressPhase; detail?: string }>
+  >({});
+  const [mathAuditPrivacyByNode, setMathAuditPrivacyByNode] = useState<
+    Record<string, MathAuditPrivacyBlocked>
+  >({});
+  const [toyReproProgressByNode, setToyReproProgressByNode] = useState<
+    Record<string, { requestId: string; phase: ToyReproProgressPhase; detail?: string }>
+  >({});
+  const [toyReproPrivacyByNode, setToyReproPrivacyByNode] = useState<
+    Record<string, MathAuditPrivacyBlocked>
+  >({});
+  const [toyReproSavingNodeId, setToyReproSavingNodeId] = useState<string | null>(null);
+  const [pendingMathAuditLaunch, setPendingMathAuditLaunch] = useState<{
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  } | null>(null);
+  const [pendingToyReproLaunch, setPendingToyReproLaunch] = useState<{
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  } | null>(null);
+  const mathAuditRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+      }
+    >
+  >({});
+  const toyReproRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        seedEquationLatex?: string;
+      }
+    >
   >({});
   const [pendingReaderXRay, setPendingReaderXRay] = useState<{
     mimeType?: string;
@@ -2227,6 +2283,244 @@ export function App(): JSX.Element {
           });
           break;
         }
+        case "host:runMathAuditPreset": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          if (data.itemKey) {
+            setPinnedStoreKey(null);
+          }
+          setPendingMathAuditLaunch({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            focusHint: data.focusHint,
+          });
+          break;
+        }
+        case "host:runToyReproPreset": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          if (data.itemKey) {
+            setPinnedStoreKey(null);
+          }
+          setPendingToyReproLaunch({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            focusHint: data.focusHint,
+          });
+          break;
+        }
+        case "host:mathAuditProgress": {
+          setMathAuditProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:mathAuditResult": {
+          setMathAuditProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setMathAuditPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setMathAuditPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.report
+                    ? {
+                        parts: [{ type: "markdown", text: data.markdownSummary ?? "" }],
+                        mathAudit: data.report,
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : data.privacyBlocked
+                      ? { error: undefined }
+                      : {
+                          error: data.error || trRef.current("mathAudit.failedGeneric"),
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:mathAuditExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:toyReproProgress": {
+          setToyReproProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:toyReproResult": {
+          setToyReproProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setToyReproPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setToyReproPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (data.ephemeralImages && data.ephemeralImages.length > 0) {
+            setMediaDataUrls((prev) => {
+              const next = { ...prev };
+              for (const img of data.ephemeralImages!) {
+                if (img.assetId && img.dataBase64) {
+                  next[img.assetId] = `data:${img.mimeType};base64,${img.dataBase64}`;
+                }
+              }
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const mediaRefParts: ContentPart[] = (data.ephemeralImages ?? [])
+                .filter((img) => Boolean(img.assetId && img.dataBase64))
+                .map((img) => ({
+                  type: "media_ref" as const,
+                  assetId: img.assetId!,
+                  mimeType: img.mimeType,
+                  caption: img.caption,
+                  provider: img.provider,
+                  model: img.model,
+                }));
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.payload
+                    ? {
+                        parts: [
+                          { type: "markdown", text: data.markdownSummary ?? "" },
+                          ...mediaRefParts,
+                        ],
+                        toyRepro: data.payload,
+                        ephemeralImages: data.ephemeralImages,
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : data.privacyBlocked
+                      ? { error: undefined }
+                      : {
+                          error: data.error || trRef.current("toyRepro.failedGeneric"),
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:toyReproExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:toyReproSaveZoteroProposal": {
+          setToyReproSavingNodeId((curr) => (curr === data.nodeId ? null : curr));
+          if (!data.ok || !data.proposal) {
+            showTransientNotice("err", data.error || trRef.current("toyRepro.saveToZoteroFailed"));
+            break;
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const attached = attachProposalToNodeInStore(
+              storeRef.current,
+              data.sessionId,
+              data.nodeId,
+              data.proposal,
+            );
+            storeRef.current = attached.store;
+            setChatStore(attached.store);
+            persistStore(attached.store, true);
+          }
+          break;
+        }
         case "host:contradictionRadarProgress": {
           setRadarProgressByNode((prev) => ({
             ...prev,
@@ -3715,6 +4009,51 @@ export function App(): JSX.Element {
     [attachedMentions, context.itemKey, context.libraryID],
   );
 
+  const openBenchmarkExplorerWindow = useCallback(
+    (opts?: {
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      sourceLabel?: string;
+      datasetId?: string;
+    }) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      const mentionedItemKeys = attachedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+      const defaultKeys =
+        mentionedItemKeys.length > 0
+          ? context.itemKey && !mentionedItemKeys.includes(context.itemKey)
+            ? [context.itemKey, ...mentionedItemKeys].slice(0, 40)
+            : mentionedItemKeys.slice(0, 40)
+          : context.itemKey && !mentionedCol
+            ? [context.itemKey]
+            : undefined;
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openBenchmarkWindow",
+        itemKeys: opts?.itemKeys ?? defaultKeys,
+        collectionKey:
+          opts?.collectionKey ??
+          mentionedCol?.key ??
+          (!defaultKeys ? context.collectionKey ?? undefined : undefined),
+        libraryID: opts?.libraryID ?? mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts?.focusHint,
+        sourceLabel: opts?.sourceLabel ?? mentionedCol?.label ?? context.collectionName ?? undefined,
+        datasetId: opts?.datasetId,
+      });
+    },
+    [attachedMentions, context.itemKey, context.collectionKey, context.collectionName, context.libraryID],
+  );
+
   const openVisualPreviewWindow = useCallback((payload: VisualPreviewPayload) => {
     const hasZoteroHost = Boolean(window.parent && window.parent !== window);
     if (hasZoteroHost) {
@@ -4588,6 +4927,77 @@ export function App(): JSX.Element {
         libraryID: mentionedCol?.libraryID ?? context.libraryID,
         focusQuery,
         sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+      });
+      return;
+    }
+
+    // Intercept `/benchmark` slash command to launch Live SOTA & Pareto Benchmark Explorer (Epic 26)
+    const hasBenchmarkSlashChip = activeCmdsForIntercept.some(
+      (c) =>
+        c.trigger.toLowerCase() === "/benchmark" || c.toolName === "benchmark_explorer",
+    );
+    if (hasBenchmarkSlashChip || /^\/benchmark(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const resolvedItemKeys =
+        mentionedItemKeys.length === 1 &&
+        context.itemKey &&
+        !mentionedItemKeys.includes(context.itemKey)
+          ? [context.itemKey, ...mentionedItemKeys]
+          : mentionedItemKeys;
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      const focusHint = rawSubmitText.replace(/^\/benchmark\b\s*/i, "").trim() || undefined;
+      openBenchmarkExplorerWindow({
+        itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+        sourceLabel: mentionedCol?.label,
+      });
+      return;
+    }
+
+    // Intercept `/audit-numbers` slash command to run Math & Table Audit (Epic 27: FR-27.1)
+    const hasMathAuditSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/audit-numbers" || c.toolName === "math_audit",
+    );
+    if (hasMathAuditSlashChip || /^\/audit-numbers(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItem = mentionList.find((m) => m.kind === "item" && m.key);
+      const focusHint = rawSubmitText.replace(/^\/audit-numbers\b\s*/i, "").trim() || undefined;
+      startMathAuditTurn({
+        itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+        attachedMentionsOverride: mentionList,
+      });
+      return;
+    }
+
+    // Intercept `/toy-repro` slash command to run One-Click Toy Reproduction Lab (.ipynb) (Epic 27: FR-27.2)
+    const hasToyReproSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/toy-repro" || c.toolName === "toy_repro",
+    );
+    if (hasToyReproSlashChip || /^\/toy-repro(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItem = mentionList.find((m) => m.kind === "item" && m.key);
+      const focusHint = rawSubmitText.replace(/^\/toy-repro\b\s*/i, "").trim() || undefined;
+      startToyReproTurn({
+        itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
         attachedMentionsOverride: mentionList,
       });
       return;
@@ -5539,6 +5949,431 @@ export function App(): JSX.Element {
     [activeProvider, context.libraryID, engageAutoFollow, openSettingsWindow, persistStore, showTransientNotice, tr],
   );
 
+  const startMathAuditTurn = useCallback(
+    (opts: {
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const promptLabel = opts.focusHint || tr("mathAudit.defaultUserPrompt");
+      const auditCmd: AttachedSlashCommand = {
+        id: "tool:math_audit",
+        kind: "tool",
+        trigger: "/audit-numbers",
+        label: tr("mathAudit.commandLabel"),
+        badge: "Audit",
+        toolName: "math_audit",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [auditCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      mathAuditRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+      };
+      setMathAuditProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runMathAudit",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [
+      activeProvider,
+      context.itemKey,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleCancelMathAudit = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelMathAudit",
+      requestId,
+    });
+    setMathAuditProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryMathAuditWithLocalProvider = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = mathAuditRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      const reqId = createUuid();
+      setMathAuditPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setMathAuditProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runMathAudit",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKey: meta.itemKey,
+        libraryID: meta.libraryID,
+        focusHint: meta.focusHint,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleExportMathAudit = useCallback(
+    (report: MathTableAuditReport, format: MathTableAuditExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportMathAudit",
+        requestId: createUuid(),
+        report,
+        format,
+      });
+    },
+    [],
+  );
+
+  const startToyReproTurn = useCallback(
+    (opts: {
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      seedEquationLatex?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const promptLabel = opts.focusHint || tr("toyRepro.defaultUserPrompt");
+      const toyCmd: AttachedSlashCommand = {
+        id: "tool:toy_repro",
+        kind: "tool",
+        trigger: "/toy-repro",
+        label: tr("toyRepro.commandLabel"),
+        badge: ".ipynb",
+        toolName: "toy_repro",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [toyCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      toyReproRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+        seedEquationLatex: opts.seedEquationLatex,
+      };
+      setToyReproProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runToyRepro",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+        seedEquationLatex: opts.seedEquationLatex,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [
+      activeProvider,
+      context.itemKey,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleCancelToyRepro = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelToyRepro",
+      requestId,
+    });
+    setToyReproProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryToyReproWithLocalProvider = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = toyReproRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      const reqId = createUuid();
+      setToyReproPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setToyReproProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runToyRepro",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKey: meta.itemKey,
+        libraryID: meta.libraryID,
+        focusHint: meta.focusHint,
+        seedEquationLatex: meta.seedEquationLatex,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleExportToyRepro = useCallback(
+    (payload: ToyReproNotebookPayload, format: ToyReproExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportToyReproNotebook",
+        requestId: createUuid(),
+        payload,
+        format,
+      });
+    },
+    [],
+  );
+
+  const handleSaveToyReproToZotero = useCallback(
+    (nodeId: string, payload: ToyReproNotebookPayload) => {
+      const curStore = storeRef.current;
+      const sessId = curStore.activeSessionId;
+      if (!sessId) return;
+      setToyReproSavingNodeId(nodeId);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:saveToyReproToZotero",
+        requestId: createUuid(),
+        storeKey: curStore.paperItemKey,
+        sessionId: sessId,
+        nodeId,
+        payload,
+        libraryID: payload.libraryID ?? context.libraryID ?? undefined,
+      });
+    },
+    [context.libraryID],
+  );
+
+  const handleLaunchToyReproFromAudit = useCallback(
+    (report: MathTableAuditReport) => {
+      startToyReproTurn({
+        itemKey: report.itemKey ?? context.itemKey ?? undefined,
+        libraryID: report.libraryID ?? context.libraryID ?? undefined,
+        focusHint: report.paperTitle,
+      });
+    },
+    [context.itemKey, context.libraryID, startToyReproTurn],
+  );
+
+  const handleLaunchToyReproFromXRay = useCallback(
+    (payload: XRayAnalysisPayload) => {
+      startToyReproTurn({
+        itemKey: payload.itemKey ?? context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        focusHint: payload.title,
+        seedEquationLatex: payload.latex,
+      });
+    },
+    [context.itemKey, context.libraryID, startToyReproTurn],
+  );
+
+  // Execute queued Math & Table Audit launch (Library Actions)
+  useEffect(() => {
+    if (!pendingMathAuditLaunch || !storeReady || !activeSession) return;
+    if (
+      pendingMathAuditLaunch.itemKey &&
+      context.itemKey === pendingMathAuditLaunch.itemKey &&
+      chatStore.paperItemKey !== pendingMathAuditLaunch.itemKey
+    ) {
+      return;
+    }
+    const preset = pendingMathAuditLaunch;
+    setPendingMathAuditLaunch(null);
+    startMathAuditTurn({
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      focusHint: preset.focusHint,
+    });
+  }, [
+    activeSession,
+    chatStore.paperItemKey,
+    context.itemKey,
+    pendingMathAuditLaunch,
+    startMathAuditTurn,
+    storeReady,
+  ]);
+
+  // Execute queued Toy Reproduction Lab launch (Library Actions)
+  useEffect(() => {
+    if (!pendingToyReproLaunch || !storeReady || !activeSession) return;
+    if (
+      pendingToyReproLaunch.itemKey &&
+      context.itemKey === pendingToyReproLaunch.itemKey &&
+      chatStore.paperItemKey !== pendingToyReproLaunch.itemKey
+    ) {
+      return;
+    }
+    const preset = pendingToyReproLaunch;
+    setPendingToyReproLaunch(null);
+    startToyReproTurn({
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      focusHint: preset.focusHint,
+    });
+  }, [
+    activeSession,
+    chatStore.paperItemKey,
+    context.itemKey,
+    pendingToyReproLaunch,
+    startToyReproTurn,
+    storeReady,
+  ]);
+
   // Execute queued Contradiction Radar launch (Library Actions, Collection menu, or Extraction Matrix)
   useEffect(() => {
     if (
@@ -5934,6 +6769,7 @@ export function App(): JSX.Element {
       return;
     }
 
+    const originalTargetNode = activeSession.nodes[targetAssistantNodeId];
     const regen = createRegenerateBranch(activeSession, targetAssistantNodeId, {
       model: activeProvider.model,
       reasoningEffort: activeReasoningEffort,
@@ -5950,7 +6786,105 @@ export function App(): JSX.Element {
         [regen.session.id]: regen.session,
       },
     };
+    storeRef.current = nextStore;
     setChatStore(nextStore);
+
+    const parentCmds = regen.parentUserNode.attachedCommands ?? [];
+    const parentUserText = getNodeMarkdownText(regen.parentUserNode).trim();
+    const isMathAuditTurn =
+      Boolean(originalTargetNode?.mathAudit) ||
+      parentCmds.some((c) => c.toolName === "math_audit" || c.trigger.toLowerCase() === "/audit-numbers");
+    if (isMathAuditTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const mentionedItem = regen.parentUserNode.attachedMentions?.find(
+        (m) => m.kind === "item" && m.key,
+      );
+      const itemKey =
+        originalTargetNode?.mathAudit?.itemKey ?? mentionedItem?.key ?? context.itemKey ?? undefined;
+      const libraryID =
+        originalTargetNode?.mathAudit?.libraryID ??
+        mentionedItem?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const focusHint =
+        parentUserText && parentUserText !== tr("mathAudit.defaultUserPrompt")
+          ? parentUserText.replace(/^\/audit-numbers\b\s*/i, "").trim() || undefined
+          : undefined;
+      mathAuditRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKey,
+        libraryID,
+        focusHint,
+      };
+      setMathAuditProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runMathAudit",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKey,
+        libraryID,
+        focusHint,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
+    const isToyReproTurn =
+      Boolean(originalTargetNode?.toyRepro) ||
+      parentCmds.some((c) => c.toolName === "toy_repro" || c.trigger.toLowerCase() === "/toy-repro");
+    if (isToyReproTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const mentionedItem = regen.parentUserNode.attachedMentions?.find(
+        (m) => m.kind === "item" && m.key,
+      );
+      const itemKey =
+        originalTargetNode?.toyRepro?.itemKey ?? mentionedItem?.key ?? context.itemKey ?? undefined;
+      const libraryID =
+        originalTargetNode?.toyRepro?.libraryID ??
+        mentionedItem?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const focusHint =
+        parentUserText && parentUserText !== tr("toyRepro.defaultUserPrompt")
+          ? parentUserText.replace(/^\/toy-repro\b\s*/i, "").trim() || undefined
+          : originalTargetNode?.toyRepro?.targetFocus;
+      toyReproRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKey,
+        libraryID,
+        focusHint,
+      };
+      setToyReproProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runToyRepro",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKey,
+        libraryID,
+        focusHint,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
     dispatchStreamForAssistantNode(
       nextStore,
       regen.session.id,
@@ -7209,6 +8143,33 @@ export function App(): JSX.Element {
         keywords: ["slides", "pptx", "powerpoint", "beamer", "marp", "presentation", "deck", "talk", "journal club"],
         payload: { kind: "open_slides_studio" },
       },
+      {
+        id: "act:benchmark-explorer",
+        category: "actions",
+        title: tr("benchmark.commandLabel"),
+        subtitle: tr("benchmark.cmdPaletteSub"),
+        badge: "/benchmark",
+        keywords: ["benchmark", "sota", "pareto", "frontier", "plot", "chart", "scatter", "accuracy", "flops", "latency", "matplotlib", "pgfplots"],
+        payload: { kind: "open_benchmark_explorer" },
+      },
+      {
+        id: "act:math-audit",
+        category: "actions",
+        title: tr("mathAudit.commandLabel"),
+        subtitle: tr("mathAudit.cmdPaletteSub"),
+        badge: "/audit-numbers",
+        keywords: ["audit", "math", "table", "numbers", "arithmetic", "discrepancy", "average", "percentage", "split", "verify"],
+        payload: { kind: "run_math_audit" },
+      },
+      {
+        id: "act:toy-repro",
+        category: "actions",
+        title: tr("toyRepro.commandLabel"),
+        subtitle: tr("toyRepro.cmdPaletteSub"),
+        badge: "/toy-repro",
+        keywords: ["toy", "repro", "reproduce", "jupyter", "ipynb", "notebook", "python", "sandbox", "algorithm", "equation", "lab"],
+        payload: { kind: "run_toy_repro" },
+      },
     );
 
     if (context.itemKey) {
@@ -7393,6 +8354,21 @@ export function App(): JSX.Element {
         case "open_slides_studio":
           openSlidesStudioWindow();
           return;
+        case "open_benchmark_explorer":
+          openBenchmarkExplorerWindow();
+          return;
+        case "run_math_audit":
+          startMathAuditTurn({
+            itemKey: context.itemKey ?? undefined,
+            libraryID: context.libraryID ?? undefined,
+          });
+          return;
+        case "run_toy_repro":
+          startToyReproTurn({
+            itemKey: context.itemKey ?? undefined,
+            libraryID: context.libraryID ?? undefined,
+          });
+          return;
         case "open_highlights_outline":
           postToHost({
             channel: BRIDGE_CHANNEL,
@@ -7498,6 +8474,9 @@ export function App(): JSX.Element {
       openHistoryWindow,
       openSettingsWindow,
       openSlidesStudioWindow,
+      openBenchmarkExplorerWindow,
+      startMathAuditTurn,
+      startToyReproTurn,
       pinnedOutlineItems.length,
       startContradictionRadarTurn,
       attachedSelections,
@@ -7663,6 +8642,15 @@ export function App(): JSX.Element {
               onClick={() => openSlidesStudioWindow()}
             >
               <PresentationIcon size={14} />
+            </button>
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={tr("benchmark.commandLabel")}
+              aria-label={tr("benchmark.commandLabel")}
+              onClick={() => openBenchmarkExplorerWindow()}
+            >
+              <BenchmarkIcon size={14} />
             </button>
             <button
               ref={annotationsBtnRef}
@@ -8550,6 +9538,34 @@ export function App(): JSX.Element {
                     onExpandXRay={node.role === "assistant" ? handleExpandXRay : undefined}
                     onSimulateXRayInPython={
                       node.role === "assistant" ? handleSimulateXRayInPython : undefined
+                    }
+                    onLaunchToyReproFromXRay={
+                      node.role === "assistant" ? handleLaunchToyReproFromXRay : undefined
+                    }
+                    mathAuditProgress={mathAuditProgressByNode[node.id] ?? null}
+                    mathAuditPrivacyBlocked={mathAuditPrivacyByNode[node.id] ?? null}
+                    onCancelMathAudit={
+                      node.role === "assistant" ? handleCancelMathAudit : undefined
+                    }
+                    onRetryMathAuditWithLocalProvider={
+                      node.role === "assistant" ? handleRetryMathAuditWithLocalProvider : undefined
+                    }
+                    onExportMathAudit={
+                      node.role === "assistant" ? handleExportMathAudit : undefined
+                    }
+                    onLaunchToyReproFromAudit={
+                      node.role === "assistant" ? handleLaunchToyReproFromAudit : undefined
+                    }
+                    toyReproProgress={toyReproProgressByNode[node.id] ?? null}
+                    toyReproPrivacyBlocked={toyReproPrivacyByNode[node.id] ?? null}
+                    toyReproSavingToZotero={toyReproSavingNodeId === node.id}
+                    onCancelToyRepro={node.role === "assistant" ? handleCancelToyRepro : undefined}
+                    onRetryToyReproWithLocalProvider={
+                      node.role === "assistant" ? handleRetryToyReproWithLocalProvider : undefined
+                    }
+                    onExportToyRepro={node.role === "assistant" ? handleExportToyRepro : undefined}
+                    onSaveToyReproToZotero={
+                      node.role === "assistant" ? handleSaveToyReproToZotero : undefined
                     }
                   />
                 </div>

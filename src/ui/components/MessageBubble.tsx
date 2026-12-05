@@ -16,11 +16,18 @@ import type {
   ContradictionDraftKind,
   ContradictionRadarExportFormat,
   ContradictionRadarReport,
+  MathAuditPrivacyBlocked,
+  MathAuditProgressPhase,
+  MathTableAuditExportFormat,
+  MathTableAuditReport,
   McpOAuthReconnectInfo,
   MentionCandidate,
   SlashCommandCandidate,
   StreamStatusPhase,
   ToolActivityRecord,
+  ToyReproExportFormat,
+  ToyReproNotebookPayload,
+  ToyReproProgressPhase,
   XRayAnalysisPayload,
   XRayPrivacyBlocked,
   XRayProgressPhase,
@@ -32,6 +39,7 @@ import { ClarificationCard } from "./ClarificationCard";
 import { ContradictionRadarCard } from "./ContradictionRadarCard";
 import {
   BookIcon,
+  CalculatorAuditIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -43,6 +51,7 @@ import {
   ExternalWindowIcon,
   EyeIcon,
   FileTextIcon,
+  FlaskNotebookIcon,
   FolderIcon,
   GlobeIcon,
   MoreHorizontalIcon,
@@ -57,6 +66,8 @@ import {
   TagIcon,
   XRayLensIcon,
 } from "./Icons";
+import { MathAuditCard } from "./MathAuditCard";
+import { ToyReproLabCard } from "./ToyReproLabCard";
 import { XRayLensCard } from "./XRayLensCard";
 import {
   MarkdownComposer,
@@ -198,6 +209,28 @@ interface MessageBubbleProps {
   onRetryXRayWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
   onExpandXRay?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
   onSimulateXRayInPython?: (prompt: string) => void;
+  onLaunchToyReproFromXRay?: (payload: XRayAnalysisPayload) => void;
+  mathAuditProgress?: {
+    requestId: string;
+    phase: MathAuditProgressPhase;
+    detail?: string;
+  } | null;
+  mathAuditPrivacyBlocked?: MathAuditPrivacyBlocked | null;
+  onCancelMathAudit?: (requestId: string, nodeId: string) => void;
+  onRetryMathAuditWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
+  onExportMathAudit?: (report: MathTableAuditReport, format: MathTableAuditExportFormat) => void;
+  onLaunchToyReproFromAudit?: (report: MathTableAuditReport) => void;
+  toyReproProgress?: {
+    requestId: string;
+    phase: ToyReproProgressPhase;
+    detail?: string;
+  } | null;
+  toyReproPrivacyBlocked?: MathAuditPrivacyBlocked | null;
+  toyReproSavingToZotero?: boolean;
+  onCancelToyRepro?: (requestId: string, nodeId: string) => void;
+  onRetryToyReproWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
+  onExportToyRepro?: (payload: ToyReproNotebookPayload, format: ToyReproExportFormat) => void;
+  onSaveToyReproToZotero?: (nodeId: string, payload: ToyReproNotebookPayload) => void;
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -208,6 +241,114 @@ function deriveReplyTitle(content: string, fallback: string): string {
       ?.replace(/[*_`[\]]/g, "")
       .trim()
       .slice(0, 64) || fallback
+  );
+}
+
+function formatLabElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${String(rem).padStart(2, "0")}s`;
+}
+
+function LabProgressCard({
+  kind,
+  title,
+  detail,
+  steps,
+  activeIndex,
+  onCancel,
+}: {
+  kind: "audit" | "toy";
+  title: string;
+  detail?: string;
+  steps: ReadonlyArray<{ key: string; label: string }>;
+  activeIndex: number;
+  onCancel?: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <div
+      class={`prism-lab-progress-card is-kind-${kind}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div class="prism-lab-progress-beam" aria-hidden="true" />
+      <div class="prism-lab-progress-head">
+        <span class="prism-lab-orbit-badge" aria-hidden="true">
+          <span class="prism-lab-orbit-ring" />
+          <span class="prism-lab-orbit-glyph">
+            {kind === "audit" ? (
+              <CalculatorAuditIcon size={14} />
+            ) : (
+              <FlaskNotebookIcon size={14} />
+            )}
+          </span>
+        </span>
+        <div class="prism-lab-progress-text">
+          <div class="prism-lab-progress-title-row">
+            <span class="prism-lab-progress-title">{title}</span>
+          </div>
+          <div class="prism-lab-progress-meta-row">
+            <span class="prism-lab-live-dot" aria-hidden="true" />
+            <span class="prism-lab-elapsed-pill">{formatLabElapsed(elapsedSec)}</span>
+            {detail && (
+              <>
+                <span class="prism-lab-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span class="prism-lab-progress-detail" title={detail}>
+                  {detail}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+        {onCancel && (
+          <button type="button" class="prism-btn-mini" onClick={onCancel}>
+            {t("common.cancel")}
+          </button>
+        )}
+      </div>
+
+      <div class="prism-lab-stepper">
+        {steps.map((step, sIdx) => {
+          const stateCls =
+            sIdx < activeIndex ? "is-done" : sIdx === activeIndex ? "is-active" : "";
+          return (
+            <div key={step.key} class={`prism-lab-step-col ${stateCls}`}>
+              <div class={`prism-lab-step-seg ${stateCls}`}>
+                {sIdx === activeIndex && <span class="prism-lab-step-flow" aria-hidden="true" />}
+              </div>
+              <span class="prism-lab-step-label">{step.label}</span>
+            </div>
+          );
+        })}
+      </div>
+
+      <div class="prism-lab-skeleton-preview" aria-hidden="true">
+        <div class="prism-lab-skeleton-row">
+          <span class="prism-lab-skeleton-pill" />
+          <span class="prism-lab-skeleton-line is-long" />
+        </div>
+        <div class="prism-lab-skeleton-row">
+          <span class="prism-lab-skeleton-pill is-alt" />
+          <span class="prism-lab-skeleton-line is-med" />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1137,6 +1278,20 @@ function MessageBubbleImpl({
   onRetryXRayWithLocalProvider,
   onExpandXRay,
   onSimulateXRayInPython,
+  onLaunchToyReproFromXRay,
+  mathAuditProgress = null,
+  mathAuditPrivacyBlocked = null,
+  onCancelMathAudit,
+  onRetryMathAuditWithLocalProvider,
+  onExportMathAudit,
+  onLaunchToyReproFromAudit,
+  toyReproProgress = null,
+  toyReproPrivacyBlocked = null,
+  toyReproSavingToZotero = false,
+  onCancelToyRepro,
+  onRetryToyReproWithLocalProvider,
+  onExportToyRepro,
+  onSaveToyReproToZotero,
 }: MessageBubbleProps): JSX.Element {
   const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
@@ -1726,7 +1881,7 @@ function MessageBubbleImpl({
                 />
               </div>
             )}
-            {displayImageUrls.length > 0 && (
+            {displayImageUrls.length > 0 && !node.toyRepro && (
               <div class="prism-output-images is-user-media">
                 {displayImageUrls.map((img, idx) => (
                   <img
@@ -1931,6 +2086,7 @@ function MessageBubbleImpl({
                     onCopyText={onCopy}
                     onExpand={onExpandXRay}
                     onSimulateInPython={onSimulateXRayInPython}
+                    onLaunchToyRepro={onLaunchToyReproFromXRay}
                   />
                 );
               })}
@@ -2014,6 +2170,186 @@ function MessageBubbleImpl({
               </div>
             ) : (
               <div class="prism-xray-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.mathAudit ? (
+          <MathAuditCard
+            report={node.mathAudit}
+            onJumpToCitation={onJumpToCitation}
+            onCopyText={onCopy}
+            onExportReport={onExportMathAudit}
+            onLaunchToyRepro={onLaunchToyReproFromAudit}
+          />
+        ) : mathAuditProgress ? (
+          <LabProgressCard
+            kind="audit"
+            title={
+              mathAuditProgress.phase === "resolving"
+                ? t("mathAudit.progressResolving")
+                : mathAuditProgress.phase === "extracting"
+                  ? t("mathAudit.progressExtracting")
+                  : mathAuditProgress.phase === "verifying"
+                    ? t("mathAudit.progressVerifying")
+                    : mathAuditProgress.phase === "grounding"
+                      ? t("mathAudit.progressGrounding")
+                      : t("mathAudit.progressAuditing")
+            }
+            detail={mathAuditProgress.detail}
+            steps={[
+              { key: "resolving", label: t("mathAudit.stepPrivacy") },
+              { key: "extracting", label: t("mathAudit.stepPdf") },
+              { key: "auditing", label: t("mathAudit.stepAudit") },
+              { key: "verifying", label: t("mathAudit.stepSandbox") },
+              { key: "grounding", label: t("mathAudit.stepCite") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "auditing", "verifying", "grounding"].indexOf(
+                mathAuditProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelMathAudit
+                ? () => onCancelMathAudit(mathAuditProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : mathAuditPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("mathAudit.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("mathAudit.privacyBlockedDesc", {
+                provider: `${mathAuditPrivacyBlocked.providerName} · ${mathAuditPrivacyBlocked.model}`,
+              })}
+            </p>
+            {mathAuditPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {mathAuditPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryMathAuditWithLocalProvider?.(node.id, lp.id, lp.model)}
+                  >
+                    <CalculatorAuditIcon size={11} />
+                    <span>
+                      {t("mathAudit.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.toyRepro ? (
+          <ToyReproLabCard
+            payload={node.toyRepro}
+            plotImages={
+              displayImageUrls.length > 0
+                ? displayImageUrls.map((im) => ({ src: im.src, caption: im.alt }))
+                : undefined
+            }
+            savingToZotero={toyReproSavingToZotero}
+            onJumpToCitation={onJumpToCitation}
+            onOpenUrl={onOpenUrl}
+            onCopyText={onCopy}
+            onExportNotebook={onExportToyRepro}
+            onSaveToZotero={
+              onSaveToyReproToZotero
+                ? (payload) => onSaveToyReproToZotero(node.id, payload)
+                : undefined
+            }
+            onInspectPlot={
+              onOpenImage
+                ? (src, caption) => onOpenImage(src, caption || node.toyRepro!.title)
+                : undefined
+            }
+          />
+        ) : toyReproProgress ? (
+          <LabProgressCard
+            kind="toy"
+            title={
+              toyReproProgress.phase === "resolving"
+                ? t("toyRepro.progressResolving")
+                : toyReproProgress.phase === "extracting"
+                  ? t("toyRepro.progressExtracting")
+                  : toyReproProgress.phase === "validating"
+                    ? t("toyRepro.progressValidating")
+                    : toyReproProgress.phase === "repairing"
+                      ? t("toyRepro.progressRepairing")
+                      : toyReproProgress.phase === "packaging"
+                        ? t("toyRepro.progressPackaging")
+                        : t("toyRepro.progressSynthesizing")
+            }
+            detail={toyReproProgress.detail}
+            steps={[
+              { key: "resolving", label: t("mathAudit.stepPrivacy") },
+              { key: "extracting", label: t("mathAudit.stepPdf") },
+              { key: "synthesizing", label: t("toyRepro.stepCode") },
+              { key: "validating", label: t("mathAudit.stepSandbox") },
+              { key: "packaging", label: t("toyRepro.stepPackage") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "synthesizing", "validating", "packaging"].indexOf(
+                toyReproProgress.phase === "repairing" ? "validating" : toyReproProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelToyRepro
+                ? () => onCancelToyRepro(toyReproProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : toyReproPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("toyRepro.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("toyRepro.privacyBlockedDesc", {
+                provider: `${toyReproPrivacyBlocked.providerName} · ${toyReproPrivacyBlocked.model}`,
+              })}
+            </p>
+            {toyReproPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {toyReproPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryToyReproWithLocalProvider?.(node.id, lp.id, lp.model)}
+                  >
+                    <FlaskNotebookIcon size={11} />
+                    <span>
+                      {t("toyRepro.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
                 {onOpenSettings && (
                   <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
                     {t("xray.openSettingsForLocal")}
@@ -2116,7 +2452,7 @@ function MessageBubbleImpl({
           )
         )}
 
-        {displayImageUrls.length > 0 && (
+        {displayImageUrls.length > 0 && !node.toyRepro && (
           <div class="prism-output-images">
             {displayImageUrls.map((img, idx) => (
               <div key={idx} class="prism-output-image-card">
@@ -2326,7 +2662,7 @@ function MessageBubbleImpl({
         )}
       </div>
 
-      {!isStreaming && (
+      {!isStreaming && !mathAuditProgress && !toyReproProgress && !xrayProgress && !radarProgress && (
         <div class="prism-msg-actions">
           <div class="prism-msg-actions-left">
             <BranchSwitcher
@@ -2852,7 +3188,21 @@ function areMessageBubblePropsEqual(
     prev.onCancelXRay !== next.onCancelXRay ||
     prev.onRetryXRayWithLocalProvider !== next.onRetryXRayWithLocalProvider ||
     prev.onExpandXRay !== next.onExpandXRay ||
-    prev.onSimulateXRayInPython !== next.onSimulateXRayInPython
+    prev.onSimulateXRayInPython !== next.onSimulateXRayInPython ||
+    prev.onLaunchToyReproFromXRay !== next.onLaunchToyReproFromXRay ||
+    prev.mathAuditProgress !== next.mathAuditProgress ||
+    prev.mathAuditPrivacyBlocked !== next.mathAuditPrivacyBlocked ||
+    prev.onCancelMathAudit !== next.onCancelMathAudit ||
+    prev.onRetryMathAuditWithLocalProvider !== next.onRetryMathAuditWithLocalProvider ||
+    prev.onExportMathAudit !== next.onExportMathAudit ||
+    prev.onLaunchToyReproFromAudit !== next.onLaunchToyReproFromAudit ||
+    prev.toyReproProgress !== next.toyReproProgress ||
+    prev.toyReproPrivacyBlocked !== next.toyReproPrivacyBlocked ||
+    prev.toyReproSavingToZotero !== next.toyReproSavingToZotero ||
+    prev.onCancelToyRepro !== next.onCancelToyRepro ||
+    prev.onRetryToyReproWithLocalProvider !== next.onRetryToyReproWithLocalProvider ||
+    prev.onExportToyRepro !== next.onExportToyRepro ||
+    prev.onSaveToyReproToZotero !== next.onSaveToyReproToZotero
   ) {
     return false;
   }

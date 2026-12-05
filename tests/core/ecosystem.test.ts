@@ -277,6 +277,65 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
     );
     expect(ranked[0]!.trigger).toBe("/lit-review");
 
+    const builtInToolsRanked = scoreAndFilterSlashCommands(
+      [
+        {
+          id: "skill:builtin-summarize",
+          kind: "skill",
+          trigger: "/summarize",
+          label: "Summarize Paper",
+          description: "Produce a structured summary",
+          badge: "Reading",
+          skillId: "builtin-summarize",
+        },
+        {
+          id: "tool:math_audit",
+          kind: "tool",
+          trigger: "/audit-numbers",
+          label: "Math & Table Audit",
+          description: "Audit tables, sample splits, and percentage gain claims",
+          badge: "Audit",
+          toolName: "math_audit",
+        },
+        {
+          id: "tool:toy_repro",
+          kind: "tool",
+          trigger: "/toy-repro",
+          label: "Toy Reproduction Lab (.ipynb)",
+          description: "Synthesize a self-contained Jupyter Notebook (.ipynb)",
+          badge: ".ipynb",
+          toolName: "toy_repro",
+        },
+      ],
+      "audit-",
+    );
+    expect(builtInToolsRanked[0]!.trigger).toBe("/audit-numbers");
+
+    const toyRanked = scoreAndFilterSlashCommands(
+      [
+        {
+          id: "tool:math_audit",
+          kind: "tool",
+          trigger: "/audit-numbers",
+          label: "Math & Table Audit",
+          description: "Audit tables",
+          badge: "Audit",
+          toolName: "math_audit",
+        },
+        {
+          id: "tool:toy_repro",
+          kind: "tool",
+          trigger: "/toy-repro",
+          label: "Toy Reproduction Lab (.ipynb)",
+          description: "Synthesize a self-contained Jupyter Notebook (.ipynb)",
+          badge: ".ipynb",
+          toolName: "toy_repro",
+        },
+      ],
+      "toy",
+    );
+    expect(toyRanked[0]!.trigger).toBe("/toy-repro");
+
     const invoked = extractExplicitSlashInvocations(
       "/lit-review compare these using /fetch_web_url and /github",
       BUILTIN_RESEARCH_SKILLS,

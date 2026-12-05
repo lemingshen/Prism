@@ -1,4 +1,8 @@
 import { sanitizeContradictionRadarReport } from "../contradictionRadar";
+import {
+  sanitizeMathTableAuditReport,
+  sanitizeToyReproPayload,
+} from "../mathTableAudit";
 import { exportXRayPayloadToMarkdown, sanitizeXRayPayload } from "../xrayLens";
 import type {
   ApprovalProposal,
@@ -14,6 +18,7 @@ import type {
   ContentPart,
   ContradictionRadarReport,
   LlmChatMessage,
+  MathTableAuditReport,
   MentionKind,
   PaperChatStore,
   ProviderErrorAction,
@@ -22,6 +27,7 @@ import type {
   SandboxMountCandidate,
   TokenUsage,
   ToolActivityRecord,
+  ToyReproNotebookPayload,
 } from "../types";
 import { createUuid, deriveThreadTitle, estimateTokens } from "../uiHelpers";
 
@@ -355,6 +361,8 @@ export interface AppendNodeInput {
   attachedCommands?: AttachedSlashCommand[];
   toolActivities?: ToolActivityRecord[];
   contradictionRadar?: ContradictionRadarReport;
+  mathAudit?: MathTableAuditReport;
+  toyRepro?: ToyReproNotebookPayload;
   error?: string;
   now?: number;
 }
@@ -394,6 +402,8 @@ export function appendNode(
     attachedCommands: input.attachedCommands,
     toolActivities: input.toolActivities,
     ...(input.contradictionRadar ? { contradictionRadar: input.contradictionRadar } : {}),
+    ...(input.mathAudit ? { mathAudit: input.mathAudit } : {}),
+    ...(input.toyRepro ? { toyRepro: input.toyRepro } : {}),
     error: input.error,
     createdAt: now,
     updatedAt: now,
@@ -1496,6 +1506,23 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     mergedPinned = true;
   }
 
+  const mergedMathAudit = (() => {
+    const pAudit = primary.mathAudit;
+    const sAudit = secondary.mathAudit;
+    if (!pAudit && !sAudit) return undefined;
+    if (pAudit && !sAudit) return pAudit;
+    if (!pAudit && sAudit) return sAudit;
+    return pAudit!.updatedAt >= sAudit!.updatedAt ? pAudit : sAudit;
+  })();
+  const mergedToyRepro = (() => {
+    const pToy = primary.toyRepro;
+    const sToy = secondary.toyRepro;
+    if (!pToy && !sToy) return undefined;
+    if (pToy && !sToy) return pToy;
+    if (!pToy && sToy) return sToy;
+    return pToy!.updatedAt >= sToy!.updatedAt ? pToy : sToy;
+  })();
+
   return {
     ...secondary,
     ...primary,
@@ -1504,6 +1531,8 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ...(mergedProposals ? { proposals: mergedProposals } : {}),
     ...(mergedClarifications ? { clarifications: mergedClarifications } : {}),
     ...(mergedRadar ? { contradictionRadar: mergedRadar } : {}),
+    ...(mergedMathAudit ? { mathAudit: mergedMathAudit } : {}),
+    ...(mergedToyRepro ? { toyRepro: mergedToyRepro } : {}),
     ...(mergedPinned ? { pinned: true } : { pinned: undefined }),
     ...(mergedPinnedUpdatedAt > 0 ? { pinnedUpdatedAt: mergedPinnedUpdatedAt } : {}),
     childrenIds: mergedChildrenIds,
@@ -2429,6 +2458,14 @@ export function sanitizeStoreForPersistence(
         const cleanRadar = sanitizeContradictionRadarReport(node.contradictionRadar);
         if (cleanRadar) rest.contradictionRadar = cleanRadar;
       }
+      if (node.mathAudit) {
+        const cleanAudit = sanitizeMathTableAuditReport(node.mathAudit);
+        if (cleanAudit) rest.mathAudit = cleanAudit;
+      }
+      if (node.toyRepro) {
+        const cleanToy = sanitizeToyReproPayload(node.toyRepro);
+        if (cleanToy) rest.toyRepro = cleanToy;
+      }
       if (node.usage) rest.usage = node.usage;
       if (node.error) rest.error = node.error;
       if (node.errorCode) rest.errorCode = node.errorCode;
@@ -2696,6 +2733,8 @@ export function parsePaperChatStore(
           ? (nObj.clarifications as ChatNode["clarifications"])
           : undefined,
         contradictionRadar: sanitizeContradictionRadarReport(nObj.contradictionRadar),
+        mathAudit: sanitizeMathTableAuditReport(nObj.mathAudit),
+        toyRepro: sanitizeToyReproPayload(nObj.toyRepro),
         ...(nObj.pinned === true ? { pinned: true } : {}),
         ...(typeof nObj.pinnedUpdatedAt === "number" && Number.isFinite(nObj.pinnedUpdatedAt)
           ? { pinnedUpdatedAt: nObj.pinnedUpdatedAt }
@@ -2833,6 +2872,12 @@ function summarizeTurnForOutline(node: ChatNode, maxChars = 96): string {
     }
     if (node.contradictionRadar) {
       return node.contradictionRadar.scopeLabel || node.contradictionRadar.title || "Consensus & Contradiction Radar";
+    }
+    if (node.mathAudit) {
+      return node.mathAudit.title || "Math & Table Audit";
+    }
+    if (node.toyRepro) {
+      return node.toyRepro.title || "Toy Reproduction Lab";
     }
     if (node.proposals && node.proposals.length > 0) {
       return node.proposals[0]!.title;

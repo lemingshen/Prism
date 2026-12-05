@@ -27,11 +27,22 @@ describe("libraryActions core engine", () => {
       "Create a research table",
       "Open Citation Graph",
       "Create Presentation Slides",
+      "Build SOTA Benchmark Explorer",
       "Compare selected papers",
       "Find Consensus & Contradictions",
       "Triage Selected Papers",
       "Highlights to Research Outline",
+      "Audit Paper Math & Tables",
+      "Toy Reproduction Lab (.ipynb)",
     ]);
+
+    const auditNumbers = enUS.find((a) => a.id === "builtin-action-audit-numbers");
+    expect(auditNumbers?.kind).toBe("audit_numbers");
+    expect(auditNumbers?.selectionScope).toBe("single");
+
+    const toyRepro = enUS.find((a) => a.id === "builtin-action-toy-repro");
+    expect(toyRepro?.kind).toBe("toy_repro");
+    expect(toyRepro?.selectionScope).toBe("single");
 
     const researchTable = enUS.find((a) => a.id === "builtin-action-research-table");
     expect(researchTable?.kind).toBe("extraction_matrix");
@@ -44,6 +55,10 @@ describe("libraryActions core engine", () => {
     const createSlides = enUS.find((a) => a.id === "builtin-action-create-slides");
     expect(createSlides?.kind).toBe("slides_studio");
     expect(createSlides?.selectionScope).toBe("any");
+
+    const benchmarkExplorer = enUS.find((a) => a.id === "builtin-action-benchmark-explorer");
+    expect(benchmarkExplorer?.kind).toBe("benchmark_explorer");
+    expect(benchmarkExplorer?.selectionScope).toBe("any");
 
     const compare = enUS.find((a) => a.id === "builtin-action-compare");
     expect(compare?.selectionScope).toBe("multi");

@@ -561,6 +561,20 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             getActiveSidebarHost()?.openSlidesStudioWindow();
           },
         },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-open-benchmark-explorer",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-open-benchmark-explorer",
+              "host.openBenchmarkExplorer",
+            );
+          },
+          onCommand: () => {
+            getActiveSidebarHost()?.openBenchmarkExplorerWindow();
+          },
+        },
       ],
     });
 
@@ -702,6 +716,37 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               libraryID: col.libraryID,
               sourceLabel: `Collection: ${col.name}`,
               mentions: [buildMentionCandidateFromCollection(col)],
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-benchmark-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-benchmark-collection",
+              "host.menuBenchmarkCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.openBenchmarkExplorerWindow({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: col.name,
             });
           },
         },

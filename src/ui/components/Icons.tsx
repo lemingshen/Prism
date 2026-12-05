@@ -1009,3 +1009,89 @@ export function PresentationIcon({ size = 14, class: className }: IconProps): JS
     </svg>
   );
 }
+
+export function BenchmarkIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M2.25 2.5v10.25c0 .41.34.75.75.75h10.75"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M4.2 10.6L6.9 7.9L9.8 6.4L13.1 3.7"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-dasharray="2 1.6"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <circle cx="4.2" cy="10.6" r="1.2" fill="currentColor" />
+      <circle cx="6.9" cy="7.9" r="1.2" fill="currentColor" />
+      <circle cx="9.8" cy="6.4" r="1.2" fill="currentColor" />
+      <circle cx="13.1" cy="3.7" r="1.35" fill="currentColor" />
+      <circle cx="9.2" cy="10.2" r="0.95" fill="currentColor" fill-opacity="0.45" />
+      <circle cx="12.1" cy="8.6" r="0.95" fill="currentColor" fill-opacity="0.45" />
+    </svg>
+  );
+}
+
+export function CalculatorAuditIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="2.25"
+        y="1.75"
+        width="11.5"
+        height="12.5"
+        rx="2"
+        stroke="currentColor"
+        stroke-width="1.3"
+      />
+      <rect
+        x="4.25"
+        y="3.75"
+        width="7.5"
+        height="2.5"
+        rx="0.6"
+        stroke="currentColor"
+        stroke-width="1.1"
+      />
+      <circle cx="5.1" cy="8.6" r="0.75" fill="currentColor" />
+      <circle cx="8" cy="8.6" r="0.75" fill="currentColor" />
+      <circle cx="5.1" cy="11.3" r="0.75" fill="currentColor" />
+      <path
+        d="M8.6 11.1L9.9 12.3L12.1 9.6"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function FlaskNotebookIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M6.1 2.2h3.8M6.8 2.2v3.3L3.1 12.1c-.4.7.1 1.6.9 1.6h8c.8 0 1.3-.9.9-1.6L9.2 5.5V2.2"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M4.6 10.2h6.8"
+        stroke="currentColor"
+        stroke-width="1.15"
+        stroke-linecap="round"
+        stroke-dasharray="1.8 1.4"
+      />
+      <circle cx="6.7" cy="11.9" r="0.7" fill="currentColor" />
+      <circle cx="9.6" cy="11.6" r="0.6" fill="currentColor" />
+    </svg>
+  );
+}

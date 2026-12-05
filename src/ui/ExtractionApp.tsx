@@ -54,6 +54,7 @@ import {
 } from "../core/types";
 import { createUuid } from "../core/uiHelpers";
 import {
+  BenchmarkIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
@@ -1271,6 +1272,25 @@ export function ExtractionApp(): JSX.Element {
       seedContextSummary: seedLines.length > 0 ? seedLines.join("\n") : undefined,
     });
     showNotice(true, tr("slides.launchedFromMatrixNotice", { count: keys.length }));
+  }, [table, selectedKeys, showNotice, tr]);
+
+  const handlePlotBenchmarkFromMatrix = useCallback(() => {
+    const keys =
+      table && table.rows.length > 0
+        ? table.rows.map((r) => r.itemKey).filter(Boolean).slice(0, 40)
+        : selectedKeys.slice(0, 40);
+    if (keys.length === 0) {
+      showNotice(false, tr("benchmark.needAtLeastOnePaper"));
+      return;
+    }
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:openBenchmarkWindow",
+      itemKeys: keys,
+      sourceLabel: table?.title || `${keys.length} selected papers`,
+      matrixSnapshot: table && table.rows.length > 0 ? table : undefined,
+    });
+    showNotice(true, tr("benchmark.launchedFromMatrixNotice", { count: keys.length }));
   }, [table, selectedKeys, showNotice, tr]);
 
   const handleJumpToCitation = useCallback((citation: CitationAnchor) => {
@@ -3249,6 +3269,19 @@ export function ExtractionApp(): JSX.Element {
                 >
                   <PresentationIcon size={11} />
                   <span>{tr("slides.createFromMatrixBtn")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
+                  disabled={
+                    isRunning ||
+                    ((table?.rows.length ?? 0) === 0 && selectedKeys.length === 0)
+                  }
+                  title={tr("benchmark.plotFromMatrixTooltip")}
+                  onClick={handlePlotBenchmarkFromMatrix}
+                >
+                  <BenchmarkIcon size={11} />
+                  <span>{tr("benchmark.plotFromMatrixBtn")}</span>
                 </button>
                 <span class="prism-ext-export-sep" aria-hidden="true" />
                 <button

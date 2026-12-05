@@ -688,7 +688,11 @@ export function ProviderSettings({
       libraryActionDraft.kind === "extraction_matrix" ||
       libraryActionDraft.kind === "citation_graph" ||
       libraryActionDraft.kind === "contradiction_radar" ||
-      libraryActionDraft.kind === "paper_triage"
+      libraryActionDraft.kind === "paper_triage" ||
+      libraryActionDraft.kind === "slides_studio" ||
+      libraryActionDraft.kind === "benchmark_explorer" ||
+      libraryActionDraft.kind === "audit_numbers" ||
+      libraryActionDraft.kind === "toy_repro"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -3313,6 +3317,22 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeTriage")}
                               </span>
+                            ) : action.kind === "slides_studio" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeSlides")}
+                              </span>
+                            ) : action.kind === "benchmark_explorer" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeBenchmark")}
+                              </span>
+                            ) : action.kind === "audit_numbers" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeAudit")}
+                              </span>
+                            ) : action.kind === "toy_repro" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeToyRepro")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3350,7 +3370,15 @@ export function ProviderSettings({
                                   ? tr("settings.libraryActionsRadarDesc")
                                   : action.kind === "paper_triage"
                                     ? tr("settings.libraryActionsTriageDesc")
-                                    : action.prompt}
+                                    : action.kind === "slides_studio"
+                                      ? tr("settings.libraryActionsSlidesDesc")
+                                      : action.kind === "benchmark_explorer"
+                                        ? tr("settings.libraryActionsBenchmarkDesc")
+                                        : action.kind === "audit_numbers"
+                                          ? tr("settings.libraryActionsAuditDesc")
+                                          : action.kind === "toy_repro"
+                                            ? tr("settings.libraryActionsToyReproDesc")
+                                            : action.prompt}
                           </div>
                         </div>
 
@@ -4500,6 +4528,22 @@ export function ProviderSettings({
                               value: "paper_triage",
                               label: tr("settings.libraryActionsTypeTriage"),
                             },
+                            {
+                              value: "slides_studio",
+                              label: tr("settings.libraryActionsTypeSlides"),
+                            },
+                            {
+                              value: "benchmark_explorer",
+                              label: tr("settings.libraryActionsTypeBenchmark"),
+                            },
+                            {
+                              value: "audit_numbers",
+                              label: tr("settings.libraryActionsTypeAudit"),
+                            },
+                            {
+                              value: "toy_repro",
+                              label: tr("settings.libraryActionsTypeToyRepro"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
@@ -4513,7 +4557,15 @@ export function ProviderSettings({
                                       ? "contradiction_radar"
                                       : val === "paper_triage"
                                         ? "paper_triage"
-                                        : "prompt",
+                                        : val === "slides_studio"
+                                          ? "slides_studio"
+                                          : val === "benchmark_explorer"
+                                            ? "benchmark_explorer"
+                                            : val === "audit_numbers"
+                                              ? "audit_numbers"
+                                              : val === "toy_repro"
+                                                ? "toy_repro"
+                                                : "prompt",
                             })
                           }
                         />

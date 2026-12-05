@@ -198,7 +198,10 @@ export type LibraryActionKind =
   | "citation_graph"
   | "contradiction_radar"
   | "paper_triage"
-  | "slides_studio";
+  | "slides_studio"
+  | "benchmark_explorer"
+  | "audit_numbers"
+  | "toy_repro";
 
 export type PinnedModelBadge = "local" | "fast" | "reasoning" | "vision";
 
@@ -1941,6 +1944,10 @@ export interface ChatNode {
   clarifications?: ClarificationRequest[];
   /** Grounded Cross-Paper Contradiction & Consensus Radar report rendered as interactive cards (Epic 19) */
   contradictionRadar?: ContradictionRadarReport;
+  /** Quantitative Math & Table Audit report rendered as an interactive audit card (Epic 27) */
+  mathAudit?: MathTableAuditReport;
+  /** Synthesized Toy Reproduction Lab Jupyter Notebook (.ipynb) card (Epic 27) */
+  toyRepro?: ToyReproNotebookPayload;
   usage?: TokenUsage;
   error?: string;
   errorCode?: ProviderErrorCode;
@@ -3109,6 +3116,156 @@ export type HostToUiMessage =
       ok: boolean;
       proposal?: ApprovalProposal;
       error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkInitContext";
+      context: BenchmarkInitContext;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkSourcePapersSearchResult";
+      requestId: string;
+      papers: BenchmarkSourcePaperMeta[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkProgress";
+      requestId: string;
+      phase: BenchmarkProgressPhase;
+      completed: number;
+      total: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkResult";
+      requestId: string;
+      ok: boolean;
+      dataset?: BenchmarkExplorerDataset;
+      aborted?: boolean;
+      error?: string;
+      privacyBlocked?: BenchmarkPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkHistoryList";
+      history: BenchmarkHistorySummary[];
+      loadedDataset?: BenchmarkExplorerDataset;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkExportResult";
+      requestId: string;
+      format: BenchmarkExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:benchmarkSaveZoteroProposal";
+      requestId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runMathAuditPreset";
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runToyReproPreset";
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:mathAuditProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: MathAuditProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:mathAuditResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      report?: MathTableAuditReport;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: MathAuditPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:mathAuditExportResult";
+      requestId: string;
+      format: MathTableAuditExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:toyReproProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: ToyReproProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:toyReproResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: ToyReproNotebookPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      ephemeralImages?: GeneratedImageOutput[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: MathAuditPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:toyReproExportResult";
+      requestId: string;
+      format: ToyReproExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:toyReproSaveZoteroProposal";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
     };
 
 export type ContradictionStance =
@@ -3780,7 +3937,344 @@ export type UiSourceKind =
   | "extractionViewer"
   | "graph"
   | "slides"
+  | "benchmark"
   | "updatePrompt";
+
+// ── Epic 26 — Live SOTA & Pareto Benchmark Explorer ──────────────────────────
+
+export type BenchmarkChartMode = "sota_timeline" | "pareto_scatter" | "grouped_comparison";
+export type BenchmarkGroupedStyle = "bar" | "box";
+export type BenchmarkGroupBy = "modelFamily" | "venue" | "split";
+export type BenchmarkConfidence = "high" | "medium" | "low";
+
+export type BenchmarkExportFormat =
+  | "svg"
+  | "png"
+  | "csv"
+  | "matplotlib_py"
+  | "pgfplots_tex";
+
+export type BenchmarkProgressPhase =
+  | "resolving"
+  | "reading"
+  | "extracting"
+  | "normalizing"
+  | "done";
+
+export interface BenchmarkSecondaryMetricValue {
+  value: number;
+  rawValue: string;
+  unit: string;
+  higherIsBetter: boolean;
+  unitAmbiguity?: string;
+}
+
+export interface BenchmarkSecondaryAxisMeta {
+  key: string;
+  label: string;
+  unit: string;
+  higherIsBetter: boolean;
+  suggestLogScale?: boolean;
+}
+
+export interface BenchmarkComparabilityWarning {
+  id: string;
+  kind: "unit_ambiguity" | "mixed_splits" | "missing_secondary" | "low_confidence";
+  severity: "info" | "warn";
+  dataset?: string;
+  metric?: string;
+  message: string;
+  affectedPointIds: string[];
+}
+
+export interface BenchmarkDataPoint {
+  id: string;
+  itemKey: string;
+  attachmentKey?: string;
+  paperTitle: string;
+  authorsSummary: string;
+  year?: number;
+  venue?: string;
+  tags?: string[];
+  methodName: string;
+  modelFamily?: string;
+  dataset: string;
+  split?: string;
+  metric: string;
+  /** Canonical normalized numeric value */
+  value: number;
+  /** Verbatim raw string extracted from PDF or matrix cell */
+  rawValue: string;
+  /** Optional parsed +/- standard deviation or confidence interval */
+  stdDev?: number;
+  unit: string;
+  higherIsBetter: boolean;
+  /** Secondary quantitative axes (e.g. params, latencyMs, computeFlops, memoryGb, throughput) */
+  secondaryMetrics: Record<string, BenchmarkSecondaryMetricValue>;
+  /** Exact PDF verification provenance (FR-26.2) */
+  pageNumber?: number;
+  tableLabel?: string;
+  verbatimSnippet?: string;
+  confidence: BenchmarkConfidence;
+  unitAmbiguity?: string;
+  splitWarning?: string;
+  /** User-flagged exclusion from frontier computation */
+  excluded?: boolean;
+}
+
+export interface BenchmarkSourcePaperMeta {
+  itemKey: string;
+  attachmentKey?: string;
+  title: string;
+  authorsSummary: string;
+  year?: number;
+  venue?: string;
+  tags?: string[];
+  hasPdf: boolean;
+}
+
+export interface BenchmarkExplorerDataset {
+  id: string;
+  title: string;
+  subtitle?: string;
+  sourceKind: "matrix" | "llm_extract" | "hybrid";
+  sourceLabel?: string;
+  sourcePaperKeys: string[];
+  sourcePapers: BenchmarkSourcePaperMeta[];
+  points: BenchmarkDataPoint[];
+  datasets: string[];
+  metrics: string[];
+  secondaryAxes: BenchmarkSecondaryAxisMeta[];
+  warnings: BenchmarkComparabilityWarning[];
+  defaultChartMode?: BenchmarkChartMode;
+  defaultDataset?: string;
+  defaultMetric?: string;
+  defaultSecondaryAxis?: string;
+  model?: string;
+  providerName?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BenchmarkHistorySummary {
+  id: string;
+  title: string;
+  sourceKind: "matrix" | "llm_extract" | "hybrid";
+  paperCount: number;
+  pointCount: number;
+  primaryDataset?: string;
+  primaryMetric?: string;
+  updatedAt: number;
+}
+
+export interface BenchmarkPrivacyBlocked {
+  providerId?: string;
+  providerName: string;
+  model: string;
+  reason?: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface BenchmarkExtractRequest {
+  requestId: string;
+  itemKeys: string[];
+  libraryID?: number;
+  focusHint?: string;
+  sourceLabel?: string;
+  overrideProviderId?: string;
+  overrideModel?: string;
+}
+
+export interface BenchmarkInitContext {
+  libraryID?: number;
+  sourcePapers: BenchmarkSourcePaperMeta[];
+  sourceLabel?: string;
+  focusHint?: string;
+  availableModels: SlidesModelRouteOption[];
+  activeProviderId?: string | null;
+  activeModel?: string | null;
+  savedMatrices: ExtractionHistorySummary[];
+  history: BenchmarkHistorySummary[];
+  initialDataset?: BenchmarkExplorerDataset;
+}
+
+/* ==========================================================================
+ * Epic 27 — "Math & Table Audit" + One-Click Toy Reproduction Lab (.ipynb)
+ * ========================================================================== */
+
+export type MathAuditCheckStatus = "pass" | "warning" | "discrepancy";
+
+export type MathAuditCheckCategory =
+  | "column_average"
+  | "percentage_delta"
+  | "sample_sum"
+  | "proportion_rate"
+  | "f1_score"
+  | "statistical_consistency"
+  | "equation_check"
+  | "unit_consistency"
+  | "other";
+
+export type MathAuditVerificationSource = "sandbox" | "deterministic" | "llm";
+
+export type MathAuditProgressPhase =
+  | "resolving"
+  | "extracting"
+  | "auditing"
+  | "verifying"
+  | "grounding";
+
+export type MathTableAuditExportFormat = "markdown" | "python";
+
+export interface MathAuditPrivacyBlocked {
+  providerName: string;
+  model: string;
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface MathAuditCheckItem {
+  id: string;
+  title: string;
+  category: MathAuditCheckCategory;
+  status: MathAuditCheckStatus;
+  tableLabel?: string;
+  reportedValue?: string;
+  expectedValue?: string;
+  deltaSummary?: string;
+  formula?: string;
+  explanation: string;
+  verificationSource: MathAuditVerificationSource;
+  pageNumber?: number;
+  quoteSnippet?: string;
+  verified: boolean;
+  citation?: CitationAnchor;
+}
+
+export interface MathTableAuditReport {
+  id: string;
+  itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperTitle: string;
+  authorsYear?: string;
+  title: string;
+  summary: string;
+  checks: MathAuditCheckItem[];
+  passCount: number;
+  warningCount: number;
+  discrepancyCount: number;
+  verificationScript: string;
+  sandboxExecuted: boolean;
+  sandboxExitCode?: number;
+  sandboxStdout?: string;
+  sandboxStderr?: string;
+  sandboxProvider?: string;
+  privacyLocalOnly?: boolean;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type JupyterNotebookOutput =
+  | {
+      output_type: "stream";
+      name: "stdout" | "stderr";
+      text: string[];
+    }
+  | {
+      output_type: "error";
+      ename: string;
+      evalue: string;
+      traceback: string[];
+    }
+  | {
+      output_type: "display_data";
+      data: Record<string, string | string[]>;
+      metadata: Record<string, unknown>;
+    };
+
+export interface JupyterNotebookCell {
+  id: string;
+  cell_type: "markdown" | "code";
+  metadata: Record<string, unknown>;
+  source: string[];
+  execution_count?: number | null;
+  outputs?: JupyterNotebookOutput[];
+}
+
+export interface JupyterNotebookV4 {
+  nbformat: 4;
+  nbformat_minor: 5;
+  metadata: {
+    kernelspec: {
+      display_name: string;
+      language: string;
+      name: string;
+    };
+    language_info: {
+      name: string;
+      version?: string;
+      mimetype?: string;
+      file_extension?: string;
+    };
+    prism?: Record<string, unknown>;
+  };
+  cells: JupyterNotebookCell[];
+}
+
+export interface ToyReproCellSpec {
+  id: string;
+  kind: "markdown" | "code";
+  title: string;
+  paperRef?: string;
+  pageNumber?: number;
+  quoteSnippet?: string;
+  verified?: boolean;
+  citation?: CitationAnchor;
+  content: string;
+  stdout?: string;
+}
+
+export type ToyReproExportFormat = "ipynb" | "python";
+
+export type ToyReproProgressPhase =
+  | "resolving"
+  | "extracting"
+  | "synthesizing"
+  | "validating"
+  | "repairing"
+  | "packaging";
+
+export interface ToyReproNotebookPayload {
+  id: string;
+  itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperTitle: string;
+  authorsYear?: string;
+  title: string;
+  summary: string;
+  targetFocus: string;
+  filename: string;
+  byteSize: number;
+  dependencies: string[];
+  cells: ToyReproCellSpec[];
+  notebookJson: string;
+  pythonScript: string;
+  sandboxValidated: boolean;
+  sandboxExitCode?: number;
+  sandboxStdout?: string;
+  sandboxStderr?: string;
+  sandboxProvider?: string;
+  sandboxRepairAttempts?: number;
+  citations?: CitationAnchor[];
+  privacyLocalOnly?: boolean;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface UiBridgeEnvelope {
   channel: typeof BRIDGE_CHANNEL;
@@ -4413,6 +4907,118 @@ export type UiToHostMessage = UiBridgeEnvelope &
         deck: PrismSlideDeck;
         format: "pptx" | "marp_md";
         targetItemKey?: string | null;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:openBenchmarkWindow";
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        sourceLabel?: string;
+        matrixSnapshot?: ExtractionTableState;
+        datasetId?: string;
+      }
+    | {
+        type: "ui:runBenchmarkExtraction";
+        request: BenchmarkExtractRequest;
+      }
+    | {
+        type: "ui:cancelBenchmarkExtraction";
+        requestId: string;
+      }
+    | {
+        type: "ui:searchBenchmarkSourcePapers";
+        requestId: string;
+        query: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:importBenchmarkMatrix";
+        requestId: string;
+        matrixId: string;
+      }
+    | {
+        type: "ui:saveBenchmarkLocal";
+        dataset: BenchmarkExplorerDataset;
+      }
+    | {
+        type: "ui:loadBenchmarkHistory";
+        datasetId?: string;
+      }
+    | {
+        type: "ui:deleteBenchmarkHistory";
+        datasetId: string;
+      }
+    | {
+        type: "ui:exportBenchmark";
+        requestId: string;
+        format: BenchmarkExportFormat;
+        filenameBase: string;
+        content?: string;
+        pngDataUrl?: string;
+      }
+    | {
+        type: "ui:saveBenchmarkToZotero";
+        requestId: string;
+        format: "svg" | "csv";
+        content: string;
+        title: string;
+        targetItemKey?: string | null;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:runMathAudit";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelMathAudit";
+        requestId: string;
+      }
+    | {
+        type: "ui:exportMathAudit";
+        requestId: string;
+        report: MathTableAuditReport;
+        format: MathTableAuditExportFormat;
+      }
+    | {
+        type: "ui:runToyRepro";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        seedEquationLatex?: string;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelToyRepro";
+        requestId: string;
+      }
+    | {
+        type: "ui:exportToyReproNotebook";
+        requestId: string;
+        payload: ToyReproNotebookPayload;
+        format: ToyReproExportFormat;
+      }
+    | {
+        type: "ui:saveToyReproToZotero";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        payload: ToyReproNotebookPayload;
         libraryID?: number;
       }
   );

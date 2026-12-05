@@ -270,6 +270,7 @@ import {
 import { getWebSearchConfigSummary, saveWebSearchConfig } from "./externalDiscovery";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { logger } from "./logger";
+import { mathTableAuditManager } from "./mathTableAuditManager";
 import { mcpClientManager } from "./mcpClientManager";
 import { mcpOAuthManager } from "./mcpOAuthManager";
 import { inboundMcpServer } from "./mcpServer";
@@ -304,6 +305,7 @@ import {
 } from "./privacyGuardHost";
 import { providerStore } from "./providerStore";
 import { semanticIndexManager } from "./semanticIndexManager";
+import { benchmarkExplorerManager } from "./benchmarkExplorerManager";
 import { slidesStudioManager } from "./slidesStudioManager";
 import { skillsManager } from "./skillsManager";
 import { readZoteroTheme, watchZoteroTheme } from "./themeSync";
@@ -451,6 +453,16 @@ export class SidebarHost {
     focusHint?: string;
     seedContextSummary?: string;
     deckId?: string;
+  } | null = null;
+  private benchmarkWin: Window | null = null;
+  private pendingBenchmarkLaunch: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+    sourceLabel?: string;
+    matrixSnapshot?: ExtractionTableState;
+    datasetId?: string;
   } | null = null;
   private pendingGraphPreset: {
     seedItemKeys?: string[];
@@ -608,6 +620,18 @@ export class SidebarHost {
     mentions: MentionCandidate[];
   } | null = null;
 
+  private pendingMathAuditPreset: {
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  } | null = null;
+
+  private pendingToyReproPreset: {
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  } | null = null;
+
   private pendingPaperTriagePreflight: import("../core/types").PaperTriagePreflightPayload | null =
     null;
 
@@ -696,6 +720,7 @@ export class SidebarHost {
         this.syncExtractionViewerWindowTitle();
         this.syncGraphWindowTitle();
         this.syncSlidesWindowTitle();
+        this.syncBenchmarkWindowTitle();
         this.syncUpdatePromptWindowTitle();
         this.broadcastProviders();
       }),
@@ -1007,6 +1032,34 @@ export class SidebarHost {
       return;
     }
 
+    if (action.kind === "benchmark_explorer") {
+      const itemKeys = items.map((it) => it.key).filter(Boolean).slice(0, 40);
+      this.openBenchmarkExplorerWindow({
+        itemKeys,
+        libraryID: items[0]?.libraryID,
+        sourceLabel: `${itemKeys.length} selected papers`,
+      });
+      return;
+    }
+
+    if (action.kind === "audit_numbers") {
+      const first = items[0];
+      this.launchMathAudit({
+        itemKey: first?.key,
+        libraryID: first?.libraryID,
+      });
+      return;
+    }
+
+    if (action.kind === "toy_repro") {
+      const first = items[0];
+      this.launchToyRepro({
+        itemKey: first?.key,
+        libraryID: first?.libraryID,
+      });
+      return;
+    }
+
     if (action.skillId === "builtin-highlights-outline") {
       const targetItems = items.slice(0, 20);
       const mentions = targetItems
@@ -1268,11 +1321,15 @@ export class SidebarHost {
     paperTriageManager.cancelAll();
     xrayLensManager.cancelAll();
     slidesStudioManager.cancelAll();
+    benchmarkExplorerManager.cancelAll();
+    mathTableAuditManager.cancelAll();
     for (const sideCtrl of this.activeSideStreams.values()) {
       sideCtrl.abort();
     }
     this.activeSideStreams.clear();
     this.pendingContradictionPreset = null;
+    this.pendingMathAuditPreset = null;
+    this.pendingToyReproPreset = null;
     this.pendingPaperTriagePreflight = null;
     this.pendingHighlightsOutline = null;
     this.pendingXRayFromReader = null;
@@ -1294,6 +1351,15 @@ export class SidebarHost {
     }
     this.slidesWin = null;
     this.pendingSlidesLaunch = null;
+    if (this.benchmarkWin && !this.benchmarkWin.closed) {
+      try {
+        this.benchmarkWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.benchmarkWin = null;
+    this.pendingBenchmarkLaunch = null;
     if (this.previewWin && !this.previewWin.closed) {
       try {
         this.previewWin.close();
@@ -1674,6 +1740,19 @@ export class SidebarHost {
       try {
         if (slidesWin.document) {
           slidesWin.document.title = t(this.getResolvedUiLocale(), "slides.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncBenchmarkWindowTitle(): void {
+    const benchWin = this.getBenchmarkWindow();
+    if (benchWin && !benchWin.closed) {
+      try {
+        if (benchWin.document) {
+          benchWin.document.title = t(this.getResolvedUiLocale(), "benchmark.windowTitle");
         }
       } catch {
         // Ignore cross-compartment title sync failures
@@ -2362,6 +2441,45 @@ export class SidebarHost {
     return null;
   }
 
+  private getBenchmarkWindow(): Window | null {
+    if (this.benchmarkWin && !this.benchmarkWin.closed) {
+      return this.benchmarkWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (
+            candidate &&
+            !candidate.closed &&
+            String(candidate.location?.href ?? "").includes(
+              `chrome://${PLUGIN_REF}/content/benchmark.html`,
+            )
+          ) {
+            this.benchmarkWin = candidate;
+            return candidate;
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
   private getPreviewWindow(): Window | null {
     if (this.previewWin && !this.previewWin.closed) {
       return this.previewWin;
@@ -2473,6 +2591,10 @@ export class SidebarHost {
       const replyWin = this.getSlidesWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
     }
+    if (sourceKind === "benchmark") {
+      const replyWin = this.getBenchmarkWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
     if (sourceKind === "preview") {
       const replyWin = this.getPreviewWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
@@ -2511,6 +2633,10 @@ export class SidebarHost {
       const slidesWin = this.getSlidesWindow();
       if (slidesWin && slidesWin === source) {
         return { replyWin: slidesWin };
+      }
+      const benchmarkWin = this.getBenchmarkWindow();
+      if (benchmarkWin && benchmarkWin === source) {
+        return { replyWin: benchmarkWin };
       }
       const previewWin = this.getPreviewWindow();
       if (previewWin && previewWin === source) {
@@ -2752,6 +2878,9 @@ export class SidebarHost {
             } else if (replyWin === this.getSlidesWindow()) {
               this.syncSlidesWindowTitle();
               void this.sendSlidesInitToWindow(replyWin);
+            } else if (replyWin === this.getBenchmarkWindow()) {
+              this.syncBenchmarkWindowTitle();
+              void this.sendBenchmarkInitToWindow(replyWin);
             } else if (replyWin === this.getPreviewWindow() && this.pendingVisualPreview) {
               this.postToWindow(replyWin, {
                 channel: BRIDGE_CHANNEL,
@@ -2786,6 +2915,11 @@ export class SidebarHost {
             }
           } else if (replyWin === this.getSlidesWindow()) {
             const shellWin = this.getSlidesWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
+          } else if (replyWin === this.getBenchmarkWindow()) {
+            const shellWin = this.getBenchmarkWindow();
             if (shellWin && !shellWin.closed) {
               shellWin.close();
             }
@@ -3034,6 +3168,141 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:openBenchmarkWindow": {
+          this.openBenchmarkExplorerWindow({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            focusHint: data.focusHint,
+            sourceLabel: data.sourceLabel,
+            matrixSnapshot: data.matrixSnapshot,
+            datasetId: data.datasetId,
+          });
+          break;
+        }
+        case "ui:runBenchmarkExtraction": {
+          void this.handleRunBenchmarkExtraction(replyWin, data.request);
+          break;
+        }
+        case "ui:cancelBenchmarkExtraction": {
+          benchmarkExplorerManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:searchBenchmarkSourcePapers": {
+          void (async () => {
+            const res = await benchmarkExplorerManager.searchSourcePapers(
+              this.win,
+              data.query,
+              data.libraryID,
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkSourcePapersSearchResult",
+              requestId: data.requestId,
+              papers: res.papers,
+              error: res.error,
+            });
+          })();
+          break;
+        }
+        case "ui:importBenchmarkMatrix": {
+          void (async () => {
+            const res = await benchmarkExplorerManager.importFromSavedMatrix(data.matrixId);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkResult",
+              requestId: data.requestId,
+              ok: res.ok,
+              dataset: res.dataset,
+              error: res.error,
+            });
+          })();
+          break;
+        }
+        case "ui:saveBenchmarkLocal": {
+          void (async () => {
+            const history = await benchmarkExplorerManager.saveDatasetLocal(data.dataset);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkHistoryList",
+              history,
+            });
+          })();
+          break;
+        }
+        case "ui:loadBenchmarkHistory": {
+          void (async () => {
+            const history = await benchmarkExplorerManager.listHistorySummaries();
+            const loadedDataset = data.datasetId
+              ? await benchmarkExplorerManager.loadDatasetById(data.datasetId)
+              : undefined;
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkHistoryList",
+              history,
+              loadedDataset,
+            });
+          })();
+          break;
+        }
+        case "ui:deleteBenchmarkHistory": {
+          void (async () => {
+            const history = await benchmarkExplorerManager.deleteDatasetLocal(data.datasetId);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkHistoryList",
+              history,
+            });
+          })();
+          break;
+        }
+        case "ui:exportBenchmark": {
+          void (async () => {
+            const pickerWin = (() => {
+              try {
+                return replyWin && replyWin.top === replyWin ? replyWin : this.win;
+              } catch {
+                return this.win;
+              }
+            })();
+            const res = await benchmarkExplorerManager.exportBenchmarkFile(pickerWin, {
+              format: data.format,
+              filenameBase: data.filenameBase,
+              content: data.content,
+              pngDataUrl: data.pngDataUrl,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkExportResult",
+              requestId: data.requestId,
+              format: data.format,
+              ok: res.ok,
+              cancelled: res.cancelled,
+              message: res.message,
+            });
+          })();
+          break;
+        }
+        case "ui:saveBenchmarkToZotero": {
+          void (async () => {
+            const res = await benchmarkExplorerManager.proposeSaveBenchmarkToZotero({
+              format: data.format,
+              content: data.content,
+              title: data.title,
+              targetItemKey: data.targetItemKey,
+              libraryID: data.libraryID,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:benchmarkSaveZoteroProposal",
+              requestId: data.requestId,
+              ok: Boolean(res.proposal),
+              proposal: res.proposal,
+              error: res.error,
+            });
+          })();
+          break;
+        }
         case "ui:graphReady": {
           this.syncGraphWindowTitle();
           this.sendInitPayloadToWindow(replyWin);
@@ -3097,6 +3366,34 @@ export class SidebarHost {
         }
         case "ui:exportContradictionRadar": {
           void this.handleExportContradictionRadar(replyWin, data);
+          break;
+        }
+        case "ui:runMathAudit": {
+          void this.handleRunMathAudit(replyWin, data);
+          break;
+        }
+        case "ui:cancelMathAudit": {
+          mathTableAuditManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:exportMathAudit": {
+          void this.handleExportMathAudit(replyWin, data);
+          break;
+        }
+        case "ui:runToyRepro": {
+          void this.handleRunToyRepro(replyWin, data);
+          break;
+        }
+        case "ui:cancelToyRepro": {
+          mathTableAuditManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:exportToyReproNotebook": {
+          void this.handleExportToyReproNotebook(replyWin, data);
+          break;
+        }
+        case "ui:saveToyReproToZotero": {
+          void this.handleSaveToyReproToZotero(replyWin, data);
           break;
         }
         case "ui:launchContradictionRadarFromExtraction": {
@@ -3269,6 +3566,7 @@ export class SidebarHost {
           this.syncExtractionViewerWindowTitle();
           this.syncGraphWindowTitle();
           this.syncSlidesWindowTitle();
+          this.syncBenchmarkWindowTitle();
           this.broadcastProviders();
           break;
         }
@@ -9886,6 +10184,10 @@ export class SidebarHost {
     if (slidesWin) {
       this.postToWindow(slidesWin, payload);
     }
+    const benchmarkWin = this.getBenchmarkWindow();
+    if (benchmarkWin) {
+      this.postToWindow(benchmarkWin, payload);
+    }
     const previewWin = this.getPreviewWindow();
     if (previewWin) {
       this.postToWindow(previewWin, payload);
@@ -10634,6 +10936,10 @@ export class SidebarHost {
       if (slidesWin) {
         this.postToWindow(slidesWin, payload);
       }
+      const benchmarkWin = this.getBenchmarkWindow();
+      if (benchmarkWin) {
+        this.postToWindow(benchmarkWin, payload);
+      }
       const previewWin = this.getPreviewWindow();
       if (previewWin) {
         this.postToWindow(previewWin, payload);
@@ -10944,6 +11250,24 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runContradictionRadarPreset",
         ...radarPayload,
+      });
+    }
+    if (this.pendingMathAuditPreset) {
+      const auditPayload = this.pendingMathAuditPreset;
+      this.pendingMathAuditPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runMathAuditPreset",
+        ...auditPayload,
+      });
+    }
+    if (this.pendingToyReproPreset) {
+      const toyPayload = this.pendingToyReproPreset;
+      this.pendingToyReproPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runToyReproPreset",
+        ...toyPayload,
       });
     }
     if (this.pendingPaperTriagePreflight) {
@@ -11636,6 +11960,110 @@ export class SidebarHost {
       actions: res.actions,
       focusSlideIndex: res.focusSlideIndex,
       durationMs: res.durationMs,
+      aborted: res.aborted,
+      error: res.error,
+      privacyBlocked: res.privacyBlocked,
+    });
+  }
+
+  public openBenchmarkExplorerWindow(opts?: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+    sourceLabel?: string;
+    matrixSnapshot?: ExtractionTableState;
+    datasetId?: string;
+  }): void {
+    try {
+      this.pendingBenchmarkLaunch = opts ?? null;
+      const existing = this.getBenchmarkWindow();
+      if (existing) {
+        existing.focus();
+        this.syncBenchmarkWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendBenchmarkInitToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/benchmark.html?slot=benchmark&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(960, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(660, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1380, Math.max(1080, availW - 60));
+      const initH = Math.min(860, Math.max(680, availH - 72));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-benchmark-explorer-window", features, this.win)
+          : this.win.open(url, "prism-benchmark-explorer-window", features);
+
+      if (opened) {
+        this.benchmarkWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.benchmarkWin = opened;
+            this.syncBenchmarkWindowTitle();
+            opened.addEventListener(
+              "unload",
+              () => {
+                benchmarkExplorerManager.cancelAll();
+                if (this.benchmarkWin === opened) {
+                  this.benchmarkWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Benchmark Explorer window");
+    }
+  }
+
+  private async sendBenchmarkInitToWindow(targetWin: Window): Promise<void> {
+    try {
+      const launch = this.pendingBenchmarkLaunch ?? undefined;
+      this.pendingBenchmarkLaunch = null;
+      const context = await benchmarkExplorerManager.buildInitContext(this.win, launch);
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:benchmarkInitContext",
+        context,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to initialize Prism Benchmark Explorer context");
+    }
+  }
+
+  private async handleRunBenchmarkExtraction(
+    replyWin: Window,
+    request: import("../core/types").BenchmarkExtractRequest,
+  ): Promise<void> {
+    const res = await benchmarkExplorerManager.extractBenchmarkDataset({
+      win: this.win,
+      request,
+      runtime: this.getProviderRuntime(),
+      onProgress: (update) => {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:benchmarkProgress",
+          requestId: request.requestId,
+          phase: update.phase,
+          completed: update.completed,
+          total: update.total,
+          detail: update.detail,
+        });
+      },
+    });
+    this.postToWindow(replyWin, {
+      channel: BRIDGE_CHANNEL,
+      type: "host:benchmarkResult",
+      requestId: request.requestId,
+      ok: res.ok,
+      dataset: res.dataset,
       aborted: res.aborted,
       error: res.error,
       privacyBlocked: res.privacyBlocked,
@@ -12353,6 +12781,447 @@ export class SidebarHost {
         ok: false,
         format: data.format,
         message: formatZoteroError(err),
+      });
+    }
+  }
+
+  public launchMathAudit(preset: {
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    this.pendingMathAuditPreset = {
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      focusHint: preset.focusHint,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchToyRepro(preset: {
+    itemKey?: string;
+    libraryID?: number;
+    focusHint?: string;
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    this.pendingToyReproPreset = {
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      focusHint: preset.focusHint,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async handleRunMathAudit(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await mathTableAuditManager.runMathAudit({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        focusHint: data.focusHint,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:mathAuditProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:mathAuditResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.report) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          result.report.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "markdown", text: result.markdownSummary ?? "" }],
+            mathAudit: result.report,
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:mathAuditResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        report: result.report,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:mathAuditResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportMathAudit(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      report: import("../core/types").MathTableAuditReport;
+      format: import("../core/types").MathTableAuditExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await mathTableAuditManager.exportMathAudit(this.win, data.report, data.format);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:mathAuditExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: res.ok,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:mathAuditExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunToyRepro(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      seedEquationLatex?: string;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await mathTableAuditManager.runToyRepro({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        focusHint: data.focusHint,
+        seedEquationLatex: data.seedEquationLatex,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:toyReproProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:toyReproResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.payload) {
+        const mediaRefs: import("../core/types").ContentPart[] = [];
+        const pendingBlobs: import("../core/types").PendingMediaBlob[] = [];
+        for (const img of result.ephemeralImages ?? []) {
+          if (img.assetId && img.dataBase64) {
+            mediaRefs.push({
+              type: "media_ref",
+              assetId: img.assetId,
+              mimeType: img.mimeType,
+              caption: img.caption,
+              provider: img.provider,
+              model: img.model,
+            });
+            pendingBlobs.push({
+              assetId: img.assetId,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+              caption: img.caption,
+              provider: img.provider,
+              model: img.model,
+            });
+          }
+        }
+
+        try {
+          const storageMode = this.getStorageMode();
+          const defaultScope: ChatScope =
+            data.storeKey === WORKSPACE_STORE_KEY ? "library" : "paper";
+          const libId = result.payload.libraryID ?? data.libraryID;
+          const loaded = await chatStoreManager.loadStore(
+            data.storeKey,
+            defaultScope,
+            storageMode,
+            libId,
+            { hydrateMedia: "active-visuals" },
+          );
+          const session = loaded.store.sessions[data.sessionId];
+          const targetNode = session?.nodes[data.nodeId];
+          if (session && targetNode) {
+            const now = Date.now();
+            const updatedNode: import("../core/types").ChatNode = {
+              ...targetNode,
+              parts: [
+                { type: "markdown", text: result.markdownSummary ?? "" },
+                ...mediaRefs,
+              ],
+              toyRepro: result.payload,
+              citations: result.citations ?? targetNode.citations,
+              model: result.modelLabel ?? targetNode.model,
+              usage: result.usage ?? targetNode.usage,
+              error: undefined,
+              updatedAt: now,
+            };
+            const nextStore: PaperChatStore = {
+              ...loaded.store,
+              updatedAt: now,
+              sessions: {
+                ...loaded.store.sessions,
+                [data.sessionId]: {
+                  ...session,
+                  updatedAt: now,
+                  nodes: {
+                    ...session.nodes,
+                    [data.nodeId]: updatedNode,
+                  },
+                },
+              },
+            };
+            chatStoreManager.scheduleSave(nextStore, storageMode, pendingBlobs, true, undefined, libId);
+          }
+        } catch (persistErr) {
+          logger.debug(`Host toy repro store persistence skipped: ${formatZoteroError(persistErr)}`);
+        }
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        payload: result.payload,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        ephemeralImages: result.ephemeralImages,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportToyReproNotebook(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      payload: import("../core/types").ToyReproNotebookPayload;
+      format: import("../core/types").ToyReproExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await mathTableAuditManager.exportToyRepro(this.win, data.payload, data.format);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: res.ok,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleSaveToyReproToZotero(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      payload: import("../core/types").ToyReproNotebookPayload;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const scope: ChatScope = data.storeKey === WORKSPACE_STORE_KEY ? "library" : "paper";
+      const res = await mathTableAuditManager.proposeSaveToyReproToZotero({
+        payload: data.payload,
+        libraryID: data.libraryID,
+        storeKey: data.storeKey,
+        scope,
+      });
+
+      if (res.proposal) {
+        const proposal = res.proposal;
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          proposal.libraryID,
+          (node) => ({
+            ...node,
+            proposals: [...(node.proposals ?? []), proposal],
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproSaveZoteroProposal",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: Boolean(res.proposal),
+        proposal: res.proposal,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:toyReproSaveZoteroProposal",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
       });
     }
   }

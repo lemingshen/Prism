@@ -731,7 +731,7 @@ export function MarkdownComposer({
   const visibleSlashCandidates = useMemo(() => {
     if (!slashState) return EMPTY_SLASH_CANDIDATES;
     const eligible = slashCommands.filter(
-      (c) => c.kind === "skill" || (c.kind === "mcp" && !c.toolName),
+      (c) => c.kind === "skill" || c.kind === "tool" || (c.kind === "mcp" && !c.toolName),
     );
     return scoreAndFilterSlashCommands(eligible, slashState.query, 64);
   }, [slashCommands, slashState]);

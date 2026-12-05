@@ -18,6 +18,7 @@ import {
   ExternalWindowIcon,
   EyeIcon,
   EyeOffIcon,
+  FlaskNotebookIcon,
   ImageIcon,
   ShieldCheckIcon,
   XRayLensIcon,
@@ -32,6 +33,7 @@ interface XRayLensCardProps {
   onCopyText?: (text: string) => void;
   onExpand?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
   onSimulateInPython?: (prompt: string) => void;
+  onLaunchToyRepro?: (payload: XRayAnalysisPayload) => void;
 }
 
 function copyTextFallback(text: string): void {
@@ -64,6 +66,7 @@ export function XRayLensCard({
   onCopyText,
   onExpand,
   onSimulateInPython,
+  onLaunchToyRepro,
 }: XRayLensCardProps): JSX.Element {
   const { t } = useI18n();
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(
@@ -538,17 +541,30 @@ export function XRayLensCard({
           )}
         </div>
 
-        {payload.canSimulateInPython !== false && onSimulateInPython && (
-          <button
-            type="button"
-            class="prism-btn-mini prism-btn-inline-icon prism-xray-simulate-btn"
-            title={t("xray.simulatePythonTooltip")}
-            onClick={() => onSimulateInPython(buildXRayPythonSimulationPrompt(payload))}
-          >
-            <CodeIcon size={12} />
-            <span>{t("xray.simulatePythonBtn")}</span>
-          </button>
-        )}
+        <div class="prism-audit-footer-actions">
+          {payload.canSimulateInPython !== false && onSimulateInPython && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon prism-xray-simulate-btn"
+              title={t("xray.simulatePythonTooltip")}
+              onClick={() => onSimulateInPython(buildXRayPythonSimulationPrompt(payload))}
+            >
+              <CodeIcon size={12} />
+              <span>{t("xray.simulatePythonBtn")}</span>
+            </button>
+          )}
+          {onLaunchToyRepro && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon prism-audit-handoff-btn"
+              title={t("toyRepro.fromXRayTooltip")}
+              onClick={() => onLaunchToyRepro(payload)}
+            >
+              <FlaskNotebookIcon size={12} />
+              <span>{t("toyRepro.fromXRayBtn")}</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

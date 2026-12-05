@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-05
+
+### Added
+- **Live SOTA & Pareto Benchmark Explorer (`/benchmark`, Epic 26):**
+  - Launch a standalone interactive quantitative benchmark studio directly from Zotero's **`Tools → Open Prism Benchmark Explorer`**, sidebar toolbar, **`/benchmark`**, **`⌘K` / `Ctrl+K`**, Library/Collection right-click (**`Prism Actions ▸ Build SOTA Benchmark Explorer`**), or **1-click zero-LLM `Plot Benchmark Frontier`** directly from any **Research Extraction Matrix**.
+  - Supports **1–40 Zotero papers** with cancellable batched extraction, local dataset caching, and **0-LLM instant conversion** from any saved Extraction Matrix preserving `[p. N]` citations and verbatim quotes.
+  - Renders three offline interactive SVG chart modes: **SOTA Timeline** (monotonic step frontier + SOTA Gain KPI), **2D Pareto Trade-Off Scatter** (exact non-dominated frontier across all 4 optimization quadrants with Log X/Y scales and error bars), and **Grouped Method Comparison** (Bar & Box-and-Whisker).
+  - Automatically harmonizes mixed units (`%` vs. `0..1`, `7B`/`700M`/`125K`, `µs`/`ms`/`s`, `MFLOPs`–`PFLOPs`, `MB`–`TB`), flags comparability caveats (`mixed_splits`, `unit_ambiguity`, `low_confidence`), lets you **click any point to jump straight to the exact source PDF table page** or edit/exclude points inline, enforces fail-closed **Privacy Guardrails**, and exports 100% offline to **SVG**, **2× PNG**, **CSV**, **Python Matplotlib (`.py`)**, **LaTeX PGFPlots (`.tex`)**, or atomic **`Save to Zotero`** (with Undo).
+- **Math & Table Audit (`/audit-numbers`) + One-Click Toy Reproduction Lab (`/toy-repro` `.ipynb`, Epic 27):**
+  - **Math & Table Audit (`/audit-numbers`):** Audits reported table column/row averages, relative vs. absolute percentage gain claims, dataset split sums (`train + val + test == N`), proportion/rate arithmetic, and F1 harmonic mean (`2PR / (P + R)`) through provider **Code Execution** (when permitted) plus Prism's always-on **offline deterministic arithmetic verifier**.
+  - Renders a live 5-stage animated progress card and an interactive **Quantitative Audit Card** featuring a clickable **3-column KPI scoreboard** (`Discrepancies` / `Warnings` / `Verified`), **Compact passed / Expand all details** toggle, adaptive **`Reported → Computed`** comparison rows, verified PDF anchor telemetry with clickable **`[p. N]`** PDF jumps, collapsible verification Python script & sandbox stdout, native **Regenerate** branching, `.md`/`.py` exports, and 1-click **`Toy Repro Lab (.ipynb)`** handoff.
+  - **One-Click Toy Reproduction Lab (`/toy-repro` `.ipynb`):** Synthesizes a strictly valid `nbformat: 4` (`nbformat_minor: 5`) self-contained **Jupyter Notebook (`.ipynb`)** implementing the paper's core equation, loss function, or algorithm on fixed-seed `numpy` + `matplotlib` synthetic data (`Eq. (X)` / `[p. N]` KaTeX notes), automatically test-running & auto-repairing in Code Execution when permitted, embedding verified stdout and PNG sanity-check plots (`display_data`) directly inside the `.ipynb` and inline in chat, with cell-by-cell interactive preview (`All Cells` / `Code Only` + Jupyter `In [N]` / `Out [N]`), `.ipynb`/`.py` export, atomic **`Save to Zotero`** (with Undo), X-Ray Lens 1-click handoff, and fail-closed **Privacy Guardrail** enforcement (explicitly disabling cloud Code Execution on protected papers with 1-click local LLM offline generation).
+- **Built-In `/` Tool Command Picker Parity:**
+  - Exposed all 6 built-in tool commands (`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`) directly inside the composer's `/` slash picker with dedicated icons, alongside expanded 17 built-in Library `Prism Actions ▸`.
+
+### Fixed
+- **Response Language Prompt Interpolation:** Fixed `ResolvedResponseLanguage` object interpolation in Math Audit, Toy Repro, and X-Ray Lens system prompts so localized response-language instructions always emit clean language names.
+- **Duplicate Toy Lab Sandbox Plots & Audit Comparison Layout:** Deduplicated identical PNG bytes emitted by Code Interpreter runs, kept `Reported` / `Computed` labels non-wrapping with adaptive inline/stacked layout for long analytical expressions, and moved Epic 27 styles into modular `src/ui/mathAuditLab.css`.
+
+### Changed
+- **6-Locale UI & 5-Locale Documentation Sync:** Added full localization across all 6 plugin locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`), added new 5-locale **Benchmark Explorer** and **Math Audit & Toy Lab** guides with real screenshots (`benchmark-explorer.png`, `math-audit-card.png`, `toy-repro-lab.png`), and updated `README.md`, `HomeShowcase`, `Skills & MCP`, `X-Ray`, and `Synthesis & Writing` docs.
+
 ## [1.7.0] - 2026-12-05
 
 ### Added

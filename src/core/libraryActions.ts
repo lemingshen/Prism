@@ -30,6 +30,9 @@ const VALID_KINDS = new Set<LibraryActionKind>([
   "contradiction_radar",
   "paper_triage",
   "slides_studio",
+  "benchmark_explorer",
+  "audit_numbers",
+  "toy_repro",
 ]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
@@ -314,6 +317,28 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
     },
   },
   {
+    id: "builtin-action-benchmark-explorer",
+    kind: "benchmark_explorer",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Build SOTA Benchmark Explorer",
+      "en-GB": "Build SOTA Benchmark Explorer",
+      "zh-CN": "绘制 SOTA 与帕累托基准前沿",
+      "zh-HK": "繪製 SOTA 與帕累托基準前沿",
+      "ja-JP": "SOTA・パレートベンチマークを構築",
+      "ko-KR": "SOTA 및 파레토 벤치마크 탐색기 열기",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
     id: "builtin-action-compare",
     kind: "prompt",
     skillId: "builtin-compare",
@@ -415,6 +440,50 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
         "/highlights-outline 선택한 논문에 저장된 Zotero PDF 하이라이트·밑줄·메모를 주제별 구조화 연구 개요로 정리하고, 하이라이트 간 모순점을 표시하며 클릭 가능한 zotero://open-pdf 링크를 유지해 주세요.",
     },
   },
+  {
+    id: "builtin-action-audit-numbers",
+    kind: "audit_numbers",
+    selectionScope: "single",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Audit Paper Math & Tables",
+      "en-GB": "Audit Paper Math & Tables",
+      "zh-CN": "核查论文数学与表格数据",
+      "zh-HK": "核查論文數學與表格數據",
+      "ja-JP": "論文の数式・表データを監査",
+      "ko-KR": "논문 수식·표 수치 감사",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-toy-repro",
+    kind: "toy_repro",
+    selectionScope: "single",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Toy Reproduction Lab (.ipynb)",
+      "en-GB": "Toy Reproduction Lab (.ipynb)",
+      "zh-CN": "一键生成复现实验 (.ipynb)",
+      "zh-HK": "一鍵生成複現實驗 (.ipynb)",
+      "ja-JP": "トイ再現ラボ (.ipynb) を生成",
+      "ko-KR": "토이 재현 실습 (.ipynb) 생성",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
 ];
 
 export function getDefaultLibraryActions(locale: ResolvedUiLocale = "en-US"): LibraryContextAction[] {
@@ -450,7 +519,11 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     kind === "extraction_matrix" ||
     kind === "citation_graph" ||
     kind === "contradiction_radar" ||
-    kind === "paper_triage"
+    kind === "paper_triage" ||
+    kind === "slides_studio" ||
+    kind === "benchmark_explorer" ||
+    kind === "audit_numbers" ||
+    kind === "toy_repro"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

@@ -28,6 +28,9 @@ export type CommandPalettePayload =
   | { kind: "open_highlights_outline" }
   | { kind: "run_xray_lens" }
   | { kind: "open_slides_studio" }
+  | { kind: "open_benchmark_explorer" }
+  | { kind: "run_math_audit" }
+  | { kind: "run_toy_repro" }
   | { kind: "open_all_history" }
   | { kind: "open_outline" }
   | { kind: "open_settings"; tab?: SettingsTabId }

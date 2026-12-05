@@ -52,7 +52,7 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/sort-collections` | Sort Papers into Collections (컬렉션 분류) | 기존 Zotero 컬렉션 중 가장 적합한 위치를 근거와 함께 추천하고 배정 제안 |
 | `/tidy-up` | Audit & Clean Metadata/Tags (메타데이터/태그 감사 및 정리) | 누락된 DOI, 학회/저널, 초록, 지저분한 태그, 미분류 항목을 점검(`Extra`의 Better BibTeX `Citation Key:` / `tex.*` 줄은 보존) |
 
-### 연구 및 빠른 응답 (2종 + 내장 `/graph`, `/contradictions`, `/ocr` 명령)
+### 연구 및 빠른 응답 (2종 + 6개 내장 도구 명령)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online (온라인 관련 연구 탐색) | 오픈 학술 DB에서 관련·기초 논문을 검색하고 Zotero와 중복 제거 후 원클릭 OA 가져오기 제공 |
@@ -60,6 +60,9 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/graph` | 인용 및 관련 논문 그래프 *(내장 도구 명령)* | `@` 멘션, 현재 논문 또는 활성 컬렉션을 시드로 인터랙티브 인용 및 관련 논문 그래프 창 열기 |
 | `/contradictions` | 모순·합의 레이더 *(내장 도구 명령)* | 2–30편의 논문(`@` 멘션, 라이브러리 다중 선택 또는 컬렉션)을 페이지 인용과 원고 초안 작성이 포함된 검증된 직접 모순·조건부 차이·합의 카드로 종합 분석 |
 | `/ocr` | Vision OCR *(내장 도구 명령)* | 스캔본 또는 수식이 많은 PDF 페이지에서 이어서 재개 가능한 Vision OCR을 실행해 로컬 Markdown + LaTeX 캐시에 저장하고 선택 가능한 Unicode 텍스트 레이어를 PDF에 삽입 |
+| `/benchmark` | SOTA & 파레토 벤치마크 탐색기 *(내장 도구 명령)* | 1–40편의 논문에서 구조화된 정량 벤치마크 결과를 추출해 인터랙티브 SOTA 타임라인, 2D 파레토 산점도 및 그룹 비교 차트로 시각화([벤치마크 탐색기 가이드](./benchmark-explorer)) |
+| `/audit-numbers` | 수식·표 수치 감사 *(내장 도구 명령)* | 코드 실행 샌드박스와 로컬 결정론적 산술 검증기로 표 평균, 상대·절대 `%` 향상폭, 분할 합계, 비율 및 F1 조화평균을 자동 검증([수치 감사 & 토이 재현 가이드](./math-audit-and-toy-lab)) |
+| `/toy-repro` | 토이 재현 실습 (`.ipynb`) *(내장 도구 명령)* | 논문의 핵심 수식이나 알고리즘을 합성 데이터로 구현한 샌드박스 검증 `nbformat: 4` 독립 Jupyter Notebook 생성([수치 감사 & 토이 재현 가이드](./math-audit-and-toy-lab)) |
 
 ## 2. 사용자 지정 `SKILL.md` 작성, 편집 및 백업
 

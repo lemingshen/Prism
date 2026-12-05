@@ -2,7 +2,16 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { SlashCommandCandidate } from "../../core/types";
 import { useI18n } from "../i18nContext";
-import { CloseIcon, GlobeIcon, SparklesIcon } from "./Icons";
+import {
+  BenchmarkIcon,
+  CalculatorAuditIcon,
+  CloseIcon,
+  FlaskNotebookIcon,
+  GlobeIcon,
+  NetworkIcon,
+  RadarIcon,
+  SparklesIcon,
+} from "./Icons";
 
 interface SlashPickerProps {
   query: string;
@@ -83,7 +92,21 @@ export function SlashPicker({
                   item.kind === "mcp" ? "kind-slash-mcp" : "kind-slash-skill"
                 }`}
               >
-                {item.kind === "mcp" ? <GlobeIcon size={12} /> : <SparklesIcon size={12} />}
+                {item.kind === "mcp" ? (
+                  <GlobeIcon size={12} />
+                ) : item.toolName === "math_audit" ? (
+                  <CalculatorAuditIcon size={12} />
+                ) : item.toolName === "toy_repro" ? (
+                  <FlaskNotebookIcon size={12} />
+                ) : item.toolName === "benchmark_explorer" ? (
+                  <BenchmarkIcon size={12} />
+                ) : item.toolName === "contradiction_radar" ? (
+                  <RadarIcon size={12} />
+                ) : item.toolName === "citation_graph" ? (
+                  <NetworkIcon size={12} />
+                ) : (
+                  <SparklesIcon size={12} />
+                )}
               </span>
               <span class="prism-mention-body">
                 <span class="prism-mention-label">

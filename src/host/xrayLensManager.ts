@@ -349,7 +349,9 @@ class XRayLensManager {
       const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
       const targetLang = resolveTargetResponseLanguage(persona);
       const responseLanguageInstruction =
-        targetLang ? `Write explanations in ${targetLang}.` : undefined;
+        !targetLang.isAuto && targetLang.promptLanguageName
+          ? `Write explanations in ${targetLang.promptLanguageName}.`
+          : undefined;
 
       const messages = buildXRayAnalysisMessages({
         kindHint: request.kindHint ?? "auto",

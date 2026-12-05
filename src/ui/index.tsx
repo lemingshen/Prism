@@ -4,6 +4,7 @@ import { App } from "./App";
 import { UpdatePromptApp } from "./UpdatePromptApp";
 import { VisualPreviewApp } from "./VisualPreviewApp";
 import "./styles.css";
+import "./mathAuditLab.css";
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately
 const stylesheetLink = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');

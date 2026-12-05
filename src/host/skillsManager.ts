@@ -453,6 +453,48 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/benchmark")) {
+      usedTriggers.add("/benchmark");
+      out.push({
+        id: "tool:benchmark_explorer",
+        kind: "tool",
+        trigger: "/benchmark",
+        label: "SOTA & Pareto Benchmark Explorer",
+        description:
+          "Extract quantitative benchmark metrics across 1–40 papers or a Research Extraction Matrix and plot interactive SOTA timelines, 2D Pareto frontiers, and grouped box/bar comparisons",
+        badge: "SOTA",
+        toolName: "benchmark_explorer",
+      });
+    }
+
+    if (!usedTriggers.has("/audit-numbers")) {
+      usedTriggers.add("/audit-numbers");
+      out.push({
+        id: "tool:math_audit",
+        kind: "tool",
+        trigger: "/audit-numbers",
+        label: "Math & Table Audit",
+        description:
+          "Extract tables, sample splits, and percentage gain claims from the active paper and verify arithmetic in Code Execution or Prism's local deterministic verifier",
+        badge: "Audit",
+        toolName: "math_audit",
+      });
+    }
+
+    if (!usedTriggers.has("/toy-repro")) {
+      usedTriggers.add("/toy-repro");
+      out.push({
+        id: "tool:toy_repro",
+        kind: "tool",
+        trigger: "/toy-repro",
+        label: "Toy Reproduction Lab (.ipynb)",
+        description:
+          "Synthesize and sandbox-validate a self-contained Jupyter Notebook (.ipynb) implementing the paper's core equation or algorithm on synthetic toy data",
+        badge: ".ipynb",
+        toolName: "toy_repro",
+      });
+    }
+
     out.push(...buildMcpSlashCommandCandidates(externalMcpServers, usedTriggers));
 
     return out;

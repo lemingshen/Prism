@@ -1,6 +1,6 @@
 ---
 title: Citation Graph, Radar, Matrix & Writing
-description: Master all 14 customizable Library Prism Actions (including Paper-to-Slides Studio, Batch Paper Triage & Highlights Outline), the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
+description: Master all 17 customizable Library Prism Actions (including Paper-to-Slides Studio, Benchmark Explorer, Math & Table Audit, Toy Reproduction Lab, Batch Paper Triage & Highlights Outline), the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -11,7 +11,7 @@ Beyond single-paper deep reading, Prism accelerates literature exploration, syst
 
 ## 1. Library Right-Click `Prism Actions ▸`
 
-Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **14 built-in workflows**:
+Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **17 built-in workflows**:
 
 | # | Action | Triggered Workflow | Selection Scope | Best Used For |
 | --- | --- | --- | --- | --- |
@@ -29,6 +29,9 @@ Right-click **one or multiple papers** in your Zotero Library and open **`Prism 
 | 12 | **Find Consensus & Contradictions** | **Contradiction Radar** | **2+ items** | Runs grounded Cross-Paper Contradiction & Consensus Radar with verbatim PDF page citations |
 | 13 | **Triage Selected Papers** | **Batch Paper Triage** | 1–20 items | Pre-flight checklist auditing metadata, detecting scanned PDFs, generating missing Prism Briefs, and staging tags/collections in **one unified Approval Card** |
 | 14 | **Highlights to Research Outline** | `/highlights-outline` | 1+ items | Clusters your saved Zotero PDF highlights & margin notes thematically, flags contradictions, and preserves clickable `zotero://open-pdf/...` links |
+| 15 | **Build SOTA Benchmark Explorer** | **Benchmark Explorer** | 1–40 items | Extracts structured results into interactive SOTA timelines, 2D Pareto frontiers, and grouped comparisons ([Benchmark Explorer Guide](./benchmark-explorer)) |
+| 16 | **Audit Paper Math & Tables** | **`/audit-numbers`** | **1 item** | Audits reported table averages, relative vs. absolute `%` gains, split sums, rates & F1 harmonic mean with clickable `[p. N]` PDF jumps ([Math Audit & Toy Lab Guide](./math-audit-and-toy-lab)) |
+| 17 | **Toy Reproduction Lab (`.ipynb`)** | **`/toy-repro`** | **1 item** | Synthesizes a sandbox-validated `nbformat: 4` Jupyter Notebook implementing the paper's core equation or algorithm on synthetic data ([Math Audit & Toy Lab Guide](./math-audit-and-toy-lab)) |
 
 At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, **`Find Consensus & Contradictions in Prism`**, and **`Highlights to Research Outline in Prism`**.
 
@@ -49,7 +52,7 @@ Right-click any Zotero collection → **`Highlights to Research Outline in Prism
 ### Customizing Your Own Library Actions
 Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **24 custom actions**:
 
-- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, **`Run Contradiction & Consensus Radar`**, **`Open Paper-to-Slides Studio`**, or **`Batch Paper Triage workflow`**.
+- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, **`Run Contradiction & Consensus Radar`**, **`Open Paper-to-Slides Studio`**, **`Build SOTA & Pareto Benchmark Explorer`**, or **`Batch Paper Triage workflow`**.
 - **Selection Scope:** Show on **`Any selection (1 or more papers)`**, **`Single paper only`**, or **`Multiple papers (2+)`**.
 - **Bind to a `/` Skill:** Link directly to any built-in or custom `SKILL.md` command.
 - **Dynamic Placeholders:** Use `{{title}}`, `{{authors}}`, `{{year}}`, and `{{count}}` inside your custom prompt template (up to `1,200` chars).
@@ -92,7 +95,7 @@ Open the **Research Extraction Matrix** from the sidebar header **Table icon** o
 5. **View Controls & Pop-Out `Large View` (`Matrix Viewer`):**
    - Switch between **`Table`** and **`Side-by-Side`** (transposed) views, toggle inline **`Quotes`** / **`Full text`** / **`Compact` vs `Comfortable`** density, and drag column dividers (**`Reset widths`**).
    - Pop out **`Large View`** (from the toolbar or any History card) for full-screen reading with a saved-matrix switcher dropdown, **`A−` / `100%` / `A+`** zoom buttons (`85%–130%`, also `⌘=` / `⌘-` / `⌘0`), and an **`Open Studio`** return button.
-6. **Saved History, Reuse & Workflow Handoffs:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, click **`Reuse Setup`** to reload a matrix's papers and column schema, click **`Detect Contradictions`** in the footer to launch **Cross-Paper Contradiction & Consensus Radar**, or click **`Create Slides`** to launch **Paper-to-Slides Studio** seeded with your extracted table rows.
+6. **Saved History, Reuse & Workflow Handoffs:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, click **`Reuse Setup`** to reload a matrix's papers and column schema, click **`Detect Contradictions`** in the footer to launch **Cross-Paper Contradiction & Consensus Radar**, click **`Create Slides`** to launch **Paper-to-Slides Studio**, or click **`Plot Benchmark Frontier`** to convert the matrix instantaneously (0 LLM calls) inside the **[Live SOTA & Pareto Benchmark Explorer](./benchmark-explorer)**.
 
 ### Five Offline Export Formats (Zero External Services)
 | Export Format | Best For | Special Capabilities |

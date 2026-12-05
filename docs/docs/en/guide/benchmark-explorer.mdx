@@ -1,0 +1,79 @@
+---
+title: Live SOTA & Pareto Benchmark Explorer
+description: Extract quantitative benchmark results across 1–40 Zotero papers or convert any Research Extraction Matrix instantly (0 LLM calls) into interactive SOTA timelines, 2D Pareto frontiers, and grouped box/bar comparisons with PDF table provenance and offline SVG, PNG, CSV, Python Matplotlib, and LaTeX PGFPlots exports.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Live SOTA & Pareto Benchmark Explorer
+
+**Prism Benchmark Explorer** turns **1 to 40 Zotero papers**—or any already-populated **Research Extraction Matrix** with zero extra LLM calls—into an interactive, offline-rendered quantitative comparison studio built natively for Zotero 7–10. Plot monotonic **SOTA Timelines**, compute exact **2D Pareto Trade-Off Frontiers** (e.g., Accuracy vs. Parameters, Latency, FLOPs, or VRAM across all four optimization directions), compare method families with **Grouped Bar & Box-and-Whisker Plots**, inspect comparability caveats, click any data point to **jump directly to the exact source PDF table page**, and export publication-ready figures and scripts offline.
+
+:::tip Zero External CDNs & Privacy-First
+All quantitative unit harmonization, SOTA/Pareto frontier math, interactive SVG rendering, and high-DPI PNG / CSV / Matplotlib / PGFPlots exports run **100% offline inside Zotero**. Multi-paper LLM extraction is protected by Prism's **Fail-Closed Local-Only Privacy Guardrail** (blocking cloud calls for protected tags/collections with 1-click switching to local Ollama / LM Studio).
+:::
+
+## 1. Six Ways to Launch Benchmark Explorer
+
+| Entry Point | Best Used For |
+| --- | --- |
+| **Research Extraction Matrix → `Plot Benchmark Frontier`** | **Zero-LLM instant conversion** of an existing extracted comparison table into interactive SOTA & Pareto plots, preserving every cell's PDF page number and verbatim quote |
+| **Zotero Menu Bar → `Tools → Open Prism Benchmark Explorer`** | Open the standalone Benchmark Explorer hub directly without opening the chat sidebar |
+| **Sidebar Toolbar → Benchmark Frontier icon** | Instant 1-click launch seeded with the active paper, `@`-mentioned papers, or active collection |
+| **Slash Command `/benchmark`** (or **`⌘K` / `Ctrl+K` Command Palette**) | Type `/benchmark Focus on ImageNet-1K Top-1 vs FLOPs` with optional `@Paper` / `@Collection` mentions |
+| **Library Right-Click → `Prism Actions ▸ Build SOTA Benchmark Explorer`** | Select **1–40 papers** in your Zotero Library to extract and plot their quantitative tables |
+| **Collection Right-Click → `Build SOTA Benchmark Explorer in Prism`** | Load up to **40 papers** from a collection (including nested subcollections) straight into the explorer |
+
+## 2. Two Ways to Populate a Benchmark Dataset
+
+<DocScreenshot
+  name="benchmark-explorer"
+  title="Prism — SOTA & Pareto Benchmark Explorer Hub"
+  caption="Standalone SOTA & Pareto Benchmark Explorer Hub featuring the 1–40 paper Zotero library picker, optional focus hint & live model selector, 0-LLM Import from Research Extraction Matrix, and Saved Benchmarks library."
+/>
+
+1. **Instant Zero-LLM Import from a Research Extraction Matrix:**
+   - Click **`Plot Benchmark Frontier`** inside the Research Extraction Matrix footer, or pick any saved matrix under **`Import from Extraction Matrix`** in the Benchmark Explorer Hub (`0 LLM`).
+   - Prism parses numeric columns (`%`, `0..1` ratios, `± stdDev`, parameters, latency, FLOPs, memory, throughput), links them to Dataset / Method / Split columns, and carries forward every exact `[p. N]` PDF citation and verbatim quote automatically.
+2. **Batched Quantitative PDF Extraction (1–40 Papers):**
+   - Search and pick up to **40 Zotero papers** directly inside the Hub's library picker, add an optional **Focus Hint** (e.g., *"Focus on ImageNet-1K Top-1 Accuracy vs. Parameters and Latency (ms)"*), select any configured live-fetched model, and run cancellable batched extraction (3 papers per batch).
+   - Prism prioritizes high-signal pages containing tables (`Table N`), abstracts, and quantitative evaluations, automatically falls back to Zotero abstracts when a paper has no PDF attached, and saves every dataset locally in `<ZoteroProfile>/prism-cache/benchmark-explorer.v1.json`.
+
+## 3. Automatic Unit Harmonization & Comparability Warnings
+
+Apples-to-oranges comparisons are the #1 failure mode in literature synthesis. Prism audits every extracted point transparently:
+
+- **Canonical Unit Harmonization:**
+  - **Percentages & Ratios:** Automatically harmonizes mixed `0..1` ratios (e.g., `0.872`) with percentages (`84.5%`) onto a unified `%` scale—while preserving the original `rawValue` and attaching a visible **`unit_ambiguity`** notice.
+  - **Parameter Counts (`M params`):** Converts `7B`, `700M`, `125K`, and raw scientific notation (`1.2e9`) onto a single numeric axis with compact labels (`7B`, `700M`, `125K`).
+  - **Latency (`ms`), Compute (`GFLOPs`) & Memory (`GB`):** Normalizes `µs` / `ms` / `s` / `min`, `MFLOPs` / `GFLOPs` / `TFLOPs` / `PFLOPs`, and `MB` / `GB` / `TB` automatically.
+  - **Uncertainty (`± stdDev`):** Parses standard deviations (`84.2 ± 0.3%`) and renders error bars directly on linear scatter & timeline charts.
+- **Explicit Comparability Warnings Card:**
+  - **`mixed_splits`:** Flags whenever a dataset/metric slice mixes distinct evaluation regimes (e.g., `zero-shot` vs. `5-shot`, `val` vs. `test`, or `FP16` vs. `INT8`) so you can filter to a single split cleanly.
+  - **`unit_ambiguity` & `low_confidence`:** Marks points that underwent unit inference or had lower extraction confidence with subtle warning indicators on both the chart and Inspector card.
+
+## 4. Three Interactive Chart Modes & Provenance Verification
+
+Switch seamlessly between three publication-grade views in the top bar:
+
+1. **SOTA Timeline:** Plots **Publication Year** vs. Primary Metric with a dashed monotonic **SOTA step envelope** (respecting either `Higher ↑` or `Lower ↓`), shaded frontier progression, and an automatic **SOTA Gain** KPI card.
+2. **Pareto Frontier (2D Trade-Off Scatter):** Computes the exact **non-dominated 2D Pareto frontier** between your Primary Metric (`Y`) and any Secondary Efficiency Axis (`X`: Parameters, Latency, Compute FLOPs, Memory/VRAM, Throughput, or another extracted metric) across **all 4 optimization quadrants** (`Higher/Lower` toggleable independently on both X and Y), with **Log X / Log Y** scales and an optimal-corner direction badge.
+3. **Grouped Method Comparison:** Aggregates results by **Model Family**, **Venue**, or **Evaluation Split** in either **Grouped Bar (`Mean` vs. `Best`)** or **Box-and-Whisker (`Min / Q1 / Median / Q3 / Max` + clickable jittered paper points)** mode.
+
+### Click-to-Verify in Zotero PDF Reader
+- **Interactive Zoom & Pan:** Scroll to zoom, drag to pan, or click `+` / `−` / `Fit` controls.
+- **Facet Filtering:** Slice dynamically by **Dataset**, **Primary Metric**, **Secondary Axis**, **Split**, **Venue**, **Tag**, **Year Range**, **Frontier Only**, **Show Labels**, or text search.
+- **Provenance Verification Card & Sortable Table:** Click any dot or table row to inspect its normalized value, verbatim `rawValue`, secondary efficiency pills, table label, and verbatim PDF quote—then click **`Jump to PDF (p. N)`** (or double-click any chart point) to jump straight to that exact page in Zotero Reader. Click **`Edit`** to correct any value, method name, split, or family inline (re-harmonizing and recomputing frontiers instantly), click **`Only <split>`** chips inside a comparability warning to isolate an apples-to-apples split in one click, or click **`Exclude from Frontier`** on any outlier.
+
+## 5. Offline Exports & Atomic `Save to Zotero`
+
+Open the top-right **`Export`** menu anytime (with a **`Paper Light` / `Dark`** figure theme switch so Dark-Mode users can export crisp white-background manuscript figures) to generate 100% offline deliverables from your currently filtered view:
+
+| Deliverable | Format | Highlights |
+| --- | --- | --- |
+| **Vector Figure** | `.svg` | Self-contained publication vector graphic styled for Light or Dark theme |
+| **High-DPI Image** | `.png` | `2×` DPI rasterized chart ready for slides, reports, or Notion |
+| **Normalized Dataset** | `.csv` | All filtered points, harmonized & raw values, secondary metrics, frontier flags, warnings, verbatim quotes, and Zotero item keys |
+| **Python Script** | `.py` | Reproducible standalone **Matplotlib** script (also 1-click **Copy Matplotlib Script**) |
+| **LaTeX Figure** | `.tex` | Compilable **PGFPlots** `tikzpicture` with escaped LaTeX labels for Overleaf / NeurIPS / ICML (also 1-click **Copy LaTeX PGFPlots**) |
+| **Save to Zotero** | `.svg` / `.csv` | Attaches the chart or CSV dataset to your Zotero paper behind an atomic **`Preview → Approve → Commit` + Undo** Approval Card |

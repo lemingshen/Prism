@@ -52,7 +52,7 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/sort-collections` | 歸入分類資料夾（Sort Papers into Collections） | 推薦最適合的現有 Zotero 分類資料夾、附上分類理由並建立歸檔建議 |
 | `/tidy-up` | 稽核與清理中繼資料／標籤（Audit & Clean Metadata/Tags） | 檢查缺失 DOI、期刊會議、摘要、雜亂標籤及未分類項目（明確保留 `Extra` 中的 Better BibTeX `Citation Key:`／`tex.*` 行） |
 
-### 研究探索與極速直答（2 項技能 + 內建 `/graph`、`/contradictions` 與 `/ocr` 指令）
+### 研究探索與極速直答（2 項技能 + 6 項內建工具指令）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
@@ -60,6 +60,9 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/graph` | 引文與相關文獻圖譜 *（內建工具指令）* | 開啟互動式引文與相關文獻圖譜視窗，自動以 `@` 引用、目前閱讀文獻或目前分類資料夾作為種子 |
 | `/contradictions` | 共識與矛盾雷達 *（內建工具指令）* | 針對 2–30 篇論文（來自 `@` 引用、文獻庫多選或分類資料夾）產出經逐字核驗的直接矛盾、條件分歧與達成共識卡片，附頁碼引用與段落起草功能 |
 | `/ocr` | 視覺 OCR *（內建工具指令）* | 針對掃描版或公式密集的 PDF 頁面啟動支援斷點續傳的視覺 OCR，寫入本機 Markdown + LaTeX 快取並將可選取的 Unicode 文字層嵌入 PDF |
+| `/benchmark` | SOTA 與帕累托基準前沿 *（內建工具指令）* | 從 1–40 篇論文擷取結構化實驗指標，繪製互動式 SOTA 時間軸、2D 帕累托權衡散點圖與分組方法對比圖（[SOTA 基準前沿指南](./benchmark-explorer)） |
+| `/audit-numbers` | 數學與表格數值核查 *（內建工具指令）* | 結合程式碼執行沙盒與本機確定性算術引擎核查表格均值、相對/絕對百分比增幅、樣本劃分總和、比例與 F1 調和均值（[數值核查與複現實驗指南](./math-audit-and-toy-lab)） |
+| `/toy-repro` | 一鍵玩具複現實驗（`.ipynb`）*（內建工具指令）* | 基於確定性合成資料生成並沙盒驗跑嚴格符合 `nbformat: 4` 的自包含 Jupyter Notebook（[數值核查與複現實驗指南](./math-audit-and-toy-lab)） |
 
 ## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案
 
