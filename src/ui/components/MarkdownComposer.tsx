@@ -34,7 +34,7 @@ import type {
 } from "../../core/types";
 import { createUuid, estimateTokens } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
-import { CloseIcon } from "./Icons";
+import { CloseIcon, XRayLensIcon } from "./Icons";
 import { MathFormula } from "./MarkdownRenderer";
 import { MentionPicker, type MentionFilterTab } from "./MentionPicker";
 import { SlashPicker } from "./SlashPicker";
@@ -573,6 +573,7 @@ export interface MarkdownComposerProps {
   onDropLocalFilePaths?: (paths: string[]) => void;
   onDropNotice?: (kind: "info" | "err", text: string) => void;
   onRemoveImage?: (id: string) => void;
+  onXRayImage?: (img: DraftMediaAttachment) => void;
   onOpenImage?: (
     src: string,
     alt: string,
@@ -667,6 +668,7 @@ export function MarkdownComposer({
   onDropLocalFilePaths,
   onDropNotice,
   onRemoveImage,
+  onXRayImage,
   onOpenImage,
   onOpenUrl,
   slashCommands = EMPTY_SLASH_CANDIDATES,
@@ -2002,6 +2004,21 @@ export function MarkdownComposer({
                   onOpenImage?.(img.dataUrl, img.name, { sourceElement: e.currentTarget })
                 }
               />
+              {onXRayImage && (
+                <button
+                  type="button"
+                  class="prism-draft-thumb-xray"
+                  title={t("xray.composerCropTooltip")}
+                  aria-label={t("xray.composerCropBtn")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onXRayImage(img);
+                  }}
+                >
+                  <XRayLensIcon size={10} />
+                  <span>{t("xray.composerCropBtn")}</span>
+                </button>
+              )}
               {onRemoveImage && (
                 <button
                   type="button"

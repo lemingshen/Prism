@@ -14,7 +14,7 @@ export interface VisualPreviewNavState {
 
 function isUsablePreviewItem(item: VisualPreviewItem | null | undefined): item is VisualPreviewItem {
   if (!item) return false;
-  return Boolean(item.src?.trim() || item.rawSvg?.trim());
+  return Boolean(item.src?.trim() || item.rawSvg?.trim() || item.xrayPayload);
 }
 
 function toVisualPreviewItem(payload: VisualPreviewPayload): VisualPreviewItem {
@@ -26,6 +26,7 @@ function toVisualPreviewItem(payload: VisualPreviewPayload): VisualPreviewItem {
     model: payload.model,
     provider: payload.provider,
     itemKey: payload.itemKey,
+    ...(payload.xrayPayload ? { xrayPayload: payload.xrayPayload } : {}),
   };
 }
 

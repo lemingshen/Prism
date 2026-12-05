@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildExplainSelectionPrompt,
   buildPersonaAndLanguageSystemPrompt,
   buildTranslateSelectionPrompt,
   DEFAULT_RESEARCH_PERSONA,
@@ -203,5 +204,30 @@ describe("Research Persona, Response Language & Academic Translation (Epic 11)",
 
     const explicit = extractExplicitSlashInvocations(zhPrompt, BUILTIN_RESEARCH_SKILLS, []);
     expect(explicit.matchedSkillIds).toContain("builtin-translate");
+  });
+
+  it("builds intuitive high-level Explain selection prompts honoring responseLanguage independently of translationLanguage", () => {
+    const autoPrompt = buildExplainSelectionPrompt(DEFAULT_RESEARCH_PERSONA);
+    expect(autoPrompt).toContain("easy-to-understand, high-level, and intuitive language");
+    expect(autoPrompt).toContain("big-picture core idea");
+    expect(autoPrompt).toContain("mental model or analogy");
+    // Does not invoke technical step-by-step /explain skill or /translate skill
+    expect(autoPrompt.startsWith("/")).toBe(false);
+
+    // Must respect responseLanguage and remain unaffected by independent translationLanguage
+    const zhRespWithJaTranslate = buildExplainSelectionPrompt({
+      ...DEFAULT_RESEARCH_PERSONA,
+      responseLanguage: "zh-CN",
+      translationLanguage: "ja",
+    });
+    expect(zhRespWithJaTranslate).toContain("Simplified Chinese");
+    expect(zhRespWithJaTranslate).not.toContain("Japanese");
+
+    const autoRespWithJaTranslate = buildExplainSelectionPrompt({
+      ...DEFAULT_RESEARCH_PERSONA,
+      responseLanguage: "auto",
+      translationLanguage: "ja",
+    });
+    expect(autoRespWithJaTranslate).not.toContain("Japanese");
   });
 });

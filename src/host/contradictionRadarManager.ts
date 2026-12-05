@@ -509,6 +509,7 @@ class ContradictionRadarManager {
           messages,
           enableNativeTools: false,
           enablePromptCaching: true,
+          maxTransientRetries: 2,
           signal,
           runtime: params.runtime,
         });
@@ -651,6 +652,7 @@ class ContradictionRadarManager {
         ],
         enableNativeTools: false,
         enablePromptCaching: true,
+        maxTransientRetries: 2,
         signal: controller.signal,
         runtime: params.runtime,
       });

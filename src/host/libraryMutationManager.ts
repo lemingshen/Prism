@@ -2116,6 +2116,103 @@ class LibraryMutationManager {
   }
 
   /**
+   * Phase 1 (`propose()`): Unified atomic Batch Paper Triage proposal (`FR-23.4`) combining
+   * metadata repairs, tag updates, and collection assignments into ONE Preview / Approve / Undo card.
+   */
+  public async proposeBatchTriage(input: {
+    summary?: string;
+    libraryID?: number;
+    metadataUpdates?: Array<{
+      itemKey: string;
+      fields: Record<string, string>;
+      source?: string;
+    }>;
+    tagChanges?: Array<{
+      itemKey: string;
+      addTags?: string[];
+      removeTags?: string[];
+      reason?: string;
+    }>;
+    collectionAssignments?: Array<{
+      itemKey: string;
+      addCollections?: string[];
+      removeCollections?: string[];
+      createIfMissing?: boolean;
+      reason?: string;
+    }>;
+  }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
+    if (typeof Zotero === "undefined") return { error: "Zotero host unavailable." };
+    const libraryID = input.libraryID ?? Zotero.Libraries.userLibraryID;
+
+    let metadataDiffs: ProposedMetadataDiff[] = [];
+    let tagDiffs: ProposedTagDiff[] = [];
+    let collectionDiffs: ProposedCollectionDiff[] = [];
+
+    if (input.metadataUpdates && input.metadataUpdates.length > 0) {
+      const res = await this.proposeUpdateMetadata({
+        libraryID,
+        updates: input.metadataUpdates,
+      });
+      if (res.proposal) {
+        metadataDiffs = res.proposal.metadataDiffs ?? [];
+        this.proposals.delete(res.proposal.id);
+      }
+    }
+
+    if (input.tagChanges && input.tagChanges.length > 0) {
+      const res = await this.proposeManageTags({
+        libraryID,
+        changes: input.tagChanges,
+      });
+      if (res.proposal) {
+        tagDiffs = res.proposal.tagDiffs ?? [];
+        this.proposals.delete(res.proposal.id);
+      }
+    }
+
+    if (input.collectionAssignments && input.collectionAssignments.length > 0) {
+      const res = await this.proposeAssignCollections({
+        libraryID,
+        assignments: input.collectionAssignments,
+      });
+      if (res.proposal) {
+        collectionDiffs = res.proposal.collectionDiffs ?? [];
+        this.proposals.delete(res.proposal.id);
+      }
+    }
+
+    const totalItems = metadataDiffs.length + tagDiffs.length + collectionDiffs.length;
+    if (totalItems === 0) {
+      return { error: "No metadata, tag, or collection updates were needed." };
+    }
+
+    const parts: string[] = [];
+    if (metadataDiffs.length > 0) parts.push(`${metadataDiffs.length} metadata`);
+    if (tagDiffs.length > 0) parts.push(`${tagDiffs.length} tag`);
+    if (collectionDiffs.length > 0) parts.push(`${collectionDiffs.length} collection`);
+
+    const now = Date.now();
+    const proposal: ApprovalProposal = {
+      id: `prop-${createUuid().slice(0, 12)}`,
+      kind: "batch_triage",
+      title: `Paper Triage Changes (${parts.join(" · ")})`,
+      summary:
+        input.summary?.trim() ||
+        `Review and atomically apply ${totalItems} staged triage update${totalItems === 1 ? "" : "s"} (${parts.join(", ")}).`,
+      status: "pending",
+      libraryID,
+      items: [],
+      ...(metadataDiffs.length > 0 ? { metadataDiffs } : {}),
+      ...(tagDiffs.length > 0 ? { tagDiffs } : {}),
+      ...(collectionDiffs.length > 0 ? { collectionDiffs } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.proposals.set(proposal.id, proposal);
+    return { proposal };
+  }
+
+  /**
    * Phase 1 (`propose()`): `create_note` (`FR-7.1` & `FR-7.3`).
    */
   public async proposeCreateNote(input: {
@@ -3126,6 +3223,255 @@ class LibraryMutationManager {
         });
       }
 
+      if (existing.kind === "batch_triage") {
+        const metaTargets = (existing.metadataDiffs ?? []).filter((d) =>
+          selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+        );
+        const tagTargets = (existing.tagDiffs ?? []).filter((d) =>
+          selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+        );
+        const colTargets = (existing.collectionDiffs ?? []).filter((d) =>
+          selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+        );
+        if (metaTargets.length === 0 && tagTargets.length === 0 && colTargets.length === 0) {
+          return this.failPending(existing, "Select at least one triage change before approving.");
+        }
+
+        const undoMetaItems: Array<{
+          itemKey: string;
+          previousFields: Record<string, string>;
+          previousItemType?: string;
+          previousCreators?: SerializedCreator[];
+        }> = [];
+        const undoTagItems: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }> =
+          [];
+        const undoColItems: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }> =
+          [];
+        const createdCollectionIds: number[] = [];
+        const createdCollectionKeys: string[] = [];
+        const allAddedTags = tagTargets.flatMap((d) => d.addTags);
+        let appliedOperations = 0;
+        let readOnlyHit = false;
+
+        await runTransactionWithTagRetry(allAddedTags, async () => {
+          undoMetaItems.length = 0;
+          undoTagItems.length = 0;
+          undoColItems.length = 0;
+          createdCollectionIds.length = 0;
+          createdCollectionKeys.length = 0;
+          appliedOperations = 0;
+          readOnlyHit = false;
+
+          const itemCache = new Map<string, Zotero.Item>();
+          const dirtyKeys = new Set<string>();
+          const loadItem = async (key: string): Promise<Zotero.Item | null> => {
+            if (itemCache.has(key)) return itemCache.get(key) ?? null;
+            const fetched = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+            if (!fetched || fetched.deleted) return null;
+            if (isItemReadOnly(fetched)) {
+              readOnlyHit = true;
+              return null;
+            }
+            itemCache.set(key, fetched);
+            return fetched;
+          };
+
+          // 1. Metadata updates
+          for (const diff of metaTargets) {
+            const item = await loadItem(diff.itemKey);
+            if (!item) continue;
+            const prevFields: Record<string, string> = {};
+            let previousItemType: string | undefined;
+            let previousCreators: SerializedCreator[] | undefined;
+            let itemChangedCount = 0;
+
+            if (diff.proposedItemType) {
+              const resolvedType = resolveValidRegularItemType(diff.proposedItemType);
+              const setTypeFn = (item as Zotero.Item & { setType?: (typeID: number) => void })
+                .setType;
+              if (
+                resolvedType &&
+                typeof resolvedType.id === "number" &&
+                typeof setTypeFn === "function" &&
+                String(item.itemType ?? "").toLowerCase() !== resolvedType.name.toLowerCase()
+              ) {
+                previousItemType = String(item.itemType ?? "");
+                Object.assign(prevFields, captureAllPopulatedItemFields(item));
+                setTypeFn.call(item, resolvedType.id);
+                itemChangedCount += 1;
+              }
+            }
+
+            for (const ch of diff.changes) {
+              if (ch.field === "itemType" || ch.field === "creators") continue;
+              try {
+                if (!(ch.field in prevFields)) {
+                  prevFields[ch.field] = String(item.getField?.(ch.field) ?? "");
+                }
+                item.setField(ch.field, ch.after);
+                itemChangedCount += 1;
+              } catch (err) {
+                logger.debug(`Skipped unsupported Zotero field "${ch.field}": ${String(err)}`);
+              }
+            }
+
+            if (
+              diff.proposedCreators &&
+              diff.proposedCreators.length > 0 &&
+              typeof item.setCreators === "function"
+            ) {
+              previousCreators = serializeItemCreators(item);
+              item.setCreators(toZoteroCreatorsPayload(diff.proposedCreators));
+              itemChangedCount += 1;
+            }
+
+            if (itemChangedCount > 0) {
+              undoMetaItems.push({
+                itemKey: item.key,
+                previousFields: prevFields,
+                ...(previousItemType ? { previousItemType } : {}),
+                ...(previousCreators ? { previousCreators } : {}),
+              });
+              dirtyKeys.add(item.key);
+              appliedOperations += 1;
+            }
+          }
+
+          // 2. Tag updates
+          for (const diff of tagTargets) {
+            const item = await loadItem(diff.itemKey);
+            if (!item) continue;
+            const existingTagMap = new Map<string, string>();
+            for (const entry of item.getTags?.() ?? []) {
+              if (entry?.tag) existingTagMap.set(entry.tag.toLowerCase(), entry.tag);
+            }
+            const added: string[] = [];
+            const removed: string[] = [];
+            for (const t of diff.addTags) {
+              if (!item.hasTag?.(t) && !existingTagMap.has(t.toLowerCase())) {
+                item.addTag(t);
+                added.push(t);
+              }
+            }
+            for (const t of diff.removeTags) {
+              const exactToRemove = item.hasTag?.(t)
+                ? t
+                : existingTagMap.get(t.toLowerCase());
+              if (exactToRemove) {
+                item.removeTag(exactToRemove);
+                removed.push(exactToRemove);
+              }
+            }
+            if (added.length > 0 || removed.length > 0) {
+              undoTagItems.push({ itemKey: item.key, addedTags: added, removedTags: removed });
+              dirtyKeys.add(item.key);
+              appliedOperations += 1;
+            }
+          }
+
+          // 3. Collection assignments
+          if (colTargets.length > 0) {
+            const existingCols = getAllLibraryCollections(libraryID);
+            const existingColByKey = new Map(existingCols.map((c) => [c.key, c]));
+            const newlyCreatedByComposite = new Map<string, { id: number; key: string }>();
+
+            for (const diff of colTargets) {
+              const item = await loadItem(diff.itemKey);
+              if (!item) continue;
+              const addedKeys: string[] = [];
+              const removedKeys: string[] = [];
+
+              for (const c of diff.addCollections) {
+                const targetKey = await ensureCollectionChainInsideTx({
+                  libraryID,
+                  target: c,
+                  existingCols,
+                  existingColByKey,
+                  newlyCreatedByComposite,
+                  createdCollectionIds,
+                  createdCollectionKeys,
+                });
+                if (targetKey) {
+                  item.addToCollection(resolveCollectionActionArg(libraryID, targetKey));
+                  addedKeys.push(targetKey);
+                }
+              }
+
+              for (const c of diff.removeCollections) {
+                if (!c.isNew && c.key) {
+                  item.removeFromCollection(resolveCollectionActionArg(libraryID, c.key));
+                  removedKeys.push(c.key);
+                }
+              }
+
+              if (addedKeys.length > 0 || removedKeys.length > 0) {
+                undoColItems.push({ itemKey: item.key, addedKeys, removedKeys });
+                dirtyKeys.add(item.key);
+                appliedOperations += 1;
+              }
+            }
+          }
+
+          // Save every modified item once inside the same atomic transaction
+          for (const key of dirtyKeys) {
+            const item = itemCache.get(key);
+            if (item) {
+              await saveItemInsideTx(item);
+            }
+          }
+        });
+
+        if (appliedOperations === 0) {
+          return this.failPending(
+            existing,
+            readOnlyHit
+              ? "Cannot apply triage changes because this Zotero library or item is read-only."
+              : "No triage changes could be applied (target items may already be up to date).",
+          );
+        }
+
+        return this.storeUpdated({
+          ...existing,
+          libraryID,
+          status: "committed",
+          ...(existing.metadataDiffs
+            ? {
+                metadataDiffs: existing.metadataDiffs.map((d) => ({
+                  ...d,
+                  selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+                })),
+              }
+            : {}),
+          ...(existing.tagDiffs
+            ? {
+                tagDiffs: existing.tagDiffs.map((d) => ({
+                  ...d,
+                  selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+                })),
+              }
+            : {}),
+          ...(existing.collectionDiffs
+            ? {
+                collectionDiffs: existing.collectionDiffs.map((d) => ({
+                  ...d,
+                  selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+                })),
+              }
+            : {}),
+          undoSnapshot: {
+            kind: "batch_triage",
+            ...(undoMetaItems.length > 0 ? { metadataItems: undoMetaItems } : {}),
+            ...(undoTagItems.length > 0 ? { tagItems: undoTagItems } : {}),
+            ...(undoColItems.length > 0 ? { collectionItems: undoColItems } : {}),
+            ...(createdCollectionIds.length > 0 ? { createdCollectionIds } : {}),
+            ...(createdCollectionKeys.length > 0 ? { createdCollectionKeys } : {}),
+          },
+          appliedCount: appliedOperations,
+          error: undefined,
+          updatedAt: Date.now(),
+        });
+      }
+
       if (existing.kind === "create_note" && existing.noteCreate) {
         const spec = existing.noteCreate;
         let resolvedParentId: number | undefined;
@@ -3686,6 +4032,7 @@ class LibraryMutationManager {
             ...spec,
             resultContent: exec.text,
             isError: exec.isError,
+            ...(exec.oauthReconnect ? { oauthReconnect: exec.oauthReconnect } : {}),
           },
           appliedCount: 1,
           error: exec.isError ? exec.text : undefined,
@@ -3820,6 +4167,102 @@ class LibraryMutationManager {
             await saveItemInsideTx(item);
           }
         });
+      } else if (snap.kind === "batch_triage") {
+        const restoredTags = (snap.tagItems ?? []).flatMap((entry) => entry.removedTags);
+        await runTransactionWithTagRetry(restoredTags, async () => {
+          const itemCache = new Map<string, Zotero.Item>();
+          const dirtyKeys = new Set<string>();
+          const loadItem = async (key: string): Promise<Zotero.Item | null> => {
+            if (itemCache.has(key)) return itemCache.get(key) ?? null;
+            const fetched = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+            if (!fetched || fetched.deleted) return null;
+            itemCache.set(key, fetched);
+            return fetched;
+          };
+
+          for (const entry of snap.metadataItems ?? []) {
+            const item = await loadItem(entry.itemKey);
+            if (!item) continue;
+            if (entry.previousItemType) {
+              const resolvedType = resolveValidRegularItemType(entry.previousItemType);
+              const setTypeFn = (item as Zotero.Item & { setType?: (typeID: number) => void })
+                .setType;
+              if (
+                resolvedType &&
+                typeof resolvedType.id === "number" &&
+                typeof setTypeFn === "function"
+              ) {
+                try {
+                  setTypeFn.call(item, resolvedType.id);
+                } catch {
+                  // Non-fatal
+                }
+              }
+            }
+            for (const [field, val] of Object.entries(entry.previousFields)) {
+              try {
+                item.setField(field, val);
+              } catch {
+                // Skip non-applicable field
+              }
+            }
+            if (entry.previousCreators && typeof item.setCreators === "function") {
+              try {
+                item.setCreators(toZoteroCreatorsPayload(entry.previousCreators));
+              } catch {
+                // Non-fatal
+              }
+            }
+            dirtyKeys.add(item.key);
+          }
+
+          for (const entry of snap.tagItems ?? []) {
+            const item = await loadItem(entry.itemKey);
+            if (!item) continue;
+            for (const t of entry.addedTags) item.removeTag(t);
+            for (const t of entry.removedTags) item.addTag(t);
+            dirtyKeys.add(item.key);
+          }
+
+          for (const entry of snap.collectionItems ?? []) {
+            const item = await loadItem(entry.itemKey);
+            if (!item) continue;
+            for (const k of entry.addedKeys) {
+              item.removeFromCollection(resolveCollectionActionArg(libraryID, k));
+            }
+            for (const k of entry.removedKeys) {
+              item.addToCollection(resolveCollectionActionArg(libraryID, k));
+            }
+            dirtyKeys.add(item.key);
+          }
+
+          for (const key of dirtyKeys) {
+            const item = itemCache.get(key);
+            if (item) {
+              await saveItemInsideTx(item);
+            }
+          }
+        });
+
+        const colIds = new Set<number>([...(snap.createdCollectionIds ?? [])].reverse());
+        if (colIds.size === 0) {
+          for (const k of [...(snap.createdCollectionKeys ?? [])].reverse()) {
+            const col = Zotero.Collections.getByLibraryAndKey(libraryID, k);
+            if (col && typeof col === "object" && !col.deleted) {
+              colIds.add(col.id);
+            }
+          }
+        }
+        for (const cid of colIds) {
+          try {
+            const col = Zotero.Collections.get(cid);
+            if (col && typeof col === "object" && !col.deleted) {
+              await col.eraseTx?.();
+            }
+          } catch {
+            // Non-fatal collection cleanup error
+          }
+        }
       } else if (snap.kind === "manage_tags") {
         const restoredTags = snap.items.flatMap((entry) => entry.removedTags);
         await runTransactionWithTagRetry(restoredTags, async () => {

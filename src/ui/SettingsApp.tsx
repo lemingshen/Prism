@@ -45,6 +45,7 @@ import {
   type LibraryCollectionOption,
   type LibraryContextActionsConfig,
   type ModelsListResult,
+  type PinnedModelRoute,
   type PrivacyGuardConfig,
   type ProviderCategory,
   type ProviderProfileSummary,
@@ -182,6 +183,7 @@ export function SettingsApp(): JSX.Element {
   const [libraryActions, setLibraryActions] = useState<LibraryContextActionsConfig>(
     DEFAULT_LIBRARY_ACTIONS_CONFIG,
   );
+  const [pinnedModels, setPinnedModels] = useState<PinnedModelRoute[]>([]);
   const [openAddLibraryActionToken, setOpenAddLibraryActionToken] = useState<number>(0);
   const [spendDashboard, setSpendDashboard] = useState<SpendDashboardSnapshot | null>(null);
   const [monthlySpendAlertUsd, setMonthlySpendAlertUsd] = useState<number>(0);
@@ -288,6 +290,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.libraryActions) {
             setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
+          }
+          if (Array.isArray(data.pinnedModels)) {
+            setPinnedModels(data.pinnedModels);
           }
           if (typeof data.monthlySpendAlertUsd === "number") {
             setMonthlySpendAlertUsd(clampMonthlySpendAlertUsd(data.monthlySpendAlertUsd));
@@ -411,6 +416,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.libraryActions) {
             setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
+          }
+          if (Array.isArray(data.pinnedModels)) {
+            setPinnedModels(data.pinnedModels);
           }
           if (typeof data.monthlySpendAlertUsd === "number") {
             setMonthlySpendAlertUsd(clampMonthlySpendAlertUsd(data.monthlySpendAlertUsd));
@@ -1454,6 +1462,9 @@ export function SettingsApp(): JSX.Element {
               onSaveWebSearchConfig={(input) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveWebSearchConfig", input })
               }
+              onSaveWebAiHandoffConfig={(config) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveWebAiHandoffConfig", config })
+              }
               onSaveSkill={(skill) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })
               }
@@ -1509,6 +1520,15 @@ export function SettingsApp(): JSX.Element {
             uiLocale={uiLocale}
             starterPrompts={starterPrompts}
             libraryActions={libraryActions}
+            pinnedModels={pinnedModels}
+            onChangePinnedModels={(next) => {
+              setPinnedModels(next);
+              postToHost({
+                channel: BRIDGE_CHANNEL,
+                type: "ui:savePinnedModels",
+                pinnedModels: next,
+              });
+            }}
             openAddLibraryActionToken={openAddLibraryActionToken}
             availableSkills={ecosystemState?.skills ?? []}
             pendingNewProviderCategory={pendingNewProviderCategory}

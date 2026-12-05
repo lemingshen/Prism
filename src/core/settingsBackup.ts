@@ -10,6 +10,7 @@ import { sanitizeAgentApprovalPolicy, VALID_MCP_SAFETY_POLICIES } from "./agentA
 import { sanitizeSendWhileStreamingMode } from "./chat/messageQueue";
 import { sanitizeUiLocalePreference, type UiLocalePreference } from "./i18n";
 import { sanitizeLibraryActionsConfig } from "./libraryActions";
+import { sanitizePinnedModels } from "./pinnedModels";
 import { sanitizeResearchPersonaConfig } from "./persona";
 import { sanitizePrivacyGuardConfig } from "./privacyGuard";
 import { stripUrlSecrets } from "./redact";
@@ -27,12 +28,14 @@ import {
 import { encodeTaskRouteValue, parseTaskRouteValue } from "./providers/routing";
 import { clampMonthlySpendAlertUsd } from "./spendTracker";
 import { sanitizeStarterPrompts } from "./starterPrompts";
+import { sanitizeWebAiHandoffConfig } from "./webAiHandoff";
 import type {
   AgentApprovalPolicyConfig,
   ExternalMcpServerConfig,
   InboundMcpMode,
   LibraryContextActionsConfig,
   McpSafetyPolicy,
+  PinnedModelRoute,
   PrismSkill,
   PrivacyGuardConfig,
   ProviderCategory,
@@ -45,6 +48,7 @@ import type {
   StorageMode,
   TaskRole,
   TaskRoutingConfig,
+  WebAiHandoffConfig,
 } from "./types";
 import { normalizeShortcutSpec } from "./uiHelpers";
 
@@ -265,6 +269,7 @@ export interface PrismSettingsBackup {
   activeProviderId: string | null;
   taskRouting: TaskRoutingConfig;
   effortByProvider: Record<string, ReasoningEffort>;
+  pinnedModels?: PinnedModelRoute[];
   preferences: {
     storageMode: StorageMode;
     fontSize: number;
@@ -293,6 +298,7 @@ export interface PrismSettingsBackup {
     externalMcpServers: ExternalMcpServerConfig[];
     userSkills: PrismSkill[];
     disabledBuiltinSkillIds: string[];
+    webAiHandoff?: WebAiHandoffConfig;
   };
 }
 
@@ -302,6 +308,7 @@ export interface BuildSettingsBackupInput {
   activeProviderId: string | null;
   taskRouting: TaskRoutingConfig;
   effortByProvider: Record<string, ReasoningEffort>;
+  pinnedModels?: PinnedModelRoute[];
   preferences: PrismSettingsBackup["preferences"];
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
@@ -311,6 +318,7 @@ export interface BuildSettingsBackupInput {
   inboundMcpMode: InboundMcpMode;
   externalMcpServers: ExternalMcpServerConfig[];
   allSkills: PrismSkill[];
+  webAiHandoff?: WebAiHandoffConfig;
   now?: Date;
 }
 
@@ -366,6 +374,13 @@ export function buildSecretFreeSettingsBackup(
         : (providers[0]?.id ?? null),
     taskRouting,
     effortByProvider,
+    ...(input.pinnedModels && input.pinnedModels.length > 0
+      ? {
+          pinnedModels: sanitizePinnedModels(input.pinnedModels).filter((m) =>
+            validProviderIds.has(m.providerId),
+          ),
+        }
+      : {}),
     preferences: {
       storageMode: input.preferences.storageMode === "note" ? "note" : "attachment",
       fontSize: clampFontSize(input.preferences.fontSize),
@@ -404,6 +419,9 @@ export function buildSecretFreeSettingsBackup(
       externalMcpServers,
       userSkills,
       disabledBuiltinSkillIds,
+      ...(input.webAiHandoff
+        ? { webAiHandoff: sanitizeWebAiHandoffConfig(input.webAiHandoff) }
+        : {}),
     },
   };
 }
@@ -503,6 +521,13 @@ export function parseSettingsBackup(
           : (providers[0]?.id ?? null),
       taskRouting,
       effortByProvider,
+      ...(Array.isArray(obj.pinnedModels)
+        ? {
+            pinnedModels: sanitizePinnedModels(obj.pinnedModels).filter((m) =>
+              validProviderIds.has(m.providerId),
+            ),
+          }
+        : {}),
       preferences: {
         storageMode: rawPrefs.storageMode === "note" ? "note" : "attachment",
         fontSize: clampFontSize(typeof rawPrefs.fontSize === "number" ? rawPrefs.fontSize : 13),
@@ -548,6 +573,9 @@ export function parseSettingsBackup(
         externalMcpServers,
         userSkills,
         disabledBuiltinSkillIds,
+        ...(rawEco.webAiHandoff && typeof rawEco.webAiHandoff === "object"
+          ? { webAiHandoff: sanitizeWebAiHandoffConfig(rawEco.webAiHandoff) }
+          : {}),
       },
     },
   };

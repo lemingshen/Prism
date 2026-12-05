@@ -1043,6 +1043,7 @@ class PdfOcrManager {
           enableNativeTools: false,
           enablePromptCaching: true,
           maxOutputTokens: 4096,
+          maxTransientRetries: 2,
           signal: controller.signal,
           runtime: options.runtime,
         });

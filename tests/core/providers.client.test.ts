@@ -2188,4 +2188,399 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(fetchPartialDrop).toHaveBeenCalledTimes(1);
     expect(deltas.join("")).toBe("Partial answer already shown...");
   });
+
+  it("auto-recovers when Gecko drops a Claude stream mid-server-tool search and rolls back only uncommitted server tool IDs", async () => {
+    const claudeProfile: ProviderProfile = {
+      id: "cl-server-tool-drop",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-opus-5-5",
+    };
+
+    const makeDroppingServerToolStream = (srvId: string) => {
+      const encoder = new TextEncoder();
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(
+              encoder.encode(
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n' +
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Searching VLA continuous observation papers..."}}\n\n' +
+                  'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
+                  `event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"${srvId}","name":"web_search","input":{"query":"VLA continuous observation action chunks"}}}\n\n`,
+              ),
+            );
+            return;
+          }
+          controller.error(new TypeError("Error in input stream"));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
+    const resetEvents: Array<{ reasoning: string; removeIds?: string[] }> = [];
+    const fetchMock = vi
+      .fn<FetchLike>()
+      // Step 0 succeeds with a committed server search + client tool call
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv-committed-0","name":"web_search","input":{"query":"initial VLA search"}}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv-committed-0","content":[{"type":"web_search_result","url":"https://arxiv.org/abs/2501.00001","title":"AsyncVLA"}]}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"client-1","name":"search_academic_papers","input":{}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"VLA streaming observation\\"}"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":45}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      )
+      // Step 1 attempt 1 emits thinking + a new server tool, then drops with TypeError: Error in input stream
+      .mockResolvedValueOnce(makeDroppingServerToolStream("srv-abandoned-1"))
+      // Step 1 attempt 2 succeeds cleanly
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Recovered synthesis."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Several recent VLA papers feed continuous sensory updates during action chunk execution."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":80}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const res = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search VLA papers thoroughly." }] }],
+      tools: [
+        {
+          name: "search_academic_papers",
+          description: "Search scholarly papers",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({ papers: [{ title: "Real-Time Chunking VLA" }] }),
+      }),
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchMock,
+      callbacks: {
+        onAttemptReset: (committedReasoning, reset) => {
+          resetEvents.push({
+            reasoning: committedReasoning,
+            removeIds: reset?.removeToolActivityIds,
+          });
+        },
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(resetEvents).toEqual([{ reasoning: "", removeIds: ["srv-abandoned-1"] }]);
+    expect(res.text).toContain("Several recent VLA papers");
+    expect(res.reasoning).toBe("Recovered synthesis.");
+  });
+
+  it("auto-recovers transient stream drops during both final synthesis passes (pause_turn and maxSteps exhaustion)", async () => {
+    const claudeProfile: ProviderProfile = {
+      id: "cl-synth-drop",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-opus-5-5",
+    };
+
+    const makeDroppingSynthStream = () => {
+      const encoder = new TextEncoder();
+      let sent = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(
+                encoder.encode(
+                  'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n' +
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Synthesizing 26 tool findings..."}}\n\n',
+                ),
+              );
+              return;
+            }
+            controller.error(new TypeError("Error in input stream"));
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    // 1. Post-maxSteps final synthesis pass auto-recovers
+    const fetchMaxSteps = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"search_academic_papers","input":{}}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"VLA\\"}"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      )
+      .mockResolvedValueOnce(makeDroppingSynthStream())
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Final synthesized report after maxSteps."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const maxStepRes = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search VLA." }] }],
+      maxSteps: 1,
+      tools: [
+        {
+          name: "search_academic_papers",
+          description: "Search papers",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: '{"papers":[]}',
+      }),
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchMaxSteps,
+    });
+    expect(fetchMaxSteps).toHaveBeenCalledTimes(3);
+    expect(maxStepRes.text).toBe("Final synthesized report after maxSteps.");
+
+    // 2. pause_turn final synthesis pass auto-recovers
+    const fetchPauseTurn = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srv-p1","name":"web_search","input":{"query":"VLA"}}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv-p1","content":[]}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"pause_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      )
+      .mockResolvedValueOnce(makeDroppingSynthStream())
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Recovered pause_turn synthesis."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const pauseRes = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Search VLA." }] }],
+      maxSteps: 1,
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchPauseTurn,
+    });
+    expect(fetchPauseTurn).toHaveBeenCalledTimes(3);
+    expect(pauseRes.text).toBe("Recovered pause_turn synthesis.");
+  });
+
+  it("treats trailing Gecko `TypeError: Error in input stream` after terminal stopReason as clean completion across Claude, OpenAI-compat, and Gemini", async () => {
+    const encoder = new TextEncoder();
+    const makePostStopDropResponse = (payload: string) => {
+      let sent = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(encoder.encode(payload));
+              return;
+            }
+            controller.error(new TypeError("Error in input stream"));
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    // 1. Claude: all blocks stopped + message_delta stop_reason arrived before trailing RST_STREAM
+    const claudeRes = await streamChatCompletion({
+      profile: {
+        id: "cl-post-stop",
+        name: "Claude",
+        category: "claude",
+        apiStyle: "claude",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-opus-5-5",
+      },
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      fetchImpl: async () =>
+        makePostStopDropResponse(
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n' +
+            'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Complete Claude answer."}}\n\n' +
+            'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
+            'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}\n\n',
+        ),
+    });
+    expect(claudeRes.text).toBe("Complete Claude answer.");
+    expect(claudeRes.stopReason).toBe("end_turn");
+
+    // 2. OpenAI-compatible Chat Completions: finish_reason:"stop" arrived before [DONE]
+    const compatRes = await streamChatCompletion({
+      profile: {
+        id: "compat-post-stop",
+        name: "DeepSeek",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+      },
+      apiKey: "sk-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      fetchImpl: async () =>
+        makePostStopDropResponse(
+          'data: {"choices":[{"delta":{"content":"Complete DeepSeek answer."},"finish_reason":"stop"}]}\n\n',
+        ),
+    });
+    expect(compatRes.text).toBe("Complete DeepSeek answer.");
+    expect(compatRes.stopReason).toBe("stop");
+
+    // 3. Gemini: finishReason:"STOP" arrived before trailing EOF reset
+    const gemRes = await streamChatCompletion({
+      profile: {
+        id: "gem-post-stop",
+        name: "Gemini",
+        category: "google",
+        apiStyle: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        model: "gemini-3-pro",
+      },
+      apiKey: "AIza-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      fetchImpl: async () =>
+        makePostStopDropResponse(
+          'data: {"candidates":[{"content":{"parts":[{"text":"Complete Gemini answer."}]},"finishReason":"STOP"}]}\n\n',
+        ),
+    });
+    expect(gemRes.text).toBe("Complete Gemini answer.");
+    expect(gemRes.stopReason).toBe("STOP");
+  });
+
+  it("classifies HTTP 408 and Cloudflare 522/524 and Anthropic SSE api_error as transient retryable errors and supports opt-in streamChatCompletion retries", async () => {
+    expect(classifyHttpError(408, "Request Timeout")).toMatchObject({
+      code: "network",
+      statusCode: 408,
+      action: "retry",
+    });
+
+    const claudeProfile: ProviderProfile = {
+      id: "cl-direct-retry",
+      name: "Claude",
+      category: "claude",
+      apiStyle: "claude",
+      baseUrl: "https://api.anthropic.com/v1",
+      model: "claude-opus-5-5",
+    };
+
+    const encoder = new TextEncoder();
+    const makeDroppingJsonStream = () => {
+      let sent = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(
+                encoder.encode(
+                  'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n' +
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\\"slides\\": ["}}\n\n',
+                ),
+              );
+              return;
+            }
+            controller.error(new TypeError("Error in input stream"));
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    };
+
+    // Headless JSON caller (no onTextDelta subscriber, e.g. Slides Studio / Extraction) retries even mid-JSON drop
+    const fetchHeadless = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(new Response("Cloudflare Origin Timeout", { status: 524 }))
+      .mockResolvedValueOnce(makeDroppingJsonStream())
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\\"slides\\":[1]}"}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const headlessRes = await streamChatCompletion({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Build deck JSON" }] }],
+      maxTransientRetries: 2,
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchHeadless,
+    });
+    expect(fetchHeadless).toHaveBeenCalledTimes(3);
+    expect(headlessRes.text).toBe('{"slides":[1]}');
+
+    // Anthropic SSE error event with `api_error` type is classified as retryable network and auto-retried
+    const fetchSseApiErr = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: error\ndata: {"type":"error","error":{"type":"api_error","message":"An unexpected error occurred"}}\n\n',
+        ]),
+      )
+      .mockResolvedValueOnce(
+        makeStreamResponse([
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Recovered from api_error."}}\n\n',
+          'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ]),
+      );
+
+    const sseErrRecovered = await runChatWithTools({
+      profile: claudeProfile,
+      apiKey: "sk-ant-test",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      retryBaseDelayMs: 0,
+      fetchImpl: fetchSseApiErr,
+    });
+    expect(fetchSseApiErr).toHaveBeenCalledTimes(2);
+    expect(sseErrRecovered.text).toBe("Recovered from api_error.");
+  });
 });

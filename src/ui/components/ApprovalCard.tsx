@@ -14,6 +14,7 @@ import { useI18n } from "../i18nContext";
 import {
   BookIcon,
   CheckIcon,
+  ClipboardCheckIcon,
   EditIcon,
   ExternalWindowIcon,
   EyeIcon,
@@ -73,6 +74,19 @@ function getSelectableIds(proposal: ApprovalProposal): { allIds: string[]; initi
       return {
         allIds: list.map((it) => it.id),
         initialSelected: list.filter((it) => it.selected !== false).map((it) => it.id),
+      };
+    }
+    case "batch_triage": {
+      const meta = proposal.metadataDiffs ?? [];
+      const tags = proposal.tagDiffs ?? [];
+      const cols = proposal.collectionDiffs ?? [];
+      return {
+        allIds: [...meta.map((it) => it.id), ...tags.map((it) => it.id), ...cols.map((it) => it.id)],
+        initialSelected: [
+          ...meta.filter((it) => it.selected !== false).map((it) => it.id),
+          ...tags.filter((it) => it.selected !== false).map((it) => it.id),
+          ...cols.filter((it) => it.selected !== false).map((it) => it.id),
+        ],
       };
     }
     case "import_paper": {
@@ -221,6 +235,8 @@ export function ApprovalCard({
         return <TagIcon size={13} />;
       case "assign_collections":
         return <FolderIcon size={13} />;
+      case "batch_triage":
+        return <ClipboardCheckIcon size={13} />;
       case "create_note":
         return <NoteIcon size={13} />;
       case "edit_note":
@@ -375,8 +391,16 @@ export function ApprovalCard({
               );
             })}
 
-          {/* 2. Metadata Diffs (FR-7.1 & FR-7.2) */}
-          {proposal.kind === "update_metadata" &&
+          {/* 2. Metadata Diffs (FR-7.1, FR-7.2 & FR-23.4 unified batch_triage) */}
+          {(proposal.kind === "update_metadata" || proposal.kind === "batch_triage") &&
+            (proposal.metadataDiffs?.length ?? 0) > 0 &&
+            proposal.kind === "batch_triage" && (
+              <div class="prism-triage-approval-section-label">
+                <FileTextIcon size={11} />
+                <span>{t("triage.sectionMetadata", { count: proposal.metadataDiffs?.length ?? 0 })}</span>
+              </div>
+            )}
+          {(proposal.kind === "update_metadata" || proposal.kind === "batch_triage") &&
             (proposal.metadataDiffs ?? []).map((diff) => {
               const isChecked = selectedIds.has(diff.id);
               return (
@@ -421,8 +445,16 @@ export function ApprovalCard({
               );
             })}
 
-          {/* 3. Tag Management Diffs (FR-7.1 & FR-7.2) */}
-          {proposal.kind === "manage_tags" &&
+          {/* 3. Tag Management Diffs (FR-7.1, FR-7.2 & FR-23.4 unified batch_triage) */}
+          {(proposal.kind === "manage_tags" || proposal.kind === "batch_triage") &&
+            (proposal.tagDiffs?.length ?? 0) > 0 &&
+            proposal.kind === "batch_triage" && (
+              <div class="prism-triage-approval-section-label">
+                <TagIcon size={11} />
+                <span>{t("triage.sectionTags", { count: proposal.tagDiffs?.length ?? 0 })}</span>
+              </div>
+            )}
+          {(proposal.kind === "manage_tags" || proposal.kind === "batch_triage") &&
             (proposal.tagDiffs ?? []).map((diff) => {
               const isChecked = selectedIds.has(diff.id);
               return (
@@ -462,8 +494,20 @@ export function ApprovalCard({
               );
             })}
 
-          {/* 4. Collection Assignment Diffs (FR-7.1 & FR-7.2) */}
-          {proposal.kind === "assign_collections" &&
+          {/* 4. Collection Assignment Diffs (FR-7.1, FR-7.2 & FR-23.4 unified batch_triage) */}
+          {(proposal.kind === "assign_collections" || proposal.kind === "batch_triage") &&
+            (proposal.collectionDiffs?.length ?? 0) > 0 &&
+            proposal.kind === "batch_triage" && (
+              <div class="prism-triage-approval-section-label">
+                <FolderIcon size={11} />
+                <span>
+                  {t("triage.sectionCollections", {
+                    count: proposal.collectionDiffs?.length ?? 0,
+                  })}
+                </span>
+              </div>
+            )}
+          {(proposal.kind === "assign_collections" || proposal.kind === "batch_triage") &&
             (proposal.collectionDiffs ?? []).map((diff) => {
               const isChecked = selectedIds.has(diff.id);
               return (

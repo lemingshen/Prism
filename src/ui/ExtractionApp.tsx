@@ -69,6 +69,7 @@ import {
   NoteIcon,
   PinIcon,
   PlusIcon,
+  PresentationIcon,
   QuoteIcon,
   RadarIcon,
   RefreshIcon,
@@ -1236,6 +1237,40 @@ export function ExtractionApp(): JSX.Element {
       matrixHints,
     });
     showNotice(true, tr("radar.launchedFromMatrixNotice", { count: keys.length }));
+  }, [table, selectedKeys, showNotice, tr]);
+
+  const handleCreateSlidesFromMatrix = useCallback(() => {
+    const keys =
+      table && table.rows.length > 0
+        ? table.rows.map((r) => r.itemKey).filter(Boolean).slice(0, 5)
+        : selectedKeys.slice(0, 5);
+    if (keys.length === 0) {
+      showNotice(false, tr("slides.needAtLeastOnePaper"));
+      return;
+    }
+    const seedLines: string[] = [];
+    if (table && table.rows.length > 0) {
+      seedLines.push(`Extraction Matrix: ${table.title}`);
+      for (const row of table.rows.slice(0, 5)) {
+        const summaries = table.columns
+          .slice(0, 5)
+          .map((col) => {
+            const val = row.cells[col.id]?.value?.trim();
+            return val && val !== "—" ? `${col.name}: ${val}` : "";
+          })
+          .filter(Boolean);
+        if (summaries.length > 0) {
+          seedLines.push(`- ${row.paperTitle}: ${summaries.join("; ")}`);
+        }
+      }
+    }
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:openSlidesWindow",
+      itemKeys: keys,
+      seedContextSummary: seedLines.length > 0 ? seedLines.join("\n") : undefined,
+    });
+    showNotice(true, tr("slides.launchedFromMatrixNotice", { count: keys.length }));
   }, [table, selectedKeys, showNotice, tr]);
 
   const handleJumpToCitation = useCallback((citation: CitationAnchor) => {
@@ -3201,6 +3236,19 @@ export function ExtractionApp(): JSX.Element {
                 >
                   <RadarIcon size={11} />
                   <span>{tr("radar.detectFromMatrixBtn")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
+                  disabled={
+                    isRunning ||
+                    ((table?.rows.length ?? 0) === 0 && selectedKeys.length === 0)
+                  }
+                  title={tr("slides.createFromMatrixTooltip")}
+                  onClick={handleCreateSlidesFromMatrix}
+                >
+                  <PresentationIcon size={11} />
+                  <span>{tr("slides.createFromMatrixBtn")}</span>
                 </button>
                 <span class="prism-ext-export-sep" aria-hidden="true" />
                 <button

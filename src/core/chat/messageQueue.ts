@@ -10,6 +10,7 @@ import type {
   AttachedContextItem,
   AttachedExternalFile,
   AttachedMentionContext,
+  AttachedQuoteItem,
   AttachedSlashCommand,
   SendWhileStreamingMode,
   SlashCommandCandidate,
@@ -43,7 +44,7 @@ export interface QueuedChatMessage {
   rawText: string;
   /** Display / fallback text resolved when attachments or slash commands are sent without prose */
   displayText: string;
-  quotes: Array<{ text: string; pageNumber?: number; itemKey?: string }>;
+  quotes: AttachedQuoteItem[];
   /** Original composer selection pills so Edit restores them losslessly */
   selections: AttachedContextItem[];
   mentions: AttachedMentionContext[];

@@ -68,14 +68,48 @@ const uploadedFileCache = new Map<string, CachedProviderFile>();
 const sandboxUploadedFileCache = new Map<string, CachedSandboxFile>();
 const filesApiUnavailableCache = new Map<string, FilesApiUnavailableEntry>();
 
-/** Default per-request ceiling for Provider Files API uploads before falling back to native inline PDF. */
+/** Default per-request ceiling for Provider Files API uploads before falling back. */
 export const DEFAULT_FILES_API_TIMEOUT_MS = 15_000;
+/** Adaptive upload timeout upper bound for larger PDFs (> 1 MB) on slower/proxied uplinks. */
+export const MAX_ADAPTIVE_FILES_API_TIMEOUT_MS = 45_000;
+/**
+ * Maximum PDF size eligible for inline base64 fallback after a Files API *timeout*.
+ * When uploading a multi-megabyte binary PDF to `/v1/files` times out, base64-encoding it into a
+ * 33% larger inline JSON body on every chat step causes 2+ minute hangs waiting for headers;
+ * returning `null` lets Prism fall back instantaneously to its local page-anchored text index.
+ */
+export const MAX_TIMEOUT_INLINE_FALLBACK_BYTES = Math.round(1.5 * 1024 * 1024);
 export const SANDBOX_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
 export const SANDBOX_UPLOAD_MAX_FILES = 10;
 const SANDBOX_CACHE_TTL_MS = 45 * 60_000;
 const DEFAULT_GEMINI_POLL_TIMEOUT_MS = 6_000;
 const DEFAULT_GEMINI_POLL_TOTAL_BUDGET_MS = 10_000;
 const FILES_API_NEGATIVE_CACHE_TTL_MS = 20 * 60_000;
+const OFFICIAL_HOST_TIMEOUT_COOLDOWN_MS = 60_000;
+
+export function computeAdaptiveFilesApiTimeoutMs(byteLength: number): number {
+  if (byteLength <= 1024 * 1024) {
+    return DEFAULT_FILES_API_TIMEOUT_MS;
+  }
+  const megabytes = byteLength / (1024 * 1024);
+  return Math.min(
+    MAX_ADAPTIVE_FILES_API_TIMEOUT_MS,
+    Math.max(DEFAULT_FILES_API_TIMEOUT_MS, Math.round(15_000 + megabytes * 8_000)),
+  );
+}
+
+function isOfficialProviderFilesHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return (
+      host === "api.openai.com" ||
+      host === "api.anthropic.com" ||
+      host === "generativelanguage.googleapis.com"
+    );
+  } catch {
+    return false;
+  }
+}
 
 const MAX_BYTES_BY_STRATEGY: Record<Exclude<PdfUploadStrategy, "none">, number> = {
   "claude-files": 32 * 1024 * 1024, // Anthropic PDF limit: 32 MB
@@ -650,13 +684,14 @@ export async function prepareProviderPdfDocument(options: {
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const safeFilename = sanitizeUploadFilename(options.filename);
-  const timeoutMs = options.uploadTimeoutMs ?? DEFAULT_FILES_API_TIMEOUT_MS;
+  const timeoutMs = options.uploadTimeoutMs ?? computeAdaptiveFilesApiTimeoutMs(bytes.byteLength);
   const endpointKey = buildFilesApiEndpointKey(options.profile.id, baseUrl, strategy);
   const negEntry = !options.forceReupload ? filesApiUnavailableCache.get(endpointKey) : undefined;
   const skipFilesApi = Boolean(negEntry && negEntry.until > Date.now());
   let fallbackReason: string | undefined = skipFilesApi
     ? `cached unavailable (${negEntry!.reason})`
     : undefined;
+  let timedOutOnUpload = Boolean(skipFilesApi && negEntry?.reason.startsWith("timeout"));
   const uploadStartedAt = Date.now();
 
   // 1. Primary path: Provider's official Files API (upload once, reference by file_id / fileUri)
@@ -754,8 +789,16 @@ export async function prepareProviderPdfDocument(options: {
       }
       if (attempt.unavailableReason) {
         fallbackReason = attempt.unavailableReason;
+        const isTimeout = attempt.unavailableReason.startsWith("timeout");
+        if (isTimeout) {
+          timedOutOnUpload = true;
+        }
+        const ttlMs =
+          isTimeout && isOfficialProviderFilesHost(baseUrl)
+            ? OFFICIAL_HOST_TIMEOUT_COOLDOWN_MS
+            : FILES_API_NEGATIVE_CACHE_TTL_MS;
         filesApiUnavailableCache.set(endpointKey, {
-          until: Date.now() + FILES_API_NEGATIVE_CACHE_TTL_MS,
+          until: Date.now() + ttlMs,
           reason: attempt.unavailableReason,
         });
       }
@@ -768,8 +811,14 @@ export async function prepareProviderPdfDocument(options: {
     }
   }
 
-  // 2. Fallback: Native raw PDF inline document (still zero text pre-processing — useful for proxies without `/v1/files`)
-  if (bytes.byteLength <= MAX_INLINE_BYTES_BY_STRATEGY[strategy]) {
+  // 2. Fallback: Native raw PDF inline document (useful for proxies without `/v1/files`).
+  // Guard against multi-MB inline blowup after a `/v1/files` timeout: if binary upload timed out
+  // on a PDF > 1.5 MB, a 33% larger base64 JSON payload on every agent step would stall for minutes;
+  // returning `null` lets Prism fall back immediately to its local page-anchored text evidence index.
+  const maxInlineBytes = timedOutOnUpload
+    ? Math.min(MAX_INLINE_BYTES_BY_STRATEGY[strategy], MAX_TIMEOUT_INLINE_FALLBACK_BYTES)
+    : MAX_INLINE_BYTES_BY_STRATEGY[strategy];
+  if (bytes.byteLength <= maxInlineBytes) {
     const dataBase64 = encodeUint8ArrayToBase64(bytes);
     const prepared: PreparedProviderPdf =
       strategy === "claude-files"

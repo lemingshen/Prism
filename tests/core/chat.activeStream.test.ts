@@ -160,6 +160,7 @@ describe("Background active stream persistence and re-attachment", () => {
     const node = failed!.sessions[sessionId]!.nodes[assistantNodeId]!;
     expect(node.error).toBe("Rate limit exceeded");
     expect(node.errorCode).toBe("rate_limit");
+    expect(node.reasoningDurationMs).toBe(5_000);
     expect(node.toolActivities?.[0]?.status).toBe("error");
   });
 

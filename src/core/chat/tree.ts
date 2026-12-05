@@ -1,8 +1,10 @@
 import { sanitizeContradictionRadarReport } from "../contradictionRadar";
+import { exportXRayPayloadToMarkdown, sanitizeXRayPayload } from "../xrayLens";
 import type {
   ApprovalProposal,
   AttachedExternalFile,
   AttachedMentionContext,
+  AttachedQuoteItem,
   AttachedSlashCommand,
   ChatNode,
   ChatScope,
@@ -348,7 +350,7 @@ export interface AppendNodeInput {
   model?: string;
   usage?: TokenUsage;
   citations?: CitationAnchor[];
-  attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+  attachedQuotes?: AttachedQuoteItem[];
   attachedMentions?: AttachedMentionContext[];
   attachedCommands?: AttachedSlashCommand[];
   toolActivities?: ToolActivityRecord[];
@@ -482,7 +484,7 @@ export function editUserMessageAsBranch(
   targetUserNodeId: string,
   newText: string,
   options?: {
-    attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+    attachedQuotes?: AttachedQuoteItem[];
     attachedMentions?: AttachedMentionContext[];
     attachedCommands?: AttachedSlashCommand[];
     extraMediaRefs?: ContentPart[];
@@ -750,6 +752,8 @@ export function collectReferencedMediaAssetIds(store: PaperChatStore): Set<strin
       for (const part of node.parts) {
         if ((part.type === "media_ref" || part.type === "file_ref") && part.assetId) {
           referenced.add(part.assetId);
+        } else if (part.type === "xray_card" && part.payload.imageAssetId) {
+          referenced.add(part.payload.imageAssetId);
         }
       }
     }
@@ -1001,10 +1005,13 @@ export function buildLlmHistoryFromPath(
         for (const q of node.attachedQuotes) {
           const qText = q.text.trim();
           if (!qText) continue;
-          const pageSuffix = q.pageNumber ? ` (p. ${q.pageNumber})` : "";
+          const label =
+            q.sourceKind === "assistant" || q.sourceNodeId
+              ? "[Quoted from earlier Prism reply]"
+              : `[Quoted excerpt${q.pageNumber ? ` (p. ${q.pageNumber})` : ""}]`;
           parts.push({
             type: "text",
-            text: `[Quoted excerpt${pageSuffix}]:\n> ${qText.slice(0, 2000)}`,
+            text: `${label}:\n> ${qText.slice(0, 2000)}`,
           });
         }
       }
@@ -1077,6 +1084,11 @@ export function buildLlmHistoryFromPath(
                 : `[Attached image (${part.mimeType})]`,
             });
           }
+        }
+      } else if (part.type === "xray_card") {
+        const xrayMd = exportXRayPayloadToMarkdown(part.payload);
+        if (xrayMd && (!text || !text.includes(part.payload.title))) {
+          parts.push({ type: "text", text: xrayMd });
         }
       } else if (part.type === "file_ref") {
         handledAssetIds.add(part.assetId);
@@ -1308,6 +1320,7 @@ function mergeNodePartsPreservingMedia(
 ): ContentPart[] {
   const seenMediaIds = new Set<string>();
   const seenCropKeys = new Set<string>();
+  const seenXRayIds = new Set<string>();
   const cropKey = (p: Extract<ContentPart, { type: "pdf_crop_ref" }>): string =>
     `${p.attachmentKey}:${p.pageIndex}:${p.rect.join(",")}`;
   const out: ContentPart[] = [];
@@ -1319,6 +1332,9 @@ function mergeNodePartsPreservingMedia(
       const k = cropKey(part);
       if (seenCropKeys.has(k)) continue;
       seenCropKeys.add(k);
+    } else if (part.type === "xray_card") {
+      if (seenXRayIds.has(part.payload.id)) continue;
+      seenXRayIds.add(part.payload.id);
     }
     out.push(part);
   }
@@ -1332,6 +1348,9 @@ function mergeNodePartsPreservingMedia(
         seenCropKeys.add(k);
         out.push(part);
       }
+    } else if (part.type === "xray_card" && !seenXRayIds.has(part.payload.id)) {
+      seenXRayIds.add(part.payload.id);
+      out.push(part);
     }
   }
   return out;
@@ -1463,6 +1482,20 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     return pRadar!.updatedAt >= sRadar!.updatedAt ? pRadar : sRadar;
   })();
 
+  // Conflict-free LWW merge for per-node pinned findings (`FR-23.3`)
+  const localPinTs = localNode.pinnedUpdatedAt ?? (localNode.pinned ? localNode.updatedAt : 0);
+  const remotePinTs = remoteNode.pinnedUpdatedAt ?? (remoteNode.pinned ? remoteNode.updatedAt : 0);
+  const mergedPinnedUpdatedAt = Math.max(
+    localNode.pinnedUpdatedAt ?? 0,
+    remoteNode.pinnedUpdatedAt ?? 0,
+  );
+  let mergedPinned: boolean | undefined;
+  if (localPinTs !== remotePinTs) {
+    mergedPinned = remotePinTs > localPinTs ? Boolean(remoteNode.pinned) : Boolean(localNode.pinned);
+  } else if (localNode.pinned || remoteNode.pinned) {
+    mergedPinned = true;
+  }
+
   return {
     ...secondary,
     ...primary,
@@ -1471,6 +1504,8 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ...(mergedProposals ? { proposals: mergedProposals } : {}),
     ...(mergedClarifications ? { clarifications: mergedClarifications } : {}),
     ...(mergedRadar ? { contradictionRadar: mergedRadar } : {}),
+    ...(mergedPinned ? { pinned: true } : { pinned: undefined }),
+    ...(mergedPinnedUpdatedAt > 0 ? { pinnedUpdatedAt: mergedPinnedUpdatedAt } : {}),
     childrenIds: mergedChildrenIds,
     activeChildIndex: clampIndex(resolvedIndex, mergedChildrenIds.length),
     createdAt: Math.min(localNode.createdAt, remoteNode.createdAt),
@@ -2315,6 +2350,13 @@ export function sanitizeStoreForPersistence(
             ...(part.source ? { source: part.source } : {}),
           };
         }
+        if (part.type === "xray_card") {
+          const cleanPayload = sanitizeXRayPayload(part.payload);
+          if (cleanPayload) {
+            return { type: "xray_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
         return part;
       });
 
@@ -2471,8 +2513,18 @@ export function parsePaperChatStore(
         nObj.role === "user" || nObj.role === "assistant" || nObj.role === "system"
           ? nObj.role
           : "user";
-      const parts = Array.isArray(nObj.parts)
+      const parts: ContentPart[] = Array.isArray(nObj.parts)
         ? (nObj.parts as ContentPart[])
+            .map((rawPart) => {
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "xray_card") {
+                const cleanPayload = sanitizeXRayPayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload ? ({ type: "xray_card" as const, payload: cleanPayload } as ContentPart) : null;
+              }
+              return rawPart;
+            })
+            .filter((p): p is ContentPart => Boolean(p))
         : [{ type: "markdown" as const, text: "" }];
 
       nodes[nodeId] = {
@@ -2551,7 +2603,7 @@ export function parsePaperChatStore(
             : undefined,
         citations: Array.isArray(nObj.citations) ? (nObj.citations as CitationAnchor[]) : undefined,
         attachedQuotes: Array.isArray(nObj.attachedQuotes)
-          ? (nObj.attachedQuotes as Array<{ text: string; pageNumber?: number }>)
+          ? (nObj.attachedQuotes as AttachedQuoteItem[])
           : undefined,
         attachedMentions: Array.isArray(nObj.attachedMentions)
           ? (() => {
@@ -2644,6 +2696,10 @@ export function parsePaperChatStore(
           ? (nObj.clarifications as ChatNode["clarifications"])
           : undefined,
         contradictionRadar: sanitizeContradictionRadarReport(nObj.contradictionRadar),
+        ...(nObj.pinned === true ? { pinned: true } : {}),
+        ...(typeof nObj.pinnedUpdatedAt === "number" && Number.isFinite(nObj.pinnedUpdatedAt)
+          ? { pinnedUpdatedAt: nObj.pinnedUpdatedAt }
+          : {}),
         createdAt: typeof nObj.createdAt === "number" ? nObj.createdAt : Date.now(),
         updatedAt: typeof nObj.updatedAt === "number" ? nObj.updatedAt : Date.now(),
       };
@@ -2707,4 +2763,113 @@ export function parsePaperChatStore(
     sessions,
     ...(deletedSessions ? { deletedSessions } : {}),
   };
+}
+
+/**
+ * Toggles the starred/pinned finding state on a single chat node (`FR-23.3`),
+ * recording an explicit `pinnedUpdatedAt` timestamp for conflict-free cross-device sync.
+ */
+export function toggleNodePinInStore(
+  store: PaperChatStore,
+  sessionId: string,
+  nodeId: string,
+  now = Date.now(),
+): { store: PaperChatStore; pinned: boolean } {
+  const session = store.sessions[sessionId];
+  const node = session?.nodes[nodeId];
+  if (!session || !node) {
+    return { store, pinned: false };
+  }
+  const nextPinned = !node.pinned;
+  const nextNode: ChatNode = {
+    ...node,
+    ...(nextPinned ? { pinned: true } : { pinned: undefined }),
+    pinnedUpdatedAt: now,
+    updatedAt: Math.max(node.updatedAt, now),
+  };
+  if (!nextPinned) {
+    delete nextNode.pinned;
+  }
+  const nextSession: ChatSession = {
+    ...session,
+    nodes: {
+      ...session.nodes,
+      [nodeId]: nextNode,
+    },
+    updatedAt: Math.max(session.updatedAt, now),
+  };
+  return {
+    pinned: nextPinned,
+    store: {
+      ...store,
+      updatedAt: Math.max(store.updatedAt, now),
+      sessions: {
+        ...store.sessions,
+        [sessionId]: nextSession,
+      },
+    },
+  };
+}
+
+export interface ChatOutlineItem {
+  nodeId: string;
+  role: "user" | "assistant";
+  turnNumber: number;
+  snippet: string;
+  pinned: boolean;
+  createdAt: number;
+}
+
+function summarizeTurnForOutline(node: ChatNode, maxChars = 96): string {
+  const raw = getNodeMarkdownText(node)
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/[#>*_`~[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) {
+    const xrayPart = node.parts.find((p) => p.type === "xray_card");
+    if (xrayPart && xrayPart.type === "xray_card") {
+      return xrayPart.payload.title || "X-Ray Lens";
+    }
+    if (node.contradictionRadar) {
+      return node.contradictionRadar.scopeLabel || node.contradictionRadar.title || "Consensus & Contradiction Radar";
+    }
+    if (node.proposals && node.proposals.length > 0) {
+      return node.proposals[0]!.title;
+    }
+    return node.role === "user" ? "(Attachment / command)" : "(Assistant turn)";
+  }
+  return raw.length > maxChars ? `${raw.slice(0, maxChars - 1).trimEnd()}…` : raw;
+}
+
+/**
+ * Extracts a compact navigable turn outline for long chats (`FR-23.3`):
+ * includes all user turns (numbered 1..N) plus all starred/pinned assistant findings.
+ */
+export function extractChatOutlineItems(activePath: readonly ChatNode[]): ChatOutlineItem[] {
+  const items: ChatOutlineItem[] = [];
+  let userTurn = 0;
+  for (const node of activePath) {
+    if (node.role === "user") {
+      userTurn += 1;
+      items.push({
+        nodeId: node.id,
+        role: "user",
+        turnNumber: userTurn,
+        snippet: summarizeTurnForOutline(node, 92),
+        pinned: Boolean(node.pinned),
+        createdAt: node.createdAt,
+      });
+    } else if (node.role === "assistant" && node.pinned) {
+      items.push({
+        nodeId: node.id,
+        role: "assistant",
+        turnNumber: Math.max(1, userTurn),
+        snippet: summarizeTurnForOutline(node, 110),
+        pinned: true,
+        createdAt: node.createdAt,
+      });
+    }
+  }
+  return items;
 }

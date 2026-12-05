@@ -51,6 +51,7 @@ import {
   deleteSessionsFromStore,
   editUserMessageAsBranch,
   estimateActivePathTokens,
+  extractChatOutlineItems,
   getActivePath,
   getNodeMarkdownText,
   getPathToNode,
@@ -62,10 +63,12 @@ import {
   shouldAutoCompactBranch,
   sortChatSessions,
   switchBranch,
+  toggleNodePinInStore,
   toggleSessionPin,
   updateNode,
   withMarkdownText,
 } from "../core/chat/tree";
+import type { CommandPaletteItem } from "../core/commandPalette";
 import { PLUGIN_NAME } from "../core/config";
 import {
   deduplicateExternalFiles,
@@ -97,6 +100,16 @@ import {
 } from "../core/persona";
 import { shouldAutoLaunchWelcome, type TourOverlayPhase } from "../core/onboardingTour";
 import {
+  inferPinnedModelBadge,
+  isModelRoutePinned,
+  MAX_PINNED_MODELS,
+  togglePinnedModelRoute,
+} from "../core/pinnedModels";
+import {
+  buildAssistantQuoteAttachment,
+  buildPromotedSideTurnsForMainChat,
+} from "../core/selectionSideQuestion";
+import {
   getDefaultSynthesisStarters,
   resolveEffectivePaperStarters,
 } from "../core/starterPrompts";
@@ -119,6 +132,7 @@ import {
   type AttachedContextItem,
   type AttachedExternalFile,
   type AttachedMentionContext,
+  type AttachedQuoteItem,
   type AttachedSlashCommand,
   type ChatExportFormat,
   type ChatExportScope,
@@ -142,6 +156,11 @@ import {
   type LibraryCollectionOption,
   type MentionCandidate,
   type PaperChatStore,
+  type PaperTriageOptions,
+  type PaperTriagePreflightPayload,
+  type PaperTriageProgress,
+  type PinnedModelBadge,
+  type PinnedModelRoute,
   type PrivacyBlockedEvent,
   type ProviderCategory,
   type ProviderProfileSummary,
@@ -150,6 +169,9 @@ import {
   type ResearchPersonaConfig,
   type SendWhileStreamingMode,
   type SettingsTabId,
+  type SideQuestionExchangeTurn,
+  type SideQuestionMode,
+  type SideQuestionPrivacyBlocked,
   type SlashCommandCandidate,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
@@ -160,7 +182,14 @@ import {
   type UiToHostMessage,
   type VisualPreviewItem,
   type VisualPreviewPayload,
+  type WebAiTargetId,
+  type XRayAnalysisPayload,
+  type XRayKind,
+  type XRayPrivacyBlocked,
+  type XRayProgressPhase,
+  type XRayRunRequest,
 } from "../core/types";
+import { DEFAULT_WEB_AI_HANDOFF_CONFIG, getWebAiTargetLabel } from "../core/webAiHandoff";
 import {
   buildVisualPreviewPayload,
   normalizeVisualPreviewGallery,
@@ -175,8 +204,15 @@ import {
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { OCR_CONFIRMATION_PAGE_THRESHOLD } from "../core/pdfOcr";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
+import { PaperTriageCard } from "./components/PaperTriageCard";
+import {
+  SelectionActionPopover,
+  type AssistantSelectionPayload,
+} from "./components/SelectionActionPopover";
+import { SideQuestionDrawer } from "./components/SideQuestionDrawer";
 import { VisionOcrBanner } from "./components/VisionOcrBanner";
 import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
@@ -185,6 +221,7 @@ import {
   ChevronUpIcon,
   CloseIcon,
   CloudCheckIcon,
+  CommandIcon,
   CropIcon,
   DownloadIcon,
   EditIcon,
@@ -192,9 +229,11 @@ import {
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
+  ListOutlineIcon,
   NetworkIcon,
   PinIcon,
   PlusIcon,
+  PresentationIcon,
   PrismIcon,
   QueueIcon,
   SearchIcon,
@@ -202,6 +241,7 @@ import {
   SettingsIcon,
   ShieldCheckIcon,
   SparklesIcon,
+  StarIcon,
   StopIcon,
   TableIcon,
   TrashIcon,
@@ -363,6 +403,9 @@ export function App(): JSX.Element {
   const [showEffortMenu, setShowEffortMenu] = useState(false);
   const [showSendModeMenu, setShowSendModeMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showWebAiMenu, setShowWebAiMenu] = useState(false);
+  const [mcpOAuthPendingIds, setMcpOAuthPendingIds] = useState<Record<string, boolean>>({});
+  const pendingMcpRetryByServerRef = useRef<Record<string, string>>({});
   const [messageQueues, setMessageQueues] = useState<ChatMessageQueuesMap>({});
   const messageQueuesRef = useRef<ChatMessageQueuesMap>(messageQueues);
   messageQueuesRef.current = messageQueues;
@@ -443,7 +486,64 @@ export function App(): JSX.Element {
   const [radarDraftErrorByNode, setRadarDraftErrorByNode] = useState<Record<string, string | null>>(
     {},
   );
+  const [xrayProgressByNode, setXRayProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: XRayProgressPhase;
+        detail?: string;
+      }
+    >
+  >({});
+  const [xrayPrivacyBlockedByNode, setXRayPrivacyBlockedByNode] = useState<
+    Record<string, XRayPrivacyBlocked>
+  >({});
+  const [pendingReaderXRay, setPendingReaderXRay] = useState<{
+    mimeType?: string;
+    dataBase64?: string;
+    name?: string;
+    caption?: string;
+    pdfCropRef?: {
+      attachmentKey: string;
+      pageIndex: number;
+      rect: [number, number, number, number];
+    };
+    selectedText?: string;
+    pageNumber?: number | null;
+    itemKey?: string | null;
+    kindHint?: "auto" | XRayKind;
+  } | null>(null);
+  const xrayRequestMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        request: XRayRunRequest;
+      }
+    >
+  >({});
   const [jumpHighlightNodeId, setJumpHighlightNodeId] = useState<string | null>(null);
+  const [pinnedModels, setPinnedModels] = useState<PinnedModelRoute[]>([]);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showOutlinePopover, setShowOutlinePopover] = useState(false);
+  const [outlineTab, setOutlineTab] = useState<"all" | "pinned">("all");
+  const [paperTriagePreflight, setPaperTriagePreflight] =
+    useState<PaperTriagePreflightPayload | null>(null);
+  const [paperTriageProgress, setPaperTriageProgress] = useState<PaperTriageProgress | null>(null);
+  const [sideQuestionState, setSideQuestionState] = useState<{
+    selectedText: string;
+    parentAssistantText: string;
+    sourceNodeId: string;
+    mode: SideQuestionMode;
+    turns: SideQuestionExchangeTurn[];
+    activeRequestId: string | null;
+    streamingText: string;
+    privacyBlocked: SideQuestionPrivacyBlocked | null;
+  } | null>(null);
+  const sideQuestionReqRef = useRef<string | null>(null);
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [annotationResults, setAnnotationResults] = useState<AnnotationSearchResult[]>([]);
   const [annotationTags, setAnnotationTags] = useState<string[]>([]);
@@ -606,6 +706,8 @@ export function App(): JSX.Element {
   const historyBtnRef = useRef<HTMLButtonElement>(null);
   const historyMenuRef = useRef<HTMLElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
+  const webAiWrapRef = useRef<HTMLDivElement>(null);
+  const outlineWrapRef = useRef<HTMLDivElement>(null);
   const sendModeWrapRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = streamingRequestId !== null;
@@ -1065,6 +1167,16 @@ export function App(): JSX.Element {
     setReattachedElapsedByNode({});
 
     loadedStoreKeyRef.current = targetStoreKey;
+    // FR-33.4: Abort and clean up any active ephemeral Side Question stream when switching papers
+    if (sideQuestionReqRef.current) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelSideQuestion",
+        requestId: sideQuestionReqRef.current,
+      });
+      sideQuestionReqRef.current = null;
+    }
+    setSideQuestionState(null);
     setStoreReady(false);
     setRenamingSessionId(null);
     setShowExportMenu(false);
@@ -1128,6 +1240,9 @@ export function App(): JSX.Element {
           if (data.starterPrompts) {
             setStarterPrompts(data.starterPrompts);
           }
+          if (Array.isArray(data.pinnedModels)) {
+            setPinnedModels(data.pinnedModels);
+          }
           if (data.spendDashboard) {
             setSpendDashboard(data.spendDashboard);
           }
@@ -1189,9 +1304,16 @@ export function App(): JSX.Element {
           if (data.starterPrompts) {
             setStarterPrompts(data.starterPrompts);
           }
+          if (Array.isArray(data.pinnedModels)) {
+            setPinnedModels(data.pinnedModels);
+          }
           if (data.spendDashboard) {
             setSpendDashboard(data.spendDashboard);
           }
+          break;
+        }
+        case "host:pinnedModels": {
+          setPinnedModels(data.pinnedModels ?? []);
           break;
         }
         case "host:spendDashboardUpdated": {
@@ -1375,6 +1497,7 @@ export function App(): JSX.Element {
 
           const hasStructuralPayload = Boolean(
             data.resetReasoning !== undefined ||
+              (data.removeToolActivityIds && data.removeToolActivityIds.length > 0) ||
               data.image ||
               data.audio ||
               data.file ||
@@ -1426,6 +1549,22 @@ export function App(): JSX.Element {
                 target.assistantNodeId,
                 (n) => {
                   const prevText = getNodeMarkdownText(n);
+                  let nextToolActivities = n.toolActivities;
+                  if (
+                    data.removeToolActivityIds &&
+                    data.removeToolActivityIds.length > 0 &&
+                    nextToolActivities
+                  ) {
+                    const removeSet = new Set(data.removeToolActivityIds);
+                    nextToolActivities = nextToolActivities
+                      .filter((act) => !removeSet.has(act.id))
+                      .map((act) =>
+                        act.status === "running" ? { ...act, status: "done" as const } : act,
+                      );
+                  }
+                  if (data.toolActivity) {
+                    nextToolActivities = upsertToolActivity(nextToolActivities, data.toolActivity);
+                  }
                   return {
                     ...n,
                     parts: data.textDelta
@@ -1446,9 +1585,7 @@ export function App(): JSX.Element {
                     ephemeralFiles: data.file
                       ? [...(n.ephemeralFiles ?? []), data.file]
                       : n.ephemeralFiles,
-                    toolActivities: data.toolActivity
-                      ? upsertToolActivity(n.toolActivities, data.toolActivity)
-                      : n.toolActivities,
+                    toolActivities: nextToolActivities,
                     proposals: data.proposal
                       ? upsertProposalList(n.proposals, data.proposal)
                       : n.proposals,
@@ -1737,6 +1874,114 @@ export function App(): JSX.Element {
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           break;
         }
+        case "host:startXRayFromReader": {
+          setPendingReaderXRay({
+            mimeType: data.mimeType,
+            dataBase64: data.dataBase64,
+            name: data.name,
+            caption: data.caption,
+            pdfCropRef: data.pdfCropRef,
+            selectedText: data.selectedText,
+            pageNumber: data.pageNumber,
+            itemKey: data.itemKey,
+            kindHint: data.kindHint,
+          });
+          break;
+        }
+        case "host:xrayProgress": {
+          setXRayProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:xrayResult": {
+          setXRayProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setXRayPrivacyBlockedByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setXRayPrivacyBlockedByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+
+          const meta = xrayRequestMetaRef.current[data.nodeId];
+          const targetStoreKey = meta?.storeKey ?? storeRef.current.paperItemKey;
+          const targetSessionId = meta?.sessionId ?? storeRef.current.activeSessionId;
+          if (
+            targetSessionId &&
+            storeRef.current.paperItemKey === targetStoreKey
+          ) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[targetSessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.payload
+                    ? {
+                        parts: [
+                          { type: "markdown" as const, text: data.markdownSummary ?? "" },
+                          { type: "xray_card" as const, payload: data.payload },
+                        ],
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                        errorAction: undefined,
+                      }
+                    : data.aborted
+                      ? {
+                          parts: [{ type: "markdown" as const, text: "" }],
+                          error: trRef.current("xray.cancelledNotice"),
+                        }
+                      : {
+                          error: data.privacyBlocked
+                            ? undefined
+                            : data.error || trRef.current("xray.failedGeneric"),
+                          errorAction: data.privacyBlocked ? "switch-local" : undefined,
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [targetSessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+              if (data.ok && !data.privacyBlocked) {
+                delete xrayRequestMetaRef.current[data.nodeId];
+              }
+            }
+          }
+          break;
+        }
         case "host:attachExternalFile": {
           setDraftFiles((prev) => {
             const unique = deduplicateExternalFiles(prev, [data.file]);
@@ -1806,6 +2051,7 @@ export function App(): JSX.Element {
               update_metadata: `Applied ${count} metadata update${count === 1 ? "" : "s"} to Zotero.`,
               manage_tags: `Updated tags on ${count} Zotero item${count === 1 ? "" : "s"}.`,
               assign_collections: `Updated collections for ${count} Zotero item${count === 1 ? "" : "s"}.`,
+              batch_triage: `Applied ${count} Paper Triage update${count === 1 ? "" : "s"} atomically to Zotero.`,
               create_note: `Created Zotero note "${updated.noteCreate?.title ?? ""}".`,
               edit_note: `Patched note "${updated.noteEdit?.noteTitle ?? ""}" (${count} replacement${count === 1 ? "" : "s"}).`,
               import_paper: (() => {
@@ -1872,6 +2118,41 @@ export function App(): JSX.Element {
         }
         case "host:ecosystemState": {
           setEcosystemState(data.state);
+          const pendingMap: Record<string, boolean> = {};
+          for (const srv of data.state.externalMcpServers ?? []) {
+            if (srv.oauthStatus === "pending") {
+              pendingMap[srv.id] = true;
+            }
+          }
+          setMcpOAuthPendingIds(pendingMap);
+          break;
+        }
+        case "host:mcpOAuthResult": {
+          setMcpOAuthPendingIds((prev) => {
+            if (!prev[data.serverId]) return prev;
+            const next = { ...prev };
+            delete next[data.serverId];
+            return next;
+          });
+          const retryNodeId = pendingMcpRetryByServerRef.current[data.serverId];
+          if (retryNodeId) {
+            delete pendingMcpRetryByServerRef.current[data.serverId];
+          }
+          if (data.ok && retryNodeId) {
+            showTransientNotice(
+              "info",
+              trRef.current("mcp.chatReconnectSuccessRetrying", { message: data.message }),
+            );
+            if (!isStreamingRef.current) {
+              handleRegenerateRef.current(retryNodeId);
+            }
+          } else if (retryNodeId || !data.ok) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:webAiHandoffResult": {
+          showTransientNotice(data.ok ? "info" : "err", data.message);
           break;
         }
         case "host:extractionExportResult": {
@@ -2146,6 +2427,180 @@ export function App(): JSX.Element {
           openInChatFindRef.current();
           break;
         }
+        case "host:openPaperTriagePreflight": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowWebAiMenu(false);
+          setShowOutlinePopover(false);
+          setPaperTriageProgress(null);
+          setPaperTriagePreflight(data.preflight);
+          break;
+        }
+        case "host:paperTriageProgress": {
+          setPaperTriageProgress(data.progress);
+          break;
+        }
+        case "host:paperTriageComplete": {
+          setPaperTriageProgress(null);
+          setPaperTriagePreflight(null);
+          const triageRes = data.result;
+          const curStore = storeRef.current;
+          const targetSess =
+            (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+            Object.values(curStore.sessions)[0];
+          if (targetSess) {
+            const path = getActivePath(targetSess);
+            const parentId = path[path.length - 1]?.id ?? null;
+            const now = Date.now();
+            const userPrompt = trRef.current("triage.chatUserSummary", {
+              count: triageRes.reports.length,
+            });
+            const userAppend = appendNode(targetSess, {
+              parentId,
+              role: "user",
+              text: userPrompt,
+              now,
+            });
+            const assistantAppend = appendNode(userAppend.session, {
+              parentId: userAppend.node.id,
+              role: "assistant",
+              text: triageRes.markdownSummary,
+              error: triageRes.error,
+              now: now + 1,
+            });
+            let updatedSess = assistantAppend.session;
+            if (triageRes.proposal) {
+              updatedSess = updateNode(updatedSess, assistantAppend.node.id, (n) => ({
+                ...n,
+                proposals: [triageRes.proposal!],
+              }));
+            }
+            if (!updatedSess.title || updatedSess.title === "New chat") {
+              updatedSess = {
+                ...updatedSess,
+                title: trRef.current("triage.sessionTitle", {
+                  count: triageRes.reports.length,
+                }),
+              };
+            }
+            const nextStore: PaperChatStore = {
+              ...curStore,
+              updatedAt: now + 1,
+              activeSessionId: updatedSess.id,
+              sessions: {
+                ...curStore.sessions,
+                [updatedSess.id]: updatedSess,
+              },
+            };
+            storeRef.current = nextStore;
+            setChatStore(nextStore);
+            persistStore(nextStore, false);
+          }
+          if (triageRes.error) {
+            showTransientNotice("err", triageRes.error);
+          } else if (triageRes.cancelled) {
+            showTransientNotice("info", trRef.current("triage.noticeCancelled"));
+          } else {
+            showTransientNotice("info", trRef.current("triage.noticeDone"));
+          }
+          break;
+        }
+        case "host:launchHighlightsOutline": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowWebAiMenu(false);
+          setShowOutlinePopover(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingLibraryActionLaunch({
+            actionId: "builtin-action-highlights-outline",
+            label: `${trRef.current("highlightsOutline.sessionPrefix")} — ${data.sourceLabel}`,
+            prompt: data.prompt,
+            skillId: "builtin-highlights-outline",
+            sendImmediately: true,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+            totalSelected: data.paperCount,
+            cappedAt: data.paperCount || 20,
+          });
+          break;
+        }
+        case "host:sideQuestionDelta": {
+          if (sideQuestionReqRef.current !== data.requestId) break;
+          setSideQuestionState((prev) => {
+            if (!prev || prev.activeRequestId !== data.requestId) return prev;
+            return {
+              ...prev,
+              streamingText: prev.streamingText + data.delta,
+            };
+          });
+          break;
+        }
+        case "host:sideQuestionDone": {
+          if (sideQuestionReqRef.current === data.requestId) {
+            sideQuestionReqRef.current = null;
+          }
+          setSideQuestionState((prev) => {
+            if (!prev || prev.activeRequestId !== data.requestId) return prev;
+            const resolvedText = (data.finalText || prev.streamingText).trim();
+            const nextTurns = resolvedText
+              ? [
+                  ...prev.turns,
+                  {
+                    id: createUuid(),
+                    role: "assistant" as const,
+                    text: resolvedText,
+                    citations: data.citations,
+                    model: data.model,
+                    createdAt: Date.now(),
+                  },
+                ]
+              : prev.turns;
+            return {
+              ...prev,
+              turns: nextTurns,
+              activeRequestId: null,
+              streamingText: "",
+            };
+          });
+          break;
+        }
+        case "host:sideQuestionError": {
+          if (sideQuestionReqRef.current === data.requestId) {
+            sideQuestionReqRef.current = null;
+          }
+          setSideQuestionState((prev) => {
+            if (!prev || prev.activeRequestId !== data.requestId) return prev;
+            if (data.privacyBlocked) {
+              return {
+                ...prev,
+                activeRequestId: null,
+                streamingText: "",
+                privacyBlocked: data.privacyBlocked,
+              };
+            }
+            return {
+              ...prev,
+              activeRequestId: null,
+              streamingText: "",
+              turns: [
+                ...prev.turns,
+                {
+                  id: createUuid(),
+                  role: "assistant" as const,
+                  text: "",
+                  error: data.error,
+                  createdAt: Date.now(),
+                },
+              ],
+            };
+          });
+          break;
+        }
       }
     };
 
@@ -2154,6 +2609,14 @@ export function App(): JSX.Element {
 
     return () => {
       window.removeEventListener("message", onMessage);
+      if (sideQuestionReqRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelSideQuestion",
+          requestId: sideQuestionReqRef.current,
+        });
+        sideQuestionReqRef.current = null;
+      }
       if (pendingStreamDeltasRef.current?.rafId !== null && pendingStreamDeltasRef.current) {
         window.cancelAnimationFrame(pendingStreamDeltasRef.current.rafId);
         pendingStreamDeltasRef.current = null;
@@ -2177,6 +2640,14 @@ export function App(): JSX.Element {
         ) {
           requestedMediaAssetsRef.current.add(part.assetId);
           missingIds.push(part.assetId);
+        } else if (
+          part.type === "xray_card" &&
+          part.payload.imageAssetId &&
+          !mediaDataUrlsRef.current[part.payload.imageAssetId] &&
+          !requestedMediaAssetsRef.current.has(part.payload.imageAssetId)
+        ) {
+          requestedMediaAssetsRef.current.add(part.payload.imageAssetId);
+          missingIds.push(part.payload.imageAssetId);
         }
       }
     }
@@ -2211,6 +2682,22 @@ export function App(): JSX.Element {
         event.preventDefault();
         event.stopPropagation();
         openInChatFind();
+        return;
+      }
+      const accelKey = isMac ? event.metaKey : event.ctrlKey;
+      if (accelKey && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        setShowHistory(false);
+        setShowChatSearch(false);
+        setShowAnnotations(false);
+        setShowExportMenu(false);
+        setShowWebAiMenu(false);
+        setShowOutlinePopover(false);
+        setShowProviderMenu(false);
+        setShowEffortMenu(false);
+        setShowSendModeMenu(false);
+        setShowCommandPalette((v) => !v);
         return;
       }
       if (showInChatFind) {
@@ -2252,9 +2739,12 @@ export function App(): JSX.Element {
         !showChatSearch &&
         !showAnnotations &&
         !showExportMenu &&
+        !showWebAiMenu &&
         !showProviderMenu &&
         !showEffortMenu &&
         !showSendModeMenu &&
+        !showCommandPalette &&
+        !sideQuestionState &&
         !pendingDeleteSession &&
         !lightboxImage &&
         !document.querySelector(
@@ -2297,9 +2787,12 @@ export function App(): JSX.Element {
     showChatSearch,
     showAnnotations,
     showExportMenu,
+    showWebAiMenu,
     showProviderMenu,
     showEffortMenu,
     showSendModeMenu,
+    showCommandPalette,
+    sideQuestionState,
     pendingDeleteSession,
     lightboxImage,
     openInChatFind,
@@ -3183,6 +3676,45 @@ export function App(): JSX.Element {
     [context.itemKey, context.collectionKey],
   );
 
+  const openSlidesStudioWindow = useCallback(
+    (opts?: {
+      itemKeys?: string[];
+      libraryID?: number;
+      focusHint?: string;
+      seedContextSummary?: string;
+      deckId?: string;
+    }) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      const mentionedItemKeys = attachedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const defaultKeys =
+        mentionedItemKeys.length > 0
+          ? context.itemKey && !mentionedItemKeys.includes(context.itemKey)
+            ? [context.itemKey, ...mentionedItemKeys].slice(0, 5)
+            : mentionedItemKeys.slice(0, 5)
+          : context.itemKey
+            ? [context.itemKey]
+            : undefined;
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openSlidesWindow",
+        itemKeys: opts?.itemKeys ?? defaultKeys,
+        libraryID: opts?.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts?.focusHint,
+        seedContextSummary: opts?.seedContextSummary,
+        deckId: opts?.deckId,
+      });
+    },
+    [attachedMentions, context.itemKey, context.libraryID],
+  );
+
   const openVisualPreviewWindow = useCallback((payload: VisualPreviewPayload) => {
     const hasZoteroHost = Boolean(window.parent && window.parent !== window);
     if (hasZoteroHost) {
@@ -3202,22 +3734,30 @@ export function App(): JSX.Element {
         model: item.model,
         provider: item.provider,
         rawSvg: item.rawSvg,
-        kind: item.kind,
+        kind: item.kind === "xray" ? "image" : item.kind,
       })),
       activeIndex: normalized.activeIndex,
     });
+    const resolvedKind = active?.kind ?? payload.kind;
     setLightboxImage({
       src: active?.src ?? payload.src,
       alt: active?.title ?? payload.title,
       model: active?.model ?? payload.model,
       provider: active?.provider ?? payload.provider,
       rawSvg: active?.rawSvg ?? payload.rawSvg,
-      kind: active?.kind ?? payload.kind,
+      kind: resolvedKind === "xray" ? "image" : resolvedKind,
     });
   }, []);
 
   useEffect(() => {
-    if (!showHistory && !showChatSearch && !showAnnotations && !showExportMenu && !showSendModeMenu) {
+    if (
+      !showHistory &&
+      !showChatSearch &&
+      !showAnnotations &&
+      !showExportMenu &&
+      !showWebAiMenu &&
+      !showSendModeMenu
+    ) {
       return;
     }
     const handlePointerDown = (e: MouseEvent) => {
@@ -3250,6 +3790,12 @@ export function App(): JSX.Element {
       if (showExportMenu && !exportWrapRef.current?.contains(target)) {
         setShowExportMenu(false);
       }
+      if (showWebAiMenu && !webAiWrapRef.current?.contains(target)) {
+        setShowWebAiMenu(false);
+      }
+      if (showOutlinePopover && !outlineWrapRef.current?.contains(target)) {
+        setShowOutlinePopover(false);
+      }
       if (showSendModeMenu && !sendModeWrapRef.current?.contains(target)) {
         setShowSendModeMenu(false);
       }
@@ -3270,6 +3816,12 @@ export function App(): JSX.Element {
       if (showExportMenu) {
         setShowExportMenu(false);
       }
+      if (showWebAiMenu) {
+        setShowWebAiMenu(false);
+      }
+      if (showOutlinePopover) {
+        setShowOutlinePopover(false);
+      }
       if (showSendModeMenu) {
         setShowSendModeMenu(false);
       }
@@ -3285,6 +3837,8 @@ export function App(): JSX.Element {
     showChatSearch,
     showAnnotations,
     showExportMenu,
+    showWebAiMenu,
+    showOutlinePopover,
     showSendModeMenu,
     pendingDeleteSession,
     renamingSessionId,
@@ -3293,6 +3847,15 @@ export function App(): JSX.Element {
   const handleNewSession = () => {
     stopStreaming();
     abortCompacting();
+    if (sideQuestionReqRef.current) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelSideQuestion",
+        requestId: sideQuestionReqRef.current,
+      });
+      sideQuestionReqRef.current = null;
+    }
+    setSideQuestionState(null);
     setCompactError(null);
     const nextSession = createEmptySession(scope);
     const nextStore: PaperChatStore = {
@@ -3317,6 +3880,15 @@ export function App(): JSX.Element {
     }
     stopStreaming();
     abortCompacting();
+    if (sideQuestionReqRef.current) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelSideQuestion",
+        requestId: sideQuestionReqRef.current,
+      });
+      sideQuestionReqRef.current = null;
+    }
+    setSideQuestionState(null);
     setCompactError(null);
     const nextStore: PaperChatStore = {
       ...chatStore,
@@ -3595,7 +4167,7 @@ export function App(): JSX.Element {
 
   const buildComposerDraftPayload = (
     overrideText?: string,
-    overrideQuotes?: Array<{ text: string; pageNumber?: number; itemKey?: string }>,
+    overrideQuotes?: AttachedQuoteItem[],
     overrides?: {
       mentions?: AttachedMentionContext[];
       slashCommands?: SlashCommandCandidate[];
@@ -3608,14 +4180,16 @@ export function App(): JSX.Element {
     const imagesToSend = overrideText !== undefined ? [] : draftImages;
     const filesToSend = overrideText !== undefined ? [] : draftFiles;
     const selectionsSnapshot = overrideText !== undefined ? [] : attachedSelections;
-    const quotesSnapshot =
+    const quotesSnapshot: AttachedQuoteItem[] =
       overrideQuotes ??
       selectionsSnapshot
         .filter((item) => item.kind === "selection" && item.text)
         .map((item) => ({
           text: item.text ?? "",
           pageNumber: item.pageNumber,
-          itemKey: item.key,
+          itemKey: item.sourceKind === "assistant" ? undefined : item.key,
+          ...(item.sourceNodeId ? { sourceNodeId: item.sourceNodeId } : {}),
+          ...(item.sourceKind ? { sourceKind: item.sourceKind } : {}),
         }));
     const mentionsSnapshot =
       overrides?.mentions ?? (overrideText !== undefined ? [] : attachedMentions);
@@ -4019,6 +4593,39 @@ export function App(): JSX.Element {
       return;
     }
 
+    // Intercept `/xray` slash command to launch Interactive Equation & Figure X-Ray Lens (Epic 24)
+    const hasXRaySlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/xray" || c.skillId === "builtin-xray",
+    );
+    if (hasXRaySlashChip || /^\/xray(?:\s|$)/i.test(rawSubmitText)) {
+      const promptRemainder = rawSubmitText.replace(/^\/xray\b\s*/i, "").trim();
+      const targetImage = overrideText === undefined ? draftImages[0] : undefined;
+      const targetQuote = attachedSelections[0];
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      startXRayLensTurn({
+        image: targetImage
+          ? {
+              mimeType: targetImage.mimeType,
+              dataBase64: targetImage.dataBase64,
+              dataUrl: targetImage.dataUrl,
+              name: targetImage.name,
+              pdfCropRef: targetImage.pdfCropRef,
+            }
+          : undefined,
+        selectedText: targetQuote?.text || undefined,
+        userPrompt: promptRemainder || undefined,
+        sourcePageNumber:
+          targetImage?.pdfCropRef
+            ? targetImage.pdfCropRef.pageIndex + 1
+            : targetQuote?.pageNumber ?? context.currentPage ?? undefined,
+        itemKey: targetQuote?.key ?? context.itemKey ?? undefined,
+        kindHint: targetImage ? "auto" : "equation",
+      });
+      return;
+    }
+
     // Intercept `/ocr` slash command to launch Vision OCR directly on the active PDF (FR-15.2)
     const hasOcrSlashChip = activeCmdsForIntercept.some(
       (c) => c.trigger.toLowerCase() === "/ocr" || c.toolName === "vision_ocr",
@@ -4226,7 +4833,12 @@ export function App(): JSX.Element {
     }
     if (isCompacting) {
       fillComposerIfEmpty(prompt);
-      showTransientNotice("info", tr("sidebar.noticeTranslatePending"));
+      showTransientNotice(
+        "info",
+        prompt.trim().startsWith("/translate")
+          ? tr("sidebar.noticeTranslatePending")
+          : tr("sidebar.noticeActionPending"),
+      );
       return;
     }
     const quoteText = (selection.text ?? selection.detail ?? "").trim();
@@ -4516,6 +5128,310 @@ export function App(): JSX.Element {
     }
   }, [pendingChatNavigation, storeReady, chatStore, showTransientNotice]);
 
+  const startXRayLensTurn = useCallback(
+    (opts: {
+      image?: {
+        mimeType: string;
+        dataBase64: string;
+        dataUrl?: string;
+        name: string;
+        pdfCropRef?: {
+          attachmentKey: string;
+          pageIndex: number;
+          rect: [number, number, number, number];
+        };
+      };
+      selectedText?: string;
+      userPrompt?: string;
+      sourcePageNumber?: number | null;
+      itemKey?: string | null;
+      kindHint?: "auto" | XRayKind;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+
+      const resolvedPage =
+        opts.sourcePageNumber ??
+        (typeof opts.image?.pdfCropRef?.pageIndex === "number"
+          ? opts.image.pdfCropRef.pageIndex + 1
+          : null) ??
+        context.currentPage ??
+        null;
+
+      const userParts: ContentPart[] = [];
+      const extraPendingMedia: Array<{
+        assetId: string;
+        mimeType: string;
+        dataBase64: string;
+        caption?: string;
+      }> = [];
+      let imageAssetId: string | undefined;
+
+      const userPromptText =
+        opts.userPrompt?.trim() ||
+        (opts.image
+          ? tr("xray.defaultUserPromptCrop", {
+              page: resolvedPage ? ` (p. ${resolvedPage})` : "",
+            })
+          : tr("xray.defaultUserPromptText"));
+      userParts.push({ type: "markdown", text: userPromptText });
+
+      if (opts.image?.dataBase64) {
+        imageAssetId = createUuid();
+        const dataUrl =
+          opts.image.dataUrl || `data:${opts.image.mimeType};base64,${opts.image.dataBase64}`;
+        mediaDataUrlsRef.current = { ...mediaDataUrlsRef.current, [imageAssetId]: dataUrl };
+        setMediaDataUrls((prev) => ({ ...prev, [imageAssetId!]: dataUrl }));
+
+        userParts.push({
+          type: "media_ref",
+          assetId: imageAssetId,
+          mimeType: opts.image.mimeType,
+          caption: opts.image.name,
+        });
+        if (opts.image.pdfCropRef) {
+          userParts.push({
+            type: "pdf_crop_ref",
+            attachmentKey: opts.image.pdfCropRef.attachmentKey,
+            pageIndex: opts.image.pdfCropRef.pageIndex,
+            rect: opts.image.pdfCropRef.rect,
+            caption: opts.image.name,
+          });
+        }
+        extraPendingMedia.push({
+          assetId: imageAssetId,
+          mimeType: opts.image.mimeType,
+          dataBase64: opts.image.dataBase64,
+          caption: opts.image.name,
+        });
+      }
+
+      const xrayCmd: AttachedSlashCommand = {
+        id: "skill:builtin-xray",
+        kind: "skill",
+        trigger: "/xray",
+        label: tr("xray.commandLabel"),
+        badge: "X-Ray",
+        skillId: "builtin-xray",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: userParts,
+        attachedQuotes: opts.selectedText?.trim()
+          ? [
+              {
+                text: opts.selectedText.trim(),
+                pageNumber: resolvedPage ?? undefined,
+                sourceKind: "reader",
+              },
+            ]
+          : undefined,
+        attachedCommands: [xrayCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, extraPendingMedia.length > 0, extraPendingMedia);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      const request: XRayRunRequest = {
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        kindHint: opts.kindHint ?? "auto",
+        image:
+          opts.image?.dataBase64
+            ? {
+                mimeType: opts.image.mimeType,
+                dataBase64: opts.image.dataBase64,
+                name: opts.image.name,
+                assetId: imageAssetId,
+                pdfCropRef: opts.image.pdfCropRef,
+              }
+            : undefined,
+        selectedText: opts.selectedText?.trim() || undefined,
+        userPrompt: opts.userPrompt?.trim() || undefined,
+        sourcePageNumber: resolvedPage ?? undefined,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+      };
+
+      xrayRequestMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        request,
+      };
+
+      setXRayProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: {
+          requestId: reqId,
+          phase: "extracting",
+        },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runXRayAnalysis",
+        request,
+      });
+    },
+    [
+      activeProvider,
+      context.currentPage,
+      context.itemKey,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pendingReaderXRay || !storeReady || !activeSession) return;
+    const launch = pendingReaderXRay;
+    setPendingReaderXRay(null);
+    startXRayLensTurn({
+      image:
+        launch.dataBase64 && launch.mimeType
+          ? {
+              mimeType: launch.mimeType,
+              dataBase64: launch.dataBase64,
+              name: launch.caption || launch.name || "PDF Crop",
+              pdfCropRef: launch.pdfCropRef,
+            }
+          : undefined,
+      selectedText: launch.selectedText,
+      sourcePageNumber: launch.pageNumber,
+      itemKey: launch.itemKey,
+      kindHint: launch.kindHint ?? "auto",
+    });
+  }, [activeSession, pendingReaderXRay, startXRayLensTurn, storeReady]);
+
+  const handleCancelXRay = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelXRayAnalysis",
+      requestId,
+    });
+    setXRayProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryXRayWithLocalProvider = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = xrayRequestMetaRef.current[nodeId];
+      if (!meta) return;
+      const nextReqId = createUuid();
+      const nextRequest: XRayRunRequest = {
+        ...meta.request,
+        requestId: nextReqId,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      };
+      xrayRequestMetaRef.current[nodeId] = { ...meta, request: nextRequest };
+      setXRayPrivacyBlockedByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setXRayProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: {
+          requestId: nextReqId,
+          phase: "extracting",
+        },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runXRayAnalysis",
+        request: nextRequest,
+      });
+    },
+    [],
+  );
+
+  const handleExpandXRay = useCallback(
+    (payload: XRayAnalysisPayload, imageSrc?: string) => {
+      openVisualPreviewWindow({
+        src: imageSrc ?? "",
+        title: payload.title,
+        kind: "xray",
+        model: payload.model,
+        provider: payload.providerName,
+        itemKey: payload.itemKey ?? context.itemKey ?? null,
+        xrayPayload: payload,
+      });
+    },
+    [context.itemKey, openVisualPreviewWindow],
+  );
+
+  const handleSimulateXRayInPython = useCallback((prompt: string) => {
+    handleSendRef.current(prompt);
+  }, []);
+
+  const handleXRayDraftImage = useCallback(
+    (img: DraftMediaAttachment) => {
+      setDraftImages((prev) => prev.filter((item) => item.id !== img.id));
+      startXRayLensTurn({
+        image: {
+          mimeType: img.mimeType,
+          dataBase64: img.dataBase64,
+          dataUrl: img.dataUrl,
+          name: img.name,
+          pdfCropRef: img.pdfCropRef,
+        },
+        sourcePageNumber:
+          img.pdfCropRef ? img.pdfCropRef.pageIndex + 1 : context.currentPage ?? undefined,
+        itemKey: context.itemKey ?? undefined,
+        kindHint: "auto",
+      });
+    },
+    [context.currentPage, context.itemKey, startXRayLensTurn],
+  );
+
   const startContradictionRadarTurn = useCallback(
     (opts: {
       itemKeys?: string[];
@@ -4725,6 +5641,25 @@ export function App(): JSX.Element {
       });
     },
     [],
+  );
+
+  const handleCreateSlidesFromRadar = useCallback(
+    (report: ContradictionRadarReport) => {
+      const keys = report.papers.map((p) => p.itemKey).filter(Boolean).slice(0, 5);
+      const summaryLines = [
+        `Contradiction & Consensus Radar: ${report.title} (${report.scopeLabel})`,
+        ...report.themes.slice(0, 5).map(
+          (th) => `- [${th.stance}] ${th.theme}: ${th.summary}`,
+        ),
+      ];
+      openSlidesStudioWindow({
+        itemKeys: keys.length > 0 ? keys : undefined,
+        libraryID: context.libraryID ?? undefined,
+        focusHint: "Journal Club deck highlighting contradictions, consensus, and open questions across these papers.",
+        seedContextSummary: summaryLines.join("\n"),
+      });
+    },
+    [context.libraryID, openSlidesStudioWindow],
   );
 
   const handleCancelContradictionRadar = useCallback((requestId: string, nodeId: string) => {
@@ -5082,6 +6017,55 @@ export function App(): JSX.Element {
   const handleRegenerateStable = useCallback(
     (nodeId: string) => handleRegenerateRef.current(nodeId),
     [],
+  );
+
+  const handleReconnectMcpOAuth = useCallback((serverId: string, nodeId: string) => {
+    pendingMcpRetryByServerRef.current[serverId] = nodeId;
+    setMcpOAuthPendingIds((prev) => ({ ...prev, [serverId]: true }));
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:startMcpOAuth",
+      serverId,
+    });
+  }, []);
+
+  const handleCancelMcpOAuth = useCallback((serverId: string) => {
+    delete pendingMcpRetryByServerRef.current[serverId];
+    setMcpOAuthPendingIds((prev) => {
+      if (!prev[serverId]) return prev;
+      const next = { ...prev };
+      delete next[serverId];
+      return next;
+    });
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelMcpOAuth",
+      serverId,
+    });
+  }, []);
+
+  const handleOpenInWebAi = useCallback(
+    (target: WebAiTargetId) => {
+      setShowWebAiMenu(false);
+      const mentionedItemKeys = attachedMentions
+        .filter((m) => (m.kind === "item" || m.kind === "pdf") && m.key)
+        .map((m) => m.key);
+      const keys =
+        mentionedItemKeys.length > 0
+          ? mentionedItemKeys
+          : context.itemKey
+            ? [context.itemKey]
+            : undefined;
+      const draftPrompt = composerFocusRef.current?.getMarkdown().trim() || undefined;
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openInWebAi",
+        target,
+        itemKeys: keys,
+        userPrompt: draftPrompt,
+      });
+    },
+    [attachedMentions, context.itemKey],
   );
 
   const handleOpenSettingsStable = useCallback(() => {
@@ -5744,6 +6728,786 @@ export function App(): JSX.Element {
     return localProviders.slice(0, 3).map((p) => ({ id: p.id, name: p.name, model: p.model }));
   }, [localProviders, privacyBlocked]);
 
+  // ── Epic 23: Message Pinning & Chat Outline (FR-23.3) ──────────────────────
+  const chatOutlineItems = useMemo(() => extractChatOutlineItems(activePath), [activePath]);
+  const pinnedOutlineItems = useMemo(
+    () => chatOutlineItems.filter((item) => item.pinned),
+    [chatOutlineItems],
+  );
+  const displayedOutlineItems = outlineTab === "pinned" ? pinnedOutlineItems : chatOutlineItems;
+
+  const handleTogglePinNode = useCallback(
+    (nodeId: string) => {
+      const curStore = storeRef.current;
+      const curSessId = curStore.activeSessionId;
+      if (!curSessId || !curStore.sessions[curSessId]) return;
+      const { store: nextStore, pinned } = toggleNodePinInStore(curStore, curSessId, nodeId);
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      showTransientNotice("info", tr(pinned ? "outline.noticePinned" : "outline.noticeUnpinned"));
+    },
+    [persistStore, showTransientNotice, tr],
+  );
+
+  // ── Epic 23: Pinned / Favorite Models Strip (FR-23.2) ──────────────────────
+  const handleTogglePinModel = useCallback(
+    (provider: ProviderProfileSummary, model: string) => {
+      const badge = inferPinnedModelBadge(
+        {
+          category: provider.category,
+          apiStyle: provider.apiStyle,
+          baseUrl: provider.baseUrl,
+          reasoningEffortsOverride: provider.reasoningEffortsOverride,
+          capabilitiesOverride: provider.capabilitiesOverride,
+        },
+        model,
+      );
+      const { next, toggled } = togglePinnedModelRoute(pinnedModels, {
+        providerId: provider.id,
+        model,
+        badge,
+      });
+      if (toggled === "limit_reached") {
+        showTransientNotice("info", tr("pinnedModels.limitReached", { max: MAX_PINNED_MODELS }));
+        return;
+      }
+      setPinnedModels(next);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:savePinnedModels",
+        pinnedModels: next,
+      });
+    },
+    [pinnedModels, showTransientNotice, tr],
+  );
+
+  const getPinnedBadgeLabel = useCallback(
+    (badge?: PinnedModelBadge): string | null => {
+      if (!badge) return null;
+      switch (badge) {
+        case "local":
+          return tr("pinnedModels.badgeLocal");
+        case "fast":
+          return tr("pinnedModels.badgeFast");
+        case "reasoning":
+          return tr("pinnedModels.badgeReasoning");
+        case "vision":
+          return tr("pinnedModels.badgeVision");
+      }
+    },
+    [tr],
+  );
+
+  // ── Epic 23: Batch Paper Triage handlers (FR-23.4) ─────────────────────────
+  const handleStartPaperTriage = useCallback(
+    (options: PaperTriageOptions) => {
+      if (!paperTriagePreflight) return;
+      setPaperTriageProgress({
+        requestId: paperTriagePreflight.requestId,
+        stage: "metadata",
+        completedItems: 0,
+        totalItems: paperTriagePreflight.items.length,
+        message: tr("triage.startingProgress"),
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:startPaperTriage",
+        requestId: paperTriagePreflight.requestId,
+        itemKeys: paperTriagePreflight.items.map((it) => it.itemKey),
+        libraryID: paperTriagePreflight.libraryID,
+        options,
+        storeKey: chatStore.paperItemKey,
+        sessionId: activeSession?.id,
+      });
+    },
+    [paperTriagePreflight, chatStore.paperItemKey, activeSession?.id, tr],
+  );
+
+  const handleCancelPaperTriage = useCallback(() => {
+    const reqId = paperTriageProgress?.requestId ?? paperTriagePreflight?.requestId;
+    if (reqId) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelPaperTriage",
+        requestId: reqId,
+      });
+    }
+  }, [paperTriageProgress, paperTriagePreflight]);
+
+  // ── Epic 33: In-Chat Assistant Selection Popover ("Quote" & "Side Question") ──
+  const handleQuoteAssistantSelection = useCallback(
+    (selection: AssistantSelectionPayload) => {
+      const attachment = buildAssistantQuoteAttachment({
+        text: selection.text,
+        sourceNodeId: selection.sourceNodeId,
+      });
+      if (!attachment) return;
+      let duplicate = false;
+      setAttachedSelections((prev) => {
+        if (isDuplicateSelection(prev, { text: attachment.text ?? "", key: attachment.key })) {
+          duplicate = true;
+          return prev;
+        }
+        return [...prev, attachment];
+      });
+      if (duplicate) {
+        showTransientNotice("info", tr("selectionPopover.quoteAlreadyAttached"));
+      }
+      window.setTimeout(() => composerFocusRef.current?.focus(), 20);
+    },
+    [showTransientNotice, tr],
+  );
+
+  const handleOpenSideQuestion = useCallback(
+    (selection: AssistantSelectionPayload) => {
+      if (sideQuestionReqRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelSideQuestion",
+          requestId: sideQuestionReqRef.current,
+        });
+        sideQuestionReqRef.current = null;
+      }
+      const parentNode = activeSession?.nodes[selection.sourceNodeId];
+      const parentAssistantText = parentNode ? getNodeMarkdownText(parentNode) : "";
+      setSideQuestionState({
+        selectedText: selection.text,
+        parentAssistantText,
+        sourceNodeId: selection.sourceNodeId,
+        mode: "question",
+        turns: [],
+        activeRequestId: null,
+        streamingText: "",
+        privacyBlocked: null,
+      });
+    },
+    [activeSession],
+  );
+
+  const handleExplainAssistantSelection = useCallback(
+    (selection: AssistantSelectionPayload) => {
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+      if (sideQuestionReqRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelSideQuestion",
+          requestId: sideQuestionReqRef.current,
+        });
+        sideQuestionReqRef.current = null;
+      }
+      const parentNode = activeSession?.nodes[selection.sourceNodeId];
+      const parentAssistantText = parentNode ? getNodeMarkdownText(parentNode) : "";
+      const requestId = `side-${createUuid().slice(0, 12)}`;
+      sideQuestionReqRef.current = requestId;
+      const userLabel = tr("selectionPopover.explainUserPrompt");
+
+      setSideQuestionState({
+        selectedText: selection.text,
+        parentAssistantText,
+        sourceNodeId: selection.sourceNodeId,
+        mode: "explain",
+        turns: [
+          {
+            id: createUuid(),
+            role: "user",
+            text: userLabel,
+            createdAt: Date.now(),
+          },
+        ],
+        activeRequestId: requestId,
+        streamingText: "",
+        privacyBlocked: null,
+      });
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:sendSideQuestion",
+        request: {
+          requestId,
+          selectedText: selection.text,
+          parentAssistantText,
+          sourceNodeId: selection.sourceNodeId,
+          turns: [],
+          question: userLabel,
+          mode: "explain",
+          scope,
+          includeActivePaper,
+          itemKey: context.itemKey,
+          libraryID: context.libraryID,
+        },
+      });
+    },
+    [
+      activeProvider,
+      activeSession,
+      context.itemKey,
+      context.libraryID,
+      includeActivePaper,
+      openSettingsWindow,
+      scope,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleAskSideQuestion = useCallback(
+    (question: string, override?: { providerId: string; model: string }) => {
+      const cleanQ = question.trim();
+      if (!cleanQ) return;
+      if (!activeProvider && !override) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+      setSideQuestionState((prev) => {
+        if (!prev) return prev;
+        if (prev.activeRequestId) {
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:cancelSideQuestion",
+            requestId: prev.activeRequestId,
+          });
+        }
+        const requestId = `side-${createUuid().slice(0, 12)}`;
+        sideQuestionReqRef.current = requestId;
+
+        // When retrying after a Privacy Guardrail block, reuse the last user turn instead of duplicating it
+        const lastTurn = prev.turns[prev.turns.length - 1];
+        const isRetryOfLast =
+          Boolean(override && prev.privacyBlocked && lastTurn?.role === "user" && lastTurn.text === cleanQ);
+        const historyTurns = (isRetryOfLast ? prev.turns.slice(0, -1) : prev.turns)
+          .filter((t) => t.text.trim().length > 0 && !t.error)
+          .map((t) => ({ role: t.role, text: t.text }));
+        const requestMode: SideQuestionMode =
+          isRetryOfLast && historyTurns.length === 0 && prev.mode === "explain"
+            ? "explain"
+            : "question";
+
+        const nextTurns = isRetryOfLast
+          ? prev.turns
+          : [
+              ...prev.turns,
+              {
+                id: createUuid(),
+                role: "user" as const,
+                text: cleanQ,
+                createdAt: Date.now(),
+              },
+            ];
+
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:sendSideQuestion",
+          request: {
+            requestId,
+            selectedText: prev.selectedText,
+            parentAssistantText: prev.parentAssistantText,
+            sourceNodeId: prev.sourceNodeId,
+            turns: historyTurns,
+            question: cleanQ,
+            mode: requestMode,
+            scope,
+            includeActivePaper,
+            itemKey: context.itemKey,
+            libraryID: context.libraryID,
+            ...(override
+              ? { overrideProviderId: override.providerId, overrideModel: override.model }
+              : {}),
+          },
+        });
+
+        return {
+          ...prev,
+          turns: nextTurns,
+          activeRequestId: requestId,
+          streamingText: "",
+          privacyBlocked: null,
+        };
+      });
+    },
+    [
+      activeProvider,
+      context.itemKey,
+      context.libraryID,
+      includeActivePaper,
+      openSettingsWindow,
+      scope,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleStopSideQuestion = useCallback(() => {
+    const reqId = sideQuestionReqRef.current;
+    if (reqId) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelSideQuestion",
+        requestId: reqId,
+      });
+      sideQuestionReqRef.current = null;
+    }
+    setSideQuestionState((prev) => {
+      if (!prev) return prev;
+      const partial = prev.streamingText.trim();
+      const nextTurns = partial
+        ? [
+            ...prev.turns,
+            {
+              id: createUuid(),
+              role: "assistant" as const,
+              text: partial,
+              createdAt: Date.now(),
+            },
+          ]
+        : prev.turns;
+      return {
+        ...prev,
+        turns: nextTurns,
+        activeRequestId: null,
+        streamingText: "",
+      };
+    });
+  }, []);
+
+  const handleCloseSideQuestion = useCallback(() => {
+    if (sideQuestionReqRef.current) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelSideQuestion",
+        requestId: sideQuestionReqRef.current,
+      });
+      sideQuestionReqRef.current = null;
+    }
+    setSideQuestionState(null);
+  }, []);
+
+  const handlePromoteSideQuestionToMainChat = useCallback(() => {
+    if (!sideQuestionState) return;
+    const promoted = buildPromotedSideTurnsForMainChat({
+      selectedText: sideQuestionState.selectedText,
+      sourceNodeId: sideQuestionState.sourceNodeId,
+      turns: sideQuestionState.turns,
+    });
+    if (promoted.length === 0) return;
+    const curStore = storeRef.current;
+    const targetSess =
+      (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+      Object.values(curStore.sessions)[0];
+    if (!targetSess) return;
+
+    const activeBranch = getActivePath(targetSess);
+    let parentId: string | null = activeBranch[activeBranch.length - 1]?.id ?? null;
+    let updatedSess = targetSess;
+    const baseNow = Date.now();
+    promoted.forEach((turn, idx) => {
+      const appended = appendNode(updatedSess, {
+        parentId,
+        role: turn.role,
+        text: turn.text,
+        attachedQuotes: turn.attachedQuotes,
+        citations: turn.citations,
+        model: turn.model,
+        now: baseNow + idx,
+      });
+      updatedSess = appended.session;
+      parentId = appended.node.id;
+    });
+
+    const nextStore: PaperChatStore = {
+      ...curStore,
+      updatedAt: baseNow + promoted.length,
+      activeSessionId: updatedSess.id,
+      sessions: {
+        ...curStore.sessions,
+        [updatedSess.id]: updatedSess,
+      },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+    handleCloseSideQuestion();
+    showTransientNotice("info", tr("sideQuestion.promotedNotice"));
+    window.setTimeout(() => {
+      scrollToBottomImmediate();
+    }, 40);
+  }, [
+    handleCloseSideQuestion,
+    persistStore,
+    scrollToBottomImmediate,
+    showTransientNotice,
+    sideQuestionState,
+    tr,
+  ]);
+
+  // ── Epic 23: Quick Command Palette (⌘K / Ctrl+K) items & dispatcher (FR-23.1) ──
+  const commandPaletteItems: CommandPaletteItem[] = useMemo(() => {
+    const list: CommandPaletteItem[] = [];
+
+    // 1. Standalone actions & tools
+    list.push(
+      {
+        id: "act:new-chat",
+        category: "actions",
+        title: tr("sidebar.newChat"),
+        subtitle: tr("cmdPalette.actNewChatSub"),
+        keywords: ["new", "session", "clear", "reset", "thread"],
+        payload: { kind: "new_chat" },
+      },
+      {
+        id: "act:citation-graph",
+        category: "actions",
+        title: tr("sidebar.citationGraph"),
+        subtitle: tr("cmdPalette.actCitationGraphSub"),
+        keywords: ["graph", "citation", "network", "references", "cited"],
+        payload: { kind: "open_citation_graph" },
+      },
+      {
+        id: "act:contradiction-radar",
+        category: "actions",
+        title: tr("radar.commandLabel"),
+        subtitle: tr("cmdPalette.actRadarSub"),
+        keywords: ["contradiction", "consensus", "radar", "conflict", "compare"],
+        payload: { kind: "open_contradiction_radar" },
+      },
+      {
+        id: "act:extraction-matrix",
+        category: "actions",
+        title: tr("sidebar.extractionMatrix"),
+        subtitle: tr("cmdPalette.actMatrixSub"),
+        keywords: ["matrix", "table", "extract", "csv", "compare"],
+        payload: { kind: "open_extraction_matrix" },
+      },
+      {
+        id: "act:highlights-outline",
+        category: "actions",
+        title: tr("cmdPalette.actHighlightsOutline"),
+        subtitle: tr("cmdPalette.actHighlightsOutlineSub"),
+        badge: "/highlights-outline",
+        keywords: ["highlights", "annotations", "outline", "notes", "zotero"],
+        payload: { kind: "open_highlights_outline" },
+      },
+      {
+        id: "act:xray-lens",
+        category: "actions",
+        title: tr("xray.commandLabel"),
+        subtitle: tr("xray.cmdPaletteSub"),
+        badge: "/xray",
+        keywords: ["xray", "x-ray", "equation", "figure", "formula", "symbol", "lens", "math"],
+        payload: { kind: "run_xray_lens" },
+      },
+      {
+        id: "act:slides-studio",
+        category: "actions",
+        title: tr("slides.commandLabel"),
+        subtitle: tr("slides.cmdPaletteSub"),
+        keywords: ["slides", "pptx", "powerpoint", "beamer", "marp", "presentation", "deck", "talk", "journal club"],
+        payload: { kind: "open_slides_studio" },
+      },
+    );
+
+    if (context.itemKey) {
+      list.push({
+        id: "act:vision-ocr",
+        category: "actions",
+        title: tr("cmdPalette.actVisionOcr"),
+        subtitle: context.title || tr("cmdPalette.actVisionOcrSub"),
+        keywords: ["ocr", "vision", "scanned", "pdf", "text"],
+        payload: { kind: "open_vision_ocr" },
+      });
+    }
+
+    if (chatOutlineItems.length > 0) {
+      list.push({
+        id: "act:chat-outline",
+        category: "actions",
+        title: tr("outline.title"),
+        subtitle: tr("outline.summarySub", {
+          turns: chatOutlineItems.filter((i) => i.role === "user").length,
+          pinned: pinnedOutlineItems.length,
+        }),
+        keywords: ["outline", "pinned", "starred", "findings", "jump", "turns"],
+        payload: { kind: "open_outline" },
+      });
+    }
+
+    list.push(
+      {
+        id: "act:all-history",
+        category: "actions",
+        title: tr("sidebar.allHistoryBtn"),
+        subtitle: tr("cmdPalette.actAllHistorySub"),
+        keywords: ["history", "search", "sessions", "chats", "archive"],
+        payload: { kind: "open_all_history" },
+      },
+      {
+        id: "act:settings",
+        category: "actions",
+        title: tr("sidebar.openSettings"),
+        subtitle: tr("cmdPalette.actSettingsSub"),
+        keywords: ["settings", "preferences", "config"],
+        payload: { kind: "open_settings" },
+      },
+    );
+
+    // 2. Research Skills & custom SKILL.md commands
+    for (const cmd of ecosystemState?.slashCommands ?? []) {
+      list.push({
+        id: `skill:${cmd.id}`,
+        category: "skills",
+        title: `${cmd.trigger} — ${cmd.label}`,
+        subtitle: cmd.description,
+        badge: cmd.badge,
+        keywords: [cmd.trigger, cmd.label, cmd.description, cmd.badge],
+        payload: { kind: "run_skill", command: cmd },
+      });
+    }
+
+    // 3. Configured Models
+    const visibleProviders = chatProviders.length > 0 ? chatProviders : providers;
+    for (const p of visibleProviders) {
+      const models = resolveSelectorModelsForProfile(p, modelsByProvider[p.id]);
+      const modelSet = models.length > 0 ? models : [p.model];
+      for (const modelId of modelSet) {
+        const isCurrent = p.id === activeProvider?.id && p.model === modelId;
+        const badgeKey = inferPinnedModelBadge(
+          {
+            category: p.category,
+            apiStyle: p.apiStyle,
+            baseUrl: p.baseUrl,
+            reasoningEffortsOverride: p.reasoningEffortsOverride,
+            capabilitiesOverride: p.capabilitiesOverride,
+          },
+          modelId,
+        );
+        list.push({
+          id: `model:${p.id}::${modelId}`,
+          category: "models",
+          title: modelId,
+          subtitle: p.name,
+          badge: getPinnedBadgeLabel(badgeKey) ?? undefined,
+          active: isCurrent,
+          keywords: [p.name, modelId, p.category, badgeKey ?? ""],
+          payload: { kind: "switch_model", providerId: p.id, model: modelId },
+        });
+      }
+    }
+
+    // 4. Reasoning Effort levels
+    if (activeProvider && supportedEfforts.length > 0) {
+      for (const eff of supportedEfforts) {
+        list.push({
+          id: `effort:${eff}`,
+          category: "effort",
+          title: `${tr("composer.reasoningEffort")}: ${getReasoningEffortLabel(eff, resolvedLocale)}`,
+          subtitle: getReasoningEffortHint(eff, resolvedLocale),
+          active: eff === activeReasoningEffort,
+          keywords: ["reasoning", "effort", "thinking", eff],
+          payload: { kind: "set_effort", effort: eff },
+        });
+      }
+    }
+
+    // 5. Recent Sessions
+    for (const sess of sortedSessions.slice(0, 12)) {
+      list.push({
+        id: `sess:${sess.id}`,
+        category: "sessions",
+        title: sess.title || tr("sidebar.newChatUntitled"),
+        subtitle: sess.pinned ? tr("sidebar.pinnedSessionBadge") : undefined,
+        active: sess.id === activeSession?.id,
+        keywords: ["session", "chat", "history", sess.title],
+        payload: { kind: "switch_session", sessionId: sess.id },
+      });
+    }
+
+    // 6. Settings Sections
+    const settingsTabs: Array<{ tab: SettingsTabId; titleKey: string; subKey: string; kw: string[] }> =
+      [
+        { tab: "general", titleKey: "settings.nav.general", subKey: "settings.nav.generalSub", kw: ["general", "language", "font", "shortcut", "privacy", "backup"] },
+        { tab: "providers", titleKey: "settings.nav.providers", subKey: "settings.nav.providersSub", kw: ["providers", "api", "key", "openai", "claude", "gemini", "ollama"] },
+        { tab: "routing", titleKey: "settings.nav.routing", subKey: "settings.nav.routingSub", kw: ["routing", "fast", "vision", "embedding", "models"] },
+        { tab: "index", titleKey: "settings.nav.index", subKey: "settings.nav.indexSub", kw: ["semantic", "index", "embeddings", "vectors"] },
+        { tab: "mcp", titleKey: "settings.nav.mcp", subKey: "settings.nav.mcpSub", kw: ["mcp", "web", "oauth", "notion", "handoff"] },
+        { tab: "skills", titleKey: "settings.nav.skills", subKey: "settings.nav.skillsSub", kw: ["skills", "slash", "prompts", "actions"] },
+        { tab: "usage", titleKey: "settings.nav.usage", subKey: "settings.nav.usageSub", kw: ["usage", "spend", "cost", "budget", "tokens"] },
+        { tab: "feedback", titleKey: "settings.nav.feedback", subKey: "settings.nav.feedbackSub", kw: ["feedback", "updates", "version", "bug"] },
+      ];
+    for (const st of settingsTabs) {
+      list.push({
+        id: `settings:${st.tab}`,
+        category: "settings",
+        title: `${tr("sidebar.openSettings")} › ${tr(st.titleKey as never)}`,
+        subtitle: tr(st.subKey as never),
+        keywords: ["settings", ...st.kw],
+        payload: { kind: "open_settings", tab: st.tab },
+      });
+    }
+
+    return list;
+  }, [
+    activeProvider,
+    activeReasoningEffort,
+    activeSession?.id,
+    chatOutlineItems,
+    chatProviders,
+    context.itemKey,
+    context.title,
+    ecosystemState?.slashCommands,
+    getPinnedBadgeLabel,
+    modelsByProvider,
+    pinnedOutlineItems.length,
+    providers,
+    resolvedLocale,
+    sortedSessions,
+    supportedEfforts,
+    tr,
+  ]);
+
+  const handleSelectCommandPaletteItem = useCallback(
+    (item: CommandPaletteItem) => {
+      const p = item.payload;
+      switch (p.kind) {
+        case "new_chat":
+          handleNewSession();
+          return;
+        case "open_citation_graph":
+          openCitationGraphWindow();
+          return;
+        case "open_contradiction_radar":
+          startContradictionRadarTurn({
+            itemKeys: context.itemKey ? [context.itemKey] : undefined,
+            collectionKey: !context.itemKey ? context.collectionKey ?? undefined : undefined,
+            libraryID: context.libraryID ?? undefined,
+            sourceLabel: context.title || context.collectionName || undefined,
+          });
+          return;
+        case "open_extraction_matrix":
+          openExtractionWindow();
+          return;
+        case "open_slides_studio":
+          openSlidesStudioWindow();
+          return;
+        case "open_highlights_outline":
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:launchHighlightsOutline",
+            itemKeys: context.itemKey ? [context.itemKey] : undefined,
+            collectionKey: !context.itemKey ? context.collectionKey ?? undefined : undefined,
+            libraryID: context.libraryID ?? undefined,
+            sourceLabel: context.title || context.collectionName || undefined,
+          });
+          return;
+        case "run_xray_lens": {
+          const firstImg = draftImages[0];
+          const firstSel = attachedSelections[0];
+          if (firstImg) {
+            handleXRayDraftImage(firstImg);
+          } else if (firstSel?.text) {
+            setAttachedSelections((prev) => prev.filter((s) => s.id !== firstSel.id));
+            startXRayLensTurn({
+              selectedText: firstSel.text,
+              sourcePageNumber: firstSel.pageNumber ?? context.currentPage ?? undefined,
+              itemKey: firstSel.key ?? context.itemKey ?? undefined,
+              kindHint: "equation",
+            });
+          } else {
+            composerFocusRef.current?.setMarkdown("/xray ", { focusEnd: true });
+          }
+          return;
+        }
+        case "open_vision_ocr":
+          if (context.itemKey) {
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:startVisionOcr",
+              itemKey: context.itemKey,
+              forceRerun: false,
+            });
+          }
+          return;
+        case "open_outline":
+          setOutlineTab(pinnedOutlineItems.length > 0 ? "pinned" : "all");
+          setShowOutlinePopover(true);
+          return;
+        case "open_all_history":
+          openHistoryWindow();
+          return;
+        case "open_settings":
+          openSettingsWindow(p.tab ? { initialTab: p.tab } : undefined);
+          return;
+        case "run_skill":
+          if (p.command.skillId === "builtin-highlights-outline") {
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:launchHighlightsOutline",
+              itemKeys: context.itemKey ? [context.itemKey] : undefined,
+              collectionKey: !context.itemKey ? context.collectionKey ?? undefined : undefined,
+              libraryID: context.libraryID ?? undefined,
+              sourceLabel: context.title || context.collectionName || undefined,
+            });
+            return;
+          }
+          handleSelectSlashCommand(p.command);
+          setTimeout(() => composerFocusRef.current?.focus(), 40);
+          return;
+        case "switch_model":
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:setProviderModel",
+            profileId: p.providerId,
+            model: p.model,
+          });
+          return;
+        case "set_effort":
+          if (activeProvider) {
+            setSelectedEffortByProvider((prev) => ({
+              ...prev,
+              [activeProvider.id]: p.effort,
+            }));
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:setReasoningEffort",
+              profileId: activeProvider.id,
+              effort: p.effort,
+            });
+          }
+          return;
+        case "switch_session":
+          handleSelectSession(p.sessionId);
+          return;
+      }
+    },
+    [
+      activeProvider,
+      context.collectionKey,
+      context.collectionName,
+      context.itemKey,
+      context.libraryID,
+      context.title,
+      handleNewSession,
+      handleSelectSession,
+      handleSelectSlashCommand,
+      openCitationGraphWindow,
+      openExtractionWindow,
+      openHistoryWindow,
+      openSettingsWindow,
+      openSlidesStudioWindow,
+      pinnedOutlineItems.length,
+      startContradictionRadarTurn,
+      attachedSelections,
+      context.currentPage,
+      draftImages,
+      handleXRayDraftImage,
+      startXRayLensTurn,
+    ],
+  );
+
   return (
     <I18nProvider locale={resolvedLocale}>
     <div class="prism-app">
@@ -5763,12 +7527,117 @@ export function App(): JSX.Element {
         <div class="prism-topbar-actions">
           <button
             type="button"
+            class={`prism-icon-btn ${showCommandPalette ? "is-active" : ""}`}
+            title={tr("cmdPalette.openTooltip", {
+              shortcut: platform === "mac" ? "⌘K" : "Ctrl+K",
+            })}
+            aria-label={tr("cmdPalette.ariaLabel")}
+            onClick={() => {
+              setShowHistory(false);
+              setShowChatSearch(false);
+              setShowAnnotations(false);
+              setShowExportMenu(false);
+              setShowWebAiMenu(false);
+              setShowOutlinePopover(false);
+              setShowCommandPalette((v) => !v);
+            }}
+          >
+            <CommandIcon size={14} />
+          </button>
+          <button
+            type="button"
             class="prism-icon-btn"
             title={tr("sidebar.newChat")}
             onClick={handleNewSession}
           >
             <PlusIcon size={15} />
           </button>
+          <div ref={outlineWrapRef} class="prism-export-wrap">
+            <button
+              type="button"
+              class={`prism-icon-btn prism-outline-trigger ${showOutlinePopover ? "is-active" : ""} ${pinnedOutlineItems.length > 0 ? "has-pins" : ""}`}
+              title={tr("outline.buttonTooltip")}
+              aria-label={tr("outline.title")}
+              aria-expanded={showOutlinePopover}
+              aria-haspopup="dialog"
+              disabled={chatOutlineItems.length === 0}
+              onClick={() => {
+                setShowHistory(false);
+                setShowChatSearch(false);
+                setShowAnnotations(false);
+                setShowExportMenu(false);
+                setShowWebAiMenu(false);
+                setShowOutlinePopover((v) => !v);
+              }}
+            >
+              <ListOutlineIcon size={14} />
+              {pinnedOutlineItems.length > 0 && (
+                <span class="prism-outline-pin-count">{pinnedOutlineItems.length}</span>
+              )}
+            </button>
+            {showOutlinePopover && (
+              <div
+                class="prism-export-popover prism-outline-popover"
+                role="dialog"
+                aria-label={tr("outline.title")}
+              >
+                <div class="prism-outline-head">
+                  <span class="prism-outline-head-title">{tr("outline.title")}</span>
+                  <div class="prism-outline-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={outlineTab === "all"}
+                      class={`prism-outline-tab ${outlineTab === "all" ? "is-active" : ""}`}
+                      onClick={() => setOutlineTab("all")}
+                    >
+                      {tr("outline.tabAll", { count: chatOutlineItems.length })}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={outlineTab === "pinned"}
+                      class={`prism-outline-tab ${outlineTab === "pinned" ? "is-active" : ""}`}
+                      onClick={() => setOutlineTab("pinned")}
+                    >
+                      <StarIcon size={10} filled={outlineTab === "pinned"} />
+                      <span>{tr("outline.tabPinned", { count: pinnedOutlineItems.length })}</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="prism-outline-list">
+                  {displayedOutlineItems.length === 0 ? (
+                    <div class="prism-outline-empty">
+                      {outlineTab === "pinned"
+                        ? tr("outline.emptyPinned")
+                        : tr("outline.emptyAll")}
+                    </div>
+                  ) : (
+                    displayedOutlineItems.map((entry) => (
+                      <button
+                        key={entry.nodeId}
+                        type="button"
+                        class={`prism-outline-item ${entry.pinned ? "is-pinned" : ""}`}
+                        onClick={() => {
+                          setShowOutlinePopover(false);
+                          handleJumpToTurn(entry.nodeId);
+                        }}
+                      >
+                        <span class="prism-outline-item-badge">
+                          {entry.pinned ? (
+                            <StarIcon size={10} filled />
+                          ) : (
+                            <span>#{entry.turnNumber}</span>
+                          )}
+                        </span>
+                        <span class="prism-outline-item-text">{entry.snippet}</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
           <span class="prism-tour-btn-group" data-tour-id="toolbar-tools">
             <button
               type="button"
@@ -5785,6 +7654,15 @@ export function App(): JSX.Element {
               onClick={() => openCitationGraphWindow()}
             >
               <NetworkIcon size={14} />
+            </button>
+            <button
+              type="button"
+              class="prism-icon-btn"
+              title={tr("slides.commandLabel")}
+              aria-label={tr("slides.commandLabel")}
+              onClick={() => openSlidesStudioWindow()}
+            >
+              <PresentationIcon size={14} />
             </button>
             <button
               ref={annotationsBtnRef}
@@ -5830,6 +7708,7 @@ export function App(): JSX.Element {
                   setShowHistory(false);
                   setShowChatSearch(false);
                   setShowAnnotations(false);
+                  setShowWebAiMenu(false);
                   setShowExportMenu((v) => !v);
                 }}
               >
@@ -5898,6 +7777,86 @@ export function App(): JSX.Element {
                 </div>
               )}
             </div>
+            {(ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG).enabled && (() => {
+              const webAiCfg = ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG;
+              return (
+                <div ref={webAiWrapRef} class="prism-export-wrap">
+                  <button
+                    type="button"
+                    class={`prism-icon-btn ${showWebAiMenu ? "is-active" : ""}`}
+                    title={tr("webAi.sidebarBtnTooltip")}
+                    aria-expanded={showWebAiMenu}
+                    aria-haspopup="menu"
+                    onClick={() => {
+                      setShowHistory(false);
+                      setShowChatSearch(false);
+                      setShowAnnotations(false);
+                      setShowExportMenu(false);
+                      setShowWebAiMenu((v) => !v);
+                    }}
+                  >
+                    <ExternalWindowIcon size={14} />
+                  </button>
+                  {showWebAiMenu && (
+                    <div class="prism-export-popover prism-webai-popover" role="menu">
+                      <div class="prism-webai-popover-head">{tr("webAi.menuTitle")}</div>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => handleOpenInWebAi("chatgpt")}
+                      >
+                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("chatgpt")}</span>
+                        <span class="prism-popover-opt-model">chatgpt.com</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => handleOpenInWebAi("claude")}
+                      >
+                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("claude")}</span>
+                        <span class="prism-popover-opt-model">claude.ai</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => handleOpenInWebAi("gemini")}
+                      >
+                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("gemini")}</span>
+                        <span class="prism-popover-opt-model">gemini.google.com</span>
+                      </button>
+                      {webAiCfg.customUrl && (
+                        <button
+                          type="button"
+                          class="prism-popover-option"
+                          onClick={() => handleOpenInWebAi("custom")}
+                        >
+                          <span class="prism-popover-opt-name">
+                            {getWebAiTargetLabel("custom", webAiCfg.customName)}
+                          </span>
+                          <span class="prism-popover-opt-model">{tr("webAi.customTag")}</span>
+                        </button>
+                      )}
+                      <div class="prism-popover-sep" />
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => {
+                          setShowWebAiMenu(false);
+                          openSettingsWindow({ initialTab: "mcp" });
+                        }}
+                      >
+                        <span class="prism-popover-opt-name">{tr("webAi.configureBtn")}</span>
+                        <span class="prism-popover-opt-model">
+                          {webAiCfg.revealPdfInFinder
+                            ? tr("webAi.revealPdfActiveHint")
+                            : tr("webAi.clipboardOnlyHint")}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </span>
           <button
             type="button"
@@ -6315,6 +8274,19 @@ export function App(): JSX.Element {
         />
       )}
 
+      {(paperTriagePreflight || paperTriageProgress) && (
+        <PaperTriageCard
+          preflight={paperTriagePreflight}
+          progress={paperTriageProgress}
+          onStart={handleStartPaperTriage}
+          onCancel={handleCancelPaperTriage}
+          onDismiss={() => {
+            setPaperTriagePreflight(null);
+            setPaperTriageProgress(null);
+          }}
+        />
+      )}
+
       <div class="prism-chat-viewport">
         <main
           ref={chatScrollRef}
@@ -6553,11 +8525,31 @@ export function App(): JSX.Element {
                     onDraftContradictionParagraph={
                       node.role === "assistant" ? handleDraftContradictionParagraph : undefined
                     }
+                    mcpOAuthPendingIds={mcpOAuthPendingIds}
+                    onReconnectMcpOAuth={
+                      node.role === "assistant" ? handleReconnectMcpOAuth : undefined
+                    }
+                    onCancelMcpOAuth={node.role === "assistant" ? handleCancelMcpOAuth : undefined}
                     onExportContradictionRadar={
                       node.role === "assistant" ? handleExportContradictionRadar : undefined
                     }
+                    onCreateSlidesFromRadar={
+                      node.role === "assistant" ? handleCreateSlidesFromRadar : undefined
+                    }
                     onCancelContradictionRadar={
                       node.role === "assistant" ? handleCancelContradictionRadar : undefined
+                    }
+                    onTogglePinNode={node.role === "assistant" ? handleTogglePinNode : undefined}
+                    onJumpToNode={handleJumpToTurn}
+                    xrayProgress={xrayProgressByNode[node.id] ?? null}
+                    xrayPrivacyBlocked={xrayPrivacyBlockedByNode[node.id] ?? null}
+                    onCancelXRay={node.role === "assistant" ? handleCancelXRay : undefined}
+                    onRetryXRayWithLocalProvider={
+                      node.role === "assistant" ? handleRetryXRayWithLocalProvider : undefined
+                    }
+                    onExpandXRay={node.role === "assistant" ? handleExpandXRay : undefined}
+                    onSimulateXRayInPython={
+                      node.role === "assistant" ? handleSimulateXRayInPython : undefined
                     }
                   />
                 </div>
@@ -6582,7 +8574,38 @@ export function App(): JSX.Element {
           scrollContainerRef={chatScrollRef}
           onJumpToTurn={handleJumpToTurn}
         />
+        <SelectionActionPopover
+          containerRef={chatScrollRef}
+          disabled={showCommandPalette || Boolean(lightboxImage) || tourPhase !== "closed"}
+          onQuote={handleQuoteAssistantSelection}
+          onExplain={handleExplainAssistantSelection}
+          onSideQuestion={handleOpenSideQuestion}
+        />
       </div>
+
+      {sideQuestionState && (
+        <SideQuestionDrawer
+          selectedText={sideQuestionState.selectedText}
+          mode={sideQuestionState.mode}
+          turns={sideQuestionState.turns}
+          streamingText={sideQuestionState.streamingText}
+          isStreaming={Boolean(sideQuestionState.activeRequestId)}
+          privacyBlocked={sideQuestionState.privacyBlocked}
+          onAsk={handleAskSideQuestion}
+          onStop={handleStopSideQuestion}
+          onCopy={handleCopy}
+          onPromoteToMainChat={handlePromoteSideQuestionToMainChat}
+          onClose={handleCloseSideQuestion}
+          onOpenUrl={handleOpenUrl}
+          onJumpToCitation={handleJumpToCitation}
+          onOpenSettings={() =>
+            openSettingsWindow({
+              initialTab: "providers",
+              newProviderCategory: "other",
+            })
+          }
+        />
+      )}
 
       <footer class="prism-composer-dock">
         {privacyBlocked && (
@@ -6895,11 +8918,49 @@ export function App(): JSX.Element {
             }
             onAddFiles={handleAddExternalFiles}
             onRemoveImage={(id) => setDraftImages((prev) => prev.filter((item) => item.id !== id))}
+            onXRayImage={handleXRayDraftImage}
             onOpenImage={handleOpenMessageImage}
             onOpenUrl={handleOpenUrl}
             onCopy={handleCopy}
             onJumpToCitation={handleJumpToCitation}
           />
+
+          {pinnedModels.length > 0 && (
+            <div class="prism-pinned-models-strip" role="group" aria-label={tr("pinnedModels.stripAria")}>
+              {pinnedModels.map((entry) => {
+                const prov = providers.find((p) => p.id === entry.providerId);
+                if (!prov) return null;
+                const isCur = activeProvider?.id === prov.id && activeProvider.model === entry.model;
+                const badgeText = getPinnedBadgeLabel(entry.badge);
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    class={`prism-pinned-model-pill ${isCur ? "is-active" : ""}`}
+                    title={`${prov.name} · ${entry.model}`}
+                    onClick={() => {
+                      postToHost({
+                        channel: BRIDGE_CHANNEL,
+                        type: "ui:setProviderModel",
+                        profileId: prov.id,
+                        model: entry.model,
+                      });
+                    }}
+                  >
+                    <StarIcon size={10} filled class="prism-pinned-model-star" />
+                    <span class="prism-pinned-model-name">
+                      {entry.label || formatCompactModelName(entry.model)}
+                    </span>
+                    {badgeText && (
+                      <span class={`prism-pinned-model-badge tone-${entry.badge}`}>
+                        {badgeText}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div class="prism-composer-bar">
             <div class="prism-composer-left" data-tour-id="model-controls">
@@ -6942,21 +9003,46 @@ export function App(): JSX.Element {
                       );
                       return (
                         <div key={p.id} class="prism-popover-provider-group">
-                          <button
-                            type="button"
-                            class={`prism-popover-option ${p.id === activeProvider?.id ? "is-active" : ""}`}
-                            onClick={() => {
-                              postToHost({
-                                channel: BRIDGE_CHANNEL,
-                                type: "ui:setActiveProvider",
-                                profileId: p.id,
-                              });
-                              setShowProviderMenu(false);
-                            }}
-                          >
-                            <span class="prism-popover-opt-name">{p.name}</span>
-                            <span class="prism-popover-opt-model">{p.model}</span>
-                          </button>
+                          <div class="prism-popover-provider-row">
+                            <button
+                              type="button"
+                              class={`prism-popover-option ${p.id === activeProvider?.id ? "is-active" : ""}`}
+                              onClick={() => {
+                                postToHost({
+                                  channel: BRIDGE_CHANNEL,
+                                  type: "ui:setActiveProvider",
+                                  profileId: p.id,
+                                });
+                                setShowProviderMenu(false);
+                              }}
+                            >
+                              <span class="prism-popover-opt-name">{p.name}</span>
+                              <span class="prism-popover-opt-model">{p.model}</span>
+                            </button>
+                            <button
+                              type="button"
+                              class={`prism-popover-star-btn ${isModelRoutePinned(pinnedModels, p.id, p.model) ? "is-pinned" : ""}`}
+                              title={
+                                isModelRoutePinned(pinnedModels, p.id, p.model)
+                                  ? tr("pinnedModels.unpinTooltip")
+                                  : tr("pinnedModels.pinTooltip")
+                              }
+                              aria-label={
+                                isModelRoutePinned(pinnedModels, p.id, p.model)
+                                  ? tr("pinnedModels.unpinTooltip")
+                                  : tr("pinnedModels.pinTooltip")
+                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleTogglePinModel(p, p.model);
+                              }}
+                            >
+                              <StarIcon
+                                size={11}
+                                filled={isModelRoutePinned(pinnedModels, p.id, p.model)}
+                              />
+                            </button>
+                          </div>
                           {(familyModels.length > 1 ||
                             (familyModels.length === 1 && familyModels[0] !== p.model)) && (
                             <div
@@ -6966,27 +9052,52 @@ export function App(): JSX.Element {
                             >
                               {familyModels.map((modelId) => {
                                 const isCur = p.id === activeProvider?.id && p.model === modelId;
+                                const isPinned = isModelRoutePinned(pinnedModels, p.id, modelId);
                                 return (
-                                  <button
+                                  <span
                                     key={modelId}
-                                    type="button"
-                                    class={`prism-popover-sota-chip ${isCur ? "is-active" : ""}`}
-                                    title={tr("sidebar.switchProviderModel", {
-                                      name: p.name,
-                                      model: modelId,
-                                    })}
-                                    onClick={() => {
-                                      postToHost({
-                                        channel: BRIDGE_CHANNEL,
-                                        type: "ui:setProviderModel",
-                                        profileId: p.id,
-                                        model: modelId,
-                                      });
-                                      setShowProviderMenu(false);
-                                    }}
+                                    class={`prism-popover-sota-chip-wrap ${isCur ? "is-active" : ""}`}
                                   >
-                                    {modelId}
-                                  </button>
+                                    <button
+                                      type="button"
+                                      class={`prism-popover-sota-chip ${isCur ? "is-active" : ""}`}
+                                      title={tr("sidebar.switchProviderModel", {
+                                        name: p.name,
+                                        model: modelId,
+                                      })}
+                                      onClick={() => {
+                                        postToHost({
+                                          channel: BRIDGE_CHANNEL,
+                                          type: "ui:setProviderModel",
+                                          profileId: p.id,
+                                          model: modelId,
+                                        });
+                                        setShowProviderMenu(false);
+                                      }}
+                                    >
+                                      {modelId}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class={`prism-popover-chip-star ${isPinned ? "is-pinned" : ""}`}
+                                      title={
+                                        isPinned
+                                          ? tr("pinnedModels.unpinTooltip")
+                                          : tr("pinnedModels.pinTooltip")
+                                      }
+                                      aria-label={
+                                        isPinned
+                                          ? tr("pinnedModels.unpinTooltip")
+                                          : tr("pinnedModels.pinTooltip")
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleTogglePinModel(p, modelId);
+                                      }}
+                                    >
+                                      <StarIcon size={9} filled={isPinned} />
+                                    </button>
+                                  </span>
                                 );
                               })}
                             </div>
@@ -7365,6 +9476,14 @@ export function App(): JSX.Element {
             activeIndex: currentIdx ?? lightboxGallery?.activeIndex ?? 0,
           })
         }
+      />
+
+      <CommandPaletteModal
+        open={showCommandPalette}
+        items={commandPaletteItems}
+        isMac={platform === "mac"}
+        onClose={() => setShowCommandPalette(false)}
+        onSelect={handleSelectCommandPaletteItem}
       />
 
       <WelcomeTourOverlay

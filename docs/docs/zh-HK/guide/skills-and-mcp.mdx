@@ -1,6 +1,6 @@
 ---
 title: 研究技能、代理工具、學術搜尋與 MCP
-description: 完整查閱全部 23 項內建 / 技能、編寫可攜式 SKILL.md 工作流程、以「預覽→批准→寫入+復原」掌控 26 項內建 Zotero 工具、免金鑰搜尋及雙向 MCP 設定。
+description: 完整查閱全部 25 項內建 / 技能、編寫可攜式 SKILL.md 工作流程、以「預覽→批准→寫入+復原」掌控 26 項內建 Zotero 工具、免金鑰搜尋及雙向 MCP 設定。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,16 +9,17 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的 `/` 工作流程、免 API 金鑰搜尋開放學術資料庫、提出可安全復原的 Zotero 文獻庫修改建議，並支援雙向 **Model Context Protocol（MCP）**。
 
-## 1. 全部 23 項內建 `/` 技能完整目錄
+## 1. 全部 25 項內建 `/` 技能完整目錄
 
-在 Prism 輸入框輸入 **`/`** 即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認）。全部 23 項內建技能均可在 **Prism 設定 → 研究技能** 搜尋、按分類篩選、編輯或逐項開關。
+在 Prism 輸入框輸入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認）。全部 25 項內建技能均可在 **Prism 設定 → 研究技能** 搜尋、按分類篩選、編輯或逐項開關。
 
-### 精讀理解（8 項技能）
+### 精讀理解（9 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/summarize` | 總結論文（Summarize Paper） | 附頁碼引用的結構化概覽（研究問題、假設、方法、量化結果、局限性與引用建議） |
 | `/compare` | 對比多篇論文（Compare Papers） | 針對 2 篇或以上附加文獻產出橫向對比表，並歸納共識、分歧與研究空白 |
 | `/explain` | 解釋段落、公式或圖表（Explain Passage, Equation, or Figure） | 深入淺出拆解晦澀原文、LaTeX 公式或圖表（視覺圖表會自動呼叫 `view_paper_pages`） |
+| `/xray` | 公式與圖表 X-Ray 透視鏡 | 互動式 KaTeX 符號拆解（跨前文頁面溯源並核驗 `[p. N]` 跳轉）、圖表編號互動錨點、視覺預覽分欄展開與一鍵 Python 模擬 |
 | `/peer-review` | 同行評審與嚴謹稽核（Peer Review & Critical Audit） | NeurIPS / Nature 等級的審稿人視角，嚴格檢視假設、基線對照、消融實驗與可重現性 |
 | `/checklist` | 閱讀核查表速覽（Reading Checklist Skim） | 迅速鎖定 4 大核心要素（研究問題、方法／數據、主結果、限制）並建議建立 4–8 處原生 PDF 重點標記 |
 | `/relate` | 關聯至我的研究（Relate Paper to My Research） | 結合你的研究人設與現有 Zotero 文獻庫，分析本文與自身研究方向的契合與衝突 |
@@ -32,9 +33,10 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/annotate` | 目標式 PDF 標註（Targeted PDF Annotations） | 依你的自訂準則定位原文段落，建議建立附帶批註與標籤的重點標記或底線 |
 | `/find-annotations` | 搜尋與綜合批註（Search & Synthesize Highlights） | 跨單篇文獻、分類資料夾或整個文獻庫檢索並綜合已儲存的重點標記、底線、區域截圖與批註 |
 
-### 學術寫作（6 項技能）
+### 學術寫作（7 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
+| `/highlights-outline` | 高亮批註生成研究大綱（Highlights to Research Outline） | 按研究主題聚類你已儲存的 Zotero PDF 高亮、底線與頁邊批註，標註觀點分歧，並保留可點擊的 `zotero://open-pdf/...` 跳轉連結 |
 | `/lit-review` | 文獻綜述撰寫（Literature Review Synthesis） | 按主題脈絡撰寫文獻綜述，整合共識、爭議與研究空白並附可點擊內文引用 |
 | `/extract-table` | 擷取對比表格（Extract Comparison Table） | 直接在對話中建構每格附帶頁碼引用的證據連結 Markdown 對比矩陣 |
 | `/create-note` | 建立附引用 Zotero 筆記（Create Cited Zotero Note） | 起草並建議建立附頁碼引用與 LaTeX 公式的結構化子筆記或獨立 Zotero 筆記 |
@@ -159,36 +161,46 @@ Prism 直接在 Zotero 內建 HTTP 伺服器中嵌入輕量級 HTTP MCP 端點 *
 | **`新增模式（+ 建立筆記）`** | **12 項工具**（唯讀工具 + `create_note`） | 容許外部代理毋須彈窗確認即可建立新的 Zotero 筆記 |
 | **`需要確認`** | **16 項工具**（新增模式 + `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | 每次修改文獻庫前都會彈出原生 Zotero 確認對話方塊 |
 
-#### 用戶端設定片段（Claude Code / Cursor / Codex / Antigravity）
-你可直接從 **設定 → MCP 與聯網** 複製以下 JSON 至你的用戶端 MCP 設定檔：
+#### 五分頁桌面用戶端設定片段（`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`）
+在 **設定 → MCP 與聯網** 中啟用後，Prism 會為全部 5 款熱門訂閱制桌面與指令列（CLI）代理自動產生可直接複製的用戶端設定分頁，並指向你目前的本機回環網址（`http://127.0.0.1:23119/prism/mcp`）：
+- **Claude Desktop**（透過 `npx -y mcp-remote` 寫入 `claude_desktop_config.json`）
+- **Claude Code**（`claude mcp add --transport http zotero-prism …`）
+- **Cursor**（`.cursor/mcp.json` 原生 `streamable-http` 設定）
+- **OpenAI Codex**（`codex mcp add` 指令列 + `~/.codex/config.toml`）
+- **Gemini CLI**（`~/.gemini/settings.json` `httpUrl` 設定）
 
-```json
-{
-  "mcpServers": {
-    "zotero-prism": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:23119/prism/mcp"
-    }
-  }
-}
-```
+### B. 外部 MCP 用戶端（快速範本、OAuth 2.1 與對話內重新授權）
 
-### B. 外部 MCP 用戶端（將外部工具接入 Prism）
+前往 **設定 → MCP 與聯網 → 外部 MCP 伺服器 → 新增 MCP 伺服器**，即可讓 Prism 存取 Notion 工作區、TickTick／Linear 任務看板、Figma 設計稿、Obsidian 筆記庫、Sentry、Cloudflare、GitHub 或實驗室 API：
 
-前往 **設定 → MCP 與聯網 → 外部 MCP 伺服器 → 新增 MCP 伺服器**，即可讓 Prism 存取 Notion 工作區、TickTick／Linear 任務看板、Obsidian 筆記庫、Python 沙盒、實驗室資料庫或機構內部 API：
-
+- **快速範本預設庫：** 在 **新增外部 MCP 伺服器** 對話框頂部，點擊任何精選範本即可一鍵預填端點網址、驗證方式、權限範圍或 Stdio 指令（所有欄位均可自由編輯）：
+  - **免設定 OAuth 2.1：** **Notion**（`https://mcp.notion.com/mcp`）、**Linear**（`https://mcp.linear.app/mcp`）、**Figma**（`https://mcp.figma.com/mcp`）、**Sentry**、**Cloudflare**、**Atlassian**。
+  - **自訂 OAuth 2.0 / 2.1 應用程式範本：** **TickTick**（自動預填 `https://ticktick.com/oauth/authorize`、`https://ticktick.com/oauth/token`、`tasks:read tasks:write`，自動展開「進階 OAuth 選項」，並標示可供複製的本機回環重新導向 URI）與 **GitHub**。
+  - **本機 Stdio 範本：** **Filesystem / Obsidian Vault**（`npx -y @modelcontextprotocol/server-filesystem <path>`）。
 - **OAuth 2.1 瀏覽器授權登入與綁定（`Streamable HTTP / SSE`）：**
-  - 在 **驗證方式** 選擇 **`OAuth 2.1（瀏覽器授權登入）`**，輸入伺服器的 HTTPS MCP 網址（例如 `https://mcp.notion.com/mcp`、`https://mcp.linear.app/mcp` 或遠端 OAuth MCP 閘道），然後點擊 **`儲存並前往瀏覽器授權`**。
+  - 在 **驗證方式** 選擇 **`OAuth 2.1（瀏覽器授權登入）`**，點選一個快速範本或輸入你的 HTTPS MCP 網址，然後點擊 **`儲存並前往瀏覽器授權`**。
   - Prism 會自動探索伺服器的授權端點（**RFC 9728** 受保護資源中繼資料 + **RFC 8414**／OpenID Connect 授權伺服器中繼資料），於支援時執行 **RFC 7591** 動態用戶端註冊（DCR），並透過 **PKCE（`S256`）** 與一次性加密 `state` 參數在你的預設瀏覽器中開啟官方授權頁面；授權完成後，由 Zotero 內建本機回環端點 **`http://127.0.0.1:23119/prism/mcp/oauth/callback`** 接收重新導向，將加密後的存取權杖與重新整理權杖儲存於本機 Zotero 密碼管理員，並立即執行工具探索。
-  - **自訂／非動態註冊（Non-DCR）OAuth 應用程式（如 TickTick、GitHub、內部閘道）：** 展開 **`進階 OAuth 選項（可選）`**，即可複製確切的本機回環 **回呼 / 重新導向 URI**，並按需要填入預先註冊的 **Client ID**、作業系統加密儲存的 **Client Secret**、**權限範圍 Scopes**，以及針對未公開 `.well-known` 中繼資料服務的手動 **Authorization URL**／**Token URL** 覆寫值。
-  - **自動續期與 401 偵測：** Prism 會在呼叫工具前靜默重新整理即將過期的存取權杖，遇到 HTTP `401` 時自動重試一次，並於任何要求 OAuth 授權的伺服器卡片上顯示一鍵 **`瀏覽器授權登入`** 按鈕——同時提供 **`取消授權`**、**`重新瀏覽器授權`** 與 **`登出綁定`** 控制項目。
+  - **自訂／非動態註冊（Non-DCR）OAuth 應用程式（如 TickTick、GitHub、內部閘道）：** 展開 **`進階 OAuth 選項（可選）`**，即可複製醒目標示的本機回環 **回呼 / 重新導向 URI**，並按需要填入預先註冊的 **Client ID**、作業系統加密儲存的 **Client Secret**、**權限範圍 Scopes**，以及手動 **Authorization URL**／**Token URL** 覆寫值。
+  - **對話內 OAuth 重新授權與自動重試：** Prism 會在呼叫工具前靜默重新整理即將過期的存取權杖，遇到 HTTP `401` 時自動重試一次。若遠端 OAuth 工作階段在對話中途過期或被撤銷，Prism 會直接在側邊欄訊息內顯示一鍵 **`登入 {server}`** 重新授權橫幅——啟動瀏覽器授權登入，並於重新連線後立即自動重試該輪對話，毋須離開目前對話視窗。
 - **Bearer 權杖／本機 HTTP 傳輸：** 將 **驗證方式** 切換為 **`Bearer 權杖 / 無驗證`**，即可使用靜態 API 權杖（於 Zotero 密碼管理員進行作業系統級加密儲存）或連接無需驗證的本機端點，並支援選填自訂 HTTP 標頭（`Header: Value`）。系統會自動追蹤 `Mcp-Session-Id` 並於工作階段過期時自動重連恢復（逾時 `20s`）。
 - **本機 Stdio 桌面子程序傳輸：** 透過 Gecko 的 `Subprocess.sys.mjs` 直接啟動本機 MCP 執行檔，支援設定 **執行指令**、**參數** 與 **`KEY=VALUE` 環境變數**（逾時 `20s`）。
 - **同步與斜線呼叫：** 點擊 **`測試並同步工具`** 即可探索工具並跨重啟快取（命名格式為 `mcp_<server>_<tool>`）。已啟用的伺服器會即時以 **`/<server>`**（若名稱與技能撞名則自動改為 `/mcp-<slug>`）出現在輸入框的 `/` 選單中，甚至在傳送時按需自動探索工具。
 - **按伺服器獨立工具權限（`讀取與寫入`）：** 在伺服器設定對話框內，可分別為 **`讀取類工具`** 與 **`寫入類工具`** 獨立設定 **`需核准`** *（預設）* 或 **`自動執行`** 開關（於伺服器卡片顯示為 `讀取：需核准/自動` 與 `寫入：需核准/自動` 徽章）。
+- **外部 MCP 工具智能延遲載入（`load_mcp_tools`）：** 啟用龐大工具目錄的外部 MCP 伺服器（例如含 70+ 工具的 Notion）時，Prism 會自動將本輪未提及的外部伺服器收斂至輕量 `load_mcp_tools` 元工具之後並精簡冗長 JSON Schema，保持日常閱讀對話快速回應，同時支援透過 `/<server>` 或智能體按需即時載入。
 
 <DocScreenshot
   name="configure-local-remote-MCP"
   title="設定 — 入站本機 MCP 與外部 MCP 伺服器"
-  caption="設定僅限本機回環連線的 Zotero MCP 四種權限模式，並連接支援按伺服器獨立設定讀取／寫入權限的外部 HTTP 與 Stdio MCP 伺服器。"
+  caption="在四種權限模式下啟用僅限本機回環連線的 Zotero MCP 伺服器並複製五分頁用戶端設定片段，同時透過快速範本與 OAuth 2.1 連接外部 HTTP 或 Stdio MCP 伺服器。"
 />
+
+## 6. 一鍵傳送至網頁 AI
+
+如果你訂閱了 **ChatGPT Plus**、**Claude Pro** 或 **Google AI Pro**（或自架 Open WebUI 等網頁對話介面），希望將 Zotero 論文或 PDF 選段直接傳送至你已登入的預設瀏覽器——全程零內嵌 WebView 驗證碼阻礙、亦不涉及違規繞過服務條款——只需前往 **設定 → MCP 與聯網** 啟用 **一鍵傳送至網頁 AI**：
+
+- **三大快捷入口：**
+  1. **Prism 側邊欄頂部工具列：** 點擊 **在網頁 AI 中開啟** 按鈕，即可將目前閱讀文獻、`@` 引用文獻及輸入框內的草稿傳送至 **ChatGPT**、**Claude**、**Gemini** 或你的選填 **自訂網頁 AI 網址**。
+  2. **Zotero 閱讀器反白選字浮動選單：** 在 PDF 中選取文字後點擊 **`在網頁 AI 中開啟 ▾`** 選擇目標網站，即可傳送所引段落、頁碼與論文書目資料。
+  3. **Zotero 文獻庫右鍵選單：** 右鍵選取 1–8 篇文獻 → **`Prism 快捷操作 ▸ 在網頁 AI 中開啟 ▸ ChatGPT / Claude / Gemini / 自訂`**。
+- **剪貼簿複製 + 選用 PDF 定位顯示：** 自動將排版清晰的完整 Markdown 提示詞複製至剪貼簿，並在支援的網站自動預填網址查詢參數（`chatgpt.com/?q=…`、`claude.ai/new?q=…`，或於自訂網址中使用 `{prompt}`），同時可選擇於 **Finder／檔案總管** 中反白顯示附件 PDF 方便一鍵拖曳上載，並以你真實的系統預設瀏覽器開啟目標頁面。
+- **Fail-Closed 私隱防護：** 在寫入剪貼簿、於檔案總管顯示檔案或開啟瀏覽器之前，系統均會嚴格評估 **純本機私隱護欄**——受保護文獻絕不會外洩至外部網頁 AI 網站（而本機 `localhost`／`127.0.0.1` 的自訂網頁 AI 網址則維持允許）。

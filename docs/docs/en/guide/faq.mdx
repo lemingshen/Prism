@@ -69,6 +69,15 @@ Prism checks citation keys in order: **Better BibTeX** (`KeyManager`) → **Zote
 - **Minimum Scope (`2–30` papers):** Contradiction Radar requires at least 2 papers. Multi-select 2+ items in Zotero Library, attach 2+ `@` paper mentions (or 1 `@Paper` while reading another paper), mention an `@Collection`, right-click a collection, or launch **`Detect Contradictions`** from an Extraction Matrix with ≥2 papers.
 - **`N ungrounded dropped` audit badge:** To prevent hallucinations, Prism verifies every extracted paper position against verbatim text in the PDF (or abstract fallback). Claims lacking verifiable passage support are automatically discarded rather than displayed with fabricated citations.
 
+### Paper-to-Slides Studio missed a figure or blocked generation
+- **Auto-Detect or Re-Crop Any PDF Figure:** Prism automatically recognizes PDF figures and tables offline using PDF graphics coordinates, column/caption geometry, and canvas ink segmentation (plus saved Zotero image annotations). To pick a different figure from any page, open the right-hand **`Figures`** tab, step to that page, and click any highlighted detected box (or toggle **`Manual Fine-Tune Crop`** for a custom sub-region).
+- **Adjusting Slides via Chat & Privacy Guardrail:** Use the right-hand **`Agent`** tab inside Slides Studio to chat across multiple turns—revising slides, adding/reordering/deleting slides, or auditing claims with 1-click per-turn **Undo**. If a paper is protected as Local-Only, Slides Studio blocks cloud calls before sending text and shows inline local model retry buttons (e.g., Ollama / LM Studio) inside the launcher and **`Agent`** chat.
+- **Opening `.pptx` (with Native Math) or Compiling Beamer:** Exported `.pptx` decks use pure OOXML with **native editable Office Math (OMML) display & inline equations** (plus clean Unicode math fallbacks for Apple Keynote and Google Slides), editable text, native tables, aspect-ratio-preserving figures, and Presenter Notes. For Beamer, export **LaTeX Beamer Bundle (`.zip`)** so `slides.tex`, `references.bib`, and `figures/*.png` stay bundled together for Overleaf or `pdflatex` / `xelatex`.
+
+### Interactive X-Ray Lens (`/xray`) says no vision model is available
+- Assign a vision-capable model under **Settings → Model Routing → Vision / Multimodal** to unlock cropped equation and figure X-Ray analysis with numbered figure pins.
+- Without a vision model (or when highlighting raw text), **`/xray`** still runs cleanly in **text-only Equation X-Ray mode** with KaTeX rendering and symbol provenance tracing.
+
 ## Semantic Index, Privacy & Multi-Device Setup
 
 ### Semantic Search isn't finding newly imported papers or returns lexical-only results
@@ -102,7 +111,8 @@ By design, Prism stores API keys, MCP bearer tokens, MCP OAuth 2.1 access/refres
 - **OAuth 2.1 Browser Sign-In:**
   - If discovery says the server does not publish `.well-known` metadata or Dynamic Client Registration (for example, a custom TickTick or GitHub OAuth app), expand **`Advanced OAuth Options (optional)`** in the server modal, copy the **Callback / Redirect URI** (`http://127.0.0.1:23119/prism/mcp/oauth/callback`) into your app registration, and enter your **Client ID** (plus **Client Secret**, **Scopes**, and manual **Authorization / Token URLs** if needed).
   - Ensure Zotero's built-in local HTTP server is enabled (`extensions.zotero.httpServer.enabled = true` in Zotero Config Editor) so browser redirects can reach `127.0.0.1`.
-  - If an OAuth session expires or is revoked on the provider side, click **`Sign in with Browser`** (or **`Sign out`** then sign in again) on the server card.
+  - If an OAuth session expires or is revoked on the provider side, click the inline **`Sign in to {server}`** button directly inside the chat message to reconnect and retry automatically (or reconnect from the server card in **Settings → MCP & Web**).
+- **Send to Web AI Blocked:** If **`Open in Web AI`** refuses to copy or open ChatGPT/Claude/Gemini for a paper, check whether that paper matches a protected tag or collection under **Settings → Spend & Privacy → Local-Only Privacy Guardrail** (fail-closed protection blocks external browser handoffs while allowing local `localhost` / `127.0.0.1` custom Web AI URLs).
 - **Streamable HTTP / SSE:** Prism automatically re-initializes stale sessions once and retries (`20s` timeout). If the server added or renamed tools, click **`Test & Sync Tools`** in **Settings → MCP & Web**.
 - **Local Stdio Subprocess:** If a local CLI server times out after `20s` or Gecko's `Subprocess.sys.mjs` cannot spawn it in your environment, inspect the returned `stderr` message or run the server over **Streamable HTTP / SSE**.
 

@@ -18,6 +18,14 @@ import {
   normalizeSkillCategory,
   slugifySkillTrigger,
 } from "../../core/skills";
+import {
+  buildDraftPatchFromMcpPreset,
+  buildInboundMcpClientSnippets,
+  EXTERNAL_MCP_PRESETS,
+  type ExternalMcpPreset,
+  type InboundMcpClientId,
+} from "../../core/mcpPresets";
+import { DEFAULT_WEB_AI_HANDOFF_CONFIG } from "../../core/webAiHandoff";
 import type {
   EcosystemStateSnapshot,
   ExternalMcpSaveInput,
@@ -29,6 +37,7 @@ import type {
   McpTransportType,
   PrismSkill,
   SkillCategory,
+  WebAiHandoffConfig,
   WebSearchProviderKind,
   WebSearchSaveInput,
 } from "../../core/types";
@@ -71,6 +80,7 @@ interface EcosystemSettingsProps {
   onCancelMcpOAuth?: (serverId: string) => void;
   onSignOutMcpOAuth?: (serverId: string) => void;
   onSaveWebSearchConfig: (input: WebSearchSaveInput) => void;
+  onSaveWebAiHandoffConfig?: (config: WebAiHandoffConfig) => void;
   onSaveSkill: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => void;
@@ -102,6 +112,9 @@ interface McpDraft {
   oauthAuthorizationUrl: string;
   oauthTokenUrl: string;
   showOAuthAdvanced: boolean;
+  selectedPresetId?: string;
+  urlPlaceholder?: string;
+  highlightRedirectUri?: boolean;
   command: string;
   argsText: string;
   envText: string;
@@ -212,6 +225,7 @@ export function EcosystemSettings({
   onCancelMcpOAuth,
   onSignOutMcpOAuth,
   onSaveWebSearchConfig,
+  onSaveWebAiHandoffConfig,
   onSaveSkill,
   onDeleteSkill,
   onToggleSkill,
@@ -223,6 +237,7 @@ export function EcosystemSettings({
 }: EcosystemSettingsProps): JSX.Element {
   const { t, locale } = useI18n();
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [inboundClientTab, setInboundClientTab] = useState<InboundMcpClientId>("claude-desktop");
   const [copiedOAuthRedirect, setCopiedOAuthRedirect] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft | null>(null);
 
@@ -232,6 +247,10 @@ export function EcosystemSettings({
   const [webSearxngUrl, setWebSearxngUrl] = useState<string | null>(null);
   const [webFreeEngines, setWebFreeEngines] = useState<FreeSearchEngineId[] | null>(null);
   const [webSavedHint, setWebSavedHint] = useState(false);
+
+  const [webAiCustomName, setWebAiCustomName] = useState<string | null>(null);
+  const [webAiCustomUrl, setWebAiCustomUrl] = useState<string | null>(null);
+  const [webAiSavedHint, setWebAiSavedHint] = useState(false);
 
   const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
   const [skillCategoryFilter, setSkillCategoryFilter] = useState<"all" | SkillCategory>("all");
@@ -252,6 +271,9 @@ export function EcosystemSettings({
     searxngUrl: "",
     enabledFreeEngines: [...DEFAULT_FREE_SEARCH_ENGINES],
   };
+  const webAiHandoff = state?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG;
+  const effectiveWebAiCustomName = webAiCustomName ?? webAiHandoff.customName ?? "";
+  const effectiveWebAiCustomUrl = webAiCustomUrl ?? webAiHandoff.customUrl ?? "";
   const skills = state?.skills ?? [];
 
   const anyModalOpen = Boolean(skillDraft || showImportBox || mcpDraft);
@@ -367,10 +389,29 @@ export function EcosystemSettings({
       oauthAuthorizationUrl: "",
       oauthTokenUrl: "",
       showOAuthAdvanced: false,
+      selectedPresetId: undefined,
+      urlPlaceholder: undefined,
+      highlightRedirectUri: false,
       command: "",
       argsText: "",
       envText: "",
     });
+  };
+
+  const applyPresetToMcpDraft = (preset: ExternalMcpPreset) => {
+    setCopiedOAuthRedirect(false);
+    const patch = buildDraftPatchFromMcpPreset(preset);
+    setMcpDraft((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...patch,
+            selectedPresetId: preset.id,
+            urlPlaceholder: preset.urlPlaceholder,
+            highlightRedirectUri: Boolean(preset.highlightRedirectUri),
+          }
+        : prev,
+    );
   };
 
   const openEditMcpDraft = (srv: ExternalMcpServerSummary) => {
@@ -561,28 +602,59 @@ export function EcosystemSettings({
               })}
             </div>
 
-            {inbound && inbound.mode !== "disabled" && (
-              <div class="prism-mcp-snippet-box">
-                <div class="prism-mcp-snippet-head">
-                  <code>{inbound.endpointUrl}</code>
-                  <button
-                    type="button"
-                    class="prism-btn-mini prism-btn-inline-icon"
-                    onClick={() => {
-                      onCopyText(inbound.clientConfigSnippet);
-                      setCopiedSnippet(true);
-                      setTimeout(() => setCopiedSnippet(false), 1400);
-                    }}
+            {inbound && inbound.mode !== "disabled" && (() => {
+              const clientSnippets = buildInboundMcpClientSnippets(inbound.endpointUrl);
+              const activeSnippet =
+                clientSnippets.find((c) => c.id === inboundClientTab) ?? clientSnippets[0]!;
+              return (
+                <div class="prism-mcp-snippet-box">
+                  <div class="prism-mcp-snippet-head">
+                    <code>{inbound.endpointUrl}</code>
+                    <button
+                      type="button"
+                      class="prism-btn-mini prism-btn-inline-icon"
+                      onClick={() => {
+                        onCopyText(activeSnippet.snippet);
+                        setCopiedSnippet(true);
+                        setTimeout(() => setCopiedSnippet(false), 1400);
+                      }}
+                    >
+                      {copiedSnippet ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                      <span>
+                        {copiedSnippet ? t("mcp.copiedJson") : t("mcp.copyClientConfig")}
+                      </span>
+                    </button>
+                  </div>
+                  <div
+                    class="prism-mcp-client-tabs"
+                    role="tablist"
+                    aria-label={t("mcp.inboundClientTabsAria")}
                   >
-                    {copiedSnippet ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                    <span>
-                      {copiedSnippet ? t("mcp.copiedJson") : t("mcp.copyClientConfig")}
-                    </span>
-                  </button>
+                    {clientSnippets.map((client) => (
+                      <button
+                        key={client.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSnippet.id === client.id}
+                        class={`prism-mcp-client-tab ${
+                          activeSnippet.id === client.id ? "is-active" : ""
+                        }`}
+                        onClick={() => {
+                          setInboundClientTab(client.id);
+                          setCopiedSnippet(false);
+                        }}
+                      >
+                        {client.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div class="prism-mcp-client-hint">
+                    <span>{t("mcp.inboundClientTargetHint", { target: activeSnippet.targetHint })}</span>
+                  </div>
+                  <pre class="prism-note-preview-md">{activeSnippet.snippet}</pre>
                 </div>
-                <pre class="prism-note-preview-md">{inbound.clientConfigSnippet}</pre>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
 
@@ -990,6 +1062,108 @@ export function EcosystemSettings({
           </div>
         </div>
 
+        {/* 4. One-Click "Send to Web AI" Browser Handoff (Epic 22 — FR-22.3) */}
+        <div class="prism-settings-section" data-setting-id="mcp-web-ai">
+          <div class="prism-section-label">{t("webAi.settingsSection")}</div>
+          <div class="prism-appearance-card">
+            <div class="prism-index-status-head">
+              <div class="prism-index-model-meta">
+                <span class="prism-appearance-label">{t("webAi.settingsTitle")}</span>
+                <span class="prism-field-hint">{t("webAi.settingsDesc")}</span>
+              </div>
+              <label class="prism-toggle-inline">
+                <span class="prism-toggle-switch is-sm">
+                  <input
+                    type="checkbox"
+                    checked={webAiHandoff.enabled}
+                    onChange={(e) => {
+                      onSaveWebAiHandoffConfig?.({
+                        ...webAiHandoff,
+                        enabled: (e.currentTarget as HTMLInputElement).checked,
+                      });
+                    }}
+                  />
+                  <span class="prism-toggle-track" aria-hidden="true" />
+                </span>
+                <span>{webAiHandoff.enabled ? t("common.enabled") : t("common.disabled")}</span>
+              </label>
+            </div>
+
+            {webAiHandoff.enabled && (
+              <>
+                <div class="prism-webai-setting-row">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">{t("webAi.revealPdfLabel")}</span>
+                    <span class="prism-field-hint">{t("webAi.revealPdfHint")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={webAiHandoff.revealPdfInFinder}
+                        onChange={(e) => {
+                          onSaveWebAiHandoffConfig?.({
+                            ...webAiHandoff,
+                            revealPdfInFinder: (e.currentTarget as HTMLInputElement).checked,
+                          });
+                        }}
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+
+                <div class="prism-eco-grid">
+                  <label class="prism-field">
+                    <span class="prism-field-label">{t("webAi.customNameLabel")}</span>
+                    <input
+                      type="text"
+                      class="prism-input"
+                      placeholder={t("webAi.customNamePh")}
+                      value={effectiveWebAiCustomName}
+                      onInput={(e) =>
+                        setWebAiCustomName((e.currentTarget as HTMLInputElement).value)
+                      }
+                    />
+                  </label>
+                  <label class="prism-field">
+                    <span class="prism-field-label">{t("webAi.customUrlLabel")}</span>
+                    <input
+                      type="url"
+                      class="prism-input prism-input-mono"
+                      placeholder="https://perplexity.ai/?q={prompt}"
+                      value={effectiveWebAiCustomUrl}
+                      onInput={(e) => setWebAiCustomUrl((e.currentTarget as HTMLInputElement).value)}
+                    />
+                  </label>
+                </div>
+                <span class="prism-field-hint">{t("webAi.customUrlHint")}</span>
+
+                <div class="prism-form-actions">
+                  <button
+                    type="button"
+                    class="prism-btn-primary prism-btn-compact"
+                    onClick={() => {
+                      onSaveWebAiHandoffConfig?.({
+                        ...webAiHandoff,
+                        customName: effectiveWebAiCustomName.trim(),
+                        customUrl: effectiveWebAiCustomUrl.trim(),
+                      });
+                      setWebAiCustomName(null);
+                      setWebAiCustomUrl(null);
+                      setWebAiSavedHint(true);
+                      setTimeout(() => setWebAiSavedHint(false), 1600);
+                    }}
+                  >
+                    {webAiSavedHint ? t("common.saved") : t("webAi.saveCustomBtn")}
+                  </button>
+                  <span class="prism-field-hint">{t("webAi.privacyNote")}</span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
         {mcpDraft && (
           <div
             class="prism-settings-modal-backdrop"
@@ -1025,6 +1199,41 @@ export function EcosystemSettings({
 
               <form class="prism-settings-modal-form" onSubmit={handleSaveMcpForm}>
                 <div class="prism-settings-modal-body">
+                  {mcpDraft.isNew && (
+                    <div class="prism-mcp-presets-panel">
+                      <div class="prism-mcp-presets-head">
+                        <span class="prism-field-label">{t("mcp.presetsTitle")}</span>
+                        <span class="prism-field-hint">{t("mcp.presetsHint")}</span>
+                      </div>
+                      <div class="prism-mcp-presets-strip" role="group" aria-label={t("mcp.presetsTitle")}>
+                        {EXTERNAL_MCP_PRESETS.map((preset) => {
+                          const active = mcpDraft.selectedPresetId === preset.id;
+                          const badgeLabel =
+                            preset.category === "oauth_zero_config"
+                              ? t("mcp.presetBadgeOAuth")
+                              : preset.category === "oauth_custom"
+                                ? t("mcp.presetBadgeCustomOAuth")
+                                : t("mcp.presetBadgeStdio");
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              class={`prism-mcp-preset-chip ${active ? "is-active" : ""}`}
+                              onClick={() => applyPresetToMcpDraft(preset)}
+                            >
+                              <span class="prism-mcp-preset-name">{preset.name}</span>
+                              <span
+                                class={`prism-mcp-preset-badge is-${preset.category}`}
+                              >
+                                {badgeLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div class="prism-eco-grid">
                     <label class="prism-field">
                       <span class="prism-field-label">{t("mcp.serverName")}</span>
@@ -1197,7 +1406,10 @@ export function EcosystemSettings({
                           type="url"
                           class="prism-input prism-input-mono"
                           required
-                          placeholder="https://mcp.notion.com/mcp or http://127.0.0.1:8000/mcp"
+                          placeholder={
+                            mcpDraft.urlPlaceholder ||
+                            "https://mcp.notion.com/mcp or http://127.0.0.1:8000/mcp"
+                          }
                           value={mcpDraft.url}
                           onInput={(e) =>
                             setMcpDraft({
@@ -1309,7 +1521,13 @@ export function EcosystemSettings({
 
                               {mcpDraft.showOAuthAdvanced && (
                                 <div class="prism-mcp-oauth-adv-body">
-                                  <div class="prism-field">
+                                  <div
+                                    class={`prism-field ${
+                                      mcpDraft.highlightRedirectUri
+                                        ? "prism-oauth-redirect-highlight"
+                                        : ""
+                                    }`}
+                                  >
                                     <span class="prism-field-label">
                                       {t("mcp.oauthRedirectUriLabel")}
                                     </span>

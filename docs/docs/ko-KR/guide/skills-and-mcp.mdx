@@ -1,6 +1,6 @@
 ---
 title: 연구 스킬, 에이전트 도구, 학술 검색 및 MCP
-description: 23가지 내장 / 스킬 전체 목록, 이식 가능한 SKILL.md 작성법, 미리보기/승인/실행 취소가 지원되는 26가지 내장 Zotero 도구, 무키 학술 검색 및 양방향 MCP 설정을 안내합니다.
+description: 25가지 내장 / 스킬 전체 목록, 이식 가능한 SKILL.md 작성법, 미리보기/승인/실행 취소가 지원되는 26가지 내장 Zotero 도구, 무키 학술 검색 및 양방향 MCP 설정을 안내합니다.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,16 +9,17 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism은 Zotero 안에 통합된 완전한 연구 에이전트입니다. 재사용 가능한 `/` 워크플로우를 실행하고, API 키 없이 오픈 학술 색인을 검색하며, 실행 취소 가능한 안전한 Zotero 라이브러리 편집을 제안하고, **Model Context Protocol(MCP)**을 양방향으로 지원합니다.
 
-## 1. 내장 `/` 스킬 23종 전체 디렉터리
+## 1. 내장 `/` 스킬 25종 전체 디렉터리
 
-Prism 입력창에 **`/`**를 입력하면 모든 스킬을 탐색하고 실행할 수 있습니다(`↑` / `↓` 후 `Enter` 또는 `Tab`). 23가지 내장 스킬은 **Prism 설정 → 연구 스킬**에서 검색하거나 카테고리별로 필터링하고, 편집하거나 개별적으로 켜고 끌 수 있습니다.
+Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면 모든 스킬을 탐색하고 실행할 수 있습니다(`↑` / `↓` 후 `Enter` 또는 `Tab`). 25가지 내장 스킬은 **Prism 설정 → 연구 스킬**에서 검색하거나 카테고리별로 필터링하고, 편집하거나 개별적으로 켜고 끌 수 있습니다.
 
-### 읽기 (8종)
+### 읽기 (9종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper (논문 요약) | 연구 질문, 가설, 방법론, 정량 결과, 한계점, 인용 가이드를 인용 근거와 함께 구조화 요약 |
 | `/compare` | Compare Papers (논문 비교) | 첨부된 논문 2편 이상의 비교표와 합의점, 모순점, 미해결 연구 공백 종합 |
 | `/explain` | Explain Passage, Equation, or Figure (구절·수식·그림 설명) | 난해한 본문, LaTeX 수식 또는 그림을 직관적으로 해설(시각 차트는 `view_paper_pages` 활용) |
+| `/xray` | 수식·그림 X-Ray 렌즈 | 검증된 `[p. N]` PDF 점프가 연결된 대화형 KaTeX 기호 인스펙터, 번호가 매겨진 그림 핀, 시각 미리보기 확장 및 원클릭 Python 시뮬레이션 |
 | `/peer-review` | Peer Review & Critical Audit (피어 리뷰 및 비판적 감사) | 가정, 베이스라인, 어블레이션, 재현성을 검토하는 NeurIPS/Nature 수준의 엄격한 심사 비평 |
 | `/checklist` | Reading Checklist Skim (읽기 체크리스트 속독) | 4대 핵심(질문, 방법/데이터, 대표 결과, 주의점)을 빠르게 파악하고 네이티브 PDF 하이라이트 4–8개 제안 |
 | `/relate` | Relate Paper to My Research (내 연구와의 연관성) | 연구 페르소나 및 기존 Zotero 라이브러리와 논문을 연결하고 일치·충돌 지점 정리 |
@@ -32,9 +33,10 @@ Prism 입력창에 **`/`**를 입력하면 모든 스킬을 탐색하고 실행�
 | `/annotate` | Targeted PDF Annotations (맞춤형 PDF 주석) | 사용자 지정 기준에 맞는 구절을 찾아 메모와 태그가 달린 하이라이트 또는 밑줄 제안 |
 | `/find-annotations` | Search & Synthesize Highlights (하이라이트 검색 및 종합) | 논문, 컬렉션 또는 라이브러리 전체의 저장된 하이라이트, 밑줄, 이미지 캡처, 메모를 검색·종합 |
 
-### 작성 (6종)
+### 작성 (7종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
+| `/highlights-outline` | Highlights to Research Outline (하이라이트로 연구 개요 생성) | 저장된 Zotero PDF 하이라이트, 밑줄, 여백 메모를 주제별로 묶고 모순점을 표시하며 클릭 가능한 `zotero://open-pdf/...` 링크를 유지 |
 | `/lit-review` | Literature Review Synthesis (문헌 고찰 종합) | 합의점, 충돌점, 연구 공백을 클릭 가능한 인용과 함께 주제별 문헌 리뷰로 종합 |
 | `/extract-table` | Extract Comparison Table (비교표 추출) | 셀마다 페이지 인용이 달린 근거 연결 Markdown 비교 매트릭스를 채팅에 바로 생성 |
 | `/create-note` | Create Cited Zotero Note (인용 Zotero 노트 작성) | 인용과 LaTeX 수식이 포함된 구조화 하위 또는 독립 Zotero 노트 초안 작성 및 제안 |
@@ -159,36 +161,46 @@ Prism은 별도의 Node/Python 사이드카 프로세스 없이 Zotero 내장 HT
 | **`추가 허용 (+ 노트 생성)`** | **12개 도구** (읽기 전용 + `create_note`) | 확인 대화 상자 없이 외부 에이전트가 새 Zotero 노트를 저장하도록 허용 |
 | **`승인 요청`** | **16개 도구** (추가 허용 + `edit_note`, `manage_tags`, `assign_collections`, `update_metadata`) | 라이브러리를 변경하는 모든 호출마다 Zotero 네이티브 확인 대화 상자 표시 |
 
-#### 클라이언트 설정 스니펫 (Claude Code / Cursor / Codex / Antigravity)
-**설정 → MCP 및 웹 검색**에서 아래 JSON을 복사해 클라이언트의 MCP 설정에 붙여넣으세요:
+#### 5탭 데스크톱 클라이언트 설정 스니펫 (`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`)
+**설정 → MCP 및 웹 검색**에서 서버를 활성화하면, Prism은 활성 루프백 URL(`http://127.0.0.1:23119/prism/mcp`)을 가리키는 주요 구독형 데스크톱·CLI 에이전트 5종용 복사 가능 설정 탭을 즉시 생성합니다:
+- **Claude Desktop** (`npx -y mcp-remote`를 사용하는 `claude_desktop_config.json`)
+- **Claude Code** (`claude mcp add --transport http zotero-prism …`)
+- **Cursor** (`.cursor/mcp.json` 네이티브 `streamable-http` 설정)
+- **OpenAI Codex** (`codex mcp add` CLI + `~/.codex/config.toml`)
+- **Gemini CLI** (`~/.gemini/settings.json` `httpUrl` 설정)
 
-```json
-{
-  "mcpServers": {
-    "zotero-prism": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:23119/prism/mcp"
-    }
-  }
-}
-```
+### B. 외부 MCP 클라이언트 (빠른 템플릿, OAuth 2.1 및 채팅 내 재연결)
 
-### B. 외부 MCP 클라이언트 (외부 도구를 Prism에 연결)
+**설정 → MCP 및 웹 검색 → 외부 MCP 서버 → MCP 서버 추가**를 통해 Notion 워크스페이스, TickTick/Linear 작업 보드, Figma 디자인, Obsidian 보관함, Sentry, Cloudflare, GitHub 또는 연구실 API 등을 Prism에 연결할 수 있습니다:
 
-**설정 → MCP 및 웹 검색 → 외부 MCP 서버 → MCP 서버 추가**를 통해 Notion 워크스페이스, TickTick/Linear 작업 보드, Obsidian 보관함, Python 샌드박스, 연구실 데이터베이스, 기관 API 등을 Prism에 연결할 수 있습니다:
-
+- **빠른 템플릿 프리셋 갤러리:** **외부 MCP 서버 추가** 모달 상단에서 엄선된 템플릿을 클릭하면 URL, 인증 방식, 권한 범위 또는 Stdio 명령어가 깔끔하게 자동 입력됩니다(모든 필드는 자유롭게 수정 가능):
+  - **설정 불필요 OAuth 2.1:** **Notion** (`https://mcp.notion.com/mcp`), **Linear** (`https://mcp.linear.app/mcp`), **Figma** (`https://mcp.figma.com/mcp`), **Sentry**, **Cloudflare**, **Atlassian**.
+  - **사용자 지정 OAuth 2.0 / 2.1 앱 템플릿:** **TickTick**(`https://ticktick.com/oauth/authorize`, `https://ticktick.com/oauth/token`, `tasks:read tasks:write`를 자동 입력하고 고급 OAuth 옵션을 자동으로 펼치며 복사 가능한 루프백 리디렉션 URI를 강조 표시) 및 **GitHub**.
+  - **로컬 Stdio 템플릿:** **Filesystem / Obsidian 보관함** (`npx -y @modelcontextprotocol/server-filesystem <path>`).
 - **OAuth 2.1 브라우저 로그인 및 계정 연동 (`Streamable HTTP / SSE`):**
-  - **인증 방식**에서 **`OAuth 2.1 (브라우저 로그인)`**을 선택하고 서버의 HTTPS MCP URL(예: `https://mcp.notion.com/mcp`, `https://mcp.linear.app/mcp` 또는 원격 OAuth MCP 게이트웨이)을 입력한 뒤 **`저장 후 브라우저로 로그인`**을 클릭합니다.
+  - **인증 방식**에서 **`OAuth 2.1 (브라우저 로그인)`**을 선택하고 **빠른 템플릿**을 고르거나 서버의 HTTPS MCP URL을 입력한 뒤 **`저장 후 브라우저로 로그인`**을 클릭합니다.
   - Prism은 서버의 인증 엔드포인트(**RFC 9728** Protected Resource Metadata + **RFC 8414** / OpenID Connect Authorization Server Metadata)를 자동으로 탐색하고, 지원되는 경우 **RFC 7591** 동적 클라이언트 등록(Dynamic Client Registration)을 수행한 뒤 **PKCE (`S256`)** 및 일회용 암호화 `state` 매개변수와 함께 기본 브라우저에서 공식 인증 페이지를 엽니다. Zotero 내장 루프백 콜백 **`http://127.0.0.1:23119/prism/mcp/oauth/callback`**으로 리디렉션을 수신하면 암호화된 액세스/리프레시 토큰을 Zotero 로그인 관리자에 로컬 저장하고 즉시 도구 탐색을 실행합니다.
-  - **사용자 지정 / DCR 미지원 OAuth 앱 (예: TickTick, GitHub, 사내 게이트웨이):** **`고급 OAuth 옵션 (선택 사항)`**을 펼쳐 정확한 루프백 **콜백 / 리디렉션 URI**를 복사하고, `.well-known` 메타데이터를 제공하지 않는 서비스의 경우 사전 등록된 **Client ID**, OS 암호화된 **Client Secret**, **권한 범위 Scopes**, 그리고 수동 **Authorization URL** / **Token URL**을 선택적으로 지정할 수 있습니다.
-  - **자동 토큰 갱신 및 401 감지:** Prism은 도구 호출 전 만료 예정인 액세스 토큰을 조용히 갱신하고, HTTP `401` 응답 시 자동으로 1회 재시도합니다. OAuth 인증을 요구하는 서버 카드에는 원클릭 **`브라우저로 로그인`** 버튼이 표시되며, **`로그인 취소`**, **`브라우저에서 다시 연결`**, **`로그아웃`** 제어도 함께 제공됩니다.
+  - **사용자 지정 / DCR 미지원 OAuth 앱 (예: TickTick, GitHub, 사내 게이트웨이):** **`고급 OAuth 옵션 (선택 사항)`**을 펼쳐 강조 표시된 루프백 **콜백 / 리디렉션 URI**를 복사하고, 사전 등록된 **Client ID**, OS 암호화된 **Client Secret**, **권한 범위 Scopes**, 그리고 수동 **Authorization URL** / **Token URL**을 선택적으로 지정할 수 있습니다.
+  - **채팅 내 OAuth 재연결 및 자동 재시도:** Prism은 도구 호출 전 만료 예정인 액세스 토큰을 조용히 갱신하고, HTTP `401` 응답 시 자동으로 1회 재시도합니다. 대화 도중 원격 OAuth 세션이 만료되거나 해제되면 사이드바 메시지 안에 원클릭 **`{server} 로그인`** 재연결 배너가 바로 표시되며, 대화를 벗어나지 않고도 브라우저 로그인을 실행해 재연결 즉시 해당 턴을 자동으로 다시 시도합니다.
 - **Bearer 토큰 / 로컬 HTTP 전송:** 정적 API 토큰(Zotero 로그인 관리자에 OS 암호화 저장)이나 인증이 필요 없는 로컬 엔드포인트를 연결하려면 **인증 방식**을 **`Bearer 토큰 / 인증 없음`**으로 전환하고, 필요에 따라 사용자 지정 HTTP 헤더(`Header: Value`)를 입력합니다. `Mcp-Session-Id`를 자동 추적하고 만료된 세션을 자동 복구합니다(타임아웃 `20초`).
 - **로컬 Stdio 하위 프로세스 전송:** Gecko의 `Subprocess.sys.mjs`로 **실행 명령어**, **인수**, **`KEY=VALUE` 환경 변수**를 지정해 데스크톱 MCP 바이너리를 직접 실행합니다(타임아웃 `20초`).
 - **동기화 및 슬래시 호출:** **`테스트 및 도구 동기화`**를 클릭해 도구를 탐색하고 재시작 후에도 유지되도록 캐시합니다(도구 이름은 `mcp_<server>_<tool>` 형식). 활성화된 서버는 입력창의 `/` 메뉴에 **`/<server>`**(스킬 슬러그와 이름이 겹치면 `/mcp-<slug>`)로 즉시 나타나며, 전송 시 필요에 따라 도구를 자동 탐색할 수도 있습니다.
 - **서버별 도구 권한 (`읽기 및 쓰기`):** 서버 설정 모달에서 **`읽기 도구`**와 **`쓰기 도구`**에 대해 각각 독립적으로 **`승인 필요`** *(기본값)* 또는 **`자동 실행`**을 설정할 수 있으며, 서버 카드에 `읽기: 승인/자동`, `쓰기: 승인/자동` 배지로 표시됩니다.
+- **스마트 지연 MCP 도구 로딩 (`load_mcp_tools`):** Notion(70개 이상 도구) 같은 대규모 외부 MCP 서버가 연결되어 있더라도 현재 대화에서 언급되지 않은 서버는 경량 `load_mcp_tools` 메타 도구 뒤로 자동 지연하고 JSON 스키마를 압축하여 일반 정독 채팅의 응답 속도를 유지하며, `/<server>` 호출이나 에이전트 필요 시 즉시 불러옵니다.
 
 <DocScreenshot
   name="configure-local-remote-MCP"
   title="설정 — 내장 로컬 MCP 서버 및 외부 MCP 서버"
-  caption="4가지 권한 모드로 루프백 전용 Zotero MCP 서버를 활성화하고, 서버별 읽기/쓰기 권한을 지정해 외부 HTTP 또는 Stdio MCP 서버를 연결합니다."
+  caption="5탭 클라이언트 설정 스니펫과 함께 4가지 권한 모드로 루프백 전용 Zotero MCP 서버를 활성화하고, 빠른 템플릿 및 OAuth 2.1로 외부 HTTP 또는 Stdio MCP 서버를 연결합니다."
 />
+
+## 6. 웹 AI 브라우저 원클릭 전달 ("웹 AI에서 열기")
+
+**ChatGPT Plus**, **Claude Pro**, **Google AI Pro**를 구독 중이거나 Open WebUI 같은 자체 호스팅 브라우저 채팅을 사용하고 있으며, 내장 웹뷰의 CAPTCHA나 이용약관 우회 없이 Zotero 논문과 PDF 발췌 구절을 로그인된 기본 브라우저로 바로 보내고 싶다면 **설정 → MCP 및 웹 검색**에서 **웹 AI 브라우저 원클릭 전달**을 활성화하세요:
+
+- **3가지 진입점:**
+  1. **Prism 사이드바 헤더:** **웹 AI에서 열기** 버튼을 클릭해 현재 논문, `@`로 멘션한 논문, 작성 중인 입력창 초안을 **ChatGPT**, **Claude**, **Gemini** 또는 선택적으로 설정한 **사용자 지정 웹 AI URL**로 전송합니다.
+  2. **Zotero 리더 텍스트 선택 팝업:** PDF에서 텍스트를 드래그해 선택한 뒤 **`웹 AI에서 열기 ▾`**을 클릭해 대상을 고르면 인용 구절 + 페이지 번호 + 논문 메타데이터가 함께 전달됩니다.
+  3. **Zotero 라이브러리 우클릭 메뉴:** 항목 1–8개 선택 후 우클릭 → **`Prism 작업 ▸ 웹 AI에서 열기 ▸ ChatGPT / Claude / Gemini / 사용자 지정`**.
+- **클립보드 복사 + 선택적 PDF 파일 표시:** 깔끔하게 정리된 전체 Markdown 프롬프트 묶음을 클립보드에 복사하고, 지원하는 서비스에서는 쿼리 URL을 미리 채우며(`chatgpt.com/?q=…`, `claude.ai/new?q=…` 또는 사용자 지정 URL의 `{prompt}`), 옵션에 따라 한 번의 드래그로 업로드할 수 있도록 **Finder / 파일 탐색기**에서 첨부 PDF를 강조 표시한 뒤 실제 기본 브라우저를 엽니다.
+- **실패 시 차단(Fail-Closed) 개인정보 보호:** 클립보드에 쓰거나 파일을 표시하거나 브라우저를 열기 전에 **로컬 전용 개인정보 보호 가드레일**을 엄격히 먼저 평가합니다—보호 대상 항목은 외부 웹 AI 사이트로 절대 유출되지 않습니다(단, 로컬 `localhost` / `127.0.0.1` 사용자 지정 웹 AI URL은 허용됩니다).

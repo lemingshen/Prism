@@ -1,6 +1,6 @@
 ---
 title: 科研技能、智能体工具、学术检索与双向 MCP
-description: 完整收录全部 23 项内置 / 科研技能、可移植 SKILL.md 编写规范、26 项内置 Zotero 工具的「预览 → 审批 → 执行 + 撤销」安全机制、免密钥学术检索以及双向 MCP 配置。
+description: 完整收录全部 25 项内置 / 科研技能、可移植 SKILL.md 编写规范、26 项内置 Zotero 工具的「预览 → 审批 → 执行 + 撤销」安全机制、免密钥学术检索以及双向 MCP 配置。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,16 +9,17 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键调用可复用的 `/` 科研工作流、免 API 密钥检索开放学术数据库、以可原子化撤销的安全方式整理你的文献库，并全面支持双向 **模型上下文协议（MCP）**。
 
-## 1. 全部 23 项内置 `/` 科研技能完整目录
+## 1. 全部 25 项内置 `/` 科研技能完整目录
 
-在 Prism 对话输入框中输入 **`/`** 即可浏览并启动任意技能（使用 `↑` / `↓` 与 `Enter` 或 `Tab` 选取）。全部 23 项内置技能均可在 **Prism 设置 → 科研技能** 中按关键词搜索、按分类筛选、编辑微调或单独开关。
+在 Prism 对话输入框中输入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可浏览并启动任意技能（使用 `↑` / `↓` 与 `Enter` 或 `Tab` 选取）。全部 25 项内置技能均可在 **Prism 设置 → 科研技能** 中按关键词搜索、按分类筛选、编辑微调或单独开关。
 
-### 精读理解（8 项技能）
+### 精读理解（9 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper（论文结构化总结） | 生成带可点击页码引用的结构化总览（研究问题、核心假设、方法、定量结果、局限性与引用建议） |
 | `/compare` | Compare Papers（多篇论文对比） | 围绕 2 篇及以上已附加文献生成横向对比表，并梳理共识、分歧与研究空白 |
 | `/explain` | Explain Passage, Equation, or Figure（段落/公式/图表精解） | 通俗透彻地拆解晦涩段落、LaTeX 公式或视觉图表（遇到视觉图表时自动调用 `view_paper_pages`） |
+| `/xray` | 公式与图表 X-Ray 透视镜 | 交互式 KaTeX 符号拆解（跨前文页面溯源并经核验 `[p. N]` 跳转）、图表编号交互锚点、视觉预览分栏展开与一键 Python 模拟 |
 | `/peer-review` | Peer Review & Critical Audit（顶级会议/期刊审稿批判） | 按 NeurIPS / Nature 审稿标准严格审查核心假设、基线对照、消融实验与可复现性 |
 | `/checklist` | Reading Checklist Skim（清单式速读） | 按 4 大核心目标（问题、方法/数据、核心结论、局限）快速通读，并预生成 4–8 条原生 PDF 高亮提案 |
 | `/relate` | Relate Paper to My Research（关联我的研究与文献库） | 结合你的科研人设与现有 Zotero 文献库，定位该论文与你已有研究的呼应与冲突 |
@@ -32,9 +33,10 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/annotate` | Targeted PDF Annotations（按条件定向批注） | 按你指定的筛选条件定位目标段落，并生成附批注与标签的高亮或下划线提案 |
 | `/find-annotations` | Search & Synthesize Highlights（检索与汇总批注） | 跨单篇论文、分类或全库检索并归纳你已保存的高亮、下划线、框选截图与批注评论 |
 
-### 学术写作（6 项技能）
+### 学术写作（7 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
+| `/highlights-outline` | Highlights to Research Outline（高亮批注生成研究大纲） | 按主题聚类你保存的 Zotero PDF 高亮、下划线与页边批注，标出观点矛盾，并保留可点击的 `zotero://open-pdf/...` 跳转链接 |
 | `/lit-review` | Literature Review Synthesis（主题式文献综述） | 按主题梳理多篇文献的共识、分歧与未解空白，附带可点击页码引用 |
 | `/extract-table` | Extract Comparison Table（提取对比表格） | 在对话中直接构建证据溯源的 Markdown 对比矩阵，每个单元格标注页码引用 |
 | `/create-note` | Create Cited Zotero Note（生成带引用 Zotero 笔记） | 起草并提议创建包含可点击引用与 LaTeX 公式的结构化子笔记或独立笔记 |
@@ -159,36 +161,46 @@ Prism 直接在 Zotero 内置 HTTP 服务器中嵌入了轻量级 Streamable HTT
 | **`增补模式（+ 新建笔记）`** | **12 项工具**（只读模式 + `create_note`） | 允许外部智能体无需弹窗直接创建新的 Zotero 笔记 |
 | **`需弹窗审批`** | **16 项工具**（增补模式 + `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | 任何写入操作在修改文献库前均会弹出 Zotero 原生确认对话框 |
 
-#### 客户端配置示例（Claude Code / Cursor / Codex / Antigravity）
-在 **Prism 设置 → MCP 与联网** 中一键复制以下 JSON 并粘贴至你的外部 MCP 客户端配置：
+#### 五大桌面与命令行客户端一键配置代码段（`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`）
+在 **Prism 设置 → MCP 与联网** 中启用本地 MCP 服务后，Prism 会自动为以下 5 款主流订阅制桌面与 CLI 智能体生成指向当前回环地址（`http://127.0.0.1:23119/prism/mcp`）的可直接复制配置标签页：
+- **Claude Desktop**（通过 `npx -y mcp-remote` 写入 `claude_desktop_config.json`）
+- **Claude Code**（`claude mcp add --transport http zotero-prism …`）
+- **Cursor**（`.cursor/mcp.json` 原生 `streamable-http` 配置）
+- **OpenAI Codex**（`codex mcp add` 命令行 + `~/.codex/config.toml`）
+- **Gemini CLI**（`~/.gemini/settings.json` 中的 `httpUrl` 配置）
 
-```json
-{
-  "mcpServers": {
-    "zotero-prism": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:23119/prism/mcp"
-    }
-  }
-}
-```
+### B. 外部 MCP 客户端（快捷模板、OAuth 2.1 与对话内重连）
 
-### B. 外部 MCP 客户端（出站 — 将外部工具接入 Prism）
+前往 **Prism 设置 → MCP 与联网 → 外部 MCP 服务器 → 添加 MCP 服务器**，即可让 Prism 接入 Notion 工作区、滴答清单（TickTick）/ Linear 任务看板、Figma 设计稿、Obsidian 笔记库、Sentry、Cloudflare、GitHub 或实验室内部 API：
 
-前往 **Prism 设置 → MCP 与联网 → 外部 MCP 服务器 → 添加 MCP 服务器**，即可让 Prism 连接 Notion 工作区、滴答清单（TickTick）/ Linear 任务看板、Obsidian 笔记库、Python 代码沙箱、实验室数据库或机构内部 API：
-
+- **快捷模板预设库：** 在 **添加外部 MCP 服务器** 弹窗顶部，点击任意精选 **`快捷模板`** 即可干净预填接口地址、认证方式、权限范围或 Stdio 命令（所有字段均保持自由可编辑）：
+  - **零配置 OAuth 2.1：** **Notion**（`https://mcp.notion.com/mcp`）、**Linear**（`https://mcp.linear.app/mcp`）、**Figma**（`https://mcp.figma.com/mcp`）、**Sentry**、**Cloudflare**、**Atlassian**。
+  - **自定义 OAuth 2.0 / 2.1 应用模板：** **滴答清单（TickTick）**（自动预填 `https://ticktick.com/oauth/authorize`、`https://ticktick.com/oauth/token`、`tasks:read tasks:write`，自动展开「高级 OAuth 选项」并高亮展示可复制的本地回环重定向 URI）以及 **GitHub**。
+  - **本地 Stdio 模板：** **Filesystem / Obsidian 笔记库**（`npx -y @modelcontextprotocol/server-filesystem <path>`）。
 - **OAuth 2.1 浏览器授权登录与绑定（`Streamable HTTP / SSE`）：**
-  - 在 **认证方式** 下选择 **`OAuth 2.1（浏览器授权登录）`**，输入服务器的 HTTPS MCP 地址（例如 `https://mcp.notion.com/mcp`、`https://mcp.linear.app/mcp` 或其他远程 OAuth MCP 网关），然后点击 **`保存并前往浏览器授权`**。
+  - 在 **认证方式** 下选择 **`OAuth 2.1（浏览器授权登录）`**，点选一个 **快捷模板** 或输入你的 HTTPS MCP 地址，然后点击 **`保存并前往浏览器授权`**。
   - Prism 会自动发现服务器的授权端点（**RFC 9728** 受保护资源元数据 + **RFC 8414** / OpenID Connect 授权服务器元数据），在服务支持时自动执行 **RFC 7591** 动态客户端注册（DCR），使用 **PKCE（`S256`）** 与一次性加密 `state` 参数在默认浏览器中打开官方授权页，通过 Zotero 内置本地回环回调地址 **`http://127.0.0.1:23119/prism/mcp/oauth/callback`** 接收重定向，将加密的访问令牌与刷新令牌保存在本机 Zotero 密码管理器中，并立即执行工具探测。
-  - **自定义 / 非 DCR 的 OAuth 应用（如滴答清单 / TickTick、GitHub、内部网关）：** 展开 **`高级 OAuth 选项（可选）`** 复制精确的本地回环 **回调 / 重定向 URI**，并按需填写预注册的 **Client ID**、由本机操作系统加密存储的 **Client Secret**、**权限范围 Scopes**，以及面向未公开 `.well-known` 元数据服务的手动 **Authorization URL** / **Token URL** 覆盖项。
-  - **令牌自动刷新与 401 自动检测：** Prism 会在工具调用前静默刷新即将过期的访问令牌、在遇到 HTTP `401` 时自动重试一次，并在任意需要 OAuth 授权的服务器卡片上直接展示一键 **`浏览器授权登录`** 按钮——同时提供 **`取消授权`**、**`重新浏览器授权`** 与 **`退出绑定`** 控制按钮。
+  - **自定义 / 非 DCR 的 OAuth 应用（如滴答清单 / TickTick、GitHub、内部网关）：** 展开 **`高级 OAuth 选项（可选）`** 复制高亮显示的本地回环 **回调 / 重定向 URI**，并按需填写预注册的 **Client ID**、由本机操作系统加密存储的 **Client Secret**、**权限范围 Scopes**，以及手动 **Authorization URL** / **Token URL** 覆盖项。
+  - **对话内 OAuth 重连与自动重试：** Prism 会在工具调用前静默刷新即将过期的访问令牌，并在遇到 HTTP `401` 时自动重试一次。若远端 OAuth 会话在对话中途过期或被撤销，Prism 会直接在侧边栏消息内渲染一键 **`登录 {server}`** 重连横幅——点击即可拉起浏览器重新授权，完成后立即自动重试当前对话轮次，全程无需离开当前对话。
 - **Bearer 令牌 / 本地 HTTP 传输：** 将 **认证方式** 切换为 **`Bearer 令牌 / 无认证`** 即可使用静态 API 令牌（由 Zotero 密码管理器本地加密保存）或免认证本地端点，并支持可选自定义 HTTP 请求头（每行一条 `Header: Value`）。自动维护 `Mcp-Session-Id` 并在会话过期时自动重连恢复（超时时间 `20s`）。
 - **本地 Stdio（桌面子进程）传输：** 通过 Gecko 原生 `Subprocess.sys.mjs` 直接拉起本地命令行 MCP 服务，支持配置 **可执行命令**、**启动参数** 及 **`KEY=VALUE` 环境变量**（超时时间 `20s`）。
 - **同步与斜杠调用：** 点击 **`测试并同步工具`** 即可探测并持久化缓存该服务器的工具列表（以 `mcp_<server>_<tool>` 命名空间隔离）。已启用的外部 MCP 服务器会立即以 **`/<server>`** 形式出现在输入框的 `/` 菜单中（若名称与已有技能指令冲突，自动使用 `/mcp-<slug>`），且支持在发送时按需自动探测工具。
 - **逐服务器独立工具权限（`读取与写入`）：** 在服务器配置弹窗内，可分别为 **`读取类工具`** 与 **`写入类工具`** 独立切换 **`需审批`** *（默认）* 或 **`自动执行`**（服务器卡片上会以 `读取：需审批/自动`、`写入：需审批/自动` 徽标清晰展示）。
+- **外部 MCP 工具智能延迟加载（`load_mcp_tools`）：** 启用包含大量工具的外部 MCP 服务（例如含 70+ 工具的 Notion）时，Prism 会自动将当前轮次未提及的外部工具收敛到轻量级 `load_mcp_tools` 元工具背后并精简冗余 JSON Schema，确保日常精读对话极速响应；调用 `/<server>` 或智能体需要时可即时按需加载。
 
 <DocScreenshot
   name="configure-local-remote-MCP"
   title="设置 — 内置本地 MCP 服务与外部 MCP 服务器"
-  caption="在同一页面切换仅本地回环访问的 Zotero MCP 四档权限模式，并管理外部 HTTP / Stdio MCP 服务器及其逐服务器读取/写入权限。"
+  caption="在四档权限模式间切换仅本地回环访问的 Zotero MCP 服务并复制五大客户端配置代码段，通过快捷模板与 OAuth 2.1 接入外部 HTTP / Stdio MCP 服务器。"
 />
+
+## 6. 一键发送至网页 AI（浏览器无缝联动）
+
+如果你订阅了 **ChatGPT Plus**、**Claude Pro** 或 **Google AI Pro**（或自托管了 Open WebUI 等网页端对话工具），希望将 Zotero 论文或 PDF 选段直接发送至已登录的默认浏览器——无需内嵌网页验证码，也不做任何绕过服务条款的侵入操作——可在 **Prism 设置 → MCP 与联网** 中开启 **一键发送至网页 AI**：
+
+- **三大快捷入口：**
+  1. **Prism 侧边栏顶部工具栏：** 点击 **在网页 AI 中打开** 按钮，即可将当前活跃论文、`@` 引用的论文及输入框当前草稿发送至 **ChatGPT**、**Claude**、**Gemini** 或可选的 **自定义网页 AI 网址**。
+  2. **Zotero 阅读器划词弹窗：** 在 PDF 中选中任意文本后点击 **`在网页 AI 中打开 ▾`**，选择目标平台即可发送该引用段落、页码及论文元数据。
+  3. **Zotero 文献库右键菜单：** 选中 1–8 篇文献并右键 → **`Prism 快捷操作 ▸ 在网页 AI 中打开 ▸ ChatGPT / Claude / Gemini / 自定义`**。
+- **剪贴板复制 + 可选 PDF 文件定位：** 自动将格式整洁的完整 Markdown 提示词复制到剪贴板，在支持的平台上自动填充查询参数（`chatgpt.com/?q=…`、`claude.ai/new?q=…` 或自定义网址中的 `{prompt}`），可选在 **访达 / 文件资源管理器** 中高亮定位本地 PDF 附件方便一键拖拽上传，随后打开你的真实默认浏览器。
+- **Fail-Closed 隐私保护：** 在写入剪贴板、定位本地文件或打开浏览器前，会严格校验 **纯本地隐私护栏**——受保护文献绝不会被泄露至外部网页 AI 站点（指向本机 `localhost` / `127.0.0.1` 的自定义网页 AI 网址仍正常放行）。

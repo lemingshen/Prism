@@ -337,6 +337,8 @@ export function applyFailedStreamToStore(
     ...node,
     parts: stream.text ? withMarkdownText(node.parts, stream.text) : node.parts,
     reasoning: stream.reasoning || node.reasoning,
+    reasoningDurationMs:
+      stream.accumulatedReasoningMs > 0 ? stream.accumulatedReasoningMs : node.reasoningDurationMs,
     error: failure.error,
     errorCode: failure.code,
     errorAction: failure.action,

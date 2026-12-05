@@ -1,0 +1,108 @@
+---
+title: Paper-to-Slides & Journal Club Studio
+description: Standalone 16:9 presentation component for Zotero with in-studio library search, Audience Tone & Visual Density calibration, interactive Plan-First Storyboard approval, 12 academic layouts (incl. native Vector Data Charts), 6 editorial themes + 8 custom brand accents, true 960×540 WYSIWYG scaling, PPTEval visual-balance telemetry, autonomous tool-using Deck Agent, Light-Table Grid Sorter, Keynote-style Presenter View, and 100% offline native OMML .pptx / Beamer / Marp / Talk Script exports.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Paper-to-Slides & Journal Club Studio
+
+**Prism Slides Studio** is a comprehensive, standalone 16:9 presentation workspace built directly into Zotero. Turn **1 to 5 Zotero papers** into publication-grade decks for lab group meetings, conference talks, or journal clubs—combining an interactive **Evidence Ledger → Storyboard Plan → Build → Critique** agent pipeline, **12 academic layouts** (including native offline **Vector Data Charts**), **6 editorial themes + 8 custom brand accent colors**, true **960×540 WYSIWYG scaling**, **PPTEval** visual-balance & overflow telemetry, an **autonomous tool-using Deck Studio Agent**, automatic PDF figure recognition, a Keynote-style **Presenter View**, and **100% offline** exports.
+
+:::tip End-to-End Offline Pipeline
+PDF text extraction, `Figure N` / `Table N` page rendering and cropping, PPTEval quality & pacing auditing, and `.pptx` / LaTeX Beamer / Marp / Talk Script exports all run **100% locally inside Zotero** with zero external document-conversion servers.
+:::
+
+## 1. Six Ways to Launch Slides Studio
+
+| Entry Point | Best Used For |
+| --- | --- |
+| **Zotero Menu Bar → `Tools → Open Prism Slides Studio`** | Open Slides Studio directly as an independent Zotero component without even opening the chat sidebar |
+| **Sidebar Toolbar → Presentation button** | Instant 1-click launch seeded with the currently open paper (and automatically includes any `@`-mentioned papers attached in your composer, up to 5) |
+| **`⌘K` / `Ctrl+K` Command Palette → `Paper-to-Slides Studio`** | Keyboard-first launch from anywhere in the sidebar |
+| **Library Right-Click → `Prism Actions ▸ Create Presentation Slides`** | Multi-select **1–5 papers** in your Zotero Library to build a comparative or single-paper deck |
+| **Contradiction & Consensus Radar → `Slides` button** | Turn multi-paper contradictions, consensus themes, and open questions into a Journal Club deck |
+| **Research Extraction Matrix → `Create Slides` button** | Seed a structured slide deck directly from extracted comparison table rows |
+
+## 2. Standalone Studio Home Hub, Presets, 6 Themes + 8 Brand Accents & 12 Layouts
+
+### Standalone Studio Home & Saved Decks Hub
+Opening Slides Studio lands you in a dedicated two-pane **Studio Hub**:
+- **In-Studio Zotero Library Paper Picker:** Click **`Search Library`** directly inside Slides Studio to search your entire Zotero library by title, author, or year and add or remove **1–5 source papers** without switching windows (or click **`Refresh`** to sync your current Zotero selection).
+- **Audience Tone & Visual Density Calibration:** Tailor narrative rigor with 4 **Audience Tones** (`Technical Experts`, `Broad Academic`, `Executive / Pitch`, `Critical Referee`) and 3 **Visual Density** profiles (`Visual & Minimal`, `Balanced Editorial`, `Detailed Technical`).
+- **Live-Fetched Studio Model & Reasoning Effort Selector:** Pick any configured provider's live-fetched model and choose your preferred **Reasoning Effort** (`Auto`, `Low`, `Medium`, `High`, `Max`) right in the studio hub—or switch live anytime from the editor topbar.
+- **Searchable Saved Decks Library:** Always visible alongside the creation panel—filter saved decks by title, check preset & theme previews, **reopen**, **duplicate**, or **delete** local decks in one click.
+
+### Talk Presets, 6 Editorial Themes + 8 Brand Accents & 12 Academic Layouts
+
+| Dimension | Built-In Options |
+| --- | --- |
+| **Talk Presets** | **5-Min Group Meeting** (6–8 slides · 5 min) · **15-Min Conference Talk** (12–16 slides · 15 min) · **Journal Club Critical Review** (10–12 slides · 20 min critical lens) |
+| **6 Themes + 8 Brand Accents** | **Academic Clean**, **Conference Indigo**, **Minimal Dark**, **Nature Editorial**, **Warm Keynote**, and **Slate Modern** — plus **8 Custom Brand/University Accent Swatches** (Theme Default, Oxford Cobalt, Cardinal Red, Botanical Teal, Royal Indigo, Terracotta, Imperial Plum, Luminous Sky) automatically harmonized across canvas, SVG charts, `.pptx`, Beamer, and Marp |
+| **12 Academic Layouts** | **`title`** (Cover) · **`section`** (Act/Chapter Divider) · **`bullets`** (Key Points) · **`split-figure`** (Figure + Analysis) · **`figure-full`** (Full-Width Exhibit) · **`two-column`** (Comparison) · **`metrics`** (Hero KPI Dashboard) · **`timeline`** (3–5 Stage Pipeline/Workflow) · **`chart`** (Native Vector Data Chart: Vertical/Grouped Bar, Horizontal Ranking Bar, or Trend/Scaling Line) · **`table`** (Highlighted Benchmark Matrix) · **`equation`** (Focal KaTeX Formula) · **`summary`** (Takeaways / Q&A) |
+| **Deck Language** | Follows your configured **Preferred Response Language** by default, or override per deck (`English`, `简体中文`, `繁體中文`, `日本語`, `한국어`, `Deutsch`, `Français`, `Español`) while keeping verbatim PDF quotes intact |
+
+<DocScreenshot
+  name="slides-studio-workspace"
+  title="Standalone Slides Studio Home Hub — Library Search, 6 Themes + 8 Brand Accents & Saved Decks"
+  caption="Search and pick 1–5 Zotero papers directly inside the studio, configure Talk Format Presets, 6 Editorial Themes + 8 Custom Brand Accents, Audience Tone & Visual Density, and manage your searchable Local Saved Slide Decks library."
+/>
+
+## 3. Deep Multi-Pass Agent & Interactive Plan-First Storyboard Review
+
+Rather than one-shot JSON generation, Slides Studio defaults to **Deep Studio Agent** (alongside **Fast Draft** for quick iteration) and adds an optional **Human-in-the-Loop Plan-First** workflow inspired by Gamma, Manus, and Paper2Slides:
+
+1. **Verified Evidence Ledger & Interactive Plan-First Storyboard Approval:** Pass 1 extracts a structured **Evidence Ledger** of exact metrics, baselines, equations, and `[p. N]` citations before drafting any slide. Enable **`Review Storyboard Plan before building`** to pause after Stage 3, edit the thesis, audience hook, assertion goals, layouts across all 12 types, figure assignments, or slide order—then click **`Build Slides from Storyboard`** to execute without re-extracting PDFs.
+2. **Grounded Craftsmanship Execution:** Executes the approved storyboard across all **12 native 16:9 layouts** (including quantitative **`chart`** slides rendered in crisp offline SVG and native `.pptx` vector bars) with declarative Assertion-Evidence headlines, hero KPI metrics, structured method pipelines, compact highlighted tables, clean KaTeX math, verbatim `[p. N]` PDF citations, and natural **Presenter Speaker Notes**.
+3. **Geometry-Aware Editorial Self-Critique & Surgical Refinement:** In **Deep Studio Agent** mode, Prism feeds deterministic **960×540 visual fill & overflow telemetry** plus **PPTEval** diagnostics into the reviewer pass—auditing overflow risk, underfilled slides, weak headlines, dense bullets, repetitive layouts, unused high-value figures, missing citations, and thin speaker notes, then surgically upgrading weak slides while preserving stable slide IDs.
+4. **PPTEval Scorecard, Talk Pacing & Inspectable Audit Modal:** Click the topbar **`Design XX/100`** badge anytime to inspect **Content / Design / Coherence** sub-scores, estimated talk duration vs. your preset target (`~14.2m / 15m`), actionable per-slide diagnostics with **1-click `Fix with Agent`** buttons, clickable storyboard blueprints, self-critique upgrades, and reasoning highlights.
+
+<DocScreenshot
+  name="slides-studio-agent-trace"
+  title="Deep Studio Agent — Live Multi-Pass Execution Trace"
+  caption="Track Deep Studio Agent in real time as it reads source papers, recognizes and crops PDF figures with Vision, plans the narrative storyboard, executes slides, runs editorial self-critique, and audits citations."
+/>
+
+## 4. Automatic Multi-Signal PDF Figure & Table Recognition
+
+Instead of manually screenshotting or dragging crop boxes around every plot and diagram:
+
+1. **Saved Zotero Area Crops First:** Prism automatically collects any existing Zotero PDF image/area annotations (`annotationType === "image"`) on your source paper(s).
+2. **Automatic Geometry + Ink Recognition & Tight Cropping:** Prism inspects each candidate PDF page offline using **three cooperating signals**—PDF operator-list raster/vector graphics coordinates, exact 1-column/2-column text & caption geometry (treating body prose as hard barriers), and chroma-aware canvas ink segmentation—to recognize and tightly crop full-width, single-column, multi-panel `(a)/(b)` figures and `booktabs` tables.
+3. **One-Click Page Auto-Detect & Split/Full Assign (`Figures` Tab):** Open the right-hand **`Figures`** tab anytime to assign any extracted figure as a **`Split`** (side-by-side) or **`Full`** (full-width exhibit) slide, or step to any PDF page and click **`Auto-Detect`** to click highlighted figure boxes directly (with optional **`Manual Fine-Tune Crop`**).
+
+<DocScreenshot
+  name="slides-studio-figure-detect"
+  title="Slides Studio — 960×540 WYSIWYG Editor, Visual Balance Bar & Saved/Auto-Detected Figures"
+  caption="Edit 960×540 WYSIWYG slides with the Floating Stage Quick-Bar (Balanced 76% & 1-click Polish Slide), Slides | Outline rail, saved & auto-detected paper figures (1-click Split / Full assign), clickable [p. N] citations, live Model/Theme switchers, and Presenter Speaker Notes."
+/>
+
+## 5. True 960×540 WYSIWYG Editor, Outline Rail, Grid Sorter & Keynote Presenter View
+
+- **True 960×540 (`1px = 1pt`) WYSIWYG Canvas & Floating Stage Bar:**
+  - **Pixel-Identical Proportional Scaling:** Every Filmstrip thumbnail, Grid Sorter card, Editor stage (at any zoom or window width), Next-Slide preview, and Fullscreen Presenter view scales a locked `960×540` editorial coordinate canvas (matching PowerPoint `13.333" × 7.5"` 1:1) with zero unexpected text reflow.
+  - **Floating Stage Contextual Quick-Bar:** Sits cleanly above the active slide with the slide number & layout badge, live **Visual Balance Pill** (`Balanced` / `Dense` / `Overflow Risk` / `Sparse` + fill percentage), and 1-click **`Polish Slide`**, Duplicate, Add Slide, and Delete controls.
+  - **Left Rail `Slides` | `Outline` Switcher & Light-Table Grid Sorter:** Toggle the left rail between scaled visual thumbnails and a scannable **Outline** view (showing full 2-line assertion headlines, speaking-time badges, and diagnostic dots)—with drag-and-drop reordering in Thumbnails, Outline, and Grid Sorter alike.
+  - **Direct-on-Canvas Inline Editing, Model Switcher & Global Undo/Redo (`⌘Z` / `⌘⇧Z`):** Click any headline, eyebrow, subtitle, bullet, or takeaway to edit directly on the canvas; live-switch **Model & Reasoning Effort** or **Theme + Custom Accent** right from the topbar; collapse/expand the **Speaker Notes & Pacing Dock**; and undo/redo across all manual and Agent edits.
+- **Right Studio Panel (`Agent` / `Content` / `Figures`):**
+  - **`Agent` (Autonomous Multi-Step Tool-Using Deck Agent):** Chat across multiple turns with a deck agent that can autonomously invoke real local PDF tools (up to 3 rounds per turn, shown via live **Tool Activity Pills**): **`inspect_pdf_pages`** (reads verbatim appendix/late PDF pages up to p. 80), **`detect_figures_on_page`** (auto-crops & registers new PDF figures straight into the deck mid-turn), and **`render_page_for_vision`** (visually inspects dense tables or plots). Includes 1-click **Quick Action Chips** (`Fix Slide N`, `Tighten bullets`, `Make chart`, `Upgrade layout`, `Polish notes`, `Polish deck`), clickable changed-slide diff chips, and per-turn **Undo**.
+  - **`Content` (Visual Layout Wireframe Picker & Chart Editor):** Pick visually from all **12 layout wireframes**, monitor the live **Visual Balance Meter**, review inline per-slide **Design Diagnostics** with 1-click **`Fix with Agent`**, and edit structured fields including the **Quantitative Chart Editor** (`bar` / `horizontal-bar` / `line`, series data, units, captions), **Pipeline/Timeline stages**, **Hero KPI Metrics**, tables, equations, and columns.
+- **Keynote-Style Presenter View:** Click **`Present`** for a full rehearsal and delivery console featuring a top progress rail, live **Rehearsal Timer** (`00:00 / 15:00` with Pause/Resume/Reset and over-time pacing alerts), toggleable split **Next-Slide Preview + Speaker Notes** (`N`), instant **Slide Grid Jumper (`G`)** for Q&A, and keyboard controls (`←` / `→` / `Space` / `T` / `N` / `G` / `Esc`).
+
+## 6. Native 100% Offline Exporters & `Save to Zotero`
+
+| Export Option | What It Produces | Best For |
+| --- | --- | --- |
+| **PowerPoint (`.pptx`)** | Pure-TypeScript 16:9 OOXML archive supporting all **12 layouts** & **6 themes + custom brand accents**, with **native editable Office Math (OMML)** equations, **native vector bar/horizontal-bar charts** with value callouts & legends, timeline stage cards, hero KPI dashboards, highlighted `<a:tbl>` tables, full/split embedded PNG/JPEG figures, citation footers, and linked **Presenter View Speaker Notes** | Microsoft PowerPoint, Apple Keynote, Google Slides, LibreOffice Impress |
+| **LaTeX Beamer Bundle (`.zip`)** | Complete ready-to-compile archive containing `slides.tex` (`\documentclass[aspectratio=169,11pt]{beamer}`), harmonized custom accent `\definecolor{prismAccent}`, `booktabs` chart & benchmark tables, `references.bib` (Better BibTeX citekeys & `\cite[p.~N]{citekey}`), `\note{...}` speaker notes, and `figures/*.png` | Overleaf, local `pdflatex` / `xelatex` / `lualatex` |
+| **LaTeX Beamer Source (`.tex`)** | Standalone Beamer `.tex` source file matching all 6 theme palettes (+ custom accent) and 12 layouts | Drop-in integration into an existing LaTeX talk repo |
+| **Marp / Reveal.js (`.md`)** | Clean Markdown slide deck with embedded theme + custom accent CSS, structured chart tables, KaTeX math, inline data-URI figures, citation footers, and presenter comment notes | Marp CLI, VS Code Marp, Reveal.js, Obsidian Slides |
+| **Presenter Talk Script (`.md`)** | Timed rehearsal script with cumulative `[MM:SS – MM:SS]` timecodes per slide, target vs. estimated duration, speaker notes, key takeaways, and grounded `[p. N]` reference cues | Rehearsing conference talks, printing cue cards, or sharing verbal notes |
+| **`Save to Zotero`** | Attaches `.pptx` or Marp `.md` directly to your source Zotero paper via an inline **`Preview → Approve → Commit`** Approval Card with atomic **Undo** | Archiving presentation slides alongside the paper in Zotero |
+
+## 7. Fail-Closed Local-Only Privacy Guardrail
+
+Before extracting or transmitting paper text during storyboard planning, deck generation, or **Deck Studio Agent** chat, Prism evaluates your **Local-Only Privacy Guardrail** (`Settings → Spend & Privacy`):
+
+- If any source paper matches a protected tag or collection while targeting a cloud provider, Slides Studio blocks the request before data leaves Zotero and displays **one-click local model retry buttons** (e.g., Ollama / LM Studio).
+- PDF figure rendering, cropping, inline editing, Grid Sorter, Presenter View, and all `.pptx` / Beamer / Marp / Talk Script exports work 100% offline.

@@ -196,7 +196,101 @@ export type LibraryActionKind =
   | "prompt"
   | "extraction_matrix"
   | "citation_graph"
-  | "contradiction_radar";
+  | "contradiction_radar"
+  | "paper_triage"
+  | "slides_studio";
+
+export type PinnedModelBadge = "local" | "fast" | "reasoning" | "vision";
+
+export interface PinnedModelRoute {
+  id: string;
+  providerId: string;
+  model: string;
+  label?: string;
+  badge?: PinnedModelBadge;
+}
+
+export interface PaperTriageOptions {
+  auditMetadata: boolean;
+  detectScannedPdf: boolean;
+  generateBriefs: boolean;
+  suggestTagsCollections: boolean;
+}
+
+export interface PaperTriagePreflightItem {
+  itemKey: string;
+  title: string;
+  year?: string;
+  authors?: string;
+  hasPdf: boolean;
+  hasFreshBrief: boolean;
+  isProtected: boolean;
+  protectedReason?: string;
+}
+
+export interface PaperTriagePreflightPayload {
+  requestId: string;
+  libraryID: number;
+  items: PaperTriagePreflightItem[];
+  defaultOptions: PaperTriageOptions;
+  activeProviderName?: string;
+  activeModel?: string;
+  activeProviderIsLocal?: boolean;
+  hasLocalProvider: boolean;
+  estimatedCostLabel: string;
+}
+
+export interface PaperTriageProgress {
+  requestId: string;
+  stage: "metadata" | "ocr_check" | "briefs" | "taxonomy" | "finalizing";
+  completedItems: number;
+  totalItems: number;
+  currentTitle?: string;
+  message: string;
+}
+
+export interface PaperTriageItemReport {
+  itemKey: string;
+  title: string;
+  isProtected: boolean;
+  protectedReason?: string;
+  metadataChangesCount: number;
+  metadataSource?: string;
+  scannedPdfSuspected?: boolean;
+  ocrHint?: string;
+  briefStatus: "skipped_existing" | "generated" | "skipped_privacy" | "disabled" | "error";
+  briefError?: string;
+  suggestedTags: string[];
+  suggestedCollections: string[];
+  notes?: string;
+}
+
+export interface PaperTriageResultPayload {
+  requestId: string;
+  cancelled?: boolean;
+  error?: string;
+  reports: PaperTriageItemReport[];
+  proposal?: ApprovalProposal;
+  markdownSummary: string;
+}
+
+export interface CollectedHighlightRecord {
+  annotationKey: string;
+  attachmentKey: string;
+  paperItemKey: string;
+  paperTitle: string;
+  authorsYear: string;
+  libraryType: "user" | "group";
+  groupID?: number;
+  pageNumber: number;
+  annotationType: string;
+  color?: string;
+  colorName?: string;
+  text: string;
+  comment?: string;
+  tags?: string[];
+  deepLink: string;
+}
 export type LibraryActionSelectionScope = "any" | "single" | "multi";
 
 export interface LibraryContextAction {
@@ -594,6 +688,16 @@ export interface AttachedExternalFile {
   textContent?: string;
 }
 
+export interface AttachedQuoteItem {
+  text: string;
+  pageNumber?: number;
+  itemKey?: string;
+  /** Originating assistant ChatNode ID when quoted via the in-chat selection popover (FR-33.2) */
+  sourceNodeId?: string;
+  /** Distinguishes PDF Reader highlights from quotes of earlier Prism assistant replies */
+  sourceKind?: "reader" | "assistant";
+}
+
 export interface AttachedContextItem {
   id: string;
   kind:
@@ -613,8 +717,48 @@ export interface AttachedContextItem {
   detail?: string;
   text?: string;
   pageNumber?: number;
+  /** Originating assistant ChatNode ID when quoted from an in-chat assistant reply (FR-33.2) */
+  sourceNodeId?: string;
+  sourceKind?: "reader" | "assistant";
   estimatedTokens: number;
   removable: boolean;
+}
+
+export interface SideQuestionExchangeTurn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  citations?: CitationAnchor[];
+  model?: string;
+  error?: string;
+  createdAt: number;
+}
+
+export interface SideQuestionPrivacyBlocked {
+  providerId: string;
+  providerName: string;
+  reason: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export type SideQuestionMode = "question" | "explain";
+
+export interface SideQuestionStreamRequest {
+  requestId: string;
+  selectedText: string;
+  parentAssistantText: string;
+  sourceNodeId: string;
+  turns: Array<{ role: "user" | "assistant"; text: string }>;
+  question: string;
+  /** Optional mode: `"explain"` instructs Prism to explain the highlighted excerpt in easy-to-understand, high-level, intuitive language */
+  mode?: SideQuestionMode;
+  scope: ChatScope;
+  includeActivePaper: boolean;
+  itemKey?: string | null;
+  libraryID?: number | null;
+  overrideProviderId?: string;
+  overrideModel?: string;
 }
 
 export interface TokenUsage {
@@ -643,6 +787,21 @@ export interface ToolCall {
   thoughtSignature?: string;
 }
 
+export interface McpOAuthReconnectInfo {
+  serverId: string;
+  serverName: string;
+  reason?: string;
+}
+
+export type WebAiTargetId = "chatgpt" | "claude" | "gemini" | "custom";
+
+export interface WebAiHandoffConfig {
+  enabled: boolean;
+  revealPdfInFinder: boolean;
+  customName?: string;
+  customUrl?: string;
+}
+
 export interface ToolResult {
   toolCallId: string;
   name: string;
@@ -650,6 +809,8 @@ export interface ToolResult {
   /** Optional rendered images returned by multimodal tools (e.g. `view_paper_pages`) */
   images?: GeneratedImageOutput[];
   isError?: boolean;
+  /** Structured OAuth 2.1 reconnect metadata when an external MCP tool fails with HTTP 401 / expired session */
+  oauthReconnect?: McpOAuthReconnectInfo;
   /**
    * Internal runtime flag indicating this tool paused for a human-in-the-loop decision
    * (clarification answer or inline Approval Card grant/rejection) so the agent loop
@@ -688,6 +849,7 @@ export type ApprovalProposalKind =
   | "update_metadata"
   | "manage_tags"
   | "assign_collections"
+  | "batch_triage"
   | "create_note"
   | "edit_note"
   | "import_paper"
@@ -883,6 +1045,7 @@ export interface ProposedMcpToolCall {
   parsedArguments: Record<string, unknown>;
   resultContent?: string;
   isError?: boolean;
+  oauthReconnect?: McpOAuthReconnectInfo;
 }
 
 export interface ProposedFileAttachment {
@@ -948,6 +1111,19 @@ export type ProposalUndoSnapshot =
       createdAttachmentKey?: string;
       createdParentItemId?: number;
       createdParentItemKey?: string;
+    }
+  | {
+      kind: "batch_triage";
+      metadataItems?: Array<{
+        itemKey: string;
+        previousFields: Record<string, string>;
+        previousItemType?: string;
+        previousCreators?: SerializedCreator[];
+      }>;
+      tagItems?: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }>;
+      collectionItems?: Array<{ itemKey: string; addedKeys: string[]; removedKeys: string[] }>;
+      createdCollectionIds?: number[];
+      createdCollectionKeys?: string[];
     };
 
 export interface ApprovalProposal {
@@ -1179,6 +1355,7 @@ export interface EcosystemStateSnapshot {
   /** Loopback OAuth callback URI served by Zotero's built-in local HTTP server */
   mcpOAuthRedirectUri?: string;
   webSearch: WebSearchConfigSummary;
+  webAiHandoff?: WebAiHandoffConfig;
   skills: PrismSkill[];
   slashCommands: SlashCommandCandidate[];
 }
@@ -1435,6 +1612,8 @@ export interface ToolActivityRecord {
   summary?: string;
   /** Structured code & console output captured from server-side Code Execution / Code Interpreter runs */
   codeExecution?: CodeExecutionDetail;
+  /** Present when an external MCP tool failed due to expired/revoked OAuth session (FR-22.2) */
+  oauthReconnect?: McpOAuthReconnectInfo;
 }
 
 export type LlmMessagePart =
@@ -1526,6 +1705,140 @@ export interface PendingMediaBlob {
   model?: string;
 }
 
+export type XRayKind = "equation" | "figure";
+
+export interface XRaySymbolDefinition {
+  id: string;
+  /** Raw LaTeX token or concise symbol name (e.g. `\\beta_t`, `\\mathcal{L}_{\\text{reg}}`) */
+  symbol: string;
+  /** Optional KaTeX-safe display LaTeX (defaults to `symbol` when omitted) */
+  displayLatex?: string;
+  /** Short human-readable label (e.g. "Noise schedule variance") */
+  name: string;
+  /** Plain-language role & intuition in this equation or figure */
+  role: string;
+  /** Mathematical type, tensor dimensions, units, or domain/range when stated */
+  mathType?: string;
+  /** 1-based PDF page number where this symbol is defined or first introduced */
+  pageNumber?: number;
+  /** Verbatim defining snippet from the paper */
+  quoteSnippet?: string;
+  /** True when the page anchor / defining quote was verified against the PDF text index */
+  verified?: boolean;
+  /** Resolved clickable PDF jump anchor */
+  citation?: CitationAnchor;
+}
+
+export interface XRayCalloutPin {
+  id: string;
+  /** 1-based badge number displayed on the image pin and list */
+  number: number;
+  /** Normalized horizontal position [0..1] across the cropped image width */
+  x: number;
+  /** Normalized vertical position [0..1] across the cropped image height */
+  y: number;
+  /** Component, subplot, layer, or trend line label */
+  label: string;
+  /** Concise explanation of this region/component/trend */
+  explanation: string;
+  /** 1-based PDF page number where this component or result is discussed */
+  pageNumber?: number;
+  /** Verbatim quote from the paper describing this element */
+  quoteSnippet?: string;
+  /** True when validated against the PDF text index */
+  verified?: boolean;
+  /** Resolved clickable PDF jump anchor */
+  citation?: CitationAnchor;
+}
+
+export interface XRayDerivationStep {
+  step: number;
+  title: string;
+  explanation: string;
+  latex?: string;
+}
+
+export interface XRayAnalysisPayload {
+  id: string;
+  kind: XRayKind;
+  title: string;
+  sourcePageNumber?: number;
+  itemKey?: string;
+  attachmentKey?: string;
+  paperTitle?: string;
+  authorYear?: string;
+  /** Synced `_ai_chat_media` asset ID for the cropped equation/figure image (never raw base64 in JSON) */
+  imageAssetId?: string;
+  imageMimeType?: string;
+  pdfCropRef?: {
+    attachmentKey: string;
+    pageIndex: number;
+    rect: [number, number, number, number];
+  };
+  /** Extracted clean LaTeX for Equation mode (or optional primary equation inside a figure) */
+  latex?: string;
+  /** 1–2 sentence plain-language overview */
+  summary: string;
+  /** Intuitive explanation of why this equation/component exists */
+  intuition: string;
+  /** Counterfactual / ablation intuition: what breaks if this term or module is removed */
+  whatBreaksIfRemoved?: string;
+  symbols: XRaySymbolDefinition[];
+  derivationSteps?: XRayDerivationStep[];
+  callouts: XRayCalloutPin[];
+  /** Deduplicated verified PDF jump anchors referenced by this X-Ray card */
+  verificationRefs: CitationAnchor[];
+  /** Suggested ready-to-run follow-up prompt for Python Code Execution simulation / plotting */
+  simulationPrompt?: string;
+  canSimulateInPython?: boolean;
+  mode: "vision" | "text-fallback";
+  model?: string;
+  providerName?: string;
+  createdAt: number;
+}
+
+export type XRayProgressPhase = "extracting" | "locating" | "analyzing" | "verifying";
+
+export interface XRayPrivacyBlocked {
+  providerId: string;
+  providerName: string;
+  model: string;
+  reason: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+  localProviders: Array<{
+    id: string;
+    name: string;
+    model: string;
+    supportsVision?: boolean;
+  }>;
+}
+
+export interface XRayRunRequest {
+  requestId: string;
+  storeKey: string;
+  sessionId: string;
+  nodeId: string;
+  kindHint?: "auto" | XRayKind;
+  image?: {
+    mimeType: string;
+    dataBase64: string;
+    name: string;
+    assetId?: string;
+    pdfCropRef?: {
+      attachmentKey: string;
+      pageIndex: number;
+      rect: [number, number, number, number];
+    };
+  };
+  selectedText?: string;
+  userPrompt?: string;
+  sourcePageNumber?: number;
+  itemKey?: string;
+  libraryID?: number;
+  overrideProviderId?: string;
+  overrideModel?: string;
+}
+
 /**
  * Multimodal content parts persisted inside ChatNode.parts (FR-2.2 & FR-2.4).
  * Raw base64 strings are NEVER stored inside persisted chat JSON — binary assets live
@@ -1566,6 +1879,10 @@ export type ContentPart =
       model?: string;
       /** Distinguishes user-attached files from assistant/code-execution outputs */
       source?: "user" | "assistant";
+    }
+  | {
+      type: "xray_card";
+      payload: XRayAnalysisPayload;
     };
 
 /**
@@ -1629,11 +1946,15 @@ export interface ChatNode {
   errorCode?: ProviderErrorCode;
   errorAction?: ProviderErrorAction;
   citations?: CitationAnchor[];
-  attachedQuotes?: Array<{ text: string; pageNumber?: number }>;
+  attachedQuotes?: AttachedQuoteItem[];
   /** Zotero @ mentions (papers, PDFs, notes, collections, tags) attached to this user turn */
   attachedMentions?: AttachedMentionContext[];
   /** Research skills (/skill) or external MCP tools explicitly requested by the user on this turn */
   attachedCommands?: AttachedSlashCommand[];
+  /** Whether the user starred/pinned this turn as a key finding (FR-23.3) */
+  pinned?: boolean;
+  /** Timestamp of the latest pin/unpin toggle on this turn (for conflict-free cross-device merge) */
+  pinnedUpdatedAt?: number;
   model?: string;
   createdAt: number;
   updatedAt: number;
@@ -1776,7 +2097,7 @@ export interface ChatStreamRequest {
   assistantNodeId?: string;
   reasoningEffort?: ReasoningEffort;
   includeActivePaper: boolean;
-  attachedQuotes: Array<{ text: string; pageNumber?: number; itemKey?: string }>;
+  attachedQuotes: AttachedQuoteItem[];
   attachedMentions?: AttachedMentionContext[];
   attachedFiles?: AttachedExternalFile[];
   /** Multi-turn user-uploaded and assistant-generated data files eligible for provider sandbox mounting (FR-14.1 & FR-14.3) */
@@ -1946,6 +2267,7 @@ export type HostToUiMessage =
       feedbackMeta?: FeedbackMetaSnapshot;
       hasCompletedTour?: boolean;
       toggleShortcut?: string;
+      pinnedModels?: PinnedModelRoute[];
       providers: ProviderProfileSummary[];
       activeProviderId: string | null;
       taskRouting: TaskRoutingConfig;
@@ -1988,6 +2310,7 @@ export type HostToUiMessage =
       feedbackMeta?: FeedbackMetaSnapshot;
       hasCompletedTour?: boolean;
       toggleShortcut?: string;
+      pinnedModels?: PinnedModelRoute[];
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2018,6 +2341,8 @@ export type HostToUiMessage =
       reasoningDelta?: string;
       /** Replaces the node's accumulated reasoning with committed prior-step reasoning when a dropped attempt auto-retries. */
       resetReasoning?: string;
+      /** Removes uncommitted server-tool activity IDs from a dropped attempt when auto-retrying. */
+      removeToolActivityIds?: string[];
       reasoningStarted?: boolean;
       reasoningEnded?: boolean;
       image?: GeneratedImageOutput;
@@ -2208,6 +2533,16 @@ export type HostToUiMessage =
       status: McpOAuthStatus;
       message: string;
       toolCount?: number;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:webAiHandoffResult";
+      ok: boolean;
+      target: WebAiTargetId;
+      message: string;
+      blockedByPrivacy?: boolean;
+      revealedPdf?: boolean;
+      clipboardCopied?: boolean;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2541,6 +2876,239 @@ export type HostToUiMessage =
       matrixHints?: ContradictionRadarMatrixHint[];
       targetStoreKey: string;
       mentions: MentionCandidate[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:pinnedModels";
+      pinnedModels: PinnedModelRoute[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openPaperTriagePreflight";
+      preflight: PaperTriagePreflightPayload;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:paperTriageProgress";
+      progress: PaperTriageProgress;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:paperTriageComplete";
+      result: PaperTriageResultPayload;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:launchHighlightsOutline";
+      prompt: string;
+      sourceLabel: string;
+      highlightCount: number;
+      paperCount: number;
+      targetStoreKey: string;
+      mentions: MentionCandidate[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:sideQuestionDelta";
+      requestId: string;
+      delta: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:sideQuestionDone";
+      requestId: string;
+      finalText: string;
+      citations?: CitationAnchor[];
+      model?: string;
+      aborted?: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:sideQuestionError";
+      requestId: string;
+      error: string;
+      privacyBlocked?: SideQuestionPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:startXRayFromReader";
+      mimeType?: string;
+      dataBase64?: string;
+      name?: string;
+      caption?: string;
+      pdfCropRef?: {
+        attachmentKey: string;
+        pageIndex: number;
+        rect: [number, number, number, number];
+      };
+      selectedText?: string;
+      pageNumber?: number | null;
+      itemKey?: string | null;
+      kindHint?: "auto" | XRayKind;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:xrayProgress";
+      requestId: string;
+      nodeId: string;
+      phase: XRayProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:xrayResult";
+      requestId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: XRayAnalysisPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      aborted?: boolean;
+      error?: string;
+      privacyBlocked?: XRayPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesInitContext";
+      context: SlidesStudioInitContext;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesSourcePapersSearchResult";
+      requestId: string;
+      papers: SlideSourcePaperMeta[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesPlanResult";
+      requestId: string;
+      ok: boolean;
+      plan?: SlideDeckPlan;
+      figures?: SlideFigureCandidate[];
+      sourcePapers?: SlideSourcePaperMeta[];
+      visionInspectedFigures?: number;
+      reasoning?: string;
+      steps?: SlideAgentStepRecord[];
+      aborted?: boolean;
+      error?: string;
+      privacyBlocked?: SlidesPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesProgress";
+      requestId: string;
+      phase: SlidesStudioProgressPhase;
+      detail?: string;
+      percent?: number;
+      steps?: SlideAgentStepRecord[];
+      reasoningDelta?: string;
+      planPreview?: SlideDeckPlan;
+      critiquePreview?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesDeckResult";
+      requestId: string;
+      ok: boolean;
+      deck?: PrismSlideDeck;
+      aborted?: boolean;
+      error?: string;
+      privacyBlocked?: SlidesPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesSingleRegenResult";
+      requestId: string;
+      slideId: string;
+      ok: boolean;
+      slide?: SlideItem;
+      qualityReport?: SlideDesignQualityReport;
+      error?: string;
+      privacyBlocked?: SlidesPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesAgentEvent";
+      requestId: string;
+      phase: "reading" | "thinking" | "tooling" | "applying";
+      detail?: string;
+      reasoningDelta?: string;
+      toolActivity?: SlideAgentToolActivity;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesAgentResult";
+      requestId: string;
+      ok: boolean;
+      reply?: string;
+      reasoning?: string;
+      toolActivities?: SlideAgentToolActivity[];
+      deck?: PrismSlideDeck;
+      actions?: SlideDeckAgentActionSummary[];
+      focusSlideIndex?: number;
+      durationMs?: number;
+      aborted?: boolean;
+      error?: string;
+      privacyBlocked?: SlidesPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesPageRenderResult";
+      requestId: string;
+      ok: boolean;
+      itemKey: string;
+      pageNumber: number;
+      totalPages: number;
+      dataUrl?: string;
+      width?: number;
+      height?: number;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesFigureCropResult";
+      requestId: string;
+      ok: boolean;
+      figure?: SlideFigureCandidate;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesAutoDetectFiguresResult";
+      requestId: string;
+      ok: boolean;
+      itemKey: string;
+      pageNumber: number;
+      totalPages: number;
+      pageDataUrl?: string;
+      figures: SlideFigureCandidate[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesHistoryList";
+      history: SlideDeckHistorySummary[];
+      loadedDeck?: PrismSlideDeck;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesExportResult";
+      requestId: string;
+      format: SlideExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:slidesSaveZoteroProposal";
+      requestId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
     };
 
 export type ContradictionStance =
@@ -2751,14 +3319,448 @@ export interface CitationGraphImportNodeInput {
   openAccessPdfUrl?: string;
 }
 
+export type SlideDeckPreset =
+  | "group-meeting-5m"
+  | "conference-talk-15m"
+  | "journal-club-review";
+
+export type SlideThemeId =
+  | "academic-clean"
+  | "minimal-dark"
+  | "conference-indigo"
+  | "nature-editorial"
+  | "warm-keynote"
+  | "slate-modern";
+
+export type SlideLayoutKind =
+  | "title"
+  | "section"
+  | "bullets"
+  | "split-figure"
+  | "figure-full"
+  | "two-column"
+  | "metrics"
+  | "timeline"
+  | "chart"
+  | "table"
+  | "equation"
+  | "summary";
+
+export type SlideAudienceTone =
+  | "technical-experts"
+  | "general-academic"
+  | "executive-pitch"
+  | "critical-referee";
+
+export type SlideVisualDensity = "minimal" | "balanced" | "detailed";
+
+export type SlideChartType = "bar" | "horizontal-bar" | "line";
+
+export interface SlideChartSeries {
+  name: string;
+  values: number[];
+  /** Highlights the proposed / winning series using primary accent color */
+  highlight?: boolean;
+}
+
+export interface SlideChartData {
+  chartType: SlideChartType;
+  title?: string;
+  yAxisLabel?: string;
+  unit?: string;
+  categories: string[];
+  series: SlideChartSeries[];
+  caption?: string;
+}
+
+export interface SlideExportFormatMeta {
+  id: SlideExportFormat;
+}
+
+export type SlideExportFormat =
+  | "pptx"
+  | "beamer_tex"
+  | "beamer_zip"
+  | "marp_md"
+  | "speaker_script_md";
+
+export interface SlideTimelineStep {
+  stepLabel?: string;
+  title: string;
+  detail?: string;
+}
+
+export interface SlideMetricHighlight {
+  value: string;
+  label: string;
+  emphasis?: "accent" | "positive" | "neutral";
+}
+
+export interface SlideTableData {
+  headers: string[];
+  rows: string[][];
+  highlightRowIndex?: number;
+  caption?: string;
+}
+
+export interface SlideCropBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SlideFigureCandidate {
+  id: string;
+  itemKey: string;
+  attachmentKey?: string;
+  paperTitle: string;
+  pageNumber: number;
+  label: string;
+  caption: string;
+  source: "auto-caption" | "zotero-area-annotation" | "page-capture" | "custom-crop";
+  cropBox?: SlideCropBox;
+  /** Hydrated PNG/JPEG data URL used in live canvas preview & embedded into .pptx / Beamer / Marp */
+  dataUrl?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface SlideItem {
+  id: string;
+  layout: SlideLayoutKind;
+  /** Tracked small-caps section eyebrow (e.g. "02 · CORE METHOD") */
+  eyebrow?: string;
+  /** Full-sentence Assertion-Evidence headline stating the slide's key takeaway */
+  title: string;
+  subtitle?: string;
+  bullets?: string[];
+  leftColumnTitle?: string;
+  leftColumnBullets?: string[];
+  rightColumnTitle?: string;
+  rightColumnBullets?: string[];
+  /** Hero quantitative metric callouts (e.g. "+4.8% F1", "3.4× Faster") */
+  metrics?: SlideMetricHighlight[];
+  /** Ordered pipeline / methodology / chronological steps for `timeline` slides */
+  timelineSteps?: SlideTimelineStep[];
+  /** Native quantitative vector chart payload for `chart` slides (rendered offline in SVG & OOXML) */
+  chartData?: SlideChartData;
+  equationLatex?: string;
+  equationCaption?: string;
+  tableData?: SlideTableData;
+  /** ID referencing an entry in `PrismSlideDeck.figures` */
+  figureRefId?: string;
+  figureCaptionOverride?: string;
+  /** Concise bottom callout strip highlighting the key implication */
+  takeawayCallout?: string;
+  /** Rich verbal talk track & Q&A notes exported to PPTX Notes & Beamer \note{} */
+  speakerNotes: string;
+  citations: CitationAnchor[];
+}
+
+export interface SlideSourcePaperMeta {
+  itemKey: string;
+  attachmentKey?: string;
+  title: string;
+  authorsSummary?: string;
+  year?: string;
+  venue?: string;
+  /** Real Better BibTeX citekey (or deterministic fallback AuthorYearWord) */
+  citekey: string;
+  totalPages?: number;
+}
+
+export interface SlideQualityIssue {
+  id: string;
+  slideIndex: number;
+  slideId: string;
+  severity: "warn" | "info";
+  category: "content" | "design" | "coherence";
+  code:
+    | "generic_headline"
+    | "dense_bullets"
+    | "long_bullets"
+    | "missing_citation"
+    | "missing_notes"
+    | "missing_figure"
+    | "repeated_layout"
+    | "missing_timeline"
+    | "missing_metrics"
+    | "missing_chart"
+    | "overflow_risk"
+    | "underfilled_slide"
+    | "pacing_mismatch";
+  message: string;
+  suggestedPrompt: string;
+}
+
+export interface SlideGeometryMetrics {
+  slideId: string;
+  slideIndex: number;
+  /** Estimated vertical stage utilization (0.0 .. 1.5; ideal band 0.42 .. 0.90) */
+  fillRatio: number;
+  status: "optimal" | "dense" | "overflow" | "sparse";
+  headlineLines: number;
+  wordCount: number;
+}
+
+export interface SlideDesignQualityReport {
+  score: number;
+  /** PPTEval-inspired Content dimension score (0-100): assertion clarity, citations, evidence */
+  contentScore?: number;
+  /** PPTEval-inspired Design dimension score (0-100): layout rhythm, scannability, visuals */
+  designScore?: number;
+  /** PPTEval-inspired Coherence dimension score (0-100): speaker readiness, arc, talk pacing */
+  coherenceScore?: number;
+  /** Estimated total verbal presentation runtime in minutes */
+  estimatedTalkMinutes?: number;
+  /** Target presentation duration in minutes from preset */
+  targetTalkMinutes?: number;
+  /** Per-slide 16:9 stage geometry & overflow telemetry */
+  slideGeometries?: SlideGeometryMetrics[];
+  /** Actionable per-slide diagnostics with 1-click Agent fix prompts */
+  issues?: SlideQualityIssue[];
+  assertionHeadlineRatio: number;
+  layoutDiversityPassed: boolean;
+  scannabilityPassed: boolean;
+  figureCoverageCount: number;
+  citationCoverageRatio: number;
+  autoPolishNotes: string[];
+}
+
+export type SlideAgentDepth = "deep" | "fast";
+
+export interface SlideBlueprintItem {
+  slideNumber: number;
+  eyebrow?: string;
+  layout: SlideLayoutKind;
+  assertionGoal: string;
+  figureRefId?: string;
+  sourcePages?: number[];
+  rationale?: string;
+}
+
+export interface SlideEvidenceEntry {
+  claim: string;
+  metricOrDetail?: string;
+  pageNumber?: number;
+  itemKey?: string;
+}
+
+export interface SlideDeckPlan {
+  thesis: string;
+  audienceHook: string;
+  keyFindings: string[];
+  /** Verified quantitative & methodological evidence ledger extracted in Pass 1 for Pass 2 grounding */
+  evidenceLedger?: SlideEvidenceEntry[];
+  figureStrategy?: string;
+  slideBlueprints: SlideBlueprintItem[];
+}
+
+export interface SlideAgentStepRecord {
+  phase: SlidesStudioProgressPhase;
+  label: string;
+  detail?: string;
+  status: "pending" | "active" | "done" | "skipped";
+  durationMs?: number;
+}
+
+export interface SlideAgentExecutionTrace {
+  depth: SlideAgentDepth;
+  reasoningEffort?: ReasoningEffort;
+  visionInspectedFigures: number;
+  totalDurationMs: number;
+  plan?: SlideDeckPlan;
+  critiqueSummary?: string;
+  strengths?: string[];
+  improvementsMade?: string[];
+  revisedSlideNumbers?: number[];
+  reasoningExcerpt?: string;
+  steps: SlideAgentStepRecord[];
+}
+
+export interface SlideDeckAgentActionSummary {
+  kind: "updated" | "added" | "deleted" | "moved" | "meta";
+  slideNumber?: number;
+  slideId?: string;
+  label: string;
+  reason?: string;
+  beforeTitle?: string;
+  afterTitle?: string;
+}
+
+export interface SlideAgentToolActivity {
+  id: string;
+  tool: "inspect_pdf_pages" | "detect_figures_on_page" | "render_page_for_vision";
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "error";
+}
+
+export interface SlideAgentChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number;
+  activeSlideNumber?: number;
+  reasoning?: string;
+  toolActivities?: SlideAgentToolActivity[];
+  actions?: SlideDeckAgentActionSummary[];
+  durationMs?: number;
+  error?: string;
+  undone?: boolean;
+}
+
+export interface PrismSlideDeck {
+  id: string;
+  title: string;
+  subtitle?: string;
+  authorsLine?: string;
+  venueYear?: string;
+  preset: SlideDeckPreset;
+  theme: SlideThemeId;
+  /** Optional custom 6-digit hex accent override (without `#`) applied across Canvas, SVG charts, .pptx, Beamer & Marp */
+  customAccentHex?: string;
+  audienceTone?: SlideAudienceTone;
+  visualDensity?: SlideVisualDensity;
+  targetLanguage?: string;
+  sourcePaperKeys: string[];
+  sourcePapers: SlideSourcePaperMeta[];
+  slides: SlideItem[];
+  figures: SlideFigureCandidate[];
+  qualityReport?: SlideDesignQualityReport;
+  agentTrace?: SlideAgentExecutionTrace;
+  /** Persistent multi-turn Deck Studio Agent conversation history for this deck */
+  agentMessages?: SlideAgentChatMessage[];
+  model?: string;
+  providerName?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SlideDeckHistorySummary {
+  id: string;
+  title: string;
+  preset: SlideDeckPreset;
+  theme: SlideThemeId;
+  slideCount: number;
+  figureCount: number;
+  sourcePaperKeys: string[];
+  updatedAt: number;
+}
+
+export type SlidesStudioProgressPhase =
+  | "extracting"
+  | "cropping"
+  | "planning"
+  | "designing"
+  | "critiquing"
+  | "refining"
+  | "auditing";
+
+export interface SlidesPrivacyBlocked {
+  providerId: string;
+  providerName: string;
+  model: string;
+  reason: "protected_item" | "protected_collection" | "metadata_ambiguous";
+  matches: PrivacyMatchDetail[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface SlidesModelRouteOption {
+  routeKey: string;
+  providerId: string;
+  providerName: string;
+  model: string;
+  isLocal?: boolean;
+  supportsReasoningEffort?: boolean;
+}
+
+export interface SlidesStudioInitContext {
+  libraryID?: number;
+  sourcePapers: SlideSourcePaperMeta[];
+  defaultLanguage: string;
+  focusHint?: string;
+  seedContextSummary?: string;
+  history: SlideDeckHistorySummary[];
+  initialDeck?: PrismSlideDeck;
+  /** Live-fetched model routes available across configured providers (never hardcoded presets) */
+  availableModels?: SlidesModelRouteOption[];
+  activeProviderId?: string | null;
+  activeModel?: string | null;
+  activeReasoningEffort?: ReasoningEffort;
+}
+
+export interface SlidesGenerateRequest {
+  requestId: string;
+  itemKeys: string[];
+  libraryID?: number;
+  preset: SlideDeckPreset;
+  theme: SlideThemeId;
+  /** Agentic workflow depth: `"deep"` (default: Plan → Execute → Self-Critique & Refine at high reasoning) or `"fast"` (Plan → Execute) */
+  agentDepth?: SlideAgentDepth;
+  audienceTone?: SlideAudienceTone;
+  visualDensity?: SlideVisualDensity;
+  customAccentHex?: string;
+  targetLanguage?: string;
+  customInstructions?: string;
+  seedContextSummary?: string;
+  /** Optional user-reviewed & approved storyboard plan from interactive Plan-First stage */
+  approvedPlan?: SlideDeckPlan;
+  /** Optional pre-extracted figures carried over from interactive Plan-First stage */
+  cachedFigures?: SlideFigureCandidate[];
+  overrideProviderId?: string;
+  overrideModel?: string;
+  overrideReasoningEffort?: ReasoningEffort;
+}
+
+export interface SlidesRegenerateSlideRequest {
+  requestId: string;
+  deck: PrismSlideDeck;
+  slideId: string;
+  instruction: string;
+  libraryID?: number;
+  overrideProviderId?: string;
+  overrideModel?: string;
+  overrideReasoningEffort?: ReasoningEffort;
+}
+
+export interface SlideDeckAgentChatRequest {
+  requestId: string;
+  deck: PrismSlideDeck;
+  activeSlideId?: string;
+  activeSlideIndex: number;
+  message: string;
+  history: Array<{ role: "user" | "assistant"; text: string }>;
+  libraryID?: number;
+  overrideProviderId?: string;
+  overrideModel?: string;
+  overrideReasoningEffort?: ReasoningEffort;
+}
+
+export interface SlidesRecropFigureRequest {
+  requestId: string;
+  itemKey: string;
+  pageNumber: number;
+  libraryID?: number;
+  cropBox: SlideCropBox;
+  label?: string;
+  caption?: string;
+}
+
+export type VisualPreviewItemKind = "svg" | "diagram" | "image" | "xray";
+
 export interface VisualPreviewItem {
   src: string;
   title: string;
   rawSvg?: string;
-  kind?: "svg" | "diagram" | "image";
+  kind?: "svg" | "diagram" | "image" | "xray";
   model?: string;
   provider?: string;
   itemKey?: string | null;
+  /** Optional Interactive X-Ray Lens payload for expanded inspection in Visual Preview (Epic 24) */
+  xrayPayload?: XRayAnalysisPayload;
 }
 
 export interface VisualPreviewPayload extends VisualPreviewItem {
@@ -2777,6 +3779,7 @@ export type UiSourceKind =
   | "extraction"
   | "extractionViewer"
   | "graph"
+  | "slides"
   | "updatePrompt";
 
 export interface UiBridgeEnvelope {
@@ -2944,6 +3947,15 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:cancelMcpOAuth"; serverId: string }
     | { type: "ui:signOutMcpOAuth"; serverId: string }
     | { type: "ui:saveWebSearchConfig"; input: WebSearchSaveInput }
+    | { type: "ui:saveWebAiHandoffConfig"; config: WebAiHandoffConfig }
+    | {
+        type: "ui:openInWebAi";
+        target: WebAiTargetId;
+        itemKeys?: string[];
+        selectedText?: string;
+        pageNumber?: number | null;
+        userPrompt?: string;
+      }
     | { type: "ui:saveSkill"; skill: PrismSkill }
     | { type: "ui:deleteSkill"; skillId: string }
     | { type: "ui:toggleSkill"; skillId: string; enabled: boolean }
@@ -3276,5 +4288,131 @@ export type UiToHostMessage = UiBridgeEnvelope &
         sourceLabel?: string;
         libraryID?: number;
         matrixHints?: ContradictionRadarMatrixHint[];
+      }
+    | {
+        type: "ui:savePinnedModels";
+        pinnedModels: PinnedModelRoute[];
+      }
+    | {
+        type: "ui:startPaperTriage";
+        requestId: string;
+        itemKeys: string[];
+        libraryID?: number;
+        options: PaperTriageOptions;
+        storeKey?: string;
+        sessionId?: string;
+      }
+    | {
+        type: "ui:cancelPaperTriage";
+        requestId: string;
+      }
+    | {
+        type: "ui:launchHighlightsOutline";
+        collectionKey?: string;
+        itemKeys?: string[];
+        libraryID?: number;
+        sourceLabel?: string;
+      }
+    | {
+        type: "ui:sendSideQuestion";
+        request: SideQuestionStreamRequest;
+      }
+    | {
+        type: "ui:cancelSideQuestion";
+        requestId: string;
+      }
+    | {
+        type: "ui:runXRayAnalysis";
+        request: XRayRunRequest;
+      }
+    | {
+        type: "ui:cancelXRayAnalysis";
+        requestId: string;
+      }
+    | {
+        type: "ui:openSlidesWindow";
+        itemKeys?: string[];
+        libraryID?: number;
+        focusHint?: string;
+        seedContextSummary?: string;
+        deckId?: string;
+      }
+    | {
+        type: "ui:planSlideDeck";
+        request: SlidesGenerateRequest;
+      }
+    | {
+        type: "ui:generateSlideDeck";
+        request: SlidesGenerateRequest;
+      }
+    | {
+        type: "ui:cancelSlideDeck";
+        requestId: string;
+      }
+    | {
+        type: "ui:searchSlideSourcePapers";
+        requestId: string;
+        query: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:duplicateSlideDeckHistory";
+        deckId: string;
+      }
+    | {
+        type: "ui:regenerateSingleSlide";
+        request: SlidesRegenerateSlideRequest;
+      }
+    | {
+        type: "ui:slidesAgentChat";
+        request: SlideDeckAgentChatRequest;
+      }
+    | {
+        type: "ui:cancelSlidesAgentChat";
+        requestId: string;
+      }
+    | {
+        type: "ui:renderSlidePdfPage";
+        requestId: string;
+        itemKey: string;
+        pageNumber: number;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:recropSlideFigure";
+        request: SlidesRecropFigureRequest;
+      }
+    | {
+        type: "ui:autoDetectSlidePdfFigures";
+        requestId: string;
+        itemKey: string;
+        pageNumber: number;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:saveSlideDeckLocal";
+        deck: PrismSlideDeck;
+      }
+    | {
+        type: "ui:loadSlideDeckHistory";
+        deckId?: string;
+      }
+    | {
+        type: "ui:deleteSlideDeckHistory";
+        deckId: string;
+      }
+    | {
+        type: "ui:exportSlideDeck";
+        requestId: string;
+        deck: PrismSlideDeck;
+        format: SlideExportFormat;
+      }
+    | {
+        type: "ui:saveSlideDeckToZotero";
+        requestId: string;
+        deck: PrismSlideDeck;
+        format: "pptx" | "marp_md";
+        targetItemKey?: string | null;
+        libraryID?: number;
       }
   );

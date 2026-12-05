@@ -1,5 +1,6 @@
 import { renderMarkdownToZoteroNoteHtml } from "../libraryMutations";
 import type { ChatExportScope, ChatNode, ChatSession, CitationAnchor, PaperChatStore } from "../types";
+import { exportXRayPayloadToMarkdown } from "../xrayLens";
 import {
   getActivePath,
   getNodeMarkdownText,
@@ -306,6 +307,17 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
 
   if (text) {
     lines.push(text);
+  }
+
+  const xrayParts = node.parts.filter((p) => p.type === "xray_card");
+  for (const xp of xrayParts) {
+    if (xp.type === "xray_card") {
+      const xrayMd = exportXRayPayloadToMarkdown(xp.payload);
+      if (xrayMd && (!text || !text.includes(xp.payload.title))) {
+        if (text) lines.push("");
+        lines.push(xrayMd);
+      }
+    }
   }
 
   const mediaParts = node.parts.filter(

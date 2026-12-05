@@ -26,8 +26,11 @@ describe("libraryActions core engine", () => {
       "Write a literature review",
       "Create a research table",
       "Open Citation Graph",
+      "Create Presentation Slides",
       "Compare selected papers",
       "Find Consensus & Contradictions",
+      "Triage Selected Papers",
+      "Highlights to Research Outline",
     ]);
 
     const researchTable = enUS.find((a) => a.id === "builtin-action-research-table");
@@ -37,6 +40,10 @@ describe("libraryActions core engine", () => {
     const citationGraph = enUS.find((a) => a.id === "builtin-action-citation-graph");
     expect(citationGraph?.kind).toBe("citation_graph");
     expect(citationGraph?.selectionScope).toBe("any");
+
+    const createSlides = enUS.find((a) => a.id === "builtin-action-create-slides");
+    expect(createSlides?.kind).toBe("slides_studio");
+    expect(createSlides?.selectionScope).toBe("any");
 
     const compare = enUS.find((a) => a.id === "builtin-action-compare");
     expect(compare?.selectionScope).toBe("multi");

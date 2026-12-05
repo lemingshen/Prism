@@ -31,6 +31,7 @@ import {
   DownloadIcon,
   FileTextIcon,
   NoteIcon,
+  PresentationIcon,
   RadarIcon,
   ShieldCheckIcon,
   SparklesIcon,
@@ -55,6 +56,7 @@ export interface ContradictionRadarCardProps {
     report: ContradictionRadarReport,
     format: ContradictionRadarExportFormat,
   ) => void;
+  onCreateSlides?: (report: ContradictionRadarReport) => void;
 }
 
 type StanceFilter = "all" | ContradictionStance;
@@ -69,6 +71,7 @@ export function ContradictionRadarCard({
   onCopyAcademicFormat,
   onDraftParagraph,
   onExportReport,
+  onCreateSlides,
 }: ContradictionRadarCardProps): JSX.Element {
   const { t } = useI18n();
   const [stanceFilter, setStanceFilter] = useState<StanceFilter>("all");
@@ -501,32 +504,46 @@ export function ContradictionRadarCard({
           )}
         </div>
 
-        {onExportReport && (
+        {(onExportReport || onCreateSlides) && (
           <div class="prism-radar-footer-group is-export">
-            <button
-              type="button"
-              class="prism-btn-mini prism-btn-inline-icon"
-              onClick={() => onExportReport(report, "markdown")}
-            >
-              <DownloadIcon size={11} />
-              <span>.md</span>
-            </button>
-            <button
-              type="button"
-              class="prism-btn-mini prism-btn-inline-icon"
-              onClick={() => onExportReport(report, "docx")}
-            >
-              <DownloadIcon size={11} />
-              <span>.docx</span>
-            </button>
-            <button
-              type="button"
-              class="prism-btn-mini prism-btn-inline-icon"
-              onClick={() => onExportReport(report, "zotero_note")}
-            >
-              <NoteIcon size={11} />
-              <span>{t("radar.exportZoteroNote")}</span>
-            </button>
+            {onCreateSlides && (
+              <button
+                type="button"
+                class="prism-btn-mini prism-btn-inline-icon"
+                onClick={() => onCreateSlides(report)}
+              >
+                <PresentationIcon size={11} />
+                <span>{t("slides.createFromRadarBtn")}</span>
+              </button>
+            )}
+            {onExportReport && (
+              <>
+                <button
+                  type="button"
+                  class="prism-btn-mini prism-btn-inline-icon"
+                  onClick={() => onExportReport(report, "markdown")}
+                >
+                  <DownloadIcon size={11} />
+                  <span>.md</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-mini prism-btn-inline-icon"
+                  onClick={() => onExportReport(report, "docx")}
+                >
+                  <DownloadIcon size={11} />
+                  <span>.docx</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-mini prism-btn-inline-icon"
+                  onClick={() => onExportReport(report, "zotero_note")}
+                >
+                  <NoteIcon size={11} />
+                  <span>{t("radar.exportZoteroNote")}</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

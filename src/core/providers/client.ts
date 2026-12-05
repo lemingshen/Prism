@@ -207,6 +207,14 @@ export function classifyHttpError(
       "settings",
     );
   }
+  if (status === 408) {
+    return new ProviderRequestError(
+      `Request timed out on the upstream server (HTTP 408). Click Retry to try again${suffix}`,
+      "network",
+      status,
+      "retry",
+    );
+  }
   if (status >= 400 && status < 500) {
     // Detect context window overflow so UI can offer one-click Compact (NFR-3)
     if (
@@ -372,13 +380,33 @@ function classifyStreamEventError(rawMessage: string): ProviderRequestError {
     return new ProviderRequestError(detail, "context_length", 400, "compact");
   }
   if (
-    /overloaded|temporarily unavailable|server error|internal[_ ]error|upstream|bad gateway|gateway timeout|service unavailable|502|503|504|529|try again/i.test(
+    /overloaded|temporarily unavailable|server error|internal[_ ]?error|api[_ ]?error|upstream|bad gateway|gateway timeout|service unavailable|timed? ?out|connection|reset|502|503|504|520|522|524|529|try again/i.test(
       detail,
     )
   ) {
     return new ProviderRequestError(detail, "network", undefined, "retry");
   }
   return new ProviderRequestError(detail, "unknown", undefined, "retry");
+}
+
+const TRANSIENT_RETRYABLE_STATUS_CODES = new Set([408, 500, 502, 503, 504, 520, 522, 524, 529]);
+
+/**
+ * Returns true when an error represents a transient network/stream interruption or upstream
+ * 5xx/408/Cloudflare gateway hiccup that is safe to retry automatically with backoff.
+ */
+export function isTransientRetryableProviderError(err: unknown): boolean {
+  return (
+    err instanceof ProviderRequestError &&
+    err.action === "retry" &&
+    (err.code === "network" ||
+      (typeof err.statusCode === "number" && TRANSIENT_RETRYABLE_STATUS_CODES.has(err.statusCode)))
+  );
+}
+
+function computeTransientBackoffMs(baseDelayMs: number, retryNumber: number): number {
+  if (baseDelayMs <= 0) return 0;
+  return Math.min(10_000, Math.round(baseDelayMs * Math.pow(2, Math.max(0, retryNumber - 1))));
 }
 
 async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -833,6 +861,126 @@ export async function streamChatCompletion(options: {
   firstByteTimeoutMs?: number;
   /** Optional ceiling (ms) with zero bytes received on the SSE stream before throwing a retryable timeout error. */
   streamIdleTimeoutMs?: number;
+  /** Optional automatic retry count on transient mid-stream drops before visible prose/media is streamed to live callbacks (default `0`). */
+  maxTransientRetries?: number;
+  /** Base backoff delay (ms) before automatic transient retries when `maxTransientRetries > 0` (default `1200`). */
+  retryBaseDelayMs?: number;
+  /** Optional hook invoked before an internal transient retry so callers can clear uncommitted attempt reasoning. */
+  onAttemptReset?: () => void;
+  signal?: AbortSignal;
+  fetchImpl?: FetchLike;
+  runtime?: ProviderRuntime;
+  callbacks?: StreamCallbacks;
+}): Promise<StreamResult> {
+  const maxRetries =
+    typeof options.maxTransientRetries === "number" && Number.isFinite(options.maxTransientRetries)
+      ? Math.max(0, Math.min(4, Math.floor(options.maxTransientRetries)))
+      : 0;
+  if (maxRetries === 0) {
+    return streamChatCompletionOnce(options);
+  }
+
+  const baseDelayMs =
+    typeof options.retryBaseDelayMs === "number" && Number.isFinite(options.retryBaseDelayMs)
+      ? Math.max(0, options.retryBaseDelayMs)
+      : 1200;
+  const { callbacks, onAttemptReset, signal } = options;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    let emittedVisibleToSubscriber = false;
+    let emittedReasoning = false;
+    const attemptStartedAt = Date.now();
+    const wrappedCallbacks: StreamCallbacks | undefined = callbacks
+      ? {
+          ...callbacks,
+          onReasoningDelta: callbacks.onReasoningDelta
+            ? (delta) => {
+                if (delta) emittedReasoning = true;
+                callbacks.onReasoningDelta?.(delta);
+              }
+            : undefined,
+          onTextDelta: callbacks.onTextDelta
+            ? (delta) => {
+                if (delta) emittedVisibleToSubscriber = true;
+                callbacks.onTextDelta?.(delta);
+              }
+            : undefined,
+          onImageOutput: callbacks.onImageOutput
+            ? (img) => {
+                emittedVisibleToSubscriber = true;
+                callbacks.onImageOutput?.(img);
+              }
+            : undefined,
+          onAudioOutput: callbacks.onAudioOutput
+            ? (audio) => {
+                emittedVisibleToSubscriber = true;
+                callbacks.onAudioOutput?.(audio);
+              }
+            : undefined,
+          onFileOutput: callbacks.onFileOutput
+            ? (file) => {
+                emittedVisibleToSubscriber = true;
+                callbacks.onFileOutput?.(file);
+              }
+            : undefined,
+        }
+      : undefined;
+
+    try {
+      return await streamChatCompletionOnce({
+        ...options,
+        callbacks: wrappedCallbacks,
+      });
+    } catch (err) {
+      if (
+        attempt < maxRetries &&
+        !signal?.aborted &&
+        !emittedVisibleToSubscriber &&
+        isTransientRetryableProviderError(err)
+      ) {
+        const retryNumber = attempt + 1;
+        callbacks?.onDiagnostic?.({
+          kind: "retry",
+          attempt: retryNumber,
+          elapsedMs: Date.now() - attemptStartedAt,
+          reason: `direct_transient_stream_drop_${retryNumber}`,
+        });
+        if (emittedReasoning) {
+          onAttemptReset?.();
+        }
+        callbacks?.onStreamPhase?.("connecting_model");
+        await sleepAbortable(computeTransientBackoffMs(baseDelayMs, retryNumber), signal);
+        if (signal?.aborted) {
+          return { text: "", reasoning: "", images: [], toolCalls: [], aborted: true };
+        }
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  return streamChatCompletionOnce(options);
+}
+
+async function streamChatCompletionOnce(options: {
+  profile: ProviderProfile;
+  apiKey: string;
+  messages: LlmChatMessage[];
+  reasoningEffort?: ReasoningEffort;
+  includeReasoningSummary?: boolean;
+  includeEncryptedReasoning?: boolean;
+  includeCodeInterpreterOutputs?: boolean;
+  tools?: ToolDefinition[];
+  enableNativeTools?: boolean;
+  disabledNativeTools?: ReadonlySet<NativeServerToolKind>;
+  disableToolCalls?: boolean;
+  enablePromptCaching?: boolean;
+  promptCacheKey?: string;
+  geminiCachedContent?: string;
+  openAiContainerFileIds?: string[];
+  maxOutputTokens?: number;
+  firstByteTimeoutMs?: number;
+  streamIdleTimeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: FetchLike;
   runtime?: ProviderRuntime;
@@ -940,6 +1088,8 @@ export async function streamChatCompletion(options: {
   let cacheWriteTokens: number | undefined;
   let hasUsage = false;
   let stopReason: string | undefined;
+  let receivedTerminalDone = false;
+  const openAnthropicBlockIndices = new Set<number>();
 
   // Preserve NFR-3 invariant: never wrap `fetchImpl` in an artificial timeout AbortSignal by default
   // (deep `max`-effort reasoning and large PDFs can legitimately run long); honor opt-in `firstByteTimeoutMs`
@@ -948,12 +1098,16 @@ export async function streamChatCompletion(options: {
     typeof firstByteTimeoutMs === "number" && Number.isFinite(firstByteTimeoutMs) && firstByteTimeoutMs > 0
       ? firstByteTimeoutMs
       : 0;
+  const isDeepReasoningEffort =
+    reasoningEffort === "high" || reasoningEffort === "xhigh" || reasoningEffort === "max";
   const effectiveIdleTimeoutMs =
     typeof streamIdleTimeoutMs === "number"
       ? streamIdleTimeoutMs
       : isLocalEndpointUrl(built.url)
         ? 0
-        : 180_000;
+        : isDeepReasoningEffort
+          ? 300_000
+          : 180_000;
 
   const serializedBody = JSON.stringify(built.body);
   const requestStartedAt = Date.now();
@@ -1049,46 +1203,51 @@ export async function streamChatCompletion(options: {
     }
 
     inStreamRead = true;
-    for await (const evt of parseSseStream(response.body, {
-      idleTimeoutMs: effectiveIdleTimeoutMs,
-      signal,
-    })) {
-      if (signal?.aborted) {
-        return {
-          text,
-          reasoning,
-          reasoningDurationMs: computeTotalReasoningMs(),
-          images,
-          toolCalls: [],
-          aborted: true,
-        };
-      }
+    try {
+      for await (const evt of parseSseStream(response.body, {
+        idleTimeoutMs: effectiveIdleTimeoutMs,
+        signal,
+      })) {
+        if (signal?.aborted) {
+          return {
+            text,
+            reasoning,
+            reasoningDurationMs: computeTotalReasoningMs(),
+            images,
+            toolCalls: [],
+            aborted: true,
+          };
+        }
 
-      const chunk = parseProviderSseEvent(apiStyle, evt);
-      if (!chunk) {
-        continue;
-      }
-      if (!sawFirstChunk) {
-        sawFirstChunk = true;
-        callbacks?.onDiagnostic?.({
-          kind: "first_chunk",
-          elapsedMs: Date.now() - requestStartedAt,
-          payloadBytes: serializedBody.length,
-          toolCount: tools?.length ?? 0,
-        });
-      }
-      if (chunk.streamError) {
-        inStreamRead = false;
-        throw classifyStreamEventError(chunk.streamError);
-      }
+        const chunk = parseProviderSseEvent(apiStyle, evt);
+        if (!chunk) {
+          continue;
+        }
+        if (!sawFirstChunk) {
+          sawFirstChunk = true;
+          callbacks?.onDiagnostic?.({
+            kind: "first_chunk",
+            elapsedMs: Date.now() - requestStartedAt,
+            payloadBytes: serializedBody.length,
+            toolCount: tools?.length ?? 0,
+          });
+        }
+        if (chunk.streamError) {
+          inStreamRead = false;
+          throw classifyStreamEventError(chunk.streamError);
+        }
 
-      // Lossless Anthropic block recorder: preserves exact index order and every block type
-      // (thinking, redacted_thinking, text + citations, server_tool_use, *_tool_result, tool_use)
-      if (chunk.anthropicBlockStart) {
-        rawAnthropicBlocks.set(chunk.anthropicBlockStart.index, {
-          ...chunk.anthropicBlockStart.block,
-        });
-      }
+        // Lossless Anthropic block recorder: preserves exact index order and every block type
+        // (thinking, redacted_thinking, text + citations, server_tool_use, *_tool_result, tool_use)
+        if (chunk.anthropicBlockStart) {
+          openAnthropicBlockIndices.add(chunk.anthropicBlockStart.index);
+          rawAnthropicBlocks.set(chunk.anthropicBlockStart.index, {
+            ...chunk.anthropicBlockStart.block,
+          });
+        }
+        if (typeof chunk.stoppedBlockIndex === "number") {
+          openAnthropicBlockIndices.delete(chunk.stoppedBlockIndex);
+        }
       if (chunk.anthropicBlockDelta) {
         const { index: bIdx, delta } = chunk.anthropicBlockDelta;
         const deltaType = typeof delta.type === "string" ? delta.type : "";
@@ -1378,8 +1537,49 @@ export async function streamChatCompletion(options: {
         }
       }
       if (chunk.done) {
+        receivedTerminalDone = true;
         break;
       }
+    }
+    } catch (streamErr) {
+      // Gecko/Firefox HTTP/2 frequently throws `TypeError: Error in input stream` when an
+      // upstream proxy/CDN sends RST_STREAM or closes the socket right after flushing the final
+      // terminal stop event (`message_delta` with `stop_reason`, OpenAI `finish_reason`, or
+      // Gemini `finishReason`) before `message_stop` / `[DONE]`. Accept as clean completion
+      // whenever all content blocks closed and a terminal stop reason already arrived.
+      const isCleanTerminalStopReason =
+        typeof stopReason === "string" &&
+        /^(?:end_turn|tool_use|pause_turn|max_tokens|stop_sequence|stop|tool_calls|length|function_call|STOP|MAX_TOKENS)$/i.test(
+          stopReason,
+        );
+      const hasNonEmptyPendingTools = Array.from(pendingToolCalls.values()).some(
+        (entry) => entry.name.trim().length > 0,
+      );
+      const hasAssembledPayload =
+        text.length > 0 ||
+        completedToolCalls.length > 0 ||
+        hasNonEmptyPendingTools ||
+        rawAnthropicBlocks.size > 0 ||
+        rawOpenAiOutputItemsMap.size > 0 ||
+        rawGeminiParts.length > 0 ||
+        images.length > 0 ||
+        audios.length > 0 ||
+        files.length > 0;
+      const canRecoverTrailingEof =
+        !signal?.aborted &&
+        isTransientStreamTransportError(streamErr) &&
+        (receivedTerminalDone ||
+          (isCleanTerminalStopReason &&
+            (apiStyle !== "claude" || openAnthropicBlockIndices.size === 0) &&
+            hasAssembledPayload));
+      if (!canRecoverTrailingEof) {
+        throw streamErr;
+      }
+      callbacks?.onDiagnostic?.({
+        kind: "retry",
+        elapsedMs: Date.now() - requestStartedAt,
+        reason: `trailing_eof_recovered:${stopReason ?? "done"}`,
+      });
     }
     inStreamRead = false;
 
@@ -1648,6 +1848,8 @@ export async function runChatWithTools(options: {
   messages: LlmChatMessage[];
   reasoningEffort?: ReasoningEffort;
   tools?: ToolDefinition[];
+  /** Optional dynamic provider for tools activated mid-turn (e.g., via `load_mcp_tools`). */
+  getExtraTools?: () => ToolDefinition[];
   executeTool?: ToolExecutor;
   enableNativeTools?: boolean;
   initialDisabledNativeTools?: NativeServerToolKind[];
@@ -1666,8 +1868,11 @@ export async function runChatWithTools(options: {
     onToolStart?: (call: ToolCall) => void;
     onToolDone?: (call: ToolCall, result: ToolResult) => void;
     onToolFallback?: (reason: string) => void;
-    /** Invoked before auto-retrying a dropped attempt so UI/host can reset truncated attempt reasoning cleanly. */
-    onAttemptReset?: (committedReasoning: string) => void;
+    /** Invoked before auto-retrying a dropped attempt so UI/host can reset truncated attempt reasoning and uncommitted server-tool activities cleanly. */
+    onAttemptReset?: (
+      committedReasoning: string,
+      reset?: { removeToolActivityIds?: string[] },
+    ) => void;
   };
 }): Promise<StreamResult> {
   const {
@@ -1676,6 +1881,7 @@ export async function runChatWithTools(options: {
     messages,
     reasoningEffort,
     tools = [],
+    getExtraTools,
     executeTool,
     enableNativeTools = true,
     initialDisabledNativeTools,
@@ -1733,10 +1939,16 @@ export async function runChatWithTools(options: {
   let nativeToolsEnabled = enableNativeTools;
   const getActiveTools = (): ToolDefinition[] | undefined => {
     if (!toolsEnabled) return undefined;
-    const filtered = externalMcpToolsDisabled
-      ? tools.filter((t) => !t.name.startsWith("mcp_"))
-      : tools;
-    return filtered.length > 0 ? filtered : undefined;
+    const extra = getExtraTools?.() ?? [];
+    const merged: ToolDefinition[] = [];
+    const seenNames = new Set<string>();
+    for (const tool of [...tools, ...extra]) {
+      if (externalMcpToolsDisabled && tool.name.startsWith("mcp_")) continue;
+      if (seenNames.has(tool.name)) continue;
+      seenNames.add(tool.name);
+      merged.push(tool);
+    }
+    return merged.length > 0 ? merged : undefined;
   };
   const disabledNativeTools = new Set<NativeServerToolKind>(initialDisabledNativeTools ?? []);
   let promptCachingEnabled = enablePromptCaching;
@@ -1772,11 +1984,180 @@ export async function runChatWithTools(options: {
   let effectiveMaxSteps = maxSteps;
   let interactiveStepCreditsUsed = 0;
   const MAX_INTERACTIVE_STEP_CREDITS = 8;
+  const MAX_TRANSIENT_STREAM_RETRIES = 3;
+  const committedServerToolIds = new Set<string>();
+
+  const runSynthesisPassWithRetry = async (opts: {
+    stepIndex: number;
+    initialWithToolsChoiceNone: boolean;
+    allowNoToolsFallback: boolean;
+  }): Promise<StreamResult> => {
+    let withChoiceNone = opts.initialWithToolsChoiceNone;
+    let triedWithoutTools = false;
+    let synthTransientRetries = 0;
+
+    for (let attempt = 0; attempt <= MAX_TRANSIENT_STREAM_RETRIES + 1; attempt += 1) {
+      let synthSeparator = false;
+      let synthReasoningSeparator = false;
+      const synthFlags = {
+        visible: false,
+        reasoning: false,
+        serverToolIds: new Set<string>(),
+      };
+      const attemptStartAt = Date.now();
+      try {
+        const res = await streamChatCompletion({
+          profile,
+          apiKey,
+          messages: conversation,
+          reasoningEffort: effectiveReasoningEffort,
+          includeReasoningSummary,
+          includeEncryptedReasoning,
+          includeCodeInterpreterOutputs,
+          tools: withChoiceNone ? getActiveTools() : undefined,
+          enableNativeTools: withChoiceNone ? nativeToolsEnabled : false,
+          disabledNativeTools: withChoiceNone ? disabledNativeTools : undefined,
+          disableToolCalls: withChoiceNone,
+          enablePromptCaching: promptCachingEnabled,
+          promptCacheKey: activePromptCacheKey,
+          geminiCachedContent: activeGeminiCachedContent,
+          openAiContainerFileIds: activeOpenAiContainerFileIds,
+          signal,
+          fetchImpl,
+          runtime,
+          callbacks: {
+            onReasoningStart: callbacks?.onReasoningStart,
+            onReasoningEnd: callbacks?.onReasoningEnd,
+            onStreamPhase: callbacks?.onStreamPhase,
+            onDiagnostic: callbacks?.onDiagnostic
+              ? (evt) => callbacks.onDiagnostic?.({ ...evt, step: opts.stepIndex })
+              : undefined,
+            onReasoningDelta: (delta) => {
+              if (!delta) return;
+              synthFlags.reasoning = true;
+              if (
+                !synthReasoningSeparator &&
+                totalReasoning.length > 0 &&
+                !totalReasoning.endsWith("\n") &&
+                !delta.startsWith("\n")
+              ) {
+                callbacks?.onReasoningDelta?.("\n\n");
+              }
+              synthReasoningSeparator = true;
+              callbacks?.onReasoningDelta?.(delta);
+            },
+            onImageOutput: (img) => {
+              synthFlags.visible = true;
+              callbacks?.onImageOutput?.(img);
+            },
+            onAudioOutput: (audio) => {
+              synthFlags.visible = true;
+              callbacks?.onAudioOutput?.(audio);
+            },
+            onFileOutput: (file) => {
+              synthFlags.visible = true;
+              callbacks?.onFileOutput?.(file);
+            },
+            onServerToolActivity: (act) => {
+              if (act.id && !committedServerToolIds.has(act.id)) {
+                synthFlags.serverToolIds.add(act.id);
+              }
+              callbacks?.onServerToolActivity?.(act);
+            },
+            onTextDelta: (delta) => {
+              if (!delta) return;
+              synthFlags.visible = true;
+              if (
+                !synthSeparator &&
+                totalText.length > 0 &&
+                !totalText.endsWith("\n") &&
+                !delta.startsWith("\n")
+              ) {
+                totalText += "\n\n";
+                callbacks?.onTextDelta?.("\n\n");
+              }
+              synthSeparator = true;
+              totalText += delta;
+              callbacks?.onTextDelta?.(delta);
+            },
+          },
+        });
+        for (const id of synthFlags.serverToolIds) {
+          committedServerToolIds.add(id);
+        }
+        return res;
+      } catch (err) {
+        const canRetryWithoutTools =
+          opts.allowNoToolsFallback &&
+          withChoiceNone &&
+          !triedWithoutTools &&
+          apiStyle !== "claude" &&
+          !synthFlags.visible &&
+          err instanceof ProviderRequestError &&
+          err.code === "bad_request";
+        if (canRetryWithoutTools) {
+          triedWithoutTools = true;
+          withChoiceNone = false;
+          callbacks?.onDiagnostic?.({
+            kind: "retry",
+            step: opts.stepIndex,
+            attempt: attempt + 1,
+            elapsedMs: Date.now() - attemptStartAt,
+            reason: "synthesis_without_tools_fallback",
+          });
+          continue;
+        }
+        if (
+          isTransientRetryableProviderError(err) &&
+          !signal?.aborted &&
+          !synthFlags.visible &&
+          synthTransientRetries < MAX_TRANSIENT_STREAM_RETRIES
+        ) {
+          synthTransientRetries += 1;
+          callbacks?.onDiagnostic?.({
+            kind: "retry",
+            step: opts.stepIndex,
+            attempt: attempt + 1,
+            elapsedMs: Date.now() - attemptStartAt,
+            reason: `synthesis_transient_stream_drop_${synthTransientRetries}`,
+          });
+          const removeToolActivityIds = Array.from(synthFlags.serverToolIds);
+          if (synthFlags.reasoning || removeToolActivityIds.length > 0) {
+            callbacks?.onAttemptReset?.(
+              totalReasoning,
+              removeToolActivityIds.length > 0 ? { removeToolActivityIds } : undefined,
+            );
+          }
+          callbacks?.onStreamPhase?.("connecting_model");
+          await sleepAbortable(
+            computeTransientBackoffMs(retryBaseDelayMs, synthTransientRetries),
+            signal,
+          );
+          if (signal?.aborted) {
+            return {
+              text: "",
+              reasoning: "",
+              images: [],
+              toolCalls: [],
+              aborted: true,
+            };
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+    return { text: "", reasoning: "", images: [], toolCalls: [], aborted: Boolean(signal?.aborted) };
+  };
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
     let emittedSeparator = false;
     let emittedReasoningSeparator = false;
-    const attemptFlags = { visible: false, reasoning: false };
+    const attemptFlags = {
+      visible: false,
+      reasoning: false,
+      serverToolIds: new Set<string>(),
+    };
     const stepCallbacks: StreamCallbacks = {
       onReasoningStart: callbacks?.onReasoningStart,
       onReasoningEnd: callbacks?.onReasoningEnd,
@@ -1812,7 +2193,12 @@ export async function runChatWithTools(options: {
         callbacks?.onFileOutput?.(file);
       },
       onServerToolActivity: (act) => {
-        attemptFlags.visible = true;
+        // Provider server tools (web_search, web_fetch, code_execution) are intermediate tool
+        // steps, NOT final visible answer prose — never let them block transient stream retries.
+        // Track newly created IDs so an abandoned attempt can be cleanly rolled back via onAttemptReset.
+        if (act.id && !committedServerToolIds.has(act.id)) {
+          attemptFlags.serverToolIds.add(act.id);
+        }
         callbacks?.onServerToolActivity?.(act);
       },
       onTextDelta: (delta) => {
@@ -1841,6 +2227,7 @@ export async function runChatWithTools(options: {
     for (let attempt = 0; attempt < 12; attempt += 1) {
       attemptFlags.visible = false;
       attemptFlags.reasoning = false;
+      attemptFlags.serverToolIds.clear();
       const attemptStartAt = Date.now();
       const logRetry = (reason: string) => {
         callbacks?.onDiagnostic?.({
@@ -2056,33 +2443,31 @@ export async function runChatWithTools(options: {
         }
 
         // 5. Automatic transient mid-stream / upstream drop recovery (e.g., Gecko
-        //    `TypeError: Error in input stream` during long reasoning, idle reset, or HTTP 502/503/504/529).
-        //    Safe to retry transparently only when this attempt emitted NO visible answer prose/media yet.
-        const isTransientRetryable =
-          err instanceof ProviderRequestError &&
-          err.action === "retry" &&
-          (err.code === "network" ||
-            err.statusCode === 408 ||
-            err.statusCode === 500 ||
-            err.statusCode === 502 ||
-            err.statusCode === 503 ||
-            err.statusCode === 504 ||
-            err.statusCode === 529);
+        //    `TypeError: Error in input stream` during long reasoning or server-tool loops,
+        //    idle reset, or HTTP 408/500/502/503/504/520/522/524/529).
+        //    Safe to retry transparently whenever this attempt emitted NO visible answer prose/media yet.
         if (
-          isTransientRetryable &&
+          isTransientRetryableProviderError(err) &&
           !signal?.aborted &&
           !attemptFlags.visible &&
-          transientStreamRetries < 2
+          transientStreamRetries < MAX_TRANSIENT_STREAM_RETRIES
         ) {
           transientStreamRetries += 1;
           logRetry(`transient_stream_drop_${transientStreamRetries}`);
-          if (attemptFlags.reasoning) {
-            callbacks?.onAttemptReset?.(totalReasoning);
+          const removeToolActivityIds = Array.from(attemptFlags.serverToolIds);
+          if (attemptFlags.reasoning || removeToolActivityIds.length > 0) {
+            callbacks?.onAttemptReset?.(
+              totalReasoning,
+              removeToolActivityIds.length > 0 ? { removeToolActivityIds } : undefined,
+            );
           }
           emittedSeparator = false;
           emittedReasoningSeparator = false;
           callbacks?.onStreamPhase?.("connecting_model");
-          await sleepAbortable(retryBaseDelayMs * transientStreamRetries, signal);
+          await sleepAbortable(
+            computeTransientBackoffMs(retryBaseDelayMs, transientStreamRetries),
+            signal,
+          );
           if (signal?.aborted) {
             return {
               text: totalText,
@@ -2108,6 +2493,10 @@ export async function runChatWithTools(options: {
       throw lastAttemptErr instanceof Error
         ? lastAttemptErr
         : new Error("Chat tool step failed after exhausting fallback retries.");
+    }
+
+    for (const id of attemptFlags.serverToolIds) {
+      committedServerToolIds.add(id);
     }
 
     if (stepResult.reasoning) {
@@ -2177,59 +2566,10 @@ export async function runChatWithTools(options: {
       if (step < effectiveMaxSteps - 1) {
         continue;
       }
-      let synthSeparator = false;
-      let synthReasoningSeparator = false;
-      const synthResult = await streamChatCompletion({
-        profile,
-        apiKey,
-        messages: conversation,
-        reasoningEffort: effectiveReasoningEffort,
-        includeReasoningSummary,
-        includeEncryptedReasoning,
-        tools: getActiveTools(),
-        enableNativeTools: nativeToolsEnabled,
-        disabledNativeTools,
-        disableToolCalls: true,
-        enablePromptCaching: promptCachingEnabled,
-        promptCacheKey: activePromptCacheKey,
-        signal,
-        fetchImpl,
-        runtime,
-        callbacks: {
-          onReasoningStart: callbacks?.onReasoningStart,
-          onReasoningEnd: callbacks?.onReasoningEnd,
-          onReasoningDelta: (delta) => {
-            if (!delta) return;
-            if (
-              !synthReasoningSeparator &&
-              totalReasoning.length > 0 &&
-              !totalReasoning.endsWith("\n") &&
-              !delta.startsWith("\n")
-            ) {
-              callbacks?.onReasoningDelta?.("\n\n");
-            }
-            synthReasoningSeparator = true;
-            callbacks?.onReasoningDelta?.(delta);
-          },
-          onImageOutput: callbacks?.onImageOutput,
-          onAudioOutput: callbacks?.onAudioOutput,
-          onFileOutput: callbacks?.onFileOutput,
-          onTextDelta: (delta) => {
-            if (!delta) return;
-            if (
-              !synthSeparator &&
-              totalText.length > 0 &&
-              !totalText.endsWith("\n") &&
-              !delta.startsWith("\n")
-            ) {
-              totalText += "\n\n";
-              callbacks?.onTextDelta?.("\n\n");
-            }
-            synthSeparator = true;
-            totalText += delta;
-            callbacks?.onTextDelta?.(delta);
-          },
-        },
+      const synthResult = await runSynthesisPassWithRetry({
+        stepIndex: step + 1,
+        initialWithToolsChoiceNone: true,
+        allowNoToolsFallback: false,
       });
       if (synthResult.reasoning) {
         totalReasoning +=
@@ -2420,81 +2760,16 @@ export async function runChatWithTools(options: {
     // defined when prior tool-call messages are in history (using `tool_choice: none` / `mode: NONE`),
     // while local Ollama/LM Studio endpoints expect a clean tool-less synthesis pass.
     if (step === effectiveMaxSteps - 1) {
-      let synthSeparator = false;
-      let synthReasoningSeparator = false;
       const keepToolsWithChoiceNone =
         apiStyle === "claude" ||
         apiStyle === "google" ||
         profile.category === "openai" ||
         !isLocalEndpointUrl(profile.baseUrl);
-      const runSynthPass = (withChoiceNone: boolean) =>
-        streamChatCompletion({
-          profile,
-          apiKey,
-          messages: conversation,
-          reasoningEffort: effectiveReasoningEffort,
-          includeReasoningSummary,
-          includeEncryptedReasoning,
-          tools: withChoiceNone ? getActiveTools() : undefined,
-          enableNativeTools: withChoiceNone ? nativeToolsEnabled : false,
-          disabledNativeTools: withChoiceNone ? disabledNativeTools : undefined,
-          disableToolCalls: withChoiceNone,
-          enablePromptCaching: promptCachingEnabled,
-          promptCacheKey: activePromptCacheKey,
-          signal,
-          fetchImpl,
-          runtime,
-          callbacks: {
-            onReasoningStart: callbacks?.onReasoningStart,
-            onReasoningEnd: callbacks?.onReasoningEnd,
-            onReasoningDelta: (delta) => {
-              if (!delta) return;
-              if (
-                !synthReasoningSeparator &&
-                totalReasoning.length > 0 &&
-                !totalReasoning.endsWith("\n") &&
-                !delta.startsWith("\n")
-              ) {
-                callbacks?.onReasoningDelta?.("\n\n");
-              }
-              synthReasoningSeparator = true;
-              callbacks?.onReasoningDelta?.(delta);
-            },
-            onImageOutput: callbacks?.onImageOutput,
-            onAudioOutput: callbacks?.onAudioOutput,
-            onFileOutput: callbacks?.onFileOutput,
-            onTextDelta: (delta) => {
-              if (!delta) return;
-              if (
-                !synthSeparator &&
-                totalText.length > 0 &&
-                !totalText.endsWith("\n") &&
-                !delta.startsWith("\n")
-              ) {
-                totalText += "\n\n";
-                callbacks?.onTextDelta?.("\n\n");
-              }
-              synthSeparator = true;
-              totalText += delta;
-              callbacks?.onTextDelta?.(delta);
-            },
-          },
-        });
-      let synthResult: StreamResult;
-      try {
-        synthResult = await runSynthPass(keepToolsWithChoiceNone);
-      } catch (err) {
-        const canRetryWithoutTools =
-          keepToolsWithChoiceNone &&
-          apiStyle !== "claude" &&
-          err instanceof ProviderRequestError &&
-          err.code === "bad_request";
-        if (canRetryWithoutTools) {
-          synthResult = await runSynthPass(false);
-        } else {
-          throw err;
-        }
-      }
+      const synthResult = await runSynthesisPassWithRetry({
+        stepIndex: step + 1,
+        initialWithToolsChoiceNone: keepToolsWithChoiceNone,
+        allowNoToolsFallback: true,
+      });
       if (synthResult.reasoning) {
         totalReasoning +=
           totalReasoning && !totalReasoning.endsWith("\n") && !synthResult.reasoning.startsWith("\n")
@@ -2543,6 +2818,7 @@ export async function runChatWithTools(options: {
     reasoningDurationMs: totalReasoningDurationMs || undefined,
     images: totalImages,
     audios: totalAudios.length > 0 ? totalAudios : undefined,
+    files: totalFiles.length > 0 ? totalFiles : undefined,
     webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
     toolCalls: [],
     usage: buildFinalUsage(),
@@ -2922,6 +3198,7 @@ export async function compactConversationWithProvider(options: {
       messages: passMessages,
       reasoningEffort: compactEffort,
       maxOutputTokens: safeMaxOut,
+      maxTransientRetries: 2,
       signal,
       fetchImpl,
       runtime,
@@ -2937,6 +3214,7 @@ export async function compactConversationWithProvider(options: {
         messages: passMessages,
         reasoningEffort: compactEffort,
         maxOutputTokens: 2048,
+        maxTransientRetries: 2,
         signal,
         fetchImpl,
         runtime,

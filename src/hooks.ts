@@ -13,7 +13,13 @@ import {
   parseLibraryActionsPref,
   resolveEffectiveLibraryActions,
 } from "./core/libraryActions";
-import { buildTranslateSelectionPrompt, parseResearchPersonaPref } from "./core/persona";
+import {
+  buildExplainSelectionPrompt,
+  buildTranslateSelectionPrompt,
+  parseResearchPersonaPref,
+} from "./core/persona";
+import type { WebAiTargetId } from "./core/types";
+import { getWebAiTargetLabel, parseWebAiHandoffPref } from "./core/webAiHandoff";
 import { annotationManager } from "./host/annotationManager";
 import {
   chatStoreManager,
@@ -161,6 +167,11 @@ function localizePrefsPane(doc: Document | null | undefined): void {
 function getTranslateSelectionPrompt(): string {
   const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
   return buildTranslateSelectionPrompt(persona);
+}
+
+function getExplainSelectionPrompt(): string {
+  const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
+  return buildExplainSelectionPrompt(persona);
 }
 
 function resolveSelectedRegularItems(
@@ -384,6 +395,59 @@ function registerLibraryItemContextMenu(pluginID: string): void {
         host.triggerVisionOcrFromLibrary(targetItem);
       },
     },
+  );
+
+  // Epic 22 (FR-22.3): Opt-in "Open in Web AI ▸" submenu inside Library Prism Actions
+  const webAiCfg = parseWebAiHandoffPref(getPref<string>("webAiHandoff", ""));
+  if (webAiCfg.enabled) {
+    const webAiTargets: Array<{ target: WebAiTargetId; label: string }> = [
+      { target: "chatgpt", label: getWebAiTargetLabel("chatgpt") },
+      { target: "claude", label: getWebAiTargetLabel("claude") },
+      { target: "gemini", label: getWebAiTargetLabel("gemini") },
+    ];
+    if (webAiCfg.customUrl) {
+      webAiTargets.push({
+        target: "custom",
+        label: getWebAiTargetLabel("custom", webAiCfg.customName),
+      });
+    }
+    subMenus.push({
+      menuType: "submenu",
+      l10nID: "prism-menu-open-web-ai",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(
+          context.menuElem,
+          "prism-menu-open-web-ai",
+          "host.menuOpenWebAi",
+        );
+      },
+      menus: webAiTargets.map((entry) => ({
+        menuType: "menuitem" as const,
+        onShowing: (_event, context) => {
+          if (context.menuElem) {
+            context.menuElem.removeAttribute("data-l10n-id");
+            context.menuElem.setAttribute("label", entry.label);
+          }
+        },
+        onCommand: (_event, context) => {
+          const win = getActiveMainWindow() as
+            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+            | undefined;
+          const host = getActiveSidebarHost();
+          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+          const regular = resolveSelectedRegularItems(rawItems);
+          const targetItems = regular.length > 0 ? regular : rawItems;
+          if (!host || targetItems.length === 0) return;
+          void host.openInWebAi({
+            target: entry.target,
+            items: targetItems,
+          });
+        },
+      })),
+    });
+  }
+
+  subMenus.push(
     { menuType: "separator" },
     {
       menuType: "menuitem",
@@ -483,12 +547,29 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             getActiveSidebarHost()?.toggle();
           },
         },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-open-slides-studio",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-open-slides-studio",
+              "host.openSlidesStudio",
+            );
+          },
+          onCommand: () => {
+            getActiveSidebarHost()?.openSlidesStudioWindow();
+          },
+        },
       ],
     });
 
     registerLibraryItemContextMenu(pluginID);
     startupPrefDisposers.push(
       observePref("libraryActions", () => {
+        registerLibraryItemContextMenu(pluginID);
+      }),
+      observePref("webAiHandoff", () => {
         registerLibraryItemContextMenu(pluginID);
       }),
       observePref("uiLocale", () => {
@@ -585,6 +666,38 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               win?.ZoteroPane?.getSelectedCollection?.();
             if (!host || !col || typeof col !== "object") return;
             host.launchContradictionRadar({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: `Collection: ${col.name}`,
+              mentions: [buildMentionCandidateFromCollection(col)],
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-highlights-outline-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-highlights-outline-collection",
+              "host.menuHighlightsOutlineCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            void host.launchHighlightsOutline({
               collectionKey: col.key,
               libraryID: col.libraryID,
               sourceLabel: `Collection: ${col.name}`,
@@ -693,6 +806,30 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             })();
           }),
         );
+        row.appendChild(
+          createReaderPopupButton(event.doc, t(locale, "host.readerXRayExplain"), false, () => {
+            void (async () => {
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+              if (crop) {
+                const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+                const att = rawAtt || null;
+                const itemKey = att?.parentItem?.key ?? att?.key ?? null;
+                const pageNumber =
+                  typeof crop.pdfCropRef?.pageIndex === "number"
+                    ? crop.pdfCropRef.pageIndex + 1
+                    : typeof annotation.position?.pageIndex === "number"
+                      ? annotation.position.pageIndex + 1
+                      : null;
+                getActiveSidebarHost()?.startXRayFromReader({
+                  ...crop,
+                  itemKey,
+                  pageNumber,
+                  kindHint: "auto",
+                });
+              }
+            })();
+          }),
+        );
       } else if (selectedText) {
         const makePayload = (autoPrompt?: string) => {
           const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
@@ -748,6 +885,22 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         row.appendChild(
           createReaderPopupButton(
             event.doc,
+            t(locale, "host.readerExplainSelection"),
+            false,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...makePayload(getExplainSelectionPrompt()),
+                sendImmediately: true,
+              });
+            },
+            {
+              tooltip: t(locale, "host.readerExplainSelectionTooltip"),
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderPopupButton(
+            event.doc,
             t(locale, "host.menuTranslateSelection"),
             false,
             () => {
@@ -758,6 +911,54 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             },
           ),
         );
+
+        // Epic 22 (FR-22.3): Opt-in "Open in Web AI" target picker in Reader text selection popup
+        const readerWebAiCfg = parseWebAiHandoffPref(getPref<string>("webAiHandoff", ""));
+        if (readerWebAiCfg.enabled) {
+          const targetsRow = event.doc.createElement("div");
+          targetsRow.style.cssText =
+            "display:none;align-items:center;gap:5px;margin-top:5px;width:100%;flex-wrap:wrap;";
+          const targetItems: Array<{ id: WebAiTargetId; label: string }> = [
+            { id: "chatgpt", label: getWebAiTargetLabel("chatgpt") },
+            { id: "claude", label: getWebAiTargetLabel("claude") },
+            { id: "gemini", label: getWebAiTargetLabel("gemini") },
+          ];
+          if (readerWebAiCfg.customUrl) {
+            targetItems.push({
+              id: "custom",
+              label: getWebAiTargetLabel("custom", readerWebAiCfg.customName),
+            });
+          }
+          for (const tgt of targetItems) {
+            targetsRow.appendChild(
+              createReaderPopupButton(event.doc, tgt.label, false, () => {
+                const info = makePayload();
+                void getActiveSidebarHost()?.openInWebAi({
+                  target: tgt.id,
+                  itemKeys: info.itemKey ? [info.itemKey] : undefined,
+                  selectedText: info.text,
+                  pageNumber: info.pageNumber,
+                });
+              }),
+            );
+          }
+
+          let expanded = false;
+          const webAiToggleBtn = createReaderPopupButton(
+            event.doc,
+            `${t(locale, "host.menuOpenWebAi")} ▾`,
+            false,
+            () => {
+              expanded = !expanded;
+              targetsRow.style.display = expanded ? "flex" : "none";
+            },
+          );
+          webAiToggleBtn.addEventListener("mousedown", (e) => {
+            e.stopPropagation();
+          });
+          row.appendChild(webAiToggleBtn);
+          row.appendChild(targetsRow);
+        }
       }
 
       event.append(row);
@@ -851,6 +1052,30 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             })();
           }),
         );
+        row.appendChild(
+          createReaderPopupButton(event.doc, t(locale, "host.readerXRayExplain"), false, () => {
+            void (async () => {
+              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+              if (crop) {
+                const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+                const att = rawAtt || null;
+                const itemKey = att?.parentItem?.key ?? att?.key ?? null;
+                const pageNumber =
+                  typeof crop.pdfCropRef?.pageIndex === "number"
+                    ? crop.pdfCropRef.pageIndex + 1
+                    : typeof annotation.position?.pageIndex === "number"
+                      ? annotation.position.pageIndex + 1
+                      : null;
+                getActiveSidebarHost()?.startXRayFromReader({
+                  ...crop,
+                  itemKey,
+                  pageNumber,
+                  kindHint: "auto",
+                });
+              }
+            })();
+          }),
+        );
       } else {
         const buildQuoteMeta = () => {
           const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
@@ -898,6 +1123,23 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                 );
                 dt.setData("text/plain", info.text);
               },
+            },
+          ),
+        );
+        row.appendChild(
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerExplainSelection"),
+            false,
+            () => {
+              getActiveSidebarHost()?.attachSelectionAndOpen({
+                ...buildQuoteMeta(),
+                autoPrompt: getExplainSelectionPrompt(),
+                sendImmediately: true,
+              });
+            },
+            {
+              tooltip: t(locale, "host.readerExplainSelectionTooltip"),
             },
           ),
         );
@@ -1025,6 +1267,113 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                   attachmentKey: att?.key ?? null,
                 });
               }
+            }
+          })();
+        },
+      });
+      event.append({
+        label: t(locale, "host.readerXRayExplain"),
+        onCommand: () => {
+          void (async () => {
+            const host = getActiveSidebarHost();
+            if (!host) return;
+            const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+            const att = rawAtt || null;
+            const libId = att?.libraryID ?? Zotero.Libraries.userLibraryID;
+            const itemKey = att?.parentItem?.key ?? att?.key ?? null;
+            const firstKey = ids[0];
+            if (!firstKey) return;
+            const annItem = await Zotero.Items.getByLibraryAndKeyAsync(libId, firstKey);
+            if (!annItem || annItem.deleted) return;
+            const annType = String(
+              (annItem as unknown as { annotationType?: string }).annotationType ?? "",
+            ).toLowerCase();
+            if (annType === "image") {
+              let parsedPos: { pageIndex?: number; rects?: number[][] } | undefined;
+              try {
+                const rawPos = (annItem as unknown as { annotationPosition?: unknown })
+                  .annotationPosition;
+                parsedPos =
+                  typeof rawPos === "string"
+                    ? (JSON.parse(rawPos) as { pageIndex?: number; rects?: number[][] })
+                    : (rawPos as { pageIndex?: number; rects?: number[][] } | undefined);
+              } catch {
+                parsedPos = undefined;
+              }
+              const crop = await captureAnnotationCropImage(event.reader, {
+                key: annItem.key,
+                type: "image",
+                comment: String(annItem.annotationComment ?? "").trim() || undefined,
+                position: parsedPos,
+              });
+              if (crop) {
+                host.startXRayFromReader({
+                  ...crop,
+                  itemKey,
+                  pageNumber:
+                    typeof crop.pdfCropRef?.pageIndex === "number"
+                      ? crop.pdfCropRef.pageIndex + 1
+                      : typeof parsedPos?.pageIndex === "number"
+                        ? parsedPos.pageIndex + 1
+                        : null,
+                  kindHint: "auto",
+                });
+                return;
+              }
+            }
+            const text = combineAnnotationTextAndComment(
+              annItem.annotationText,
+              annItem.annotationComment,
+            );
+            if (text) {
+              const pageNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
+              host.startXRayFromReader({
+                selectedText: text,
+                pageNumber: Number.isFinite(pageNum) && pageNum > 0 ? pageNum : null,
+                itemKey,
+                kindHint: "equation",
+              });
+            }
+          })();
+        },
+      });
+      event.append({
+        label: t(locale, "host.menuExplainSelection"),
+        onCommand: () => {
+          void (async () => {
+            const host = getActiveSidebarHost();
+            if (!host) return;
+            const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+            const att = rawAtt || null;
+            const libId = att?.libraryID ?? Zotero.Libraries.userLibraryID;
+            const texts: string[] = [];
+            let firstPage: number | null = null;
+            for (const key of ids.slice(0, 5)) {
+              const annItem = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
+              if (!annItem || annItem.deleted) continue;
+              const text = combineAnnotationTextAndComment(
+                annItem.annotationText,
+                annItem.annotationComment,
+              );
+              if (text) {
+                texts.push(text);
+                if (firstPage === null) {
+                  const pageNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
+                  if (Number.isFinite(pageNum) && pageNum > 0) {
+                    firstPage = pageNum;
+                  }
+                }
+              }
+            }
+            if (texts.length > 0) {
+              host.attachSelectionAndOpen({
+                text: texts.join("\n\n"),
+                pageNumber: firstPage,
+                itemKey: att?.parentItem?.key ?? att?.key ?? null,
+                attachmentKey: att?.key ?? null,
+                autoPrompt: getExplainSelectionPrompt(),
+                sendImmediately: true,
+              });
             }
           })();
         },

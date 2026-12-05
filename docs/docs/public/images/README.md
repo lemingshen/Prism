@@ -36,3 +36,8 @@ Real Zotero screenshots (`.png`, `.jpg`, `.webp`, `.gif`) live in `docs/docs/pub
 | 26 | `semantic-index` | Privacy & Sync §1 | **Settings → Semantic Index** Tier 1 & Tier 2 local vector index |
 | 27 | `privacy-guardrail` | Privacy & Sync §2 | **Settings → Spend & Privacy** Local-Only Privacy Guardrail |
 | 28 | `buy-me-a-coffee` | Homepage Support Card, Feedback Guide & README | Buy Me a Coffee QR code (`buymeacoffee.com/lemingshen`) |
+| 29 | `selection-explain-drawer` | Reading & Chat §8 & README | In-chat floating selection popover (`Quote`, `Explain`, `Side Question`) over assistant prose |
+| 30 | `xray-lens` | X-Ray, OCR & Briefs §1 & README | Zotero PDF Reader equation crop context menu (`X-Ray Explain`, `Explain with Prism`, `Translate with Prism`) |
+| 31 | `slides-studio-workspace` | Slides Studio §2 & README | Two-pane Standalone Slides Studio Home Hub (In-Studio Library Search, 3 Talk Presets, 6 Visual Themes + 8 Custom Brand Accent Swatches & Searchable Saved Slide Decks Library) |
+| 32 | `slides-studio-agent-trace` | Slides Studio §3 & README | Deep Studio Agent live multi-pass execution trace (paper reading, figure recognition, storyboard plan, execution, critique & audit) |
+| 33 | `slides-studio-figure-detect` | Homepage Spotlight + Slides Studio §4–5 & README | Three-pane 960×540 WYSIWYG Slides Studio Editor (`Design 99/100`, Floating Stage Quick-Bar with `Balanced 76%` visual balance & `Polish Slide`, `Slides | Outline` rail, saved & auto-detected Figures gallery with `Split`/`Full` assign & Presenter Speaker Notes) |

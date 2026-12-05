@@ -856,6 +856,7 @@ class ExtractionManager {
           { role: "user", parts: [{ type: "text", text: prompt.user }] },
         ],
         reasoningEffort,
+        maxTransientRetries: 2,
         // Omit tight `maxOutputTokens` cap so reasoning/thinking models (e.g. DeepSeek Flash,
         // Gemini 3, Claude Opus, GPT-5+) never exhaust output tokens during thinking before
         // emitting the structured JSON payload.

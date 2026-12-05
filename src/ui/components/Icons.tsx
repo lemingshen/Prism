@@ -882,3 +882,130 @@ export function RadarIcon({ size = 14, class: className }: IconProps): JSX.Eleme
     </svg>
   );
 }
+
+export function StarIcon({
+  size = 13,
+  filled = false,
+  class: className,
+}: IconProps & { filled?: boolean }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M8 1.9l1.86 3.77 4.16.6-3.01 2.94.71 4.14L8 11.4l-3.72 1.95.71-4.14L1.98 6.27l4.16-.6L8 1.9z"
+        fill={filled ? "currentColor" : "none"}
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CommandIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M11.5 6H4.5A2 2 0 116.5 4v8a2 2 0 11-2-2h7a2 2 0 11-2 2V4a2 2 0 112 2z"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ListOutlineIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M5.5 4h8M5.5 8h8M5.5 12h6"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+      />
+      <circle cx="2.75" cy="4" r="1" fill="currentColor" />
+      <circle cx="2.75" cy="8" r="1" fill="currentColor" />
+      <circle cx="2.75" cy="12" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ClipboardCheckIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="3"
+        y="3"
+        width="10"
+        height="11"
+        rx="1.8"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+      <path
+        d="M6 3V2.2A.7.7 0 016.7 1.5h2.6a.7.7 0 01.7.7V3"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+      <path
+        d="M5.6 8.8l1.6 1.6 3.2-3.4"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function XRayLensIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M2.2 5.2V3.4A1.2 1.2 0 013.4 2.2h1.8M10.8 2.2h1.8a1.2 1.2 0 011.2 1.2v1.8M13.8 10.8v1.8a1.2 1.2 0 01-1.2 1.2h-1.8M5.2 13.8H3.4a1.2 1.2 0 01-1.2-1.2v-1.8"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+      />
+      <circle cx="8" cy="8" r="2.6" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M8 4.2v1M8 10.8v1M4.2 8h1M10.8 8h1"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}
+
+export function PresentationIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="1.75"
+        y="2.5"
+        width="12.5"
+        height="8.25"
+        rx="1.5"
+        stroke="currentColor"
+        stroke-width="1.35"
+      />
+      <path
+        d="M8 10.75v2.75M5.25 13.5h5.5M4.5 5.5h3.5M4.5 8h2.5"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+      />
+      <rect
+        x="9.5"
+        y="5.1"
+        width="2.6"
+        height="3.1"
+        rx="0.5"
+        stroke="currentColor"
+        stroke-width="1.2"
+      />
+    </svg>
+  );
+}

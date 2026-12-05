@@ -42,6 +42,18 @@ export async function* parseSseStream(
   let buffer = "";
   let currentEvent = "message";
   let dataLines: string[] = [];
+  let streamReachedEof = false;
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      onAbort();
+    } else {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
 
   const readChunkWithIdleTimeout = async (): Promise<{
     value?: Uint8Array;
@@ -52,9 +64,13 @@ export async function* parseSseStream(
     }
     let timer: ReturnType<typeof setTimeout> | null = null;
     let didIdleTimeout = false;
+    const readPromise = reader.read();
+    // Prevent unhandled rejections if the idle timeout wins Promise.race and
+    // reader.cancel() subsequently causes the in-flight read() promise to reject.
+    readPromise.catch(() => {});
     try {
       const result = await Promise.race([
-        reader.read(),
+        readPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             didIdleTimeout = true;
@@ -94,6 +110,7 @@ export async function* parseSseStream(
     while (true) {
       const { value, done } = await readChunkWithIdleTimeout();
       if (done) {
+        streamReachedEof = true;
         buffer += decoder.decode();
         break;
       }
@@ -145,10 +162,37 @@ export async function* parseSseStream(
       yield finalEvent;
     }
   } finally {
+    if (options?.signal) {
+      try {
+        options.signal.removeEventListener("abort", onAbort);
+      } catch {
+        // Ignore cross-compartment listener cleanup errors
+      }
+    }
+    // Cleanly cancel unconsumed HTTP/2 response streams on early exit (e.g. `message_stop`
+    // or `[DONE]` before transport EOF) so Gecko's Necko HTTP/2 connection pool never
+    // accumulates dangling streams across multi-step tool loops.
+    if (!streamReachedEof) {
+      let cancelTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          reader.cancel().catch(() => {}),
+          new Promise<void>((resolve) => {
+            cancelTimer = setTimeout(resolve, 150);
+          }),
+        ]);
+      } catch {
+        // Ignore cancel errors
+      } finally {
+        if (cancelTimer !== null) {
+          clearTimeout(cancelTimer);
+        }
+      }
+    }
     try {
       reader.releaseLock();
     } catch {
-      // Ignore release errors after timeout cancellation
+      // Ignore release errors after cancellation
     }
   }
 }

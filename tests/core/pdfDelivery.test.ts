@@ -13,6 +13,8 @@ import {
   ANTHROPIC_FILES_BETA,
   buildMultipartFormData,
   clearUploadedFileCache,
+  computeAdaptiveFilesApiTimeoutMs,
+  MAX_TIMEOUT_INLINE_FALLBACK_BYTES,
   prepareProviderPdfDocument,
 } from "../../src/core/providers/fileUpload";
 import type { ProviderProfile } from "../../src/core/types";
@@ -257,6 +259,59 @@ describe("Native PDF upload capabilities & wire serialization", () => {
       },
     });
     expect(cancelled).toBeNull();
+  });
+
+  it("scales Files API upload timeout adaptively and skips huge inline base64 fallback after timeout on PDFs > 1.5 MB", async () => {
+    expect(computeAdaptiveFilesApiTimeoutMs(500 * 1024)).toBe(15_000);
+    expect(computeAdaptiveFilesApiTimeoutMs(Math.round(2.4 * 1024 * 1024))).toBeGreaterThan(30_000);
+    expect(computeAdaptiveFilesApiTimeoutMs(20 * 1024 * 1024)).toBe(45_000);
+
+    const openAiProfile: ProviderProfile = {
+      id: "oai-large-timeout",
+      name: "OpenAI",
+      category: "openai",
+      apiStyle: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-6.2-sol",
+    };
+    const largePdfBytes = new Uint8Array(MAX_TIMEOUT_INLINE_FALLBACK_BYTES + 256 * 1024);
+    largePdfBytes.set(new TextEncoder().encode("%PDF-1.4 large"));
+
+    // Timeout on a > 1.5 MB PDF returns null (so host uses fast local page-anchored text index)
+    // instead of blowing up into a 3+ MB inline base64 JSON payload on every chat step.
+    const timedOutLarge = await prepareProviderPdfDocument({
+      profile: openAiProfile,
+      apiKey: "sk-openai",
+      strategy: "openai-files",
+      attachmentKey: "ATT_LARGE_TIMEOUT",
+      filename: "FedConv.pdf",
+      bytes: largePdfBytes,
+      uploadTimeoutMs: 25,
+      fetchImpl: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    });
+    expect(timedOutLarge).toBeNull();
+
+    // By contrast, an explicit HTTP 404 (proxy without /v1/files) still supports inline PDF fallback
+    clearUploadedFileCache();
+    const proxyNoFiles = await prepareProviderPdfDocument({
+      profile: {
+        ...openAiProfile,
+        id: "oai-proxy-404",
+        baseUrl: "https://proxy.example.com/v1",
+      },
+      apiKey: "sk-proxy",
+      strategy: "openai-files",
+      attachmentKey: "ATT_LARGE_404",
+      filename: "FedConv.pdf",
+      bytes: largePdfBytes,
+      fetchImpl: async () => new Response("Not Found", { status: 404 }),
+    });
+    expect(proxyNoFiles?.prepared.method).toBe("openai-inline");
   });
 
   it("uploads raw PDF to OpenAI Files API (purpose=user_data) and Gemini resumable Files API", async () => {

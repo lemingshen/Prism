@@ -1,13 +1,17 @@
 ---
-title: Reading, Citations, OCR, Briefs & Tree Chats
-description: Master automatic scopes, @ mentions, Paper Annotations drawer, click-to-jump citations, Vision OCR selectable PDFs, Persistent Prism Briefs, Code Execution file cards, Crop-to-Chat, Queue mode, and branching trees.
+title: Sidebar Reading, Citations & Tree Chats
+description: Master automatic scopes, @ mentions, Paper Annotations drawer, click-to-jump citations, Selection Quote, Explain & Side Question, Command Palette (⌘K), Code Execution file cards, Crop-to-Chat, Queue mode, and branching trees.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Reading, Citations, OCR, Briefs & Tree Chats
+# Sidebar Reading, Citations & Tree Chats
 
-Prism lives directly inside Zotero's right-hand pane so you can read, verify citations, crop figures, queue follow-ups, and branch discussions without copy-pasting PDFs into external browser tabs.
+Prism lives directly inside Zotero's right-hand pane so you can read, verify citations, crop figures, ask ephemeral side questions, queue follow-ups, and branch discussions without copy-pasting PDFs into external browser tabs.
+
+:::tip Visual Deep-Reading Engines
+Looking for **Interactive Equation & Figure X-Ray Lens (`/xray`)**, **Automatic Vision OCR (`/ocr`)**, or **Persistent Prism Briefs**? See the dedicated [X-Ray Lens, Vision OCR & Prism Briefs](./xray-ocr-and-briefs) guide.
+:::
 
 ## 1. Automatic Context Scopes, Context Bar & Status Banners
 
@@ -86,19 +90,21 @@ Send passages, figures, and whole pages straight from Zotero's Reader:
 
 - **Text Selection & Highlight Popup:** Select text (or click a saved highlight) to see:
   - **`Ask Prism`** *(click to attach quote to composer, or drag the button directly into the composer)*
+  - **`Explain`** *(opens sidebar and immediately explains the selected passage in easy-to-understand, high-level, intuitive language—leading with the big-picture idea, clear everyday analogies, and why it matters in the paper)*
   - **`Translate with Prism`** *(opens sidebar and immediately runs `/translate` using your independent Target Translation Language)*
 - **Area / Image Selection Popup (Crop-to-Chat):** Draw an area annotation over a figure, table, or equation to see:
   - **`Ask Prism`** *(attaches the cropped image to the composer; also draggable)*
   - **`Explain figure/table`** *(attaches the PNG crop and pre-fills `/explain …` in the composer so you can add a specific question before sending)*
+  - **`X-Ray Explain`** — launches Prism's **Interactive Equation & Figure X-Ray Lens** immediately (KaTeX + clickable symbol definitions traced to defining pages + interactive figure callout pins; see [X-Ray Lens, Vision OCR & Prism Briefs](./xray-ocr-and-briefs) for the full guide).
 - **One-Click Composer Page Capture:** While viewing a PDF in Zotero Reader, click the **Crop icon** (`Capture current PDF page figure/table as image`) in the composer toolbar to capture the visible PDF page as an image in one click.
 - **Reader Right-Click Context Menus:**
   - Page menu: **`Ask Prism`**, **`Explain figure/table (capture page)`** *(pre-fills composer)*.
-  - Annotation sidebar menu (up to **5 selected annotations**): **`Add Annotation to Prism Chat`**, **`Translate with Prism`**.
+  - Annotation sidebar menu (up to **5 selected annotations**): **`Add Annotation to Prism Chat`**, **`Explain with Prism`**, **`Translate with Prism`**.
 
 <DocScreenshot
   name="reader-crop-and-popup"
   title="Multimodal Reader Integration"
-  caption="Select passages to Ask or Translate, capture the current PDF page in one click, or crop figures and equations directly into Vision chat."
+  caption="Select passages to Ask, Explain intuitively, or Translate, capture the current PDF page in one click, or crop figures and equations directly into Vision chat."
   hint="Capture the Zotero reader selection popup or a cropped figure attached inside Prism's composer."
   allowVideo
 />
@@ -170,7 +176,20 @@ Click the **History icon** in the sidebar header to manage sessions for the acti
 - Enable **`Auto-compact long conversations`** in **Settings → General Settings** *(default: on; triggers at **`82%`** of context)*, or click **`Compact`** in the Context Bar token meter (or **`Compact Context Now`** on overflow error banners).
 - Uses **OpenAI Native `/responses/compact`** or **Claude Native compaction** *(eligible at `>= 45,000` estimated tokens, API trigger `50,000`)* when available, or builds a client-side checkpoint via your **Fast / Cheap** route preserving Zotero keys and tool outcomes. Each compaction renders as a collapsible card with a method badge (**`OpenAI Native`**, **`Claude Native`**, or **`Checkpoint`**).
 
-### Turn Navigator, In-Chat Find, Global Search & Clarifications
+### Quick Command Palette (`⌘K` / `Ctrl+K`), Selection Popover, Pinned Findings & Turn Outline
+- **In-Chat Selection Popover (`Quote`, `Explain` & `Side Question`):** Highlight any text span, list item, code snippet, or rendered KaTeX equation inside a Prism assistant reply to open a viewport-clamped floating bar with three actions:
+  - **`Quote`:** Extracts clean prose and KaTeX LaTeX source (`$...$` / `$$...$$`, without duplicated MathML text), attaches a removable quoted-reply chip to the main composer, focuses the input, and preserves the quote across **Edit & Regenerate** (clicking the quote chip on a sent turn jumps back to the quoted reply).
+  - **`Explain`:** Immediately opens the isolated ephemeral drawer and streams an **easy-to-understand, high-level, intuitive explanation** of the highlighted excerpt—starting with the plain-language big picture and an everyday mental model/analogy, grounded in the active paper with clickable `[N]` PDF citations—**without** cluttering your main thread. You can ask follow-up questions right inside the drawer or click **`Continue in Main Chat`** to keep it permanently.
+  - **`Side Question`:** Opens an isolated **ephemeral Side Question mini-drawer** anchored above the composer so you can ask quick clarifying questions and multi-turn follow-ups—with full Markdown, KaTeX math, clickable `[N]` PDF page-jump citations, **`Copy`**, and fail-closed **Local-Only Privacy Guardrails**—**without** adding clutter to your main conversation history. Click **`Continue in Main Chat`** anytime to promote a useful exchange into the main thread, or press **`Esc`** to dismiss cleanly.
+
+<DocScreenshot
+  name="selection-explain-drawer"
+  title="In-Chat Selection Popover — Quote, Explain & Side Question"
+  caption="Highlight any sentence, code snippet, or rendered KaTeX equation inside a Prism reply to Quote it cleanly, stream an intuitive plain-language Explain, or open an ephemeral Side Question drawer."
+/>
+
+- **Quick Command Palette (`⌘K` / `Ctrl+K`):** Press **`⌘K`** (macOS) or **`Ctrl+K`** (Windows/Linux)—or click the **⌘ icon** in the sidebar top bar—to open a fast fuzzy-search launcher (`< 50 ms`) with full `↑`/`↓`/`Enter`/`Esc` keyboard navigation across all `/` skills, configured models, Reasoning Effort levels, standalone tools (`Citation Graph`, `Contradiction Radar`, `Extraction Matrix`, `Highlights → Outline`, `Vision OCR`, `All Chat History`), recent sessions, and Settings sections.
+- **Message Pinning & Chat Outline Popover:** Click the **Star (`★`)** button on any assistant answer to pin key findings (synced conflict-free across devices via LWW timestamps in `PaperChatStore`). Click the **Outline icon** in the sidebar header to filter between **`All`** user turns and **`Pinned`** takeaways; clicking any entry smoothly scrolls to and briefly highlights that turn.
 - **Turn Navigator Rail:** Appears on the right edge once a chat has **2+ user turns**—hover to preview the turn outline and click to jump directly to any turn.
 - **In-Chat Find (`⌘F` / `Ctrl+F`):** Highlights up to `2,000` matches, includes an **`Aa` Match Case** toggle, supports `F3` / `Shift+F3` navigation, and automatically expands collapsed thinking (`<details>`) blocks when a match is inside.
 - **Global Cross-Paper Search (`⌘⇧F` / `Ctrl+Shift+F`):** Searches text, `@` mentions, `/` commands, and quotes across every paper, workspace chat, and alternate branch with **`All` / `Pinned` / `Papers` / `Workspace`** chips.
@@ -182,28 +201,6 @@ Click the **History icon** in the sidebar header to manage sessions for the acti
   caption="On open-ended workflows like /annotate, Prism pauses inline with a tabbed multi-question card, Recommended defaults, and custom Other input before acting."
 />
 
-## 9. Automatic Vision OCR & Selectable Embedded PDF Text
-
-When you open an older scanned paper or a PDF with broken/garbled math font encodings, Prism automatically detects text-layer issues in **`< 5 ms`** (without slowing down normal PDFs) and lets you transcribe and repair the PDF right inside Zotero:
-
-- **Three Ways to Start Vision OCR:**
-  1. Click **`Run Vision OCR`** on the automatic top banner when Prism detects scanned/missing text or garbled math (`\uFFFD`, Private Use Area glyphs, `(cid:N)` streams, or fragmented tokens).
-  2. Type **`/ocr`** directly in the Prism composer.
-  3. Right-click any paper in Zotero's Library → **`Prism Actions ▸ Run Vision OCR on Paper`**.
-- **Flexible Page Scope, Cost Preview & Resumable Progress:**
-  - Choose **All pages**, **Flagged pages**, or a **Custom range** (for example `1-5, 8, 12-14`), preview your resolved **Vision** model and estimated USD cost (or **`Free (Local)`** for Ollama / LM Studio), and start.
-  - **Pause** or **Stop** at any time—progress persists after **every page** to `<ZoteroProfile>/prism-cache/ocr/<attachmentKey>.json`, so clicking **`Resume OCR`** picks up cleanly from the next unfinished page.
-  - **Fail-Closed Privacy Guardrail:** Protected tags and collections are never sent to cloud Vision models; the banner offers one-click local Vision model buttons instead.
-- **Automatic Selectable & Copyable Unicode Text Layer (14+ Scripts & BiDi):**
-  - When Vision OCR completes, Prism aligns transcribed text lines to page ink coordinates and automatically embeds an **invisible, selectable, copyable Unicode text layer** directly into the PDF (preserving `0°/90°/180°/270°` rotation, multi-column reading order, and full multilingual fidelity across Latin/European, Simplified & Traditional Chinese, horizontal & vertical Japanese, Korean with spaces, Cyrillic, Greek, Vietnamese, Devanagari, Thai, RTL Arabic & Hebrew BiDi, and Unicode math).
-  - Prism updates Zotero's full-text search index & sync state, reloads the open Zotero Reader in place, and re-indexes **Semantic Index Tier 2** so native PDF text selection, copy/paste, highlights, and click-to-jump citations work seamlessly.
-- **`OCR` Context Bar Menu:** Click the **`OCR`** badge in the Context Bar anytime to inspect cached/selectable page counts, **`Embed / Re-embed Selectable Text into PDF`**, **`Re-run OCR…`**, **`Export OCR to Zotero Note`** (Markdown + LaTeX), or **`Clear OCR Cache`**.
-
-## 10. Persistent "Prism Brief" Card in Zotero's Item Info Pane
-
-Prism registers a native, collapsible **Prism Brief** section directly inside Zotero's right-hand **Item Info Pane** (with its own dedicated light/dark icon in Zotero's vertical sidenav) so you can scan key takeaways before even opening the Prism chat sidebar:
-
-- **Structured 4-Part Summary:** Displays **Problem**, **Method**, **Key Results**, and **Limitations**—plus a one-line summary preview even while the section is collapsed.
-- **Fast Routing & Quick Actions:** Generates via your **Fast / Cheap** routed model in your **Preferred Response Language**, with inline **`Ask Follow-Up in Prism`** (opens the sidebar seeded with the paper), **`Regenerate`**, and **`Copy`** buttons.
-- **Synced Across Devices & Stale Detection:** Saved as a hidden synced Zotero child note (`_ai_prism_brief`, zero attachment quota, works in personal & Group Libraries) mirrored to `<ZoteroProfile>/prism-cache/briefs/`. A device-independent `sourceHash` displays a **`PDF updated · Refresh brief`** pill whenever the underlying PDF or abstract changes.
-- **Zero Surprise Spend & Privacy Enforcement:** Configure **`Show Prism Brief in Item Info Pane`** *(default: on)* and **`Auto-generate briefs when viewing unread papers`** *(default: off)* under **Prism Settings → General Settings**. Protected items under the **Local-Only Privacy Guardrail** never auto-generate via cloud models and offer one-click local Ollama / LM Studio generation buttons instead.
+:::info Next: X-Ray Lens, Vision OCR & Prism Briefs
+Continue to [X-Ray Lens, Vision OCR & Prism Briefs](./xray-ocr-and-briefs) to inspect equations and figures with interactive symbol/callout overlays, repair scanned PDFs with selectable Vision OCR text layers, and configure Item Info Pane Prism Briefs.
+:::

@@ -9,11 +9,13 @@ import {
 import { clampUiFontSize } from "../core/providers/catalog";
 import {
   BRIDGE_CHANNEL,
+  type CitationAnchor,
   type HostToUiMessage,
   type ThemeSnapshot,
   type UiToHostMessage,
   type VisualPreviewItem,
 } from "../core/types";
+import { exportXRayPayloadToMarkdown } from "../core/xrayLens";
 import {
   formatVisualPreviewDocumentTitle,
   getVisualPreviewNavState,
@@ -32,10 +34,15 @@ import {
   CloseIcon,
   CopyIcon,
   DownloadIcon,
+  EyeIcon,
+  EyeOffIcon,
   NoteIcon,
   PrismIcon,
+  ShieldCheckIcon,
   SparklesIcon,
+  XRayLensIcon,
 } from "./components/Icons";
+import { MathFormula } from "./components/MarkdownRenderer";
 import { I18nProvider } from "./i18nContext";
 
 interface WindowWithArgs extends Window {
@@ -142,6 +149,10 @@ export function VisualPreviewApp(): JSX.Element {
   const [bgMode, setBgMode] = useState<"auto" | "light" | "dark">("auto");
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedLatex, setCopiedLatex] = useState(false);
+  const [showXRayPins, setShowXRayPins] = useState(true);
+  const [activeXRayPinId, setActiveXRayPinId] = useState<string | null>(null);
+  const [activeXRaySymbolId, setActiveXRaySymbolId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -157,9 +168,44 @@ export function VisualPreviewApp(): JSX.Element {
   const noticeTimerRef = useRef<number | null>(null);
 
   const activeItem = galleryItems[activeIndex] ?? null;
+  const activeXRay = activeItem?.xrayPayload ?? null;
   const nav = useMemo(
     () => getVisualPreviewNavState(activeIndex, galleryItems.length),
     [activeIndex, galleryItems.length],
+  );
+
+  useEffect(() => {
+    setActiveXRayPinId(activeXRay?.callouts[0]?.id ?? null);
+    setActiveXRaySymbolId(activeXRay?.symbols[0]?.id ?? null);
+    setShowXRayPins(true);
+    setCopiedLatex(false);
+  }, [activeXRay?.id]);
+
+  const handleJumpXRayCitation = useCallback(
+    (citation?: CitationAnchor, pageNumber?: number, quoteSnippet?: string) => {
+      if (!activeXRay) return;
+      const target: CitationAnchor | null = citation
+        ? citation
+        : pageNumber && activeXRay.itemKey
+          ? {
+              id: `p${pageNumber}`,
+              itemKey: activeXRay.itemKey,
+              attachmentKey: activeXRay.attachmentKey,
+              paperTitle: activeXRay.paperTitle || activeXRay.title,
+              authorYear: activeXRay.authorYear,
+              pageNumber,
+              pageIndex: Math.max(0, pageNumber - 1),
+              quoteSnippet: quoteSnippet ?? "",
+            }
+          : null;
+      if (!target) return;
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:jumpToCitation",
+        citation: target,
+      });
+    },
+    [activeXRay],
   );
 
   const resolvedLocale = useMemo(
@@ -178,6 +224,23 @@ export function VisualPreviewApp(): JSX.Element {
       setNotice(null);
     }, 3200);
   }, []);
+
+  const handleCopyXRayText = useCallback(
+    (text: string, isLatex = false) => {
+      try {
+        void navigator.clipboard?.writeText(text);
+        if (isLatex) {
+          setCopiedLatex(true);
+          window.setTimeout(() => setCopiedLatex(false), 1600);
+        } else {
+          showNotice("ok", tr("common.copied"));
+        }
+      } catch {
+        // Ignore clipboard failure
+      }
+    },
+    [showNotice, tr],
+  );
 
   const computeFitScaleFor = useCallback(
     (
@@ -596,11 +659,35 @@ export function VisualPreviewApp(): JSX.Element {
             </div>
 
             <div class="prism-preview-control-group">
+              {activeXRay && activeXRay.callouts.length > 0 && (
+                <button
+                  type="button"
+                  class={`prism-preview-btn ${showXRayPins ? "is-active" : ""}`}
+                  onClick={() => setShowXRayPins((v) => !v)}
+                >
+                  {showXRayPins ? <EyeOffIcon size={12} /> : <EyeIcon size={12} />}
+                  <span>{showXRayPins ? tr("xray.hidePins") : tr("xray.showPins")}</span>
+                </button>
+              )}
+              {activeXRay?.latex && (
+                <button
+                  type="button"
+                  class="prism-preview-btn"
+                  onClick={() => handleCopyXRayText(activeXRay.latex ?? "", true)}
+                >
+                  {copiedLatex ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                  <span>{copiedLatex ? tr("common.copied") : tr("xray.copyLatex")}</span>
+                </button>
+              )}
               <button
                 type="button"
                 class="prism-preview-btn"
                 title={copied ? tr("msg.imageCopied") : tr("msg.copyImage")}
                 onClick={() => {
+                  if (activeXRay && !activeItem?.src && !activeItem?.rawSvg) {
+                    handleCopyXRayText(exportXRayPayloadToMarkdown(activeXRay), false);
+                    return;
+                  }
                   void handleCopy();
                 }}
                 disabled={!activeItem}
@@ -608,28 +695,32 @@ export function VisualPreviewApp(): JSX.Element {
                 {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                 <span>{copied ? tr("common.copied") : tr("common.copy")}</span>
               </button>
-              <button
-                type="button"
-                class="prism-preview-btn"
-                title={tr("msg.saveImageToNote")}
-                onClick={() => {
-                  void handleSaveToNote();
-                }}
-                disabled={!activeItem}
-              >
-                <NoteIcon size={12} />
-                <span>{tr("msg.saveToNote")}</span>
-              </button>
-              <button
-                type="button"
-                class="prism-preview-btn is-primary"
-                title={tr("msg.downloadImage")}
-                onClick={handleDownload}
-                disabled={!activeItem}
-              >
-                <DownloadIcon size={12} />
-                <span>{tr("common.save")}</span>
-              </button>
+              {(!activeXRay || Boolean(activeItem?.src || activeItem?.rawSvg)) && (
+                <>
+                  <button
+                    type="button"
+                    class="prism-preview-btn"
+                    title={tr("msg.saveImageToNote")}
+                    onClick={() => {
+                      void handleSaveToNote();
+                    }}
+                    disabled={!activeItem}
+                  >
+                    <NoteIcon size={12} />
+                    <span>{tr("msg.saveToNote")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="prism-preview-btn is-primary"
+                    title={tr("msg.downloadImage")}
+                    onClick={handleDownload}
+                    disabled={!activeItem}
+                  >
+                    <DownloadIcon size={12} />
+                    <span>{tr("common.save")}</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 class="prism-preview-btn is-icon"
@@ -642,7 +733,7 @@ export function VisualPreviewApp(): JSX.Element {
           </div>
         </header>
 
-        <div class={`prism-preview-stage bg-${bgMode}`}>
+        <div class={`prism-preview-stage bg-${bgMode} ${activeXRay ? "has-xray-panel" : ""}`}>
           <main
             ref={viewportRef}
             class={`prism-preview-viewport bg-${bgMode} ${isDragging ? "is-dragging" : ""}`}
@@ -656,7 +747,7 @@ export function VisualPreviewApp(): JSX.Element {
             {activeItem && (
               <div
                 ref={contentRef}
-                class={`prism-preview-canvas ${naturalSize ? "" : "is-measuring"}`}
+                class={`prism-preview-canvas ${naturalSize || (activeXRay && !activeItem.src && !activeItem.rawSvg) ? "" : "is-measuring"}`}
                 style={{
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 }}
@@ -667,31 +758,223 @@ export function VisualPreviewApp(): JSX.Element {
                     rawSvg={activeItem.rawSvg}
                     onMeasured={applyMeasuredDimensions}
                   />
-                ) : (
-                  <img
-                    ref={imgRef}
-                    key={`img-${galleryGen}-${activeIndex}`}
-                    src={activeItem.src}
-                    alt={activeItem.title}
-                    class="prism-preview-raster-img"
-                    draggable={false}
-                    onLoad={(e) => {
-                      const img = e.currentTarget;
-                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                        applyMeasuredDimensions({
-                          width: img.naturalWidth,
-                          height: img.naturalHeight,
-                        });
-                      }
-                    }}
-                    onError={() => {
-                      applyMeasuredDimensions({ width: 640, height: 400 });
-                    }}
-                  />
-                )}
+                ) : activeItem.src ? (
+                  <div class="prism-preview-xray-media-box">
+                    <img
+                      ref={imgRef}
+                      key={`img-${galleryGen}-${activeIndex}`}
+                      src={activeItem.src}
+                      alt={activeItem.title}
+                      class="prism-preview-raster-img"
+                      draggable={false}
+                      onLoad={(e) => {
+                        const img = e.currentTarget;
+                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                          applyMeasuredDimensions({
+                            width: img.naturalWidth,
+                            height: img.naturalHeight,
+                          });
+                        }
+                      }}
+                      onError={() => {
+                        applyMeasuredDimensions({ width: 640, height: 400 });
+                      }}
+                    />
+                    {activeXRay && showXRayPins && activeXRay.callouts.length > 0 && (
+                      <div class="prism-xray-pin-layer">
+                        {activeXRay.callouts.map((pin) => {
+                          const isActive = activeXRayPinId === pin.id;
+                          return (
+                            <button
+                              key={pin.id}
+                              type="button"
+                              class={`prism-xray-pin ${isActive ? "is-active" : ""}`}
+                              style={{
+                                left: `${pin.x * 100}%`,
+                                top: `${pin.y * 100}%`,
+                                transform: `translate(-50%, -50%) scale(${(1 / Math.max(0.55, Math.min(2.2, zoom))).toFixed(3)})`,
+                              }}
+                              title={`${pin.number}. ${pin.label}`}
+                              aria-label={`${pin.number}. ${pin.label}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveXRayPinId(pin.id);
+                              }}
+                              onMouseEnter={() => setActiveXRayPinId(pin.id)}
+                            >
+                              {pin.number}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : activeXRay?.latex ? (
+                  <div class="prism-preview-xray-math-stage">
+                    <MathFormula latex={activeXRay.latex} display="block" />
+                  </div>
+                ) : null}
               </div>
             )}
           </main>
+
+          {activeXRay && (
+            <aside class="prism-preview-xray-sidebar" aria-label={tr("xray.expandWindow")}>
+              <div class="prism-preview-xray-side-head">
+                <span class="prism-xray-mode-badge">
+                  <XRayLensIcon size={12} />
+                  <span>
+                    {activeXRay.kind === "equation"
+                      ? tr("xray.equationBadge")
+                      : tr("xray.figureBadge")}
+                  </span>
+                </span>
+                {activeXRay.sourcePageNumber && (
+                  <button
+                    type="button"
+                    class="prism-xray-page-pill"
+                    disabled={!activeXRay.itemKey}
+                    onClick={() => handleJumpXRayCitation(undefined, activeXRay.sourcePageNumber)}
+                  >
+                    p. {activeXRay.sourcePageNumber}
+                  </button>
+                )}
+              </div>
+
+              <h2 class="prism-preview-xray-side-title">{activeXRay.title}</h2>
+              {activeXRay.summary && <p class="prism-xray-summary">{activeXRay.summary}</p>}
+
+              {activeXRay.latex && activeItem?.src && (
+                <div class="prism-xray-equation-box">
+                  <div class="prism-xray-equation-math">
+                    <MathFormula latex={activeXRay.latex} display="block" />
+                  </div>
+                </div>
+              )}
+
+              {activeXRay.symbols.length > 0 && (
+                <div class="prism-xray-section">
+                  <div class="prism-xray-section-label">
+                    {tr("xray.symbolsSection", { count: activeXRay.symbols.length })}
+                  </div>
+                  <div class="prism-xray-symbol-list">
+                    {activeXRay.symbols.map((sym) => {
+                      const isSel = activeXRaySymbolId === sym.id;
+                      return (
+                        <div
+                          key={sym.id}
+                          class={`prism-xray-symbol-row ${isSel ? "is-active" : ""}`}
+                          onClick={() => setActiveXRaySymbolId(sym.id)}
+                        >
+                          <div class="prism-xray-inspector-top">
+                            <span class="prism-xray-inspector-math">
+                              <MathFormula
+                                latex={sym.displayLatex || sym.symbol}
+                                display="inline"
+                              />
+                            </span>
+                            <span class="prism-xray-inspector-name">{sym.name}</span>
+                            {sym.mathType && (
+                              <span class="prism-xray-type-badge">{sym.mathType}</span>
+                            )}
+                            {sym.pageNumber && (
+                              <button
+                                type="button"
+                                class={`prism-xray-jump-btn ${sym.verified ? "is-verified" : ""}`}
+                                disabled={!activeXRay.itemKey}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpXRayCitation(
+                                    sym.citation,
+                                    sym.pageNumber,
+                                    sym.quoteSnippet,
+                                  );
+                                }}
+                              >
+                                {sym.verified && <ShieldCheckIcon size={10} />}
+                                <span>[p. {sym.pageNumber}]</span>
+                              </button>
+                            )}
+                          </div>
+                          <p class="prism-xray-inspector-role">{sym.role}</p>
+                          {sym.quoteSnippet && (
+                            <blockquote class="prism-xray-quote">“{sym.quoteSnippet}”</blockquote>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activeXRay.callouts.length > 0 && (
+                <div class="prism-xray-section">
+                  <div class="prism-xray-section-label">
+                    {tr("xray.calloutsSection", { count: activeXRay.callouts.length })}
+                  </div>
+                  <div class="prism-xray-callout-list">
+                    {activeXRay.callouts.map((pin) => {
+                      const isSel = activeXRayPinId === pin.id;
+                      return (
+                        <div
+                          key={pin.id}
+                          class={`prism-xray-callout-item ${isSel ? "is-active" : ""}`}
+                          onClick={() => setActiveXRayPinId(pin.id)}
+                          onMouseEnter={() => setActiveXRayPinId(pin.id)}
+                        >
+                          <div class="prism-xray-callout-head">
+                            <span class={`prism-xray-callout-num ${isSel ? "is-active" : ""}`}>
+                              {pin.number}
+                            </span>
+                            <span class="prism-xray-callout-label">{pin.label}</span>
+                            {pin.pageNumber && (
+                              <button
+                                type="button"
+                                class={`prism-xray-jump-btn ${pin.verified ? "is-verified" : ""}`}
+                                disabled={!activeXRay.itemKey}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleJumpXRayCitation(
+                                    pin.citation,
+                                    pin.pageNumber,
+                                    pin.quoteSnippet,
+                                  );
+                                }}
+                              >
+                                {pin.verified && <ShieldCheckIcon size={10} />}
+                                <span>[p. {pin.pageNumber}]</span>
+                              </button>
+                            )}
+                          </div>
+                          <p class="prism-xray-callout-desc">{pin.explanation}</p>
+                          {pin.quoteSnippet && (
+                            <blockquote class="prism-xray-quote">“{pin.quoteSnippet}”</blockquote>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(activeXRay.intuition || activeXRay.whatBreaksIfRemoved) && (
+                <div class="prism-xray-intuition-box">
+                  {activeXRay.intuition && (
+                    <div class="prism-xray-intuition-block">
+                      <div class="prism-xray-intuition-title">{tr("xray.whyExistsTitle")}</div>
+                      <p class="prism-xray-intuition-text">{activeXRay.intuition}</p>
+                    </div>
+                  )}
+                  {activeXRay.whatBreaksIfRemoved && (
+                    <div class="prism-xray-intuition-block is-ablation">
+                      <div class="prism-xray-intuition-title">{tr("xray.whatBreaksTitle")}</div>
+                      <p class="prism-xray-intuition-text">{activeXRay.whatBreaksIfRemoved}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </aside>
+          )}
 
           {nav.hasGallery && (
             <>

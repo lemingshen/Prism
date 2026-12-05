@@ -838,6 +838,7 @@ class PaperBriefManager {
           reasoningEffort: preferredReasoningEffort,
           enableNativeTools: false,
           enablePromptCaching: true,
+          maxTransientRetries: 2,
           // Omit tight `maxOutputTokens` cap so reasoning/thinking models (GPT-5+, Claude,
           // Gemini 2.5/3, DeepSeek-R1) never exhaust tokens during thinking before emitting JSON.
           signal: controller.signal,

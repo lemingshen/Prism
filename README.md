@@ -94,7 +94,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/reader-crop-and-popup.png" alt="Multimodal Figure Cropping and Reader Popup" width="100%" />
       <p><strong>🖼️ Multimodal Figure Cropping & Reader Popups</strong><br />
-      Crop figures, tables, or equations straight from a PDF into chat, drag annotations into the composer, or select text to <strong>Ask</strong> / <strong>Translate with Prism</strong>.</p>
+      Crop figures, tables, or equations straight from a PDF into chat, drag annotations into the composer, or select text to <strong>Ask Prism</strong> / <strong>Explain</strong> / <strong>Translate with Prism</strong>.</p>
     </td>
   </tr>
   <tr>
@@ -124,13 +124,25 @@
   <tr>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/library-prism-actions.png" alt="Library Prism Actions Right-Click Menu" width="100%" />
-      <p><strong>⚡ One-Click Library <code>Prism Actions ▸</code></strong><br />
-      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Open Citation Graph</em>, <em>Find Consensus &amp; Contradictions</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Fix Metadata</em>, or run custom workflows.</p>
+      <p><strong>⚡ One-Click Library <code>Prism Actions ▸</code> &amp; Paper Triage</strong><br />
+      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Create Presentation Slides</em>, <em>Triage Selected Papers</em> (1–20 imports in one unified Approval Card), <em>Highlights to Research Outline</em>, <em>Open Citation Graph</em>, <em>Find Consensus &amp; Contradictions</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Fix Metadata</em>, or run custom workflows.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/approval-card.png" alt="Preview Approve Commit Approval Card" width="100%" />
       <p><strong>✅ Preview → Approve → Commit (+ Undo)</strong><br />
       Review every proposed PDF annotation, tag, collection move, or metadata fix inline before it touches your library — and roll back any batch in one click.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/slides-studio-figure-detect.png" alt="Paper-to-Slides and Journal Club Studio Workspace with Auto-Detected Figures" width="100%" />
+      <p><strong>🎞️ Standalone Paper-to-Slides &amp; Journal Club Studio</strong><br />
+      Comprehensive standalone 16:9 studio (launchable from Zotero's <strong>Tools</strong> menu) featuring an in-studio Library Paper Picker, <strong>12 academic layouts</strong> (including native vector <strong>Data Charts</strong>), <strong>6 editorial themes + 8 custom brand accents</strong>, <strong>Audience Tone &amp; Visual Density</strong> calibration, true <strong>960×540 WYSIWYG scaling</strong> with live Visual Balance telemetry, interactive <strong>Plan-First Storyboard review</strong>, <strong>Slides/Outline</strong> rail &amp; <strong>Light-Table Grid Sorter</strong>, direct inline editing, <strong>PPTEval</strong> diagnostics, Keynote-style <strong>Presenter View</strong>, and 100% offline native OMML <code>.pptx</code> / Beamer / Marp / Talk Script exports.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/slides-studio-agent-trace.png" alt="Slides Studio Deep Studio Agent Multi-Pass Reasoning and Critique Trace" width="100%" />
+      <p><strong>🧠 Autonomous Tool-Using Deep Studio Agent</strong><br />
+      Builds a verified <strong>Evidence Ledger</strong> during planning, inspects PDF figures with Vision, audits 960×540 visual overflow during self-critique, and chats inside the editor with live PDF inspection &amp; figure-detection tools (<code>inspect_pdf_pages</code>, <code>detect_figures_on_page</code>, <code>render_page_for_vision</code>) plus per-turn Undo.</p>
     </td>
   </tr>
   <tr>
@@ -148,9 +160,29 @@
 </table>
 
 <details>
-<summary><strong>📷 Explore More Screenshots (Providers, Routing, Skills, MCP, Academic Exports & History)</strong></summary>
+<summary><strong>📷 Explore More Screenshots (Slides Setup, X-Ray &amp; Explain, Providers, Routing, Skills, MCP &amp; History)</strong></summary>
 <br />
 <table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/xray-lens.png" alt="Zotero PDF Reader X-Ray Explain and Explain with Prism Menu" width="100%" />
+      <p><strong>Equation &amp; Figure X-Ray Lens (<code>/xray</code>)</strong> — Crop any equation or figure in Zotero PDF Reader and launch <strong>X-Ray Explain</strong>, <strong>Explain with Prism</strong>, or <strong>Translate with Prism</strong> right from the menu.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/selection-explain-drawer.png" alt="In-Chat Quote, Explain, and Side Question Selection Popover" width="100%" />
+      <p><strong>Selection Popover (<code>Quote</code> · <code>Explain</code> · <code>Side Question</code>)</strong> — Highlight any assistant sentence or KaTeX equation to quote cleanly, get an intuitive plain-language explanation, or ask ephemeral follow-ups.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/slides-studio-workspace.png" alt="Slides Studio Presets, Themes, and Deep Studio Agent Setup" width="100%" />
+      <p><strong>Standalone Slides Studio Home Hub</strong> — Search &amp; pick 1–5 Zotero papers directly inside the studio, choose from 3 Talk Presets, <strong>6 visual themes + 8 custom accents</strong>, Audience Tone &amp; Visual Density, model &amp; reasoning effort, optional <strong>Storyboard Plan Review</strong>, and manage a searchable Saved Decks Library.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/agent-clarification-card.png" alt="Interactive Quick Clarification Card" width="100%" />
+      <p><strong>Interactive Quick Clarification Card</strong> — On open-ended workflows, Prism pauses inline with tabbed questions and recommended defaults before modifying your library.</p>
+    </td>
+  </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/select-model-provider.png" alt="Multi-Provider Setup" width="100%" />
@@ -168,7 +200,7 @@
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/configure-local-remote-MCP.png" alt="Built-in and External MCP Integration" width="100%" />
-      <p><strong>Bidirectional MCP Integration &amp; OAuth 2.1 Browser Sign-In</strong> — Expose your Zotero library to Claude Code / Cursor / Codex via local loopback MCP, or connect external stdio &amp; HTTP MCP servers with one-click OAuth 2.1 browser authorization (Notion, Linear, Figma, TickTick, etc.).</p>
+      <p><strong>Bidirectional MCP, Quick Templates &amp; Web AI Handoff</strong> — Connect Claude Desktop, Claude Code, Cursor, OpenAI Codex, or Gemini CLI via 1-click loopback snippets, add External MCP servers from 9 Quick Templates (Notion, Linear, Figma, TickTick, GitHub, Obsidian…) with OAuth 2.1 browser sign-in &amp; inline chat reconnect, or send papers to ChatGPT/Claude/Gemini web.</p>
     </td>
   </tr>
   <tr>
@@ -189,7 +221,7 @@
 ## 🧩 Full Feature Highlights
 
 ### 🧠 Multi-Provider BYOK, Routing & Caching
-- **Any Model You Want:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM** — with flexible per-provider model curation (add/remove fetched or custom models).
+- **Any Model You Want & Pinned Quick-Switch Strip:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM** — with flexible per-provider model curation and up to **4 starred favorite routes** rendered as 1-click quick-switch pills (`Local`, `Fast`, `Deep`, `Vision`) directly in the composer footer.
 - **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix layout + `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching — slashing repeat reading costs by up to 80–90%.
 - **Native Code Execution, Sandbox Mounting & File Cards:** Run Python/Bash directly inside OpenAI, Claude, and Gemini sandboxes with automatic mounting of uploaded CSV, Excel, Parquet, or ZIP datasets — rendering collapsible code & console output, inline plots, and downloadable file cards with one-click **`Save to Zotero`** (via `Preview → Approve → Commit` + Undo).
 - **Free Zero-Key Academic Search:** Built-in discovery across **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed**, **Wikipedia**, and **DuckDuckGo** (plus optional Tavily / Brave / SearXNG BYOK).
@@ -200,8 +232,13 @@
 - **Cross-Paper Contradiction & Consensus Radar:** Synthesize 2–30 papers or an entire collection (`/contradictions`, Library/Collection right-click, or **Detect Contradictions** inside the Extraction Matrix) into collapsible **Direct Contradiction**, **Conditional Divergence**, and **Consensus** cards backed by strict verbatim PDF page-citation verification, clickable page-jump chips, 1-click **Draft Related Work / Discussion** paragraphs (with Overleaf LaTeX, Obsidian/Pandoc, BibTeX & Markdown copy), `.md` / `.docx` / Zotero Note export, and cross-device chat sync.
 - **Persistent Prism Brief in Zotero's Item Info Pane:** A native collapsible card right inside Zotero's right-hand Item Info pane summarizing **Problem**, **Method**, **Key Results**, and **Limitations** — synced across devices via Zotero Data Sync with stale-PDF detection, 1-click **`Ask Follow-Up in Prism`**, and fail-closed Privacy Guardrails.
 - **Automatic Vision OCR & Selectable Embedded PDF Text:** Detects scanned or garbled-math PDFs automatically (`< 5 ms`), transcribes pages into cached Markdown + LaTeX via your cloud or local Vision model (with pause/resume & cost preview), and embeds an invisible, selectable, copyable Unicode text layer directly into the PDF across 14+ scripts (Latin, CJK, vertical Japanese, Korean, Cyrillic, Greek, Devanagari, Thai, and RTL Arabic/Hebrew BiDi) so native Zotero highlighting and citation jumps work seamlessly.
-- **Rich `@` Mentions, `/` Skills & OAuth 2.1 MCP:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 23 built-in or custom `SKILL.md` skills, `/graph`, `/contradictions`, `/ocr`, and external MCP servers authenticated via static Bearer tokens or one-click **OAuth 2.1 + PKCE browser sign-in** (RFC 9728 / 8414 discovery + RFC 7591 dynamic registration + custom OAuth app options).
-- **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification, **Detect Contradictions** handoff, and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
+- **Quick Command Palette (`⌘K` / `Ctrl+K`), Message Pinning & Chat Outline:** Launch any `/` skill, model route, reasoning effort, standalone tool, recent session, or Settings tab from a fast fuzzy-search modal (`< 50 ms`). Star key assistant takeaways (`★`) and jump instantly across long 30-turn chats via the header **Chat Outline / Pinned Findings** popover (synced conflict-free across devices).
+- **Interactive Equation & Figure "X-Ray" Lens (`/xray` & Reader `X-Ray Explain`):** Crop any equation or architecture/results figure in Zotero PDF Reader → click **`X-Ray Explain`** (or click **`X-Ray`** on an attached composer crop, or run **`/xray`** on selected text with graceful text-only fallback). Prism routes the crop to your **`Vision`** model while tracing symbol and module definitions across preceding PDF pages via the 4-pass highlight matcher, rendering an interactive synced card (expandable in the **Visual Preview** split studio) with crisp **KaTeX + `Copy LaTeX`**, clickable symbol chips with verbatim quotes and verified **`[p. N]` PDF jump buttons**, toggleable **numbered figure callout pins**, *"why this exists / what breaks if removed"* intuition, fail-closed **Local-Only Privacy Guardrails** (with 1-click local vision fallback), and 1-click **`Simulate / Plot in Python`** Code Execution follow-ups.
+- **In-Chat Selection Popover ("Quote", "Explain" & "Side Question") & PDF Reader "Explain":** Highlight any sentence, code snippet, or KaTeX equation inside an assistant reply to pop up a sleek floating bar with **`Quote`** (attaches a removable quoted-reply chip to the main composer, preserved across Edit & Regenerate, with clean LaTeX extraction), **`Explain`** (immediately streams an easy-to-understand, high-level, intuitive explanation with plain-language analogies inside an isolated ephemeral drawer without cluttering the main thread), and **`Side Question`** (opens the ephemeral mini-drawer for multi-turn clarifying Q&A with Markdown, KaTeX, clickable PDF citations, fail-closed Privacy Guardrails, and 1-click **`Continue in Main Chat`** promotion). The same 1-click **`Explain`** action also appears right alongside **`Ask Prism`** whenever you highlight text or click a saved highlight in Zotero PDF Reader.
+- **Batch "Paper Triage" Workflow & Collection Highlights → Research Outline (`/highlights-outline`):** Right-click `1–20` newly imported papers → **`Prism Actions ▸ Triage Selected Papers`** to audit missing Crossref/arXiv metadata, flag scanned PDFs for Vision OCR, generate missing Prism Briefs, and suggest consistent tags & collections—consolidated into **one unified atomic `Preview → Approve → Commit` + Undo card** with per-item Privacy Guardrails. Right-click any collection or run **`/highlights-outline`** to cluster your own saved Zotero PDF highlights, underlines, and margin comments thematically, flag contradictions between highlights, and preserve clickable `zotero://open-pdf/...` links directly into Zotero Reader.
+- **Paper-to-Slides & Journal Club Studio:** Click the dedicated **Presentation** button in the sidebar top bar (or launch via `⌘K`, Library right-click **`Prism Actions ▸ Create Presentation Slides`**, **Contradiction Radar**, or **Extraction Matrix**) to convert 1–5 Zotero papers into publication-grade 16:9 presentations (`5-Min Group Meeting`, `15-Min Conference Talk`, or `Journal Club Critical Review`) across 3 curated editorial themes (*Academic Clean*, *Minimal Dark*, *Conference Indigo*). Powered by Prism's **Deep Studio Agent** multi-pass workflow (adaptive **high reasoning** + warm prompt caching across **Narrative Storyboard Planning → Multimodal Visual Figure Inspection → Grounded Slide Execution → Editorial Self-Critique & Surgical Refinement**, with a live Agent Step Timeline, streaming reasoning trace, and an inspectable **`Agent Plan & Self-Critique`** modal on the `Design XX/100` badge; plus a streamlined `Fast Draft` option). Includes an embedded **multi-turn Deck Studio Agent chat** inside the studio window (revise single or all slides, add/reorder/delete slides, switch layouts or themes, or audit numbers against the paper with live reasoning, clickable changed-slide chips, and per-turn **Undo**). Automatically recognizes and tightly crops figures & tables offline using a multi-signal PDF geometry + column/caption layout + canvas ink engine, pairs every slide with clickable `[p. N]` PDF jump badges, speaker notes, and Present Mode (`N` presenter notes), and exports **100% offline** to native editable **PowerPoint (`.pptx`)** (with native editable **Office Math OMML** display & inline equations), compilable **LaTeX Beamer (`.tex` / `.zip` bundle)**, **Marp / Reveal.js (`.md`)**, or atomic **`Save Deck to Zotero`** (with Undo & fail-closed Privacy Guardrails).
+- **Rich `@` Mentions, `/` Skills, MCP Quick Templates & "Send to Web AI" Handoff:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` to invoke 25 built-in or custom `SKILL.md` skills, `/graph`, `/contradictions`, `/ocr`, and external MCP servers pre-filled from **9 Quick Templates** (Notion, Linear, Figma, Sentry, Cloudflare, Atlassian, TickTick, GitHub, Filesystem/Obsidian) with **OAuth 2.1 + PKCE browser sign-in**, **1-click in-chat OAuth reconnect + auto-retry**, and **Smart Deferred MCP Tool Loading (`load_mcp_tools`)** for large tool catalogs. Connect subscription desktop clients (**Claude Desktop**, **Claude Code**, **Cursor**, **OpenAI Codex**, **Gemini CLI**) via 5-tab Inbound MCP snippets, or hand off papers/passages straight to **ChatGPT / Claude / Gemini** in your default browser (with optional PDF reveal in Finder/Explorer and strict Privacy Guardrail enforcement).
+- **Standalone Extraction Matrix:** Compare dozens of papers across custom columns with click-to-jump page verification, **Detect Contradictions** and **Create Slides** handoffs, and **CSV / XLSX / Markdown / DOCX / Zotero Note** exports.
 - **Publication-Ready Copy Formats:**
   - **LaTeX / Overleaf:** Compilable headings, tables, math, and `\cite[p.~4]{citekey}`
   - **Obsidian / Pandoc:** Clean `[@citekey, p. 4]`, `$...$` math, and foldable callouts

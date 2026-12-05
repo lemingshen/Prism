@@ -956,6 +956,12 @@ export class ChatStoreManager {
               caption: part.caption,
               model: part.model,
             });
+          } else if (part.type === "xray_card" && part.payload.imageAssetId) {
+            referencedMeta.set(part.payload.imageAssetId, {
+              mimeType: part.payload.imageMimeType || "image/png",
+              caption: part.payload.title,
+              model: part.payload.model,
+            });
           } else if (part.type === "file_ref" && part.assetId) {
             referencedMeta.set(part.assetId, {
               mimeType:
@@ -1363,6 +1369,13 @@ export class ChatStoreManager {
         if (part.type === "media_ref") {
           if (!specificAssetIds || specificAssetIds.has(part.assetId)) {
             mediaRefs.set(part.assetId, { mimeType: part.mimeType, filename: part.caption });
+          }
+        } else if (part.type === "xray_card" && part.payload.imageAssetId) {
+          if (!specificAssetIds || specificAssetIds.has(part.payload.imageAssetId)) {
+            mediaRefs.set(part.payload.imageAssetId, {
+              mimeType: part.payload.imageMimeType || "image/png",
+              filename: part.payload.title,
+            });
           }
         } else if (part.type === "file_ref" && part.assetId) {
           // Never eagerly base64-encode multi-MB binary `file_ref` attachments on paper open/switch

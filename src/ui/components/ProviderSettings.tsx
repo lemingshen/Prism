@@ -31,6 +31,12 @@ import {
   resolveEffectiveLibraryActions,
 } from "../../core/libraryActions";
 import {
+  inferPinnedModelBadge,
+  isModelRoutePinned,
+  MAX_PINNED_MODELS,
+  togglePinnedModelRoute,
+} from "../../core/pinnedModels";
+import {
   DEFAULT_RESEARCH_PERSONA,
   MAX_COLLECTION_INSTRUCTION_CHARS,
   MAX_CUSTOM_LANGUAGE_CHARS,
@@ -91,6 +97,7 @@ import type {
   ModelCapabilityOverrides,
   ModelsListResult,
   OtherApiStyle,
+  PinnedModelRoute,
   PrismSkill,
   ProviderCategory,
   ProviderProfile,
@@ -133,6 +140,7 @@ import {
   MessageSquareIcon,
   NoteIcon,
   PlusIcon,
+  StarIcon,
   PrismIcon,
   RefreshIcon,
   SparklesIcon,
@@ -171,6 +179,8 @@ interface ProviderSettingsProps {
   uiLocale?: UiLocalePreference;
   starterPrompts?: StarterPromptItem[];
   libraryActions?: LibraryContextActionsConfig;
+  pinnedModels?: PinnedModelRoute[];
+  onChangePinnedModels?: (next: PinnedModelRoute[]) => void;
   openAddLibraryActionToken?: number;
   availableSkills?: PrismSkill[];
   pendingNewProviderCategory?: ProviderCategory | null;
@@ -514,6 +524,8 @@ export function ProviderSettings({
   uiLocale = "auto",
   starterPrompts = [],
   libraryActions = DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  pinnedModels = [],
+  onChangePinnedModels,
   openAddLibraryActionToken = 0,
   availableSkills = [],
   pendingNewProviderCategory = null,
@@ -675,7 +687,8 @@ export function ProviderSettings({
     const cleanPrompt =
       libraryActionDraft.kind === "extraction_matrix" ||
       libraryActionDraft.kind === "citation_graph" ||
-      libraryActionDraft.kind === "contradiction_radar"
+      libraryActionDraft.kind === "contradiction_radar" ||
+      libraryActionDraft.kind === "paper_triage"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -1933,6 +1946,51 @@ export function ProviderSettings({
                           </span>
 
                           <div class="prism-provider-actions">
+                            {onChangePinnedModels && !p.capabilities.isEmbeddingModel && (
+                              <button
+                                type="button"
+                                class={`prism-btn-mini prism-provider-pin-btn ${isModelRoutePinned(pinnedModels, p.id, p.model) ? "is-pinned" : ""}`}
+                                title={
+                                  isModelRoutePinned(pinnedModels, p.id, p.model)
+                                    ? tr("pinnedModels.unpinTooltip")
+                                    : tr("pinnedModels.pinTooltip")
+                                }
+                                aria-label={
+                                  isModelRoutePinned(pinnedModels, p.id, p.model)
+                                    ? tr("pinnedModels.unpinTooltip")
+                                    : tr("pinnedModels.pinTooltip")
+                                }
+                                disabled={
+                                  !isModelRoutePinned(pinnedModels, p.id, p.model) &&
+                                  pinnedModels.length >= MAX_PINNED_MODELS
+                                }
+                                onClick={() => {
+                                  const badge = inferPinnedModelBadge(
+                                    {
+                                      category: p.category,
+                                      apiStyle: p.apiStyle,
+                                      baseUrl: p.baseUrl,
+                                      reasoningEffortsOverride: p.reasoningEffortsOverride,
+                                      capabilitiesOverride: p.capabilitiesOverride,
+                                    },
+                                    p.model,
+                                  );
+                                  const { next, toggled } = togglePinnedModelRoute(pinnedModels, {
+                                    providerId: p.id,
+                                    model: p.model,
+                                    badge,
+                                  });
+                                  if (toggled !== "limit_reached") {
+                                    onChangePinnedModels(next);
+                                  }
+                                }}
+                              >
+                                <StarIcon
+                                  size={12}
+                                  filled={isModelRoutePinned(pinnedModels, p.id, p.model)}
+                                />
+                              </button>
+                            )}
                             <button
                               type="button"
                               class="prism-btn-mini"
@@ -3251,6 +3309,10 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeRadar")}
                               </span>
+                            ) : action.kind === "paper_triage" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeTriage")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3286,7 +3348,9 @@ export function ProviderSettings({
                                 ? tr("settings.libraryActionsGraphDesc")
                                 : action.kind === "contradiction_radar"
                                   ? tr("settings.libraryActionsRadarDesc")
-                                  : action.prompt}
+                                  : action.kind === "paper_triage"
+                                    ? tr("settings.libraryActionsTriageDesc")
+                                    : action.prompt}
                           </div>
                         </div>
 
@@ -4432,6 +4496,10 @@ export function ProviderSettings({
                               value: "contradiction_radar",
                               label: tr("settings.libraryActionsTypeRadar"),
                             },
+                            {
+                              value: "paper_triage",
+                              label: tr("settings.libraryActionsTypeTriage"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
@@ -4443,7 +4511,9 @@ export function ProviderSettings({
                                     ? "citation_graph"
                                     : val === "contradiction_radar"
                                       ? "contradiction_radar"
-                                      : "prompt",
+                                      : val === "paper_triage"
+                                        ? "paper_triage"
+                                        : "prompt",
                             })
                           }
                         />

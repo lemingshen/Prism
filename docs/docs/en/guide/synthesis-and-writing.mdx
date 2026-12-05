@@ -1,17 +1,17 @@
 ---
-title: Citation Graph, Contradiction Radar, Matrix & Writing
-description: Master all 11 customizable Library Prism Actions, the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
+title: Citation Graph, Radar, Matrix & Writing
+description: Master all 14 customizable Library Prism Actions (including Paper-to-Slides Studio, Batch Paper Triage & Highlights Outline), the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
 
-# Citation Graph, Contradiction Radar, Matrix & Writing
+# Citation Graph, Radar, Matrix & Writing
 
-Beyond single-paper deep reading, Prism accelerates literature exploration, systematic contradiction detection, structured multi-paper extraction, library organization, and manuscript drafting.
+Beyond single-paper deep reading, Prism accelerates literature exploration, systematic contradiction detection, structured multi-paper extraction, library organization, and manuscript drafting. *(For turning 1–5 papers into `.pptx`, LaTeX Beamer, or Marp slide decks, see the dedicated [Paper-to-Slides & Journal Club Studio](./slides-studio) guide.)*
 
 ## 1. Library Right-Click `Prism Actions ▸`
 
-Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **11 built-in workflows**:
+Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **14 built-in workflows**:
 
 | # | Action | Triggered Workflow | Selection Scope | Best Used For |
 | --- | --- | --- | --- | --- |
@@ -24,15 +24,32 @@ Right-click **one or multiple papers** in your Zotero Library and open **`Prism 
 | 7 | **Write a literature review** | `/lit-review` | 1+ items | Synthesizes consensus, contradictions, and open gaps with inline citations |
 | 8 | **Create a research table** | **Extraction Matrix** | 1+ items | Opens the standalone Research Extraction Matrix pre-loaded with the selected item(s) |
 | 9 | **Open Citation Graph** | **Citation Graph** | 1+ items | Opens the interactive Citation & Related-Work Graph window seeded with the selected paper(s) |
-| 10 | **Compare selected papers** | `/compare` | **2+ items** | Side-by-side multi-paper comparison table & synthesis in the sidebar |
-| 11 | **Find Consensus & Contradictions** | **Contradiction Radar** | **2+ items** | Runs grounded Cross-Paper Contradiction & Consensus Radar with verbatim PDF page citations |
+| 10 | **Create Presentation Slides** | **Slides Studio** | 1–5 items | Opens the standalone Paper-to-Slides & Journal Club Studio with automatic offline PDF figure extraction and `.pptx` / Beamer / Marp exports |
+| 11 | **Compare selected papers** | `/compare` | **2+ items** | Side-by-side multi-paper comparison table & synthesis in the sidebar |
+| 12 | **Find Consensus & Contradictions** | **Contradiction Radar** | **2+ items** | Runs grounded Cross-Paper Contradiction & Consensus Radar with verbatim PDF page citations |
+| 13 | **Triage Selected Papers** | **Batch Paper Triage** | 1–20 items | Pre-flight checklist auditing metadata, detecting scanned PDFs, generating missing Prism Briefs, and staging tags/collections in **one unified Approval Card** |
+| 14 | **Highlights to Research Outline** | `/highlights-outline` | 1+ items | Clusters your saved Zotero PDF highlights & margin notes thematically, flags contradictions, and preserves clickable `zotero://open-pdf/...` links |
 
-At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, and **`Find Consensus & Contradictions in Prism`**.
+At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, **`Find Consensus & Contradictions in Prism`**, and **`Highlights to Research Outline in Prism`**.
+
+### Batch "Paper Triage" Workflow (`1–20` New Imports)
+Select 1 to 20 newly imported papers in Zotero's Library → right-click → **`Prism Actions ▸ Triage Selected Papers`** to open an inline **Pre-Flight Checklist** with live cost & privacy preview:
+- **Audit & fill missing bibliographic metadata:** Queries Crossref/arXiv non-destructively (filling only missing fields; skipped for Privacy-protected items).
+- **Detect scanned/garbled PDFs needing Vision OCR:** Runs 100% locally and flags PDFs that benefit from Vision OCR.
+- **Generate Prism Brief cards:** Automatically skips papers that already have a fresh brief and routes protected items locally (or skips them cleanly when no local model is configured).
+- **Suggest consistent tags & best-fitting Zotero collections:** Reuses your existing tag vocabulary and existing collection hierarchy.
+- **Unified Atomic Preview → Approve → Commit + Undo:** All staged metadata repairs, tag additions, and collection assignments consolidate into **one single Approval Card** committed (and rolled back on Undo) inside a single atomic Zotero transaction.
+
+### Collection Highlights → Structured Research Outline (`/highlights-outline`)
+Right-click any Zotero collection → **`Highlights to Research Outline in Prism`**, right-click selected papers → **`Prism Actions ▸ Highlights to Research Outline`**, or invoke **`/highlights-outline`** (also available in `⌘K` / `Ctrl+K`):
+- Gathers **your own saved Zotero PDF highlights, underlines, and margin comments** across the target collection or selected papers (strictly honoring Privacy Guardrails).
+- Clusters passages thematically (**Research Questions**, **Methods**, **Key Findings**, **Limitations & Critiques**) and adds a dedicated **Contradictions & Tensions Among Your Highlights** section whenever two highlighted passages disagree.
+- Preserves clickable `zotero://open-pdf/library/items/<key>?page=<n>&annotation=<annKey>` (and group library `zotero://open-pdf/groups/<groupID>/...`) deep links on every bullet—clicking any link opens the exact page and annotation right inside Zotero Reader, and the entire outline exports cleanly to a **Zotero Note**, **Obsidian Markdown**, or **LaTeX**.
 
 ### Customizing Your Own Library Actions
 Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **24 custom actions**:
 
-- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, or **`Run Contradiction & Consensus Radar`**.
+- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, **`Run Contradiction & Consensus Radar`**, **`Open Paper-to-Slides Studio`**, or **`Batch Paper Triage workflow`**.
 - **Selection Scope:** Show on **`Any selection (1 or more papers)`**, **`Single paper only`**, or **`Multiple papers (2+)`**.
 - **Bind to a `/` Skill:** Link directly to any built-in or custom `SKILL.md` command.
 - **Dynamic Placeholders:** Use `{{title}}`, `{{authors}}`, `{{year}}`, and `{{count}}` inside your custom prompt template (up to `1,200` chars).
@@ -75,7 +92,7 @@ Open the **Research Extraction Matrix** from the sidebar header **Table icon** o
 5. **View Controls & Pop-Out `Large View` (`Matrix Viewer`):**
    - Switch between **`Table`** and **`Side-by-Side`** (transposed) views, toggle inline **`Quotes`** / **`Full text`** / **`Compact` vs `Comfortable`** density, and drag column dividers (**`Reset widths`**).
    - Pop out **`Large View`** (from the toolbar or any History card) for full-screen reading with a saved-matrix switcher dropdown, **`A−` / `100%` / `A+`** zoom buttons (`85%–130%`, also `⌘=` / `⌘-` / `⌘0`), and an **`Open Studio`** return button.
-6. **Saved History, Reuse & Contradiction Handoff:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, click **`Reuse Setup`** to reload a matrix's papers and column schema, or click **`Detect Contradictions`** in the footer to launch **Cross-Paper Contradiction & Consensus Radar** seeded with your matrix papers and extracted cells.
+6. **Saved History, Reuse & Workflow Handoffs:** Prism saves up to **50 matrices** locally (`<ZoteroProfile>/prism-cache/extraction-history.v1.json`). **Pin** important matrices so they survive auto-pruning, rename or search past matrices, click **`Reuse Setup`** to reload a matrix's papers and column schema, click **`Detect Contradictions`** in the footer to launch **Cross-Paper Contradiction & Consensus Radar**, or click **`Create Slides`** to launch **Paper-to-Slides Studio** seeded with your extracted table rows.
 
 ### Five Offline Export Formats (Zero External Services)
 | Export Format | Best For | Special Capabilities |
@@ -146,6 +163,7 @@ Instead of manually flipping across dozens of PDFs to check where studies agree 
 - **Side-by-Side Evidence & Click-to-Jump:** Filter themes via **`All` / `Contradictions` / `Conditional` / `Consensus`** tabs, expand/collapse all cards, compare each paper's stance label, claim, experimental conditions, and verbatim excerpt side-by-side, and click any **`p. N`** citation chip to jump directly to that passage in Zotero Reader.
 - **One-Click Manuscript Handoff & Exports:**
   - Click **`Draft Related Work`** or **`Draft Discussion`** at the bottom of the Radar card to generate publication-ready academic prose strictly grounded in the verified citation catalog, complete with clickable inline `[1]`, `[2]` citations and one-click **`LaTeX`**, **`Obsidian`**, **`BibTeX`**, and **`Markdown`** copy buttons.
+  - Click **`Slides`** to launch **Paper-to-Slides & Journal Club Studio** seeded with the Radar's papers, contradictions, consensus themes, and open discussion questions.
   - Export the complete Radar report (including any generated draft) offline as **Markdown (`.md`)**, citation-aware **Word (`.docx`)**, or a standalone **Zotero Note**.
 - **Synced History & Privacy Guardrails:** Radar reports and manuscript drafts persist inside your branching Chat History (`prism-chat-history.json`) and auto-merge cleanly across devices via Zotero Sync. Both initial analysis and paragraph drafting strictly enforce Prism's fail-closed **Local-Only Privacy Guardrail**.
 
@@ -190,3 +208,7 @@ Open **Prism Settings → General Settings → Research Persona & Response Langu
 - **Smart Auto-Direction & Bilingual Mode:** When **Target Translation Language** is set to `Auto`, it follows your Preferred Response Language; if both are `Auto`, `/translate` automatically translates English → Simplified Chinese and non-English → English. Ask for a **"bilingual side-by-side"** translation to get a two-column aligned table, and Prism appends a concise **Key Terms** glossary while preserving equations and symbols.
 
 It applies exclusively to **`/translate`** in chat and Zotero Reader's **`Translate with Prism`** selection popup—never changing your regular discussion language.
+
+:::tip Turning Synthesized Papers Into Presentations
+Ready to present your literature review, extraction matrix, or contradiction radar findings at a lab meeting or conference? Jump to the dedicated [Paper-to-Slides & Journal Club Studio](./slides-studio) guide to launch Slides Studio from the toolbar button, extract PDF figures offline, and export to `.pptx` / LaTeX Beamer / Marp.
+:::

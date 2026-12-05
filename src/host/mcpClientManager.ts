@@ -24,6 +24,7 @@ import type {
   ExternalMcpServerConfig,
   ExternalMcpServerSummary,
   McpDiscoveredTool,
+  McpOAuthReconnectInfo,
   McpSafetyPolicy,
   ToolDefinition,
 } from "../core/types";
@@ -838,7 +839,7 @@ class McpClientManager {
     serverId: string,
     rawToolName: string,
     args: Record<string, unknown>,
-  ): Promise<{ text: string; isError: boolean }> {
+  ): Promise<{ text: string; isError: boolean; oauthReconnect?: McpOAuthReconnectInfo }> {
     const server = this.getServer(serverId);
     if (!server) {
       return { text: `External MCP server "${serverId}" is no longer configured.`, isError: true };
@@ -944,7 +945,32 @@ class McpClientManager {
       }
       return extractMcpToolCallText(callResp.result);
     } catch (err) {
-      return { text: redactSecrets(err instanceof Error ? err.message : String(err)), isError: true };
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+      const isAuthErr = err instanceof McpHttpAuthError;
+      const isOAuthReconnect =
+        server.transport === "http" &&
+        isAuthErr &&
+        (err.status === 401 ||
+          server.authMode === "oauth" ||
+          Boolean(parseWwwAuthenticateHeader(err.wwwAuthenticate)));
+      if (isOAuthReconnect) {
+        this.runtime.set(server.id, {
+          health: "error",
+          lastError: msg,
+          oauthAuthRequired: true,
+          tools: this.runtime.get(server.id)?.tools ?? [],
+        });
+        return {
+          text: msg,
+          isError: true,
+          oauthReconnect: {
+            serverId: server.id,
+            serverName: server.name,
+            reason: msg,
+          },
+        };
+      }
+      return { text: msg, isError: true };
     }
   }
 

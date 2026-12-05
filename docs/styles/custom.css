@@ -1356,3 +1356,27 @@ html[lang="ko-KR"] .rp-nav__others > .rp-nav-menu__item > .rp-nav-menu__item__co
     border-radius: 16px;
   }
 }
+
+/* ============================================================================
+ * Categorized Guide Sidebar Section Headers & Editorial Polish
+ * ========================================================================== */
+
+.rp-sidebar-section-header {
+  margin-top: 18px !important;
+  margin-bottom: 4px !important;
+  padding: 6px 10px 4px !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--prism-ink-3) !important;
+}
+
+.rp-sidebar-section-header:first-child {
+  margin-top: 2px !important;
+}
+
+.rp-sidebar-divider {
+  margin: 10px 10px !important;
+  opacity: 0.45;
+}

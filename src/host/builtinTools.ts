@@ -3158,6 +3158,9 @@ async function runBuiltinZoteroToolBody(
                 toolName: tool.name,
               }),
             isError: Boolean(decided.mcpToolCall?.isError),
+            ...(decided.mcpToolCall?.oauthReconnect
+              ? { oauthReconnect: decided.mcpToolCall.oauthReconnect }
+              : {}),
           };
         }
         if (decided && decided.status === "rejected") {
@@ -3209,6 +3212,7 @@ async function runBuiltinZoteroToolBody(
       name: call.name,
       content: exec.text,
       isError: exec.isError,
+      ...(exec.oauthReconnect ? { oauthReconnect: exec.oauthReconnect } : {}),
     };
   }
 

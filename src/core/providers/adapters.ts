@@ -2299,8 +2299,14 @@ export function parseProviderSseEvent(
     }
     if (eventType === "error") {
       const errObj = parsed.error as { message?: string; type?: string } | undefined;
+      const errType = typeof errObj?.type === "string" ? errObj.type.trim() : "";
+      const errMsg = typeof errObj?.message === "string" ? errObj.message.trim() : "";
+      const combined =
+        errType && errMsg && !errMsg.toLowerCase().includes(errType.toLowerCase())
+          ? `[${errType}] ${errMsg}`
+          : errMsg || errType || "Anthropic upstream stream error.";
       return {
-        streamError: errObj?.message || errObj?.type || "Anthropic upstream stream error.",
+        streamError: combined,
       };
     }
     if (eventType === "message_stop") {
@@ -2339,10 +2345,14 @@ export function parseProviderSseEvent(
               urlRetrievalStatus?: string;
             }>;
           };
+          finishReason?: string;
         }>
       | undefined;
 
     const firstCandidate = candidates?.[0];
+    if (typeof firstCandidate?.finishReason === "string" && firstCandidate.finishReason.trim()) {
+      out.stopReason = firstCandidate.finishReason.trim();
+    }
     const parts = firstCandidate?.content?.parts ?? [];
     const serverToolActivities: ToolActivityRecord[] = [];
     const webSources: ProviderWebSource[] = [];
@@ -2533,6 +2543,7 @@ export function parseProviderSseEvent(
       out.completedToolCalls ||
       out.serverToolActivities ||
       out.webSources ||
+      out.stopReason ||
       out.usage
       ? out
       : null;
@@ -2915,6 +2926,10 @@ export function parseProviderSseEvent(
     | undefined;
 
   const delta = choices?.[0]?.delta;
+  const finishReason = choices?.[0]?.finish_reason;
+  if (typeof finishReason === "string" && finishReason.trim().length > 0) {
+    out.stopReason = finishReason.trim();
+  }
   if (typeof delta?.reasoning_content === "string" && delta.reasoning_content.length > 0) {
     out.reasoningDelta = delta.reasoning_content;
     out.openAiReasoningField = "reasoning_content";
@@ -2977,6 +2992,7 @@ export function parseProviderSseEvent(
     out.openAiReasoningDetailsDelta ||
     out.audio ||
     out.toolCallDeltas ||
+    out.stopReason ||
     out.usage
     ? out
     : null;

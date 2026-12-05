@@ -336,6 +336,21 @@ export function buildTranslateSelectionPrompt(config: ResearchPersonaConfig): st
 }
 
 /**
+ * Builds the one-click intuitive explanation prompt dispatched when the user triggers
+ * "Explain" alongside "Ask Prism" on a PDF text selection or saved highlight.
+ * Uses `responseLanguage` (never `translationLanguage`) so `/translate` target language stays independent.
+ */
+export function buildExplainSelectionPrompt(config: ResearchPersonaConfig): string {
+  const lang = resolveTargetResponseLanguage(config);
+  const langClause =
+    !lang.isAuto && lang.promptLanguageName ? ` in ${lang.promptLanguageName}` : "";
+  return (
+    `Explain the attached passage${langClause} using easy-to-understand, high-level, and intuitive language. ` +
+    "Start with the big-picture core idea in plain words, unpack any jargon or math with a clear everyday mental model or analogy, and briefly note why it matters in this paper."
+  );
+}
+
+/**
  * Produces a concise human-readable tooltip summary for the sidebar Persona / Language indicator.
  */
 export function summarizeActivePersonaTooltip(

@@ -1,6 +1,6 @@
 ---
 title: Skills, Agent Tools, Academic Search & MCP
-description: Reference all 23 built-in / skills, author portable SKILL.md workflows, control all 26 built-in Zotero tools with Preview/Approve/Undo, use zero-key search, and configure bidirectional MCP.
+description: Reference all 25 built-in / skills, author portable SKILL.md workflows, control all 26 built-in Zotero tools with Preview/Approve/Undo, use zero-key search, and configure bidirectional MCP.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,16 +9,17 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism is a full research agent inside Zotero: it runs reusable `/` workflows, searches open academic indexes with zero API keys, proposes safe undoable edits to your Zotero library, and speaks **Model Context Protocol (MCP)** in both directions.
 
-## 1. Complete Directory of All 23 Built-In `/` Skills
+## 1. Complete Directory of All 25 Built-In `/` Skills
 
-Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`). All 23 built-in skills can be searched, filtered by category, edited, or toggled individually under **Prism Settings → Skills**.
+Type **`/`** in the Prism composer (or press **`⌘K` / `Ctrl+K`**) to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`). All 25 built-in skills can be searched, filtered by category, edited, or toggled individually under **Prism Settings → Skills**.
 
-### Reading (8 Skills)
+### Reading (9 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper | Structured, citation-grounded overview (question, hypothesis, method, quantitative results, limitations, how to cite) |
 | `/compare` | Compare Papers | Multi-paper comparative table + agreements, contradictions, and open gaps across 2+ attached papers |
 | `/explain` | Explain Passage, Equation, or Figure | Intuitive breakdown of dense prose, LaTeX equations, or figures (uses `view_paper_pages` for visual charts) |
+| `/xray` | X-Ray Equation & Figure Lens | Interactive KaTeX symbol inspector (traced to defining pages with verified `[p. N]` PDF jumps), numbered figure callout pins, Visual Preview studio, and 1-click Python simulation |
 | `/peer-review` | Peer Review & Critical Audit | Rigorous NeurIPS/Nature-style referee critique of assumptions, baselines, ablations, and reproducibility |
 | `/checklist` | Reading Checklist Skim | Rapid 4-target skim (question, method/data, headline result, caveat) staging 4–8 native PDF highlights |
 | `/relate` | Relate Paper to My Research | Connects the paper to your Research Persona and existing Zotero library, noting agreements/conflicts |
@@ -32,9 +33,10 @@ Type **`/`** in the Prism composer to browse and launch any skill (use `↑` / `
 | `/annotate` | Targeted PDF Annotations | Locates passages matching your custom criteria and stages highlights or underlines with comments & tags |
 | `/find-annotations` | Search & Synthesize Highlights | Searches and synthesizes saved highlights, underlines, image crops, and comments across a paper, collection, or library |
 
-### Write (6 Skills)
+### Write (7 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
+| `/highlights-outline` | Highlights to Research Outline | Clusters your saved Zotero PDF highlights, underlines, and margin comments thematically, flags contradictions, and preserves clickable `zotero://open-pdf/...` links |
 | `/lit-review` | Literature Review Synthesis | Thematic literature review synthesizing consensus, conflicts, and gaps with clickable citations |
 | `/extract-table` | Extract Comparison Table | Builds an evidence-linked Markdown comparison matrix in chat with page citations per cell |
 | `/create-note` | Create Cited Zotero Note | Drafts and stages a structured child or standalone Zotero note with citations and LaTeX math |
@@ -159,36 +161,46 @@ Choose one of **4 Permission Modes**:
 | **`Additive (+ Create Note)`** | **12 tools** (Read-Only + `create_note`) | Lets external agents save new Zotero notes without a confirmation prompt |
 | **`Ask-for-Approval`** | **16 tools** (Additive + `edit_note`, `manage_tags`, `assign_collections`, `update_metadata`) | Every write triggers a native Zotero confirmation dialog before mutating your library |
 
-#### Client Configuration Snippet (Claude Code / Cursor / Codex / Antigravity)
-Copy this JSON directly from **Settings → MCP & Web** into your client's MCP configuration:
+#### 5-Tab Desktop Client Setup Snippets (`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`)
+Once enabled in **Settings → MCP & Web**, Prism generates copy-ready client setup tabs for all 5 popular subscription desktop & CLI agents pointing at your live loopback URL (`http://127.0.0.1:23119/prism/mcp`):
+- **Claude Desktop** (`claude_desktop_config.json` via `npx -y mcp-remote`)
+- **Claude Code** (`claude mcp add --transport http zotero-prism …`)
+- **Cursor** (`.cursor/mcp.json` native `streamable-http` config)
+- **OpenAI Codex** (`codex mcp add` CLI + `~/.codex/config.toml`)
+- **Gemini CLI** (`~/.gemini/settings.json` `httpUrl` config)
 
-```json
-{
-  "mcpServers": {
-    "zotero-prism": {
-      "type": "streamable-http",
-      "url": "http://127.0.0.1:23119/prism/mcp"
-    }
-  }
-}
-```
+### B. External MCP Client (Quick Templates, OAuth 2.1 & In-Chat Reconnect)
 
-### B. External MCP Client (Connect External Tools Into Prism)
+Give Prism access to Notion workspaces, TickTick/Linear task boards, Figma designs, Obsidian vaults, Sentry, Cloudflare, GitHub, or lab APIs via **Settings → MCP & Web → External MCP Servers → Add MCP Server**:
 
-Give Prism access to Notion workspaces, TickTick/Linear task boards, Obsidian vaults, Python sandboxes, lab databases, or institutional APIs via **Settings → MCP & Web → External MCP Servers → Add MCP Server**:
-
+- **Quick Templates Preset Gallery:** At the top of the **Add External MCP Server** modal, click any curated template to pre-fill URLs, auth modes, scopes, or stdio commands cleanly (all fields remain editable):
+  - **Zero-Config OAuth 2.1:** **Notion** (`https://mcp.notion.com/mcp`), **Linear** (`https://mcp.linear.app/mcp`), **Figma** (`https://mcp.figma.com/mcp`), **Sentry**, **Cloudflare**, **Atlassian**.
+  - **Custom OAuth 2.0 / 2.1 App Templates:** **TickTick** (pre-fills `https://ticktick.com/oauth/authorize`, `https://ticktick.com/oauth/token`, `tasks:read tasks:write`, auto-expands Advanced OAuth Options, and highlights the copyable loopback Redirect URI) and **GitHub**.
+  - **Local Stdio Templates:** **Filesystem / Obsidian Vault** (`npx -y @modelcontextprotocol/server-filesystem <path>`).
 - **OAuth 2.1 Browser Sign-In & Binding (`Streamable HTTP / SSE`):**
-  - Select **`OAuth 2.1 (Browser Sign-In)`** under **Authentication**, enter the server's HTTPS MCP URL (for example, `https://mcp.notion.com/mcp`, `https://mcp.linear.app/mcp`, or a remote OAuth MCP gateway), and click **`Save & Sign in with Browser`**.
+  - Select **`OAuth 2.1 (Browser Sign-In)`** under **Authentication**, pick a Quick Template or enter your HTTPS MCP URL, and click **`Save & Sign in with Browser`**.
   - Prism automatically discovers the server's authorization endpoints (**RFC 9728** Protected Resource Metadata + **RFC 8414** / OpenID Connect Authorization Server Metadata), performs **RFC 7591** Dynamic Client Registration when supported, opens the official auth page in your default browser with **PKCE (`S256`)** and a single-use cryptographic `state` parameter, receives the redirect on Zotero's built-in loopback callback **`http://127.0.0.1:23119/prism/mcp/oauth/callback`**, saves encrypted access & refresh tokens locally in Zotero Login Manager, and immediately runs tool discovery.
-  - **Custom / Non-DCR OAuth Apps (e.g., TickTick, GitHub, internal gateways):** Expand **`Advanced OAuth Options (optional)`** to copy the exact loopback **Callback / Redirect URI** and optionally specify a pre-registered **Client ID**, OS-encrypted **Client Secret**, **Scopes**, and manual **Authorization URL** / **Token URL** overrides for services that do not publish `.well-known` metadata.
-  - **Automatic Refresh & 401 Detection:** Prism silently refreshes expiring access tokens before tool calls, automatically retries once on HTTP `401`, and surfaces a one-click **`Sign in with Browser`** button on any server card that requests OAuth authorization—plus **`Cancel Sign-In`**, **`Reconnect in Browser`**, and **`Sign out`** controls.
+  - **Custom / Non-DCR OAuth Apps (e.g., TickTick, GitHub, internal gateways):** Expand **`Advanced OAuth Options (optional)`** to copy the highlighted loopback **Callback / Redirect URI** and optionally specify a pre-registered **Client ID**, OS-encrypted **Client Secret**, **Scopes**, and manual **Authorization URL** / **Token URL** overrides.
+  - **In-Chat OAuth Reconnect & Automatic Retry:** Prism silently refreshes expiring access tokens before tool calls and automatically retries once on HTTP `401`. If a remote OAuth session expires or is revoked mid-chat, Prism renders a 1-click **`Sign in to {server}`** reconnect banner directly inside the sidebar message—launching browser sign-in and automatically retrying the turn as soon as you reconnect, without leaving your conversation.
 - **Bearer Token / Local HTTP Transport:** Switch **Authentication** to **`Bearer Token / None`** for static API tokens (OS-encrypted in Zotero Login Manager) or unauthenticated local endpoints, plus optional custom HTTP headers (`Header: Value`). Automatically tracks `Mcp-Session-Id` and recovers from expired sessions (`20s` timeout).
 - **Local Stdio Subprocess Transport:** Launch desktop MCP binaries directly via Gecko's `Subprocess.sys.mjs` with **Command**, **Arguments**, and **`KEY=VALUE` Environment Variables** (`20s` timeout).
 - **Sync & Slash Invocation:** Click **`Test & Sync Tools`** to discover and cache tools across restarts (qualified as `mcp_<server>_<tool>`). Enabled servers appear immediately in the composer's `/` menu as **`/<server>`** (or `/mcp-<slug>` if the name collides with a skill slug) and can even auto-discover tools on demand when sent.
 - **Per-Server Tool Permissions (`Read & Write`):** Inside the server modal, configure **`Read tools`** and **`Write tools`** independently with **`Ask approval`** *(default)* or **`Auto-execute`** toggles (displayed on server cards as `Read: Ask/Auto` and `Write: Ask/Auto` badges).
+- **Smart Deferred MCP Tool Loading (`load_mcp_tools`):** When large external MCP catalogs (such as Notion with 70+ tools) are enabled, Prism automatically defers unmentioned servers behind a lightweight `load_mcp_tools` meta-tool and compacts verbose JSON schemas—keeping regular reading & chat turns fast while letting the agent load any server's tools on demand (or immediately whenever you invoke `/<server>`).
 
 <DocScreenshot
   name="configure-local-remote-MCP"
   title="Settings — Inbound Local MCP Server & External MCP Servers"
-  caption="Enable the loopback-only Zotero MCP server across four permission modes and connect external HTTP or Stdio MCP servers with per-server Read/Write permissions."
+  caption="Enable the loopback-only Zotero MCP server across four permission modes with 5-tab client setup snippets, and connect external HTTP or Stdio MCP servers via Quick Templates & OAuth 2.1."
 />
+
+## 6. One-Click "Send to Web AI" Browser Handoff
+
+If you subscribe to **ChatGPT Plus**, **Claude Pro**, or **Google AI Pro** (or self-host a browser chat like Open WebUI) and want to send Zotero papers or PDF passages straight to your logged-in default browser—with zero embedded-webview CAPTCHAs or ToS workarounds—enable **Send to Web AI Browser Handoff** under **Settings → MCP & Web**:
+
+- **Three Entry Points:**
+  1. **Prism Sidebar Header:** Click the **Open in Web AI** button to send the active paper, `@` mentioned papers, and your current composer draft to **ChatGPT**, **Claude**, **Gemini**, or your optional **Custom Web AI URL**.
+  2. **Zotero Reader Text Selection Popup:** Highlight text in a PDF and click **`Open in Web AI ▾`** to pick a target and send the quoted passage + page number + paper metadata.
+  3. **Zotero Library Right-Click Menu:** Right-click 1–8 items → **`Prism Actions ▸ Open in Web AI ▸ ChatGPT / Claude / Gemini / Custom`**.
+- **Clipboard + Optional PDF Reveal:** Copies the full cleanly formatted Markdown prompt bundle to your clipboard, pre-fills query URLs where supported (`chatgpt.com/?q=…`, `claude.ai/new?q=…`, or `{prompt}` in custom URLs), optionally highlights the attached PDF in **Finder / Explorer** for 1-drag upload, and opens your real default browser.
+- **Fail-Closed Privacy Protection:** Strictly evaluates **Local-Only Privacy Guardrails** before touching your clipboard, revealing any file, or opening the browser—protected items are never leaked to external web AI sites (while local `localhost` / `127.0.0.1` custom Web AI URLs remain allowed).

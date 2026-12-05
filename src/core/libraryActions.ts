@@ -28,6 +28,8 @@ const VALID_KINDS = new Set<LibraryActionKind>([
   "extraction_matrix",
   "citation_graph",
   "contradiction_radar",
+  "paper_triage",
+  "slides_studio",
 ]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
@@ -290,6 +292,28 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
     },
   },
   {
+    id: "builtin-action-create-slides",
+    kind: "slides_studio",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Create Presentation Slides",
+      "en-GB": "Create Presentation Slides",
+      "zh-CN": "生成演示幻灯片 (Slides Studio)",
+      "zh-HK": "建立簡報投影片 (Slides Studio)",
+      "ja-JP": "プレゼン資料を作成 (Slides Studio)",
+      "ko-KR": "프레젠테이션 슬라이드 만들기",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
     id: "builtin-action-compare",
     kind: "prompt",
     skillId: "builtin-compare",
@@ -340,6 +364,57 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
       "ko-KR": "",
     },
   },
+  {
+    id: "builtin-action-paper-triage",
+    kind: "paper_triage",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Triage Selected Papers",
+      "en-GB": "Triage Selected Papers",
+      "zh-CN": "批量整理所选文献",
+      "zh-HK": "批次整理所選文獻",
+      "ja-JP": "選択論文を一括トリアージ",
+      "ko-KR": "선택한 논문 일괄 정리",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-highlights-outline",
+    kind: "prompt",
+    skillId: "builtin-highlights-outline",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Highlights to Research Outline",
+      "en-GB": "Highlights to Research Outline",
+      "zh-CN": "高亮批注生成研究大纲",
+      "zh-HK": "高亮批註生成研究大綱",
+      "ja-JP": "ハイライトから研究アウトラインを作成",
+      "ko-KR": "하이라이트로 연구 개요 생성",
+    },
+    prompts: {
+      "en-US":
+        "/highlights-outline Cluster my saved Zotero PDF highlights, underlines, and margin comments from the selected paper(s) into a structured thematic research outline, flagging contradictions and preserving clickable zotero://open-pdf links.",
+      "en-GB":
+        "/highlights-outline Cluster my saved Zotero PDF highlights, underlines, and margin comments from the selected paper(s) into a structured thematic research outline, flagging contradictions and preserving clickable zotero://open-pdf links.",
+      "zh-CN":
+        "/highlights-outline 请将所选文献中我保存的 Zotero PDF 高亮、下划线和批注按研究主题聚类成结构化研究大纲，标注高亮之间的观点分歧，并保留可点击的 zotero://open-pdf 跳转链接。",
+      "zh-HK":
+        "/highlights-outline 請將所選文獻中我儲存的 Zotero PDF 高亮、底線與批註按研究主題聚類為結構化研究大綱，標註高亮之間的觀點分歧，並保留可點擊的 zotero://open-pdf 跳轉連結。",
+      "ja-JP":
+        "/highlights-outline 選択した論文に保存されている Zotero PDF のハイライト・下線・コメントをテーマ別の構造化研究アウトラインにまとめ、ハイライト間の矛盾点を指摘し、クリック可能な zotero://open-pdf リンクを保持してください。",
+      "ko-KR":
+        "/highlights-outline 선택한 논문에 저장된 Zotero PDF 하이라이트·밑줄·메모를 주제별 구조화 연구 개요로 정리하고, 하이라이트 간 모순점을 표시하며 클릭 가능한 zotero://open-pdf 링크를 유지해 주세요.",
+    },
+  },
 ];
 
 export function getDefaultLibraryActions(locale: ResolvedUiLocale = "en-US"): LibraryContextAction[] {
@@ -372,7 +447,10 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     ? (obj.kind as LibraryActionKind)
     : "prompt";
   const prompt =
-    kind === "extraction_matrix" || kind === "citation_graph" || kind === "contradiction_radar"
+    kind === "extraction_matrix" ||
+    kind === "citation_graph" ||
+    kind === "contradiction_radar" ||
+    kind === "paper_triage"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

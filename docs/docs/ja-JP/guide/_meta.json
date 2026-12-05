@@ -1,10 +1,17 @@
 [
-  "getting-started",
-  "providers-and-models",
-  "reading-and-chat",
-  "synthesis-and-writing",
-  "skills-and-mcp",
-  "privacy-and-sync",
-  "faq",
-  "feedback"
+  { "type": "section-header", "label": "はじめに" },
+  { "type": "file", "name": "getting-started", "label": "クイックスタート & 画面案内" },
+  { "type": "file", "name": "providers-and-models", "label": "プロバイダー・ルーティング・費用" },
+  { "type": "section-header", "label": "精読と深い理解" },
+  { "type": "file", "name": "reading-and-chat", "label": "サイドバー読解・引用・ツリー会話" },
+  { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray レンズ・Vision OCR・ブリーフ" },
+  { "type": "section-header", "label": "研究スタジオと執筆" },
+  { "type": "file", "name": "slides-studio", "label": "論文スライドスタジオ" },
+  { "type": "file", "name": "synthesis-and-writing", "label": "引用グラフ・矛盾レーダー・マトリクス・執筆" },
+  { "type": "section-header", "label": "自動化・MCP・プライバシー" },
+  { "type": "file", "name": "skills-and-mcp", "label": "スキル・ツール・MCP・Web AI 連携" },
+  { "type": "file", "name": "privacy-and-sync", "label": "プライバシーガード・同期・バックアップ" },
+  { "type": "section-header", "label": "ヘルプ & コミュニティ" },
+  { "type": "file", "name": "faq", "label": "FAQ とトラブルシューティング" },
+  { "type": "file", "name": "feedback", "label": "フィードバック & 要望" }
 ]

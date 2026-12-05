@@ -1,10 +1,17 @@
 [
-  "getting-started",
-  "providers-and-models",
-  "reading-and-chat",
-  "synthesis-and-writing",
-  "skills-and-mcp",
-  "privacy-and-sync",
-  "faq",
-  "feedback"
+  { "type": "section-header", "label": "Start Here" },
+  { "type": "file", "name": "getting-started", "label": "Getting Started & Workspace Tour" },
+  { "type": "file", "name": "providers-and-models", "label": "Providers, Routing & Spend" },
+  { "type": "section-header", "label": "Deep Reading & Understanding" },
+  { "type": "file", "name": "reading-and-chat", "label": "Sidebar Reading, Citations & Chat" },
+  { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray Lens, Vision OCR & Briefs" },
+  { "type": "section-header", "label": "Research Studios & Synthesis" },
+  { "type": "file", "name": "slides-studio", "label": "Paper-to-Slides Studio" },
+  { "type": "file", "name": "synthesis-and-writing", "label": "Citation Graph, Radar, Matrix & Writing" },
+  { "type": "section-header", "label": "Automation, MCP & Privacy" },
+  { "type": "file", "name": "skills-and-mcp", "label": "Skills, Agent Tools, MCP & Web AI" },
+  { "type": "file", "name": "privacy-and-sync", "label": "Privacy Guardrails, Sync & Backups" },
+  { "type": "section-header", "label": "Help & Community" },
+  { "type": "file", "name": "faq", "label": "FAQ & Troubleshooting" },
+  { "type": "file", "name": "feedback", "label": "Feedback & Feature Requests" }
 ]

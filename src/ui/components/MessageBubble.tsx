@@ -16,10 +16,14 @@ import type {
   ContradictionDraftKind,
   ContradictionRadarExportFormat,
   ContradictionRadarReport,
+  McpOAuthReconnectInfo,
   MentionCandidate,
   SlashCommandCandidate,
   StreamStatusPhase,
   ToolActivityRecord,
+  XRayAnalysisPayload,
+  XRayPrivacyBlocked,
+  XRayProgressPhase,
 } from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
@@ -36,6 +40,7 @@ import {
   CopyIcon,
   DownloadIcon,
   EditIcon,
+  ExternalWindowIcon,
   EyeIcon,
   FileTextIcon,
   FolderIcon,
@@ -46,9 +51,13 @@ import {
   QuoteIcon,
   RadarIcon,
   RefreshIcon,
+  ShieldCheckIcon,
   SparklesIcon,
+  StarIcon,
   TagIcon,
+  XRayLensIcon,
 } from "./Icons";
+import { XRayLensCard } from "./XRayLensCard";
 import {
   MarkdownComposer,
   type ComposerFocusHandle,
@@ -172,7 +181,23 @@ interface MessageBubbleProps {
     report: ContradictionRadarReport,
     format: ContradictionRadarExportFormat,
   ) => void;
+  onCreateSlidesFromRadar?: (report: ContradictionRadarReport) => void;
   onCancelContradictionRadar?: (requestId: string, nodeId: string) => void;
+  mcpOAuthPendingIds?: Record<string, boolean>;
+  onReconnectMcpOAuth?: (serverId: string, nodeId: string) => void;
+  onCancelMcpOAuth?: (serverId: string) => void;
+  onTogglePinNode?: (nodeId: string) => void;
+  onJumpToNode?: (nodeId: string) => void;
+  xrayProgress?: {
+    requestId: string;
+    phase: XRayProgressPhase;
+    detail?: string;
+  } | null;
+  xrayPrivacyBlocked?: XRayPrivacyBlocked | null;
+  onCancelXRay?: (requestId: string, nodeId: string) => void;
+  onRetryXRayWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
+  onExpandXRay?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
+  onSimulateXRayInPython?: (prompt: string) => void;
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -1099,7 +1124,19 @@ function MessageBubbleImpl({
   radarDraftError = null,
   onDraftContradictionParagraph,
   onExportContradictionRadar,
+  onCreateSlidesFromRadar,
   onCancelContradictionRadar,
+  mcpOAuthPendingIds,
+  onReconnectMcpOAuth,
+  onCancelMcpOAuth,
+  onTogglePinNode,
+  onJumpToNode,
+  xrayProgress = null,
+  xrayPrivacyBlocked = null,
+  onCancelXRay,
+  onRetryXRayWithLocalProvider,
+  onExpandXRay,
+  onSimulateXRayInPython,
 }: MessageBubbleProps): JSX.Element {
   const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
@@ -1519,15 +1556,36 @@ function MessageBubbleImpl({
 
         {node.attachedQuotes && node.attachedQuotes.length > 0 && (
           <div class="prism-user-quotes">
-            {node.attachedQuotes.map((quote, idx) => (
-              <div key={idx} class="prism-user-quote">
-                <QuoteIcon size={12} class="prism-quote-icon" />
-                <span class="prism-quote-text">
-                  {quote.pageNumber ? `[p. ${quote.pageNumber}] ` : ""}
-                  {quote.text}
-                </span>
-              </div>
-            ))}
+            {node.attachedQuotes.map((quote, idx) => {
+              const isAssistantQuote = Boolean(
+                quote.sourceKind === "assistant" || quote.sourceNodeId,
+              );
+              const canJump = Boolean(quote.sourceNodeId && onJumpToNode);
+              return (
+                <div
+                  key={idx}
+                  class={`prism-user-quote ${isAssistantQuote ? "is-assistant-quote" : ""} ${canJump ? "is-clickable" : ""}`}
+                  title={canJump ? t("selectionPopover.jumpToQuotedReply") : undefined}
+                  onClick={
+                    canJump && quote.sourceNodeId
+                      ? () => onJumpToNode?.(quote.sourceNodeId!)
+                      : undefined
+                  }
+                >
+                  <QuoteIcon size={12} class="prism-quote-icon" />
+                  <span class="prism-quote-text">
+                    {isAssistantQuote ? (
+                      <span class="prism-quote-source-tag">
+                        {t("selectionPopover.quotedReplyTag")}
+                      </span>
+                    ) : quote.pageNumber ? (
+                      `[p. ${quote.pageNumber}] `
+                    ) : null}
+                    {quote.text}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -1734,6 +1792,25 @@ function MessageBubbleImpl({
   }
 
   const hasToolActivities = Boolean(node.toolActivities && node.toolActivities.length > 0);
+  const oauthReconnectTargets = useMemo<McpOAuthReconnectInfo[]>(() => {
+    const out: McpOAuthReconnectInfo[] = [];
+    const seen = new Set<string>();
+    for (const act of node.toolActivities ?? []) {
+      const info = act.oauthReconnect;
+      if (info && info.serverId && !seen.has(info.serverId)) {
+        seen.add(info.serverId);
+        out.push(info);
+      }
+    }
+    for (const prop of node.proposals ?? []) {
+      const info = prop.mcpToolCall?.oauthReconnect;
+      if (info && info.serverId && !seen.has(info.serverId)) {
+        seen.add(info.serverId);
+        out.push(info);
+      }
+    }
+    return out;
+  }, [node.toolActivities, node.proposals]);
   const hasActivePhase = isStreaming && Boolean(streamStatusPhase);
   const isThinkingActive = isStreaming && isReasoningStreaming;
   const hasThinkingDisclosure =
@@ -1787,7 +1864,165 @@ function MessageBubbleImpl({
           </div>
         )}
 
-        {node.contradictionRadar ? (
+        {oauthReconnectTargets.length > 0 && onReconnectMcpOAuth && (
+          <div class="prism-mcp-reconnect-stack">
+            {oauthReconnectTargets.map((target) => {
+              const isPending = Boolean(mcpOAuthPendingIds?.[target.serverId]);
+              return (
+                <div key={target.serverId} class="prism-mcp-reconnect-card">
+                  <div class="prism-mcp-reconnect-info">
+                    <span class="prism-mcp-reconnect-icon" aria-hidden="true">
+                      <ShieldCheckIcon size={13} />
+                    </span>
+                    <div class="prism-mcp-reconnect-copy">
+                      <span class="prism-mcp-reconnect-title">
+                        {t("mcp.chatReconnectTitle", { server: target.serverName })}
+                      </span>
+                      <span class="prism-mcp-reconnect-desc">
+                        {isPending
+                          ? t("mcp.oauthWaiting")
+                          : t("mcp.chatReconnectDesc", { server: target.serverName })}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="prism-mcp-reconnect-actions">
+                    {isPending && onCancelMcpOAuth ? (
+                      <button
+                        type="button"
+                        class="prism-btn-mini"
+                        onClick={() => onCancelMcpOAuth(target.serverId)}
+                      >
+                        {t("mcp.oauthCancelBtn")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        class="prism-btn-mini prism-btn-inline-icon is-oauth-primary"
+                        disabled={isPending}
+                        onClick={() => onReconnectMcpOAuth(target.serverId, node.id)}
+                      >
+                        <ExternalWindowIcon size={11} />
+                        <span>
+                          {t("mcp.chatReconnectBtn", { server: target.serverName })}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {node.parts.some((p) => p.type === "xray_card") ? (
+          <div class="prism-xray-parts-stack">
+            {node.parts
+              .filter((p): p is Extract<ChatNode["parts"][number], { type: "xray_card" }> => p.type === "xray_card")
+              .map((part) => {
+                const hydratedSrc = part.payload.imageAssetId
+                  ? mediaDataUrls?.[part.payload.imageAssetId]
+                  : undefined;
+                return (
+                  <XRayLensCard
+                    key={part.payload.id}
+                    payload={part.payload}
+                    imageSrc={hydratedSrc}
+                    onJumpToCitation={onJumpToCitation}
+                    onCopyText={onCopy}
+                    onExpand={onExpandXRay}
+                    onSimulateInPython={onSimulateXRayInPython}
+                  />
+                );
+              })}
+          </div>
+        ) : xrayProgress ? (
+          <div class="prism-xray-progress-card">
+            <div class="prism-xray-progress-head">
+              <span class="prism-xray-icon-badge is-spinning" aria-hidden="true">
+                <XRayLensIcon size={14} />
+              </span>
+              <div class="prism-xray-progress-text">
+                <div class="prism-xray-progress-title">
+                  {xrayProgress.phase === "extracting"
+                    ? t("xray.progressExtracting")
+                    : xrayProgress.phase === "locating"
+                      ? t("xray.progressLocating")
+                      : xrayProgress.phase === "verifying"
+                        ? t("xray.progressVerifying")
+                        : t("xray.progressAnalyzing")}
+                </div>
+                {xrayProgress.detail && (
+                  <div class="prism-xray-progress-detail">{xrayProgress.detail}</div>
+                )}
+              </div>
+              {onCancelXRay && (
+                <button
+                  type="button"
+                  class="prism-btn-mini"
+                  onClick={() => onCancelXRay(xrayProgress.requestId, node.id)}
+                >
+                  {t("common.cancel")}
+                </button>
+              )}
+            </div>
+            <div class="prism-xray-progress-track">
+              <div
+                class="prism-xray-progress-fill"
+                style={{
+                  width: `${
+                    xrayProgress.phase === "extracting"
+                      ? 24
+                      : xrayProgress.phase === "locating"
+                        ? 48
+                        : xrayProgress.phase === "analyzing"
+                          ? 76
+                          : 94
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        ) : xrayPrivacyBlocked ? (
+          <div class="prism-xray-privacy-card" role="alert">
+            <div class="prism-xray-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("xray.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-xray-privacy-desc">
+              {t("xray.privacyBlockedDesc", {
+                provider: `${xrayPrivacyBlocked.providerName} · ${xrayPrivacyBlocked.model}`,
+              })}
+            </p>
+            {xrayPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-xray-privacy-actions">
+                {xrayPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryXRayWithLocalProvider?.(node.id, lp.id, lp.model)}
+                  >
+                    <XRayLensIcon size={11} />
+                    <span>
+                      {t("xray.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                      {lp.supportsVision ? " (Vision)" : ""}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-xray-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.contradictionRadar ? (
           <ContradictionRadarCard
             report={node.contradictionRadar}
             draftingKind={radarDraftingKind}
@@ -1807,6 +2042,7 @@ function MessageBubbleImpl({
                 : undefined
             }
             onExportReport={onExportContradictionRadar}
+            onCreateSlides={onCreateSlidesFromRadar}
           />
         ) : radarProgress ? (
           <div class="prism-radar-progress-card">
@@ -2119,6 +2355,19 @@ function MessageBubbleImpl({
                 aria-label={t("msg.retryAria")}
               >
                 <RefreshIcon size={13} />
+              </button>
+            )}
+            {onTogglePinNode && (
+              <button
+                type="button"
+                class={`prism-msg-icon-btn prism-pin-finding-btn ${node.pinned ? "is-pinned" : ""}`}
+                disabled={disabledActions}
+                onClick={() => onTogglePinNode(node.id)}
+                title={node.pinned ? t("msg.unpinFinding") : t("msg.pinFinding")}
+                aria-label={node.pinned ? t("msg.unpinFinding") : t("msg.pinFinding")}
+                aria-pressed={Boolean(node.pinned)}
+              >
+                <StarIcon size={13} filled={Boolean(node.pinned)} />
               </button>
             )}
             {content &&
@@ -2539,6 +2788,10 @@ function areRelevantMediaUrlsEqual(
       if (prevUrls?.[part.assetId] !== nextUrls?.[part.assetId]) {
         return false;
       }
+    } else if (part.type === "xray_card" && part.payload.imageAssetId) {
+      if (prevUrls?.[part.payload.imageAssetId] !== nextUrls?.[part.payload.imageAssetId]) {
+        return false;
+      }
     }
   }
   return true;
@@ -2587,7 +2840,19 @@ function areMessageBubblePropsEqual(
     prev.radarDraftError !== next.radarDraftError ||
     prev.onDraftContradictionParagraph !== next.onDraftContradictionParagraph ||
     prev.onExportContradictionRadar !== next.onExportContradictionRadar ||
-    prev.onCancelContradictionRadar !== next.onCancelContradictionRadar
+    prev.onCreateSlidesFromRadar !== next.onCreateSlidesFromRadar ||
+    prev.onCancelContradictionRadar !== next.onCancelContradictionRadar ||
+    prev.mcpOAuthPendingIds !== next.mcpOAuthPendingIds ||
+    prev.onReconnectMcpOAuth !== next.onReconnectMcpOAuth ||
+    prev.onCancelMcpOAuth !== next.onCancelMcpOAuth ||
+    prev.onTogglePinNode !== next.onTogglePinNode ||
+    prev.onJumpToNode !== next.onJumpToNode ||
+    prev.xrayProgress !== next.xrayProgress ||
+    prev.xrayPrivacyBlocked !== next.xrayPrivacyBlocked ||
+    prev.onCancelXRay !== next.onCancelXRay ||
+    prev.onRetryXRayWithLocalProvider !== next.onRetryXRayWithLocalProvider ||
+    prev.onExpandXRay !== next.onExpandXRay ||
+    prev.onSimulateXRayInPython !== next.onSimulateXRayInPython
   ) {
     return false;
   }

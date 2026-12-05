@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-05
+
+### Added
+- **Standalone Paper-to-Slides & Journal Club Studio (Epic 25):**
+  - Launch a dedicated 16:9 presentation studio directly from Zotero's **`Tools → Open Prism Slides Studio`**, sidebar Presentation button, **`⌘K` / `Ctrl+K`**, Library right-click (**`Prism Actions ▸ Create Presentation Slides`**), **Contradiction & Consensus Radar**, or **Research Extraction Matrix** for **1–5 Zotero papers**.
+  - **2-Pane Studio Home Hub:** In-studio Zotero Library Paper Search/Picker, 3 Talk Format Presets (**5-Min Group Meeting**, **15-Min Conference Talk**, **Journal Club Critical Review**), 4 **Audience Tones** (`Technical Experts`, `Broad Academic`, `Executive / Pitch`, `Critical Referee`), 3 **Visual Density** profiles (`Visual & Minimal`, `Balanced Editorial`, `Detailed Technical`), **6 editorial themes + 8 custom brand/university accent swatches**, live-fetched Model & Reasoning Effort selector, optional **Plan-First Storyboard** approval, and a searchable **Local Saved Slide Decks** library with duplicate/delete.
+  - **12 Academic Layouts & Native Vector Data Charts:** Added `title`, `section`, `bullets`, `split-figure`, `figure-full`, `two-column`, `metrics`, `timeline`, **`chart`** (offline pure-SVG `bar`, grouped `bar`, `horizontal-bar`, and `line` charts with live Chart Editor), `table`, `equation`, and `summary`.
+  - **True `960×540` (`1px = 1pt`) WYSIWYG Editor, Outline Rail, Grid Sorter & Keynote Presenter View:** Pixel-identical proportional canvas scaling across Filmstrip, Grid Sorter, Editor, Next-Slide preview, and Fullscreen Presenter; deterministic **Visual Balance & Overflow** telemetry (`Balanced` / `Dense` / `Overflow Risk` / `Sparse`) + **PPTEval** Content/Design/Coherence scorecard; Floating Stage Contextual Quick-Bar (`Polish Slide`, Duplicate, Add, Delete); Left Rail **`Slides` | `Outline`** toggle & Light-Table **Grid Sorter** with drag-and-drop; direct-on-canvas inline editing; live topbar Model/Effort & Theme/Accent switchers; global Undo/Redo (`⌘Z` / `⌘⇧Z`); and Keynote-style **Presenter View** with rehearsal timer, split Next-Slide + Speaker Notes (`N`), and Quick Grid Jumper (`G`).
+  - **Deep Multi-Pass Agent & Autonomous Tool-Using Deck Studio Agent:** Builds a verified **Evidence Ledger** during Pass 1, inspects cropped PDF figures with Vision, runs geometry-aware editorial self-critique in Pass 3, and provides a multi-turn embedded **Deck Studio Agent** capable of autonomously invoking local PDF tools (`inspect_pdf_pages` up to p. 80, `detect_figures_on_page`, `render_page_for_vision`) with live Tool Activity pills, contextual 1-click quick chips, and per-turn **Undo**.
+  - **Multi-Signal Offline PDF Figure Detection & 100% Offline Exporters:** Automatically reuses saved Zotero area crops and detects `Figure N` / `Table N` regions offline (operator list + column geometry + ink segmentation); exports 100% locally to **PowerPoint (`.pptx`)** with **native editable Office Math (OMML)** equations & native vector charts, **LaTeX Beamer (`.zip` / `.tex`)**, **Marp (`.md`)**, **Timed Presenter Talk Script (`.md`)**, and atomic **`Save to Zotero`** Approval Card with Undo.
+- **Interactive Equation & Figure X-Ray Lens (`/xray`, Epic 24):**
+  - Crop any equation or figure in Zotero PDF Reader (**`X-Ray Explain`**, **`Explain with Prism`**, **`Translate with Prism`**) or invoke `/xray` to explore interactive KaTeX symbol cards, numbered figure callout pins, plain-language intuition, and clickable `[p. N]` PDF jumps.
+- **In-Chat Selection Popover & Ephemeral Side Question Drawer:**
+  - Highlight any text or KaTeX equation inside assistant replies to **Quote**, trigger a high-level intuitive **Explain**, or ask ephemeral follow-ups in a **Side Question** drawer without cluttering your main chat thread.
+- **Power-User Ergonomics, Batch Paper Triage & MCP Enhancements:**
+  - Added Quick Command Palette (**`⌘K` / `Ctrl+K`**), up to 4 starred Favorite Model pills, Chat Outline with pinned findings, **Batch Paper Triage** (1–20 imports in one unified Approval Card), **`/highlights-outline`** with clickable `zotero://` links, MCP Quick Templates & automatic MCP tool selection, and **Send to Web AI** (ChatGPT / Claude / Gemini handoff).
+
+### Fixed
+- **PowerPoint Math Rendering (Native OMML):** Replaced raw LaTeX text fallback in exported `.pptx` files with pure-TypeScript **Office Math Markup Language (OMML)** conversion for both display and inline equations across PowerPoint, Keynote, and LibreOffice.
+- **Long-Reasoning Streaming & Mid-Stream Connection Drops:** Improved SSE stream-drop recovery (`TypeError: Error in input stream`), keepalive handling, and non-blocking "Waiting for model…" timeout guards so long multi-tool or high-effort reasoning turns stay reliable.
+
+### Changed
+- **6-Locale UI & 5-Locale Documentation Refresh:** Localized all new Slides Studio, X-Ray Lens, Selection Popover, Command Palette, and Triage strings across all 6 plugin locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`), added updated screenshots (`slides-studio-workspace.png`, `slides-studio-figure-detect.png`, `slides-studio-agent-trace.png`, `xray-lens.png`, `selection-explain-drawer.png`), and synced `README.md`, `HomeShowcase`, and all 5 Rspress documentation editions.
+
 ## [1.6.2] - 2026-12-04
 
 ### Added
