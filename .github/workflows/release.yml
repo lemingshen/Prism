@@ -136,8 +136,11 @@ jobs:
               entry.prism_changelog && typeof entry.prism_changelog === "object"
                 ? Object.keys(entry.prism_changelog).join(", ")
                 : "none";
+            const historyCount = Array.isArray(entry.prism_changelog_history)
+              ? entry.prism_changelog_history.length
+              : 0;
             console.log(
-              `Verified ${xpiPath} (${xpiBytes.length} bytes) & ${updatePath} (${actualHash}; changelog locales: ${changelogLocales})`,
+              `Verified ${xpiPath} (${xpiBytes.length} bytes) & ${updatePath} (${actualHash}; changelog locales: ${changelogLocales}; history versions: ${historyCount})`,
             );
           '
 

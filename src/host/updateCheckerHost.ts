@@ -10,10 +10,15 @@
 
 import { PLUGIN_ID } from "../core/config";
 import type { FetchLike } from "../core/providers/client";
-import type { LocalizedReleaseNotes, UpdateCheckState } from "../core/types";
+import type {
+  LocalizedReleaseNotes,
+  UpdateCheckState,
+  VersionedReleaseNotesEntry,
+} from "../core/types";
 import {
   compareSemver,
   deriveReleasePageUrl,
+  filterReleaseHistoryForUpgrade,
   type GeckoAddonManager,
   getReleaseApiUrl,
   getUpdateManifestUrl,
@@ -23,10 +28,14 @@ import {
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
+  mergeReleaseHistoryLists,
+  OFFICIAL_GITHUB_API_RELEASES_LIST_URL,
   OFFICIAL_RELEASES_URL,
+  parseGitHubReleasesList,
   parseLocalizedReleaseNotesFromBody,
   parseZoteroUpdateManifest,
   sanitizeLocalizedReleaseNotes,
+  sanitizeVersionedReleaseHistory,
   shouldRunAutoUpdateCheck,
   shouldShowStartupUpdateReminder,
 } from "../core/updateChecker";
@@ -97,25 +106,96 @@ class UpdateCheckerHost {
     return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
   }
 
-  private getCachedReleaseNotes(expectedVersion: string): LocalizedReleaseNotes | undefined {
+  private getCachedReleaseChangelogs(
+    expectedVersion: string,
+    currentVersion: string,
+  ): {
+    releaseNotes?: LocalizedReleaseNotes;
+    releaseHistory?: VersionedReleaseNotesEntry[];
+  } {
     const target = expectedVersion.trim();
-    if (!target) return undefined;
+    if (!target) return {};
     const raw = String(getPref<string>("cachedUpdateNotes", "") ?? "").trim();
-    if (!raw) return undefined;
+    if (!raw) return {};
     try {
       const parsed = JSON.parse(raw) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const rec = parsed as Record<string, unknown>;
-        if (typeof rec.version === "string" && "notes" in rec) {
-          if (rec.version.trim() !== target) return undefined;
-          return sanitizeLocalizedReleaseNotes(rec.notes);
+        if (typeof rec.version === "string" && ("notes" in rec || "history" in rec)) {
+          if (rec.version.trim() !== target) return {};
+          const notes = sanitizeLocalizedReleaseNotes(rec.notes);
+          const rawHistory = sanitizeVersionedReleaseHistory(rec.history);
+          const candidates: VersionedReleaseNotesEntry[] =
+            rawHistory.length > 0
+              ? rawHistory
+              : notes
+                ? [{ version: target, notes }]
+                : [];
+          const filtered = filterReleaseHistoryForUpgrade(candidates, currentVersion, target);
+          return {
+            releaseNotes: notes ?? filtered[0]?.notes,
+            releaseHistory: filtered.length > 0 ? filtered : undefined,
+          };
         }
-        return sanitizeLocalizedReleaseNotes(rec);
+        const legacyNotes = sanitizeLocalizedReleaseNotes(rec);
+        if (legacyNotes) {
+          const filtered = filterReleaseHistoryForUpgrade(
+            [{ version: target, notes: legacyNotes }],
+            currentVersion,
+            target,
+          );
+          return {
+            releaseNotes: legacyNotes,
+            releaseHistory: filtered.length > 0 ? filtered : undefined,
+          };
+        }
       }
     } catch {
       // Ignore malformed cached changelog JSON
     }
-    return undefined;
+    return {};
+  }
+
+  private async fetchFallbackReleaseHistory(
+    currentVersion: string,
+    latestVersion: string,
+    fetchImpl: FetchLike,
+  ): Promise<VersionedReleaseNotesEntry[]> {
+    const listUrl = OFFICIAL_GITHUB_API_RELEASES_LIST_URL;
+    if (isSafeReleaseApiUrl(listUrl)) {
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timeoutId =
+        controller !== null
+          ? setTimeout(() => {
+              try {
+                controller.abort();
+              } catch {
+                // Ignore abort failure
+              }
+            }, RELEASE_NOTES_FALLBACK_TIMEOUT_MS)
+          : null;
+      try {
+        const res = await fetchImpl(listUrl, {
+          method: "GET",
+          headers: { Accept: "application/vnd.github+json" },
+          signal: controller?.signal,
+        });
+        if (res.ok) {
+          const json = (await res.json()) as unknown;
+          const entries = parseGitHubReleasesList(json, currentVersion, latestVersion);
+          if (entries.length > 0) {
+            return entries;
+          }
+        }
+      } catch (err) {
+        logger.debug(`Prism releases list fallback fetch skipped: ${String(err)}`);
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
+    }
+
+    const single = await this.fetchFallbackReleaseNotes(latestVersion, fetchImpl);
+    return single ? [{ version: latestVersion, notes: single }] : [];
   }
 
   private async fetchFallbackReleaseNotes(
@@ -163,7 +243,9 @@ class UpdateCheckerHost {
     const cachedHash = String(getPref<string>("cachedUpdateHash", "") ?? "").trim();
     const safeDownloadUrl = isSafeReleaseUrl(cachedUrl) ? cachedUrl : undefined;
     const safeUpdateHash = isValidSha512Hash(cachedHash) ? cachedHash : undefined;
-    const cachedNotes = cachedLatest ? this.getCachedReleaseNotes(cachedLatest) : undefined;
+    const { releaseNotes: cachedNotes, releaseHistory: cachedHistory } = cachedLatest
+      ? this.getCachedReleaseChangelogs(cachedLatest, currentVersion)
+      : {};
 
     if (this.installPhase === "downloading" || this.installPhase === "installing") {
       return {
@@ -174,6 +256,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         releaseNotes: cachedNotes,
+        releaseHistory: cachedHistory,
         checkedAt,
         skippedVersion,
         installProgress: this.installProgress,
@@ -190,6 +273,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         releaseNotes: cachedNotes,
+        releaseHistory: cachedHistory,
         checkedAt,
         skippedVersion,
         installProgress: 100,
@@ -206,6 +290,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         releaseNotes: cachedNotes,
+        releaseHistory: cachedHistory,
         checkedAt,
         skippedVersion,
         autoCheckEnabled,
@@ -221,6 +306,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest || undefined),
         releaseNotes: cachedNotes,
+        releaseHistory: cachedHistory,
         checkedAt,
         skippedVersion,
         error: this.lastManualError,
@@ -238,6 +324,7 @@ class UpdateCheckerHost {
         updateHash: safeUpdateHash,
         releasePageUrl: deriveReleasePageUrl(cachedLatest),
         releaseNotes: hasUpdate ? cachedNotes : undefined,
+        releaseHistory: hasUpdate ? cachedHistory : undefined,
         checkedAt,
         skippedVersion,
         installError: hasUpdate ? this.lastInstallError : undefined,
@@ -427,12 +514,23 @@ class UpdateCheckerHost {
           throw new Error(parsed.error);
         }
 
-        let releaseNotes = parsed.releaseNotes;
-        if (parsed.hasUpdate && !releaseNotes) {
-          releaseNotes = await this.fetchFallbackReleaseNotes(
+        let releaseHistory = parsed.releaseHistory ?? [];
+        let releaseNotes = parsed.releaseNotes ?? releaseHistory[0]?.notes;
+        if (parsed.hasUpdate && (!parsed.hasManifestHistory || releaseHistory.length === 0)) {
+          const fallbackHistory = await this.fetchFallbackReleaseHistory(
+            params.currentVersion,
             parsed.latestVersion,
             params.fetchImpl,
           );
+          if (fallbackHistory.length > 0) {
+            releaseHistory = mergeReleaseHistoryLists(
+              releaseHistory,
+              fallbackHistory,
+              params.currentVersion,
+              parsed.latestVersion,
+            );
+            releaseNotes = releaseNotes ?? releaseHistory[0]?.notes;
+          }
         }
 
         const now = Date.now();
@@ -442,8 +540,12 @@ class UpdateCheckerHost {
         setPref("cachedUpdateHash", parsed.updateHash ?? "");
         setPref(
           "cachedUpdateNotes",
-          releaseNotes
-            ? JSON.stringify({ version: parsed.latestVersion, notes: releaseNotes })
+          releaseNotes || releaseHistory.length > 0
+            ? JSON.stringify({
+                version: parsed.latestVersion,
+                notes: releaseNotes,
+                history: releaseHistory.length > 0 ? releaseHistory : undefined,
+              })
             : "",
         );
         this.lastManualError = undefined;

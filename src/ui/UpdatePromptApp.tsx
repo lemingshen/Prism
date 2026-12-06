@@ -236,9 +236,11 @@ export function UpdatePromptApp(): JSX.Element {
             </p>
           )}
 
-          {updateState?.releaseNotes && (
+          {(updateState?.releaseNotes || (updateState?.releaseHistory?.length ?? 0) > 0) && (
             <ReleaseChangelogBox
-              releaseNotes={updateState.releaseNotes}
+              releaseNotes={updateState?.releaseNotes}
+              releaseHistory={updateState?.releaseHistory}
+              currentVersion={currentVersion}
               version={latestVersion || undefined}
               locale={resolvedLocale}
             />

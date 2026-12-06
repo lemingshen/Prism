@@ -10,7 +10,11 @@
  */
 
 import { PLUGIN_ID } from "./config";
-import type { LocalizedReleaseNotes, ReleaseNotesLocaleKey } from "./types";
+import type {
+  LocalizedReleaseNotes,
+  ReleaseNotesLocaleKey,
+  VersionedReleaseNotesEntry,
+} from "./types";
 
 export const OFFICIAL_REPO_OWNER = "lemingshen";
 export const OFFICIAL_REPO_NAME = "Prism";
@@ -20,6 +24,9 @@ export const OFFICIAL_RELEASES_URL = `${OFFICIAL_HOMEPAGE_URL}/releases`;
 export const OFFICIAL_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update.json`;
 export const OFFICIAL_BETA_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update-beta.json`;
 export const OFFICIAL_GITHUB_API_RELEASE_TAG_PREFIX = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases/tags/v`;
+export const OFFICIAL_GITHUB_API_RELEASES_LIST_URL = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases?per_page=20`;
+
+export const MAX_RELEASE_HISTORY_VERSIONS = 12;
 
 export const RELEASE_NOTES_LOCALE_KEYS: readonly ReleaseNotesLocaleKey[] = [
   "en",
@@ -231,8 +238,9 @@ export function isSafeReleaseApiUrl(rawUrl: string): boolean {
     const u = new URL(rawUrl.trim());
     if (u.protocol !== "https:") return false;
     if (u.hostname.toLowerCase() !== "api.github.com") return false;
-    const expectedPrefix = `/repos/${OFFICIAL_REPO_OWNER.toLowerCase()}/${OFFICIAL_REPO_NAME.toLowerCase()}/releases/tags/v`;
-    return u.pathname.toLowerCase().startsWith(expectedPrefix);
+    const baseReleasesPath = `/repos/${OFFICIAL_REPO_OWNER.toLowerCase()}/${OFFICIAL_REPO_NAME.toLowerCase()}/releases`;
+    const pathLower = u.pathname.toLowerCase();
+    return pathLower === baseReleasesPath || pathLower.startsWith(`${baseReleasesPath}/tags/v`);
   } catch {
     return false;
   }
@@ -348,6 +356,139 @@ export function parseLocalizedReleaseNotesFromBody(
   }
 
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function mergeLocalizedNotesMaps(
+  primary: LocalizedReleaseNotes,
+  secondary: LocalizedReleaseNotes,
+): LocalizedReleaseNotes {
+  const merged: LocalizedReleaseNotes = { ...secondary };
+  for (const key of RELEASE_NOTES_LOCALE_KEYS) {
+    const val = primary[key]?.trim();
+    if (val) {
+      merged[key] = val;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Sanitizes a raw versioned changelog history payload from `update.json`
+ * (`prism_changelog_history`) or cached prefs. Accepts either an array of
+ * `{ version, changelog | notes }` items or a `{ [version]: LocalizedReleaseNotes }` map.
+ */
+export function sanitizeVersionedReleaseHistory(raw: unknown): VersionedReleaseNotesEntry[] {
+  const byVersion = new Map<string, LocalizedReleaseNotes>();
+
+  const addEntry = (rawVer: unknown, rawNotes: unknown) => {
+    if (typeof rawVer !== "string") return;
+    const cleanVer = rawVer.trim().replace(/^v/i, "");
+    if (!cleanVer || !parseSemver(cleanVer)) return;
+    const sanitized = sanitizeLocalizedReleaseNotes(rawNotes);
+    if (!sanitized) return;
+    const existing = byVersion.get(cleanVer);
+    byVersion.set(cleanVer, existing ? mergeLocalizedNotesMaps(existing, sanitized) : sanitized);
+  };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      addEntry(rec.version, rec.notes ?? rec.changelog ?? rec.prism_changelog ?? rec.release_notes);
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [ver, notes] of Object.entries(raw as Record<string, unknown>)) {
+      addEntry(ver, notes);
+    }
+  }
+
+  return Array.from(byVersion.entries())
+    .sort(([a], [b]) => compareSemver(b, a))
+    .map(([version, notes]) => ({ version, notes }));
+}
+
+/**
+ * Filters and sorts versioned release notes to the exact upgrade range
+ * `(currentVersion, latestVersion]` (strictly newer than `currentVersion` and at most
+ * `latestVersion`), descending from newest to oldest.
+ */
+export function filterReleaseHistoryForUpgrade(
+  history: VersionedReleaseNotesEntry[],
+  currentVersion: string,
+  latestVersion: string,
+  maxVersions = MAX_RELEASE_HISTORY_VERSIONS,
+): VersionedReleaseNotesEntry[] {
+  if (!parseSemver(currentVersion) || !parseSemver(latestVersion)) return [];
+  if (compareSemver(latestVersion, currentVersion) <= 0) return [];
+
+  const includePrereleases = currentVersion.includes("-") || latestVersion.includes("-");
+  const byVersion = new Map<string, LocalizedReleaseNotes>();
+
+  for (const entry of history) {
+    if (!entry || typeof entry.version !== "string") continue;
+    const cleanVer = entry.version.trim().replace(/^v/i, "");
+    const parsed = parseSemver(cleanVer);
+    if (!parsed) continue;
+    if (!includePrereleases && parsed.prerelease.length > 0) continue;
+    if (compareSemver(cleanVer, currentVersion) <= 0) continue;
+    if (compareSemver(cleanVer, latestVersion) > 0) continue;
+
+    const sanitized = sanitizeLocalizedReleaseNotes(entry.notes);
+    if (!sanitized) continue;
+    const existing = byVersion.get(cleanVer);
+    byVersion.set(cleanVer, existing ? mergeLocalizedNotesMaps(existing, sanitized) : sanitized);
+  }
+
+  return Array.from(byVersion.entries())
+    .sort(([a], [b]) => compareSemver(b, a))
+    .slice(0, Math.max(1, maxVersions))
+    .map(([version, notes]) => ({ version, notes }));
+}
+
+/**
+ * Merges two versioned changelog lists (with `primary` taking precedence per locale/version)
+ * and constrains the output to `(currentVersion, latestVersion]`.
+ */
+export function mergeReleaseHistoryLists(
+  primary: VersionedReleaseNotesEntry[],
+  fallback: VersionedReleaseNotesEntry[],
+  currentVersion: string,
+  latestVersion: string,
+  maxVersions = MAX_RELEASE_HISTORY_VERSIONS,
+): VersionedReleaseNotesEntry[] {
+  const combined = [...primary, ...fallback];
+  return filterReleaseHistoryForUpgrade(combined, currentVersion, latestVersion, maxVersions);
+}
+
+/**
+ * Parses a GitHub Releases API list response (`GET /repos/.../releases?per_page=20`)
+ * into versioned localized release notes spanning `(currentVersion, latestVersion]`.
+ */
+export function parseGitHubReleasesList(
+  rawList: unknown,
+  currentVersion: string,
+  latestVersion: string,
+): VersionedReleaseNotesEntry[] {
+  if (!Array.isArray(rawList)) return [];
+  const includePrereleases = currentVersion.includes("-") || latestVersion.includes("-");
+  const entries: VersionedReleaseNotesEntry[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.draft === true) continue;
+    if (!includePrereleases && rec.prerelease === true) continue;
+
+    const rawTag = typeof rec.tag_name === "string" ? rec.tag_name.trim() : "";
+    const cleanVer = rawTag.replace(/^v/i, "");
+    if (!cleanVer || !parseSemver(cleanVer)) continue;
+
+    const notes = parseLocalizedReleaseNotesFromBody(rec.body);
+    if (!notes) continue;
+    entries.push({ version: cleanVer, notes });
+  }
+
+  return filterReleaseHistoryForUpgrade(entries, currentVersion, latestVersion);
 }
 
 export interface ResolvedReleaseNotes {
@@ -643,6 +784,8 @@ export interface ParsedUpdateManifestResult {
   releasePageUrl: string;
   updateHash?: string;
   releaseNotes?: LocalizedReleaseNotes;
+  releaseHistory?: VersionedReleaseNotesEntry[];
+  hasManifestHistory?: boolean;
 }
 
 /**
@@ -675,7 +818,9 @@ export function parseZoteroUpdateManifest(
     downloadUrl?: string;
     updateHash?: string;
     releaseNotes?: LocalizedReleaseNotes;
+    rawHistory?: unknown;
   } | null = null;
+  const perUpdateNotes: VersionedReleaseNotesEntry[] = [];
 
   for (const item of updates) {
     if (!item || typeof item !== "object") continue;
@@ -683,15 +828,21 @@ export function parseZoteroUpdateManifest(
     const ver = typeof rec.version === "string" ? rec.version.trim() : "";
     if (!ver || !parseSemver(ver)) continue;
 
+    const rawNotes = rec.prism_changelog ?? rec.release_notes;
+    const sanitizedNotes = sanitizeLocalizedReleaseNotes(rawNotes);
+    if (sanitizedNotes) {
+      perUpdateNotes.push({ version: ver, notes: sanitizedNotes });
+    }
+
     if (!best || compareSemver(ver, best.version) > 0) {
       const rawLink = typeof rec.update_link === "string" ? rec.update_link.trim() : "";
       const rawHash = typeof rec.update_hash === "string" ? rec.update_hash.trim() : "";
-      const rawNotes = rec.prism_changelog ?? rec.release_notes;
       best = {
         version: ver,
         downloadUrl: isSafeReleaseUrl(rawLink) ? rawLink : undefined,
         updateHash: rawHash.startsWith("sha512:") ? rawHash : undefined,
-        releaseNotes: sanitizeLocalizedReleaseNotes(rawNotes),
+        releaseNotes: sanitizedNotes,
+        rawHistory: rec.prism_changelog_history ?? rec.changelog_history,
       };
     }
   }
@@ -701,6 +852,18 @@ export function parseZoteroUpdateManifest(
   }
 
   const hasUpdate = compareSemver(best.version, currentVersion) > 0;
+  const embeddedHistory = sanitizeVersionedReleaseHistory(best.rawHistory);
+  const allHistoryCandidates: VersionedReleaseNotesEntry[] = [];
+  if (best.releaseNotes) {
+    allHistoryCandidates.push({ version: best.version, notes: best.releaseNotes });
+  }
+  allHistoryCandidates.push(...embeddedHistory, ...perUpdateNotes);
+
+  const releaseHistory = hasUpdate
+    ? filterReleaseHistoryForUpgrade(allHistoryCandidates, currentVersion, best.version)
+    : [];
+  const hasManifestHistory = embeddedHistory.length > 0 || perUpdateNotes.length > 1;
+
   return {
     ok: true,
     latestVersion: best.version,
@@ -708,7 +871,9 @@ export function parseZoteroUpdateManifest(
     downloadUrl: best.downloadUrl,
     releasePageUrl: deriveReleasePageUrl(best.version),
     updateHash: best.updateHash,
-    releaseNotes: best.releaseNotes,
+    releaseNotes: best.releaseNotes ?? releaseHistory[0]?.notes,
+    releaseHistory: releaseHistory.length > 0 ? releaseHistory : undefined,
+    hasManifestHistory,
   };
 }
 

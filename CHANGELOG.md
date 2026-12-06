@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-06
+
+### Added
+- **Cumulative Multi-Version Upgrade Changelogs:**
+  - Embedded multi-version localized changelog history (`prism_changelog_history`, up to 15 releases across all 5 locales) into `update.json` and `update-beta.json` alongside the backward-compatible `prism_changelog` field.
+  - Upgraded the in-app Update Checker (`updateChecker.ts` + `updateCheckerHost.ts`) to aggregate every intermediate version strictly between your installed version and the latest release (`currentVersion < v <= latestVersion`, descending), with automatic fallback to GitHub Releases list API when an older manifest lacks embedded history.
+  - Upgraded `ReleaseChangelogBox` across both the Startup Update Popup and **Settings → General Settings → About & Updates** with a localized version-range header (e.g. **`What's new from v1.8.0 to v2.0.2`** + version count badge) and per-version divider headers (`v2.0.2 · Latest`, `v2.0.1`, `v2.0.0`, …), localized across all 6 UI languages and 5 documentation locales.
+
+### Changed
+- **v2.0 Series Highlights (for users upgrading directly from v1.8.0):** Includes the **Spatial Research Canvas Whiteboard (`/canvas`)** with lossless Obsidian `.canvas` sync, **Weekly Field Pulse (`/pulse`)** zero-API-key personalized new-paper radar, **Automatic Anonymous Error Reporting**, streamlined **`Studios ▾`** top bar & Main Page Research Studios dock, and clean 1-line-per-source assistant citation links.
+
 ## [2.0.1] - 2026-12-06
 
 ### Added

@@ -3,6 +3,7 @@ import { PLUGIN_ID } from "../../src/core/config";
 import {
   compareSemver,
   deriveReleasePageUrl,
+  filterReleaseHistoryForUpgrade,
   type GeckoAddonInstall,
   type GeckoAddonInstallListener,
   type GeckoAddonManager,
@@ -16,11 +17,14 @@ import {
   isSafeReleaseUrl,
   isSafeXpiDownloadUrl,
   isValidSha512Hash,
+  mergeReleaseHistoryLists,
   normalizeReleaseNotesLocaleKey,
   OFFICIAL_BETA_UPDATE_JSON_URL,
   OFFICIAL_DOCS_URL,
+  OFFICIAL_GITHUB_API_RELEASES_LIST_URL,
   OFFICIAL_RELEASES_URL,
   OFFICIAL_UPDATE_JSON_URL,
+  parseGitHubReleasesList,
   parseLocalizedReleaseNotesFromBody,
   parseReleaseNotesEntries,
   parseReleaseNotesInline,
@@ -28,6 +32,7 @@ import {
   parseZoteroUpdateManifest,
   resolveLocalizedReleaseNotes,
   sanitizeLocalizedReleaseNotes,
+  sanitizeVersionedReleaseHistory,
   shouldRunAutoUpdateCheck,
   shouldShowStartupUpdateReminder,
   UPDATE_CHECK_INTERVAL_MS,
@@ -525,5 +530,117 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
       { type: "code", text: "chatStore.ts" },
       { type: "text", text: " (docs)." },
     ]);
+  });
+
+  it("collects full intermediate changelogs across multi-version upgrades (e.g. 1.8.0 -> 2.0.1)", () => {
+    const manifest = {
+      addons: {
+        [PLUGIN_ID]: {
+          updates: [
+            {
+              version: "2.0.1",
+              update_link:
+                "https://github.com/lemingshen/Prism/releases/download/v2.0.1/zotero-prism-2.0.1.xpi",
+              update_hash: `sha512:${"d".repeat(128)}`,
+              prism_changelog: {
+                en: "### Added\n- Automatic anonymous error reporting.",
+                "zh-CN": "### 新增\n- 自动匿名错误上报。",
+              },
+              prism_changelog_history: [
+                {
+                  version: "2.0.1",
+                  changelog: {
+                    en: "### Added\n- Automatic anonymous error reporting.",
+                    "zh-CN": "### 新增\n- 自动匿名错误上报。",
+                  },
+                },
+                {
+                  version: "2.0.0",
+                  changelog: {
+                    en: "### Added\n- Spatial Research Canvas & Weekly Field Pulse.",
+                    "zh-CN": "### 新增\n- 空间研究白板与每周前沿动态。",
+                  },
+                },
+                {
+                  version: "2.0.0-beta.1",
+                  changelog: {
+                    en: "### Added\n- Beta preview.",
+                  },
+                },
+                {
+                  version: "1.8.0",
+                  changelog: {
+                    en: "### Added\n- SOTA Benchmark Explorer.",
+                  },
+                },
+                {
+                  version: "1.7.0",
+                  changelog: {
+                    en: "### Added\n- Slides Studio.",
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+
+    // User on 1.8.0 upgrading to 2.0.1 sees BOTH 2.0.1 and 2.0.0 (excludes 1.8.0, 1.7.0, and beta)
+    const from180 = parseZoteroUpdateManifest(manifest, "1.8.0");
+    expect(from180.ok).toBe(true);
+    if (!from180.ok) return;
+    expect(from180.hasUpdate).toBe(true);
+    expect(from180.hasManifestHistory).toBe(true);
+    expect(from180.releaseHistory?.map((e) => e.version)).toEqual(["2.0.1", "2.0.0"]);
+    expect(from180.releaseHistory?.[1]?.notes["zh-CN"]).toContain("空间研究白板");
+
+    // User on 1.6.2 upgrading to 2.0.1 sees 2.0.1, 2.0.0, 1.8.0, and 1.7.0 in descending order
+    const from162 = parseZoteroUpdateManifest(manifest, "1.6.2");
+    expect(from162.ok).toBe(true);
+    if (from162.ok) {
+      expect(from162.releaseHistory?.map((e) => e.version)).toEqual([
+        "2.0.1",
+        "2.0.0",
+        "1.8.0",
+        "1.7.0",
+      ]);
+    }
+
+    // User on 2.0.0 upgrading to 2.0.1 sees only 2.0.1
+    const from200 = parseZoteroUpdateManifest(manifest, "2.0.0");
+    expect(from200.ok).toBe(true);
+    if (from200.ok) {
+      expect(from200.releaseHistory?.map((e) => e.version)).toEqual(["2.0.1"]);
+    }
+
+    // GitHub Releases list API fallback & merge precedence
+    expect(isSafeReleaseApiUrl(OFFICIAL_GITHUB_API_RELEASES_LIST_URL)).toBe(true);
+    const ghReleases = [
+      { tag_name: "release", draft: false, prerelease: false, body: "Auto-update manifest" },
+      { tag_name: "v2.0.1", draft: false, prerelease: false, body: "### Added\n- GH 2.0.1 EN" },
+      { tag_name: "v2.0.0", draft: false, prerelease: false, body: "### Added\n- GH 2.0.0 EN" },
+      { tag_name: "v2.0.0-rc.1", draft: false, prerelease: true, body: "### Added\n- RC" },
+      { tag_name: "v1.9.0", draft: true, prerelease: false, body: "### Added\n- Draft" },
+      { tag_name: "v1.8.0", draft: false, prerelease: false, body: "### Added\n- Old 1.8.0" },
+    ];
+    const parsedGh = parseGitHubReleasesList(ghReleases, "1.8.0", "2.0.1");
+    expect(parsedGh.map((e) => e.version)).toEqual(["2.0.1", "2.0.0"]);
+
+    const merged = mergeReleaseHistoryLists(
+      sanitizeVersionedReleaseHistory([
+        { version: "2.0.1", notes: { en: "Manifest 2.0.1", "zh-CN": "清单 2.0.1" } },
+      ]),
+      parsedGh,
+      "1.8.0",
+      "2.0.1",
+    );
+    expect(merged.map((e) => e.version)).toEqual(["2.0.1", "2.0.0"]);
+    expect(merged[0]?.notes["zh-CN"]).toBe("清单 2.0.1");
+    expect(merged[0]?.notes.en).toBe("Manifest 2.0.1");
+    expect(merged[1]?.notes.en).toContain("GH 2.0.0 EN");
+
+    // Empty when already up to date
+    expect(filterReleaseHistoryForUpgrade(merged, "2.0.1", "2.0.1")).toEqual([]);
   });
 });

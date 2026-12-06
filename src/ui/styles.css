@@ -12220,6 +12220,24 @@ div[data-type="block-math"].Tiptap-mathematics-render {
   color: var(--prism-text);
 }
 
+.prism-changelog-header-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.prism-changelog-count-pill {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-accent-text);
+  background: var(--prism-accent-soft);
+  border: 1px solid var(--prism-accent-border);
+}
+
 .prism-changelog-fallback-pill {
   flex: 0 0 auto;
   padding: 1px 7px;
@@ -12240,10 +12258,70 @@ div[data-type="block-math"].Tiptap-mathematics-render {
   gap: 10px;
 }
 
+.prism-changelog-box.is-multi .prism-changelog-scroll {
+  max-height: 256px;
+  gap: 14px;
+}
+
 .prism-changelog-box.is-compact .prism-changelog-scroll {
   max-height: 168px;
   padding: 9px 11px;
   gap: 8px;
+}
+
+.prism-changelog-box.is-compact.is-multi .prism-changelog-scroll {
+  max-height: 216px;
+  gap: 12px;
+}
+
+.prism-changelog-single-block,
+.prism-changelog-version-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-changelog-version-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-changelog-version-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11px * var(--prism-ui-scale));
+  font-weight: 700;
+  color: var(--prism-text);
+  background: var(--prism-hover);
+  border: 1px solid var(--prism-border-strong, var(--prism-border));
+}
+
+.prism-changelog-latest-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 650;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+
+:root[data-color-scheme="dark"] .prism-changelog-latest-tag {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(52, 211, 153, 0.36);
+}
+
+.prism-changelog-version-rule {
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--prism-border);
 }
 
 .prism-changelog-section {

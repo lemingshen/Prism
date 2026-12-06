@@ -130,7 +130,7 @@ Open **Prism Settings → General Settings** (the **Documentation** link at the 
 Every tagged Prism release publishes a Zotero-compatible `update.json` manifest with cryptographic **SHA-512** verification and embedded **5-language release notes** (separate manifests exist for Stable and Beta/Prerelease channels).
 
 ### Option A: Automatic Startup Check & Reminder Popup *(Default)*
-Whenever Zotero starts, Prism runs a lightweight, non-blocking check against the official release manifest (failing silently when offline). If a newer version is available, Prism opens a centered **Prism Update Available** popup window displaying a color-coded **What's New** changelog (`Added`, `Fixed`, `Changed`) localized to your active UI language, where you can:
+Whenever Zotero starts, Prism runs a lightweight, non-blocking check against the official release manifest (failing silently when offline). If a newer version is available, Prism opens a centered **Prism Update Available** popup window displaying a color-coded **What's New** changelog (`Added`, `Fixed`, `Changed`) localized to your active UI language — automatically aggregating **every intermediate release** between your currently installed version and the latest release (e.g., showing both `v2.0.0` and `v2.0.1` when upgrading from `v1.8.0`) — where you can:
 - Click **`Install vX.Y.Z`** to download, verify (`SHA-512`), install via Zotero's `AddonManager`, and reload in one click.
 - Click **`View Release Notes`** to inspect what changed.
 - Click **`Remind Me Later`** (reminds on next Zotero launch) or **`Skip This Version`** (suppresses prompts until an even newer release ships).

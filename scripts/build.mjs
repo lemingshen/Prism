@@ -4,7 +4,52 @@ import process from "node:process";
 import { Build, Config } from "zotero-plugin-scaffold";
 
 const MAX_CHANGELOG_CHARS = 4_000;
+const MAX_HISTORY_VERSIONS = 15;
 const ALLOWED_LOCALES = ["en", "zh-CN", "zh-HK", "ja-JP", "ko-KR"];
+
+function parseSemverTuple(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().replace(/^v/i, "").split("+")[0] ?? "";
+  const match = trimmed.match(/^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$/);
+  if (!match) return null;
+  const major = Number.parseInt(match[1], 10);
+  const minor = Number.parseInt(match[2], 10);
+  const patch = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
+  const prerelease = match[4]
+    ? match[4]
+        .split(".")
+        .filter(Boolean)
+        .map((id) => (/^\d+$/.test(id) ? Number.parseInt(id, 10) : id.toLowerCase()))
+    : [];
+  return { major, minor, patch, prerelease };
+}
+
+function compareSemver(a, b) {
+  const pa = parseSemverTuple(a);
+  const pb = parseSemverTuple(b);
+  if (!pa || !pb) return 0;
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
+  if (pa.prerelease.length === 0) return 1;
+  if (pb.prerelease.length === 0) return -1;
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = pa.prerelease[i];
+    const bi = pb.prerelease[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+    const aNum = typeof ai === "number";
+    const bNum = typeof bi === "number";
+    if (aNum && bNum) return ai > bi ? 1 : -1;
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return String(ai) > String(bi) ? 1 : -1;
+  }
+  return 0;
+}
 
 function clampText(raw) {
   if (typeof raw !== "string") return "";
@@ -24,32 +69,66 @@ function extractEnglishSectionFromChangelog(version) {
   return match && match[1] ? clampText(match[1]) : "";
 }
 
-function loadLocalizedChangelogForVersion(version) {
-  const result = {};
+function readLocalizedChangelogJson() {
   const localizedPath = path.resolve("changelogs/localized.json");
-  if (fs.existsSync(localizedPath)) {
-    try {
-      const data = JSON.parse(fs.readFileSync(localizedPath, "utf8"));
-      const entry = data && typeof data === "object" ? data[version] : null;
-      if (entry && typeof entry === "object") {
-        for (const loc of ALLOWED_LOCALES) {
-          const val = clampText(entry[loc]);
-          if (val) result[loc] = val;
-        }
-      }
-    } catch (err) {
-      console.warn(`[Prism] Warning: failed to parse changelogs/localized.json: ${String(err)}`);
+  if (!fs.existsSync(localizedPath)) return {};
+  try {
+    const data = JSON.parse(fs.readFileSync(localizedPath, "utf8"));
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch (err) {
+    console.warn(`[Prism] Warning: failed to parse changelogs/localized.json: ${String(err)}`);
+    return {};
+  }
+}
+
+function sanitizeLocaleMap(entry) {
+  const result = {};
+  if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+    for (const loc of ALLOWED_LOCALES) {
+      const val = clampText(entry[loc]);
+      if (val) result[loc] = val;
     }
   }
+  return result;
+}
 
+function loadLocalizedChangelogForVersion(version, allData = readLocalizedChangelogJson()) {
+  const result = sanitizeLocaleMap(allData[version]);
   if (!result.en) {
     const fallbackEn = extractEnglishSectionFromChangelog(version);
     if (fallbackEn) {
       result.en = fallbackEn;
     }
   }
-
   return Object.keys(result).length > 0 ? result : null;
+}
+
+function loadLocalizedChangelogHistory(currentVersion, includePrereleases) {
+  const allData = readLocalizedChangelogJson();
+  const byVersion = new Map();
+
+  for (const [ver, rawEntry] of Object.entries(allData)) {
+    const cleanVer = String(ver ?? "").trim().replace(/^v/i, "");
+    const parsed = parseSemverTuple(cleanVer);
+    if (!parsed) continue;
+    if (!includePrereleases && parsed.prerelease.length > 0) continue;
+    if (compareSemver(cleanVer, currentVersion) > 0) continue;
+
+    const map = sanitizeLocaleMap(rawEntry);
+    if (Object.keys(map).length > 0) {
+      byVersion.set(cleanVer, map);
+    }
+  }
+
+  const currentMap = loadLocalizedChangelogForVersion(currentVersion, allData);
+  if (currentMap) {
+    byVersion.set(currentVersion, currentMap);
+  }
+
+  return Array.from(byVersion.entries())
+    .sort(([a], [b]) => compareSemver(b, a))
+    .slice(0, MAX_HISTORY_VERSIONS)
+    .map(([version, changelog]) => ({ version, changelog }));
 }
 
 function embedChangelogIntoUpdateManifests(distDir) {
@@ -70,10 +149,16 @@ function embedChangelogIntoUpdateManifests(distDir) {
       const updates = manifest?.addons?.[addonId]?.updates;
       if (!Array.isArray(updates)) continue;
 
+      const includePrereleases = filename === "update-beta.json" || version.includes("-");
+      const history = loadLocalizedChangelogHistory(version, includePrereleases);
+
       let updated = false;
       for (const item of updates) {
         if (item && typeof item === "object" && item.version === version) {
           item.prism_changelog = changelog;
+          if (history.length > 0) {
+            item.prism_changelog_history = history;
+          }
           updated = true;
         }
       }
@@ -81,7 +166,9 @@ function embedChangelogIntoUpdateManifests(distDir) {
       if (updated) {
         fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
         const locales = Object.keys(changelog).join(", ");
-        console.log(`[Prism] Embedded changelog for v${version} (${locales}) into ${filename}`);
+        console.log(
+          `[Prism] Embedded changelog for v${version} (${locales}; ${history.length} history versions) into ${filename}`,
+        );
       }
     } catch (err) {
       console.warn(`[Prism] Warning: failed to embed changelog into ${filename}: ${String(err)}`);

@@ -536,6 +536,11 @@ export type ReleaseNotesLocaleKey = "en" | "zh-CN" | "zh-HK" | "ja-JP" | "ko-KR"
 
 export type LocalizedReleaseNotes = Partial<Record<ReleaseNotesLocaleKey, string>>;
 
+export interface VersionedReleaseNotesEntry {
+  version: string;
+  notes: LocalizedReleaseNotes;
+}
+
 export interface UpdateCheckState {
   status:
     | "idle"
@@ -552,6 +557,7 @@ export interface UpdateCheckState {
   updateHash?: string;
   releasePageUrl: string;
   releaseNotes?: LocalizedReleaseNotes;
+  releaseHistory?: VersionedReleaseNotesEntry[];
   checkedAt?: number;
   skippedVersion?: string;
   error?: string;

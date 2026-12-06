@@ -4324,9 +4324,11 @@ export function ProviderSettings({
                           ? tr("updates.activeStreamWarning")
                           : tr("updates.availableGuide")}
                       </div>
-                      {updateState.releaseNotes && (
+                      {(updateState.releaseNotes || (updateState.releaseHistory?.length ?? 0) > 0) && (
                         <ReleaseChangelogBox
                           releaseNotes={updateState.releaseNotes}
+                          releaseHistory={updateState.releaseHistory}
+                          currentVersion={updateState.currentVersion}
                           version={updateState.latestVersion}
                           locale={locale}
                           compact
