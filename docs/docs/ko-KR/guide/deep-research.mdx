@@ -3,11 +3,19 @@ title: 하이브리드 Zotero + 학술 웹 자율 딥 리서치 (/deep-research)
 description: 개인 Zotero PDF 라이브러리와 OpenAlex, arXiv, Semantic Scholar, PubMed, Crossref를 결합한 다단계 자율 문헌 조사를 실행합니다. 편집 가능한 연구 계획, 근거 원장, 클릭 가능한 PDF 페이지 인용, 실행 취소(Undo) 지원 일괄 가져오기, 학술 내보내기 및 페일클로즈드 개인정보 보호 가드레일을 제공합니다.
 ---
 
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
 # 하이브리드 Zotero + 학술 웹 자율 딥 리서치 (`/deep-research`)
 
 상용 "Deep Research" 도구는 연구자의 비공개 Zotero PDF 라이브러리 수천 편을 검색하거나 주장을 로컬 PDF의 정확한 페이지에 고정할 수 없으며, 기밀 프로젝트에서 100% 로컬로 실행할 수도 없습니다. 반대로 단일 턴 RAG 채팅은 수십 편의 논문과 오픈 학술 데이터베이스를 자율적으로 반복 탐색하여 논문 수준의 서베이 보고서를 작성하기 어렵습니다.
 
 Prism의 **자율 딥 리서치(`/deep-research`)**는 Zotero 내부에서 두 세계를 하나로 결합합니다. 구조화된 세부 질문을 수립하고, 로컬 **Tier 1 + Tier 2 시맨틱 인덱스**와 API 키가 필요 없는 학술 API를 함께 검색하며, 상위 Zotero PDF를 페이지 단위로 정독하고, 공백 보완 패스를 거친 뒤 원클릭 일괄 가져오기가 가능한 근거 중심 보고서를 생성합니다.
+
+<DocScreenshot
+  name="deep-research"
+  title="Prism — 하이브리드 Zotero + 학술 웹 자율 딥 리서치 (/deep-research)"
+  caption="상단 Studios ▾ 메뉴에서 실행한 자율 딥 리서치 방법 비교 보고서(라이브러리 + 오픈 학술 웹). 3열 KPI(Zotero 논문 · 웹 논문 · 근거 항목), 3개 탭(보고서 · 근거 원장 · 신규 발견 논문 배지), 클릭 가능한 초록색 Zotero PDF 인용 배지, 인라인 웹 링크 칩, 복사 가능한 Markdown 비교표를 함께 표시합니다."
+/>
 
 :::tip 페일클로즈드 개인정보 보호 가드레일 (`Zotero 라이브러리 전용`)
 선택한 컬렉션이나 검색된 논문 중 하나라도 **로컬 전용 개인정보 보호 가드레일**(`unpublished`, `confidential` 태그 또는 보호 컬렉션 등)에 해당하면, Prism은 **클라우드 LLM 호출을 즉시 차단**(로컬 LLM 원클릭 전환 제공)하고 로컬 LLM 실행도 자동으로 **`Zotero 라이브러리 전용`**으로 잠급니다. 모든 OpenAlex, arXiv, Semantic Scholar, PubMed, Crossref 외부 네트워크 요청이 사전에 완전히 차단됩니다.

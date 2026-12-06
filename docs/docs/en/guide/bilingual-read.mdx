@@ -3,11 +3,19 @@ title: Page-Synced Bilingual PDF Reading Companion (/bilingual-read)
 description: Read academic PDFs synchronously with paragraph-aligned translations powered by dedicated non-AI Translation APIs (Google Translate, Bing Translator, MyMemory, DeepL, Azure, Google Cloud, or local LibreTranslate), shielded KaTeX equations, instant local caching, click-to-highlight PDF jumps, and fail-closed Privacy Guardrails.
 ---
 
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
 # Page-Synced Bilingual PDF Reading Companion (`/bilingual-read`)
 
 Reading dense English or foreign-language research papers page-by-page often forces constant switching between Zotero and external translation tools—breaking reading flow, corrupting LaTeX formulas, or burning expensive LLM tokens on routine page translation.
 
 Prism's **Page-Synced Bilingual PDF Reading Companion (`/bilingual-read`)** turns your right-hand sidebar into a live, scroll-synchronized translation companion powered by **dedicated non-AI Machine Translation APIs** by default (**zero AI token cost**), while keeping your mathematical notation crisp via offline **KaTeX** and preserving instant access to AI explanations whenever you select a tricky term.
+
+<DocScreenshot
+  name="bilingual-read"
+  title="Prism — Page-Synced Bilingual PDF Reading Companion (/bilingual-read)"
+  caption="Prism's dedicated Bilingual PDF Companion inside Zotero showing the active Context Bar 'Bilingual' pill alongside 'Code Repo', the compact toolbar (← Chat, Page N/M, Bilingual/Clean toggle, persisted target language, Google Translate Free with local disk cache & Auto sync), isolated figure captions, and cleanly segmented paragraph-by-paragraph academic translations."
+/>
 
 :::tip Zero-AI-Token Dedicated Translation Engines by Default
 Out of the box, Bilingual Read uses free, zero-key **Google Translate** (with automatic **Bing Translator** failover and **MyMemory** support)—consuming **0 LLM tokens** and requiring **no API key**. You can also switch to **DeepL**, **Azure / Bing Translator API**, **Google Cloud Translation v2** (BYOK keys stored encrypted in your OS keychain via Zotero's Login Manager), or **100% offline self-hosted LibreTranslate** anytime.
@@ -22,6 +30,10 @@ Out of the box, Bilingual Read uses free, zero-key **Google Translate** (with au
 | **Chat Slash Command** | Type **`/bilingual-read`** (optionally followed by a page number like `/bilingual-read 4` or target language like `/bilingual-read Japanese`) directly in the composer. |
 | **Command Palette (`⌘K` / `Ctrl+K`)** | Press **`⌘K`** / **`Ctrl+K`** → **Bilingual Read**. |
 
+:::tip Unified 3-Mode Workspace (`Chat` / `Bilingual` / `Code Repo`)
+Switching from **Bilingual** to **Chat** or the dedicated **Code Repo** workspace keeps any in-flight page translation alive in the background (a subtle live dot appears on the `Bilingual` pill while translating, and returning restores the page with zero duplicate requests). Likewise, a running Chat stream continues safely in the background (indicated by a live dot on `← Chat`), and selecting text/figures in the PDF Reader (**Ask Prism**, **Explain**, **Translate**, **X-Ray Explain**) automatically switches you back to **Chat**.
+:::
+
 ## 2. Supported Translation Engines
 
 Configure your default engine in **Settings → MCP & Web → Bilingual PDF Reading Companion** or switch live from the Bilingual Read toolbar:
@@ -29,7 +41,7 @@ Configure your default engine in **Settings → MCP & Web → Bilingual PDF Read
 | Engine | API Key Required? | Privacy / Local? | Notes |
 | --- | :---: | :---: | --- |
 | **Google Translate (Free)** *(Default)* | No | Cloud | Fast zero-key GTX translation with automatic mirror & Bing failover. |
-| **Bing Translator (Free)** | No | Cloud | Zero-key Edge/Microsoft batch translator (`v3`) with native multi-paragraph arrays. |
+| **Bing Translator (Free)** | No | Cloud | Zero-key Microsoft Bing Web translator (`ttranslatev3`) with automatic `www.bing.com` / `cn.bing.com` session handling & chunking. |
 | **MyMemory Translate (Free)** | No | Cloud | Free community translation fallback. |
 | **DeepL API (BYOK)** | Optional | Cloud | Auto-detects Free (`:fx` → `api-free.deepl.com`) vs. Pro (`api.deepl.com`) keys. |
 | **Azure / Bing API (BYOK)** | Optional | Cloud | Official Azure Cognitive Services Translator v3 with configurable region. |
@@ -39,9 +51,9 @@ Configure your default engine in **Settings → MCP & Web → Bilingual PDF Read
 ## 3. Page Sync, Layout & KaTeX Formula Fidelity
 
 1. **Debounced Reader Scroll Sync:** As you flip or scroll pages in Zotero's PDF Reader, Prism tracks `Page N / M` with a **350 ms debounce** and immediate `AbortController` cancellation on rapid page flips so intermediate pages never waste bandwidth.
-2. **Equation & Code Shielding:** Before calling any translation API, Prism strips running headers, page numbers, and arXiv stamps, rejoins soft line-wraps and hyphenations, skips standalone display equations from MT payloads, and shields inline/display LaTeX (`$...$`, `$$...$$`, `\alpha_t`, `\mathbb{R}^d`), inline code spans, URLs, DOIs, and citation brackets (`[1, 2]`) using safe sentinel tokens—restoring and rendering every formula crisply via **offline KaTeX**.
+2. **Geometry-Aware Paragraph Segmentation, Broken-CMap Gibberish Filtering, Caption Isolation & KaTeX Shielding:** Reading exact PDF.js text coordinates `(x, y, fontSize, fontName)` and operator-list graphics boxes directly via Prism's bundled PDF parser, Prism strips running conference/author headers, bottom footers, page numbers, ACM/IEEE copyright & DOI blocks, margin line numbers, rotated arXiv stamps, embedded figure diagram callouts (`Global Model`, legend items, axis ticks, table cell scraps), `Algorithm N:` pseudocode blocks, and broken-`ToUnicode`-CMap mojibake gibberish from vector diagrams (or surfaces a Vision OCR prompt if an entire page has corrupted font encoding); strictly isolates `Figure N:` / `Table N:` captions and detaches bottom footnotes so they never merge into body prose; splits zero-parskip indented paragraphs accurately across 1-column and 2-column layouts while stitching paragraphs that wrap across columns; rejoins soft hyphenated wraps while preserving real compound hyphens; skips standalone display equations from MT payloads; and shields inline/display LaTeX (`$...$`, `$$...$$`, `\alpha_t`, `\mathbb{R}^d`), inline code spans, URLs, DOIs, and citation brackets (`[1, 2]`) for crisp **offline KaTeX** rendering.
 3. **Bilingual & Clean Modes:** Switch seamlessly between **Bilingual** (stacked original + translated paragraph pairs) and **Clean** (translation-only stream) in one click.
-4. **Independent Target Language:** Defaults to your independent **Translation Language** setting (**Settings → General & Persona → Translation Language**) without coupling to your general chat response language, and includes a 1-click toolbar dropdown covering 14+ target languages.
+4. **Independent & Persisted Target Language:** Defaults to your independent **Translation Language** setting (**Settings → General & Persona → Translation Language**) without coupling to your general chat response language, and remembers whichever of the 14+ target languages you select in the toolbar dropdown across sessions.
 
 ## 4. Instant Disk Cache, Click-to-Highlight & Term Deep-Dives
 

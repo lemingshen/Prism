@@ -52,7 +52,7 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/sort-collections` | Sort Papers into Collections (컬렉션 분류) | 기존 Zotero 컬렉션 중 가장 적합한 위치를 근거와 함께 추천하고 배정 제안 |
 | `/tidy-up` | Audit & Clean Metadata/Tags (메타데이터/태그 감사 및 정리) | 누락된 DOI, 학회/저널, 초록, 지저분한 태그, 미분류 항목을 점검(`Extra`의 Better BibTeX `Citation Key:` / `tex.*` 줄은 보존) |
 
-### 연구 및 빠른 응답 (2종 + 7개 내장 도구 명령)
+### 연구 및 빠른 응답 (2종 + 11개 내장 도구 명령)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online (온라인 관련 연구 탐색) | 오픈 학술 DB에서 관련·기초 논문을 검색하고 Zotero와 중복 제거 후 원클릭 OA 가져오기 제공 |
@@ -66,9 +66,11 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/code-bridge` | 논문 ↔ 코드 저장소 컴패니언 *(내장 도구 명령)* | 공식 GitHub·GitLab·Hugging Face·Codeberg·Bitbucket 저장소를 자동 탐지하고 수식을 검증된 소스 줄 번호에 매핑하며 하이퍼파라미터 불일치를 감사([논문 ↔ 코드 브리지 가이드](./code-bridge)) |
 | `/pulse` | 주간 분야 펄스 *(내장 도구 명령)* | 1–5개 추적 Zotero 컬렉션·피인용 링크·로컬 시맨틱 중심 벡터에 맞춘 API 키 없는 신규 논문 레이더 열기([주간 분야 펄스 가이드](./field-pulse)) |
 | `/canvas` | 공간 리서치 캔버스 *(내장 도구 명령)* | 논문·실시간 PDF 인용·그림 크롭·KaTeX 메모·의미 화살표·AI 자동 클러스터링·Obsidian `.canvas` 호환 60fps 2D 화이트보드 열기([리서치 캔버스 가이드](./research-canvas)) |
+| `/deep-research` | 하이브리드 자율 딥 리서치 *(내장 도구 명령)* | Zotero 라이브러리·OpenAlex·arXiv를 아우르는 투명한 ‘계획 → 검색 → 종합’ 파이프라인으로 구조화된 문헌 조사·비교표·연구 제안 요약을 생성([딥 리서치 가이드](./deep-research)) |
+| `/bilingual-read` | 페이지 동기화 이중 언어 PDF 도우미 *(내장 도구 명령)* | AI 토큰 비용 0의 페이지 동기화 이중 언어 번역 워크스페이스를 열어 기하학 기반 문단 분할·KaTeX 수식 보호·문단 클릭 PDF 이동을 제공([이중 언어 읽기 가이드](./bilingual-read)) |
 
 :::tip 간결한 `/` 선택기
-채팅 입력창이나 메시지 편집창에서 **`/`**를 입력하면 메뉴가 깔끔하게 유지되도록 **활성화된 스킬(Skills)과 외부 MCP 서버만** 표시됩니다. 내장 스튜디오·도구 명령(`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`)은 **`스튜디오 ▾`** 메뉴, **`⌘K` / `Ctrl+K`** 명령 팔레트, 라이브러리 우클릭 **`Prism Actions ▸`**, 또는 직접 입력으로 계속 실행할 수 있습니다.
+채팅 입력창이나 메시지 편집창에서 **`/`**를 입력하면 메뉴가 깔끔하게 유지되도록 **활성화된 스킬(Skills)과 외부 MCP 서버만** 표시됩니다. 내장 스튜디오·도구 명령(`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`, `/deep-research`, `/bilingual-read`)은 **`스튜디오 ▾`** 메뉴, 컨텍스트 막대 배지, **`⌘K` / `Ctrl+K`** 명령 팔레트, 라이브러리 우클릭 **`Prism Actions ▸`**, 또는 직접 입력으로 계속 실행할 수 있습니다.
 :::
 
 ## 2. 사용자 지정 `SKILL.md` 작성, 편집 및 백업

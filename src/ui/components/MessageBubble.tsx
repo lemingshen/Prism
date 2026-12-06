@@ -327,7 +327,7 @@ function formatLabElapsed(seconds: number): string {
   return `${m}m ${String(rem).padStart(2, "0")}s`;
 }
 
-function LabProgressCard({
+export function LabProgressCard({
   kind,
   title,
   detail,

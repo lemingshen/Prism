@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-06
+
+### Added
+- **Unified 3-Mode Sidebar Workspace (`Chat` / `Bilingual` / `Code Repo`):**
+  - Promoted **Paper ↔ Code Repository Companion (`/code-bridge`)** to its own dedicated **`CodeRepoPanel`** sidebar workspace (matching **`Bilingual`**) with a sticky **`← Chat`** / repository badge / **`Open Remote`** / **`Re-analyze`** toolbar, instant per-paper cached report reuse (`in-memory` → `localStorage` LRU → existing chat store), click deduplication during active runs, and zero normal-chat pollution.
+  - Preserved in-flight **Chat streams**, **Bilingual page translations**, and **Code Repo analyses** across mode switches with subtle live status dots on inactive Context Bar pills and **`← Chat`** buttons, and prevented `Escape` inside Bilingual/Code Repo from aborting background Chat streams.
+  - Auto-switched cleanly back to **`Chat`** whenever triggering PDF Reader selection/crop actions (**Ask Prism**, **Explain**, **Translate**, **Summarize**, **X-Ray Explain**), opening **History / Annotations / Outline / Search**, clicking **`+ New Chat`**, dropping files/papers onto the sidebar, or clicking **`Ask Follow-Up` / `Toy Repro`** inside Code Repo.
+- **Geometry-Aware Academic PDF Paragraph Segmentation (`bilingualLayout.ts`):**
+  - Switched Bilingual PDF extraction to Prism's bundled zero-Xray PDF parser (`unpdfCompat` with 3-document mtime LRU cache), resolving Zotero Reader Xray wrapper errors (`getTextContent is not a function`).
+  - Added XY-cut 2-column gutter barrier detection, broken-`ToUnicode`-CMap mojibake gibberish filtering (auto-prompting Vision OCR on corrupted font pages), strict `Figure N:` / `Table N:` caption isolation, `Algorithm N:` pseudocode block exclusion, embedded figure/diagram label filtering, bottom footnote detachment, cross-column paragraph stitching, zero-parskip indented paragraph splitting, and smart compound-hyphen preservation (`v4` cache schema).
+
+### Changed
+- **Bilingual Read Toolbar & Translation Engine Reliability:**
+  - Persisted the user's selected Bilingual toolbar target language (`config.targetLang`) across sessions independently from general Chat response language.
+  - Migrated zero-key **Bing Translator (Free)** from the retired `edge.microsoft.com/translate/auth` endpoint to live Bing Web `ttranslatev3` (`www.bing.com` / `cn.bing.com` session & chunking), hardened **Google Translate (Free)** (`clients5` mirror & parser), added 420-character chunking + HTML entity decoding for **MyMemory**, and protected currency pairs & fullwidth CJK formula sentinels.
+- **5-Locale Docs & Visual Showcase Sync:** Added real Zotero screenshots for **Page-Synced Bilingual PDF Companion** (`bilingual-read.png`) and **Hybrid Autonomous Deep Research** (`deep-research.png`) across `README.md`, `HomeShowcase.tsx`, and all 5 documentation locales (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+
+### Fixed
+- **Empty Cancelled Assistant Bubble Cleanup:** Stopping or cancelling a Chat stream (or legacy inline Code Bridge turn) before any output arrives now automatically prunes the empty assistant placeholder bubble and restores `activeLeafId`, eliminating lingering blank `Prism` bubbles.
+- **Zero-Flicker Bilingual Panel Remount:** Returning to **`Bilingual`** while the same page is already translating in the background or freshly loaded reuses the active request/snapshot without firing duplicate translation requests.
+
 ## [2.1.0] - 2026-12-06
 
 ### Added

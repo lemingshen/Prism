@@ -5004,6 +5004,8 @@ export interface BilingualReaderConfig {
   viewMode: BilingualViewMode;
   libreTranslateUrl: string;
   azureRegion: string;
+  /** Last user-selected Bilingual Reader target language code (empty = inherit Translation Language / UI locale) */
+  targetLang?: string;
 }
 
 export interface BilingualReaderConfigSummary extends BilingualReaderConfig {

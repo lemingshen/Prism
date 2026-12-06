@@ -29,6 +29,132 @@
   background: var(--prism-accent-border);
 }
 
+.prism-code-repo-pill.is-active {
+  border-color: var(--prism-accent);
+  background: var(--prism-accent);
+  color: #ffffff;
+}
+
+.prism-code-repo-pill.is-running svg,
+.prism-bilingual-pill.is-running svg {
+  animation: prism-br-spin 1.05s linear infinite;
+}
+
+/* ── Dedicated Code Repo Sidebar Panel (Unified 3-Mode Workspace) ─────────── */
+.prism-cr-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--prism-pane-bg);
+  color: var(--prism-text);
+}
+
+.prism-cr-toolbar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+  flex-shrink: 0;
+}
+
+.prism-cr-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prism-cr-repo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+}
+
+.prism-cr-repo-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-cr-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.prism-cr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 11px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-cr-report-wrap,
+.prism-cr-empty-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-cr-url-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 300px;
+  margin-top: 6px;
+}
+
+.prism-cr-url-form .prism-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.prism-br-refreshing-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-chat-bg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--prism-ok);
+  display: inline-block;
+  flex-shrink: 0;
+  animation: prism-br-shimmer 1.1s ease-in-out infinite;
+}
+
+.prism-pill-bg-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: prism-br-shimmer 1s ease-in-out infinite;
+}
+
 /* Progress Card Variant for /code-bridge */
 .prism-lab-progress-card.is-kind-code .prism-lab-orbit-badge {
   background: var(--prism-accent-soft);

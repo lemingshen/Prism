@@ -9,7 +9,7 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 绝大多数机器学习、机器人、生物信息、物理与系统论文都会附带官方 **GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket** 仓库，但论文往往省略关键实现细节或与 `config.yaml` 存在偏差，且仓库链接常常隐藏在 PDF 隐式超链接（`\href{...}{Code}`）、脚注或项目主页中，并未出现在 Zotero 的 `URL`/`Extra`/`Abstract` 字段里。
 
-Prism 的**论文 ↔ 代码仓库伴侣（`/code-bridge`）**直接在 Zotero 侧边栏中打通 PDF 与官方源码，且公开仓库**无需任何 API Key** 即可开箱使用。
+Prism 的**论文 ↔ 代码仓库伴侣（`/code-bridge`）**拥有与**普通对话**、**双语阅读**并列的**独立代码仓库工作区**——点击顶部 `代码仓库` 胶囊即可秒开并复用缓存报告，绝不污染普通对话历史；在三者间自由切换时后台分析与流式输出持续运行，且公开仓库**无需任何 API Key** 即可开箱使用。
 
 <DocScreenshot
   name="code-bridge"
@@ -25,7 +25,7 @@ Prism 的**论文 ↔ 代码仓库伴侣（`/code-bridge`）**直接在 Zotero �
 
 | 入口 | 说明 |
 | --- | --- |
-| **顶部上下文栏 `代码仓库` 快捷胶囊** | 即使 Zotero 的 `URL`、`Extra` 和摘要中没有任何代码链接，Prism 也会自动扫描子笔记与子链接附件、PDF 可点击超链接标注（`\href{...}{Code}`）、PDF 全文以及（非隐私论文的）项目主页与 Hugging Face Papers / arXiv，在上下文栏自动浮现 **`代码仓库`** 胶囊。 |
+| **顶部上下文栏 `代码仓库` 快捷胶囊** | 即使 Zotero 的 `URL`、`Extra` 和摘要中没有任何代码链接，Prism 也会自动扫描子笔记与子链接附件、PDF 可点击超链接标注（`\href{...}{Code}`）、PDF 全文以及（非隐私论文的）项目主页与 Hugging Face Papers / arXiv，在上下文栏自动浮现 **`代码仓库`** 胶囊。点击可无冲突切换至独立代码仓库面板而不重复插入对话消息；在 PDF 阅读器中划词点击「问 Prism / 解释 / 翻译 / X-Ray」时将自动切回对话窗口。 |
 | **对话斜杠指令** | 输入 **`/code-bridge`**，可选附带仓库链接或关注点，例如 `/code-bridge https://github.com/owner/repo Eq. (5)` 或 `/code-bridge Algorithm 1`。 |
 | **文献库右键菜单** | 右键选中任意论文 → **`Prism Actions ▸ 探索官方代码仓库 (/code-bridge)`**。 |
 | **快捷命令面板** | 按 **`⌘K`** / **`Ctrl+K`** → **论文 ↔ 代码伴侣**。 |
@@ -39,9 +39,9 @@ Prism 的**论文 ↔ 代码仓库伴侣（`/code-bridge`）**直接在 Zotero �
 2. **多平台目录树优先级索引：** 免 API Key 拉取 **GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket** 目录树，在严格 token 预算内优先拉取 `README.md`、依赖清单（`pyproject.toml` / `requirements.txt`）、超参数配置（`*.yaml` / `*.json`）及核心算法模块（`model*` / `loss*` / `train*` / `attention*`），跳过二进制权重与锁文件。
 3. **24 小时本地磁盘缓存：** 仓库快照仅缓存于本机 `<ZoteroProfile>/prism-cache/code-bridge/`（24 小时 TTL，不同步）。点击卡片底部 **`实时刷新`** 可跳过缓存重新拉取。
 
-## 3. 第二阶段：交互式代码伴侣卡片
+## 3. 第二阶段：独立代码仓库面板与交互式报告
 
-每次分析都会生成持久化（支持多端同步）的 **Code Bridge 卡片**，包含可点击筛选的 **3 列超参数 KPI 看板**（`存在差异` · `论文未记录` · `完全一致`）与 4 个交互分栏：
+每次 `/code-bridge` 都会在 Prism 专属的**代码仓库工作区面板**中打开（顶部配有固定 **`← 对话`**、仓库标识、**`打开远端仓库`** 与 **`重新分析`** 工具栏）——按论文瞬间复用本地缓存报告而不污染普通对话，分析期间重复点击自动去重；切换至**对话**或**双语**时后台分析持续进行（`代码仓库` 胶囊显示运行圆点）。点击 **`追问细节`** 或 **`复现实验 (.ipynb)`** 时会自动切回**对话**窗口。报告内置可点击筛选的 **3 列超参数 KPI 看板**（`存在差异` · `论文未记录` · `完全一致`）与 4 个交互分栏：
 
 - **公式映射（`Mappings`）：** 将 `Eq. (3)`、`Eq. (5)`、`Algorithm 1` 或架构模块映射到经校验的源码行号片段（内置离线 `highlight.js` 语法高亮），同时附带可点击 **`[p. N]`** PDF 跳转徽章、GitHub/HF 精确行号外链（`path/to/file.py#L42-L88`）、实现细节提示，以及一键 **`追问细节`**、**`查看完整文件`** 与 **`复现实验 (.ipynb)`** 联动。
 - **超参审计（`Hyperparam Audit`）：** 结合 **确定性 YAML/JSON/Python 配置解析器**（精准识别科学计数法 `1 × 10^{-4}` / `1e-4` / `0.0001` 与精确行号）和模型语义核对，清晰标出 **`存在差异`**（如论文第 6 页写 `lr = 1e-4`，而 `configs/default.yaml#L14` 设为 `3e-4`）、**`论文未记录`**（如隐藏的 `grad_clip`、`ema_decay`、`label_smoothing`）与 **`一致`** 项。

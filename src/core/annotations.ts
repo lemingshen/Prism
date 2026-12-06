@@ -59,6 +59,8 @@ export interface PdfTextItemLike {
   width: number;
   height?: number;
   hasEOL?: boolean;
+  /** PDF.js font identifier (e.g. `g_d0_f2`), useful for bold/caption/heading boundary detection */
+  fontName?: string;
 }
 
 export type PdfRect = [number, number, number, number];

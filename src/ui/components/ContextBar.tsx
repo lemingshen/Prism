@@ -40,8 +40,12 @@ interface ScopeHeaderProps {
   onClearOcrCache?: () => void;
   onExportOcrToNote?: () => void;
   onEmbedOcrTextLayer?: () => void;
-  onLaunchCodeBridge?: (repoUrl: string) => void;
+  onLaunchCodeBridge?: (repoUrl?: string) => void;
+  codeRepoOpen?: boolean;
+  codeRepoLoading?: boolean;
+  hasCodeRepoReport?: boolean;
   bilingualOpen?: boolean;
+  bilingualLoading?: boolean;
   onToggleBilingualReader?: () => void;
 }
 
@@ -58,7 +62,11 @@ export function ScopeHeader({
   onExportOcrToNote,
   onEmbedOcrTextLayer,
   onLaunchCodeBridge,
+  codeRepoOpen = false,
+  codeRepoLoading = false,
+  hasCodeRepoReport = false,
   bilingualOpen = false,
+  bilingualLoading = false,
   onToggleBilingualReader,
 }: ScopeHeaderProps): JSX.Element {
   const tr = createTranslator(locale);
@@ -91,7 +99,9 @@ export function ScopeHeader({
     hasPaper && ocrStatus && ocrStatus.itemKey === context.itemKey && ocrStatus.cachedPageCount > 0,
   );
   const detectedCodeRepo = hasPaper ? (context.detectedCodeRepo ?? null) : null;
-  const showCodeRepoPill = Boolean(detectedCodeRepo && onLaunchCodeBridge);
+  const showCodeRepoPill = Boolean(
+    onLaunchCodeBridge && (detectedCodeRepo || codeRepoOpen || codeRepoLoading || hasCodeRepoReport),
+  );
   const showBilingualPill = Boolean(
     hasPaper &&
       onToggleBilingualReader &&
@@ -124,24 +134,37 @@ export function ScopeHeader({
         {showBilingualPill && onToggleBilingualReader && (
           <button
             type="button"
-            class={`prism-bilingual-pill ${bilingualOpen ? "is-active" : ""}`}
+            class={`prism-bilingual-pill ${bilingualOpen ? "is-active" : ""} ${bilingualLoading && !bilingualOpen ? "is-running" : ""}`}
             title={tr("bilingual.contextPillTooltip")}
             aria-pressed={bilingualOpen}
             onClick={onToggleBilingualReader}
           >
             <LanguagesIcon size={10} />
             <span>{tr("bilingual.contextPill")}</span>
+            {bilingualLoading && !bilingualOpen && (
+              <span class="prism-pill-bg-dot" aria-hidden="true" />
+            )}
           </button>
         )}
-        {showCodeRepoPill && detectedCodeRepo && onLaunchCodeBridge && (
+        {showCodeRepoPill && onLaunchCodeBridge && (
           <button
             type="button"
-            class="prism-code-repo-pill"
-            title={tr("codeBridge.detectedPillTooltip", { repo: detectedCodeRepo.label })}
-            onClick={() => onLaunchCodeBridge(detectedCodeRepo.url)}
+            class={`prism-code-repo-pill ${codeRepoOpen ? "is-active" : ""} ${codeRepoLoading && !codeRepoOpen ? "is-running" : ""}`}
+            title={
+              codeRepoLoading && !codeRepoOpen
+                ? tr("codeBridge.panelRunningInBgTooltip")
+                : detectedCodeRepo
+                  ? tr("codeBridge.detectedPillTooltip", { repo: detectedCodeRepo.label })
+                  : tr("codeBridge.commandLabel")
+            }
+            aria-pressed={codeRepoOpen}
+            onClick={() => onLaunchCodeBridge(detectedCodeRepo?.url)}
           >
             <GitBranchIcon size={10} />
             <span>{tr("codeBridge.detectedPill")}</span>
+            {codeRepoLoading && !codeRepoOpen && (
+              <span class="prism-pill-bg-dot" aria-hidden="true" />
+            )}
           </button>
         )}
         {showOcrBadge && ocrStatus && (

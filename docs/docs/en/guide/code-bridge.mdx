@@ -9,7 +9,7 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Most ML, robotics, bioinformatics, physics, and systems papers ship an official **GitHub, GitLab, Hugging Face, Codeberg, or Bitbucket** repository—yet papers frequently omit subtle implementation choices (gradient clipping, normalization placement, EMA decay, default epsilon values) or diverge from their released `config.yaml`, and the repository URL is often hidden inside a PDF hyperlink (`\href{...}{Code}`), a footnote, or a project page rather than in Zotero's `URL`/`Extra`/`Abstract` fields.
 
-Prism's **Paper ↔ Code Repository Companion (`/code-bridge`)** bridges your Zotero PDF and the official codebase directly inside the sidebar chat card—with zero API keys required for public repositories.
+Prism's **Paper ↔ Code Repository Companion (`/code-bridge`)** opens in its own **dedicated Code Repo sidebar workspace** right alongside **Chat** and **Bilingual Read**—keeping your normal chat history clean, reusing cached repo reports instantaneously when you switch back and forth, keeping background tasks alive across mode switches, and requiring zero API keys for public repositories.
 
 <DocScreenshot
   name="code-bridge"
@@ -25,7 +25,7 @@ Whenever a paper matches your **Local-Only Privacy Guardrail** (e.g., `unpublish
 
 | Entry Point | How It Works |
 | --- | --- |
-| **Automatic `Code Repo` Pill in Context Bar** | Even when Zotero's `URL`, `Extra`, and `Abstract` fields contain no link, Prism checks child notes & linked URL attachments, PDF clickable link annotations (`\href{...}{Code}`), PDF fulltext, and (for non-protected papers) project pages & Hugging Face Papers / arXiv in the background—surfacing a clickable **`Code Repo`** pill right in the sidebar Context Bar. |
+| **Automatic `Code Repo` Pill in Context Bar** | Even when Zotero's `URL`, `Extra`, and `Abstract` fields contain no link, Prism checks child notes & linked URL attachments, PDF clickable link annotations (`\href{...}{Code}`), PDF fulltext, and (for non-protected papers) project pages & Hugging Face Papers / arXiv in the background—surfacing a clickable **`Code Repo`** pill right in the sidebar Context Bar. Clicking toggles the dedicated Code Repo workspace cleanly without inserting duplicate turns into Chat, and selecting text in the PDF Reader (`Ask Prism`, `Explain This`, `Translate`, `X-Ray Explain`) automatically returns you to Chat. |
 | **Chat Slash Command** | Type **`/code-bridge`** in the sidebar composer. Pass an optional repository URL or focus hint, e.g. `/code-bridge https://github.com/owner/repo Eq. (5) loss` or `/code-bridge Algorithm 1`. |
 | **Library Right-Click** | Right-click any paper in Zotero Library → **`Prism Actions ▸ Explore Official Code Repo`**. |
 | **Command Palette** | Press **`⌘K`** / **`Ctrl+K`** → **Paper ↔ Code Companion**. |
@@ -39,9 +39,9 @@ Whenever a paper matches your **Local-Only Privacy Guardrail** (e.g., `unpublish
 2. **Prioritized Multi-Platform Tree Indexing:** Fetches the repository tree across **GitHub, GitLab, Hugging Face, Codeberg, or Bitbucket** with zero required API keys, prioritizing `README.md`, dependency manifests (`pyproject.toml`, `requirements.txt`), hyperparameter configs (`*.yaml`, `*.yml`, `*.json`), and core algorithmic source files (`model*`, `loss*`, `train*`, `attention*`, etc.) under a strict token budget while skipping binary weights and lockfiles.
 3. **24-Hour Local Disk Cache:** Fetched snapshots are cached locally in `<ZoteroProfile>/prism-cache/code-bridge/` for 24 hours (device-local, never synced). Click **`Refresh Live`** on any cached card to bypass the cache and pull fresh files.
 
-## 3. Phase 2 — Interactive Code Bridge Card
+## 3. Phase 2 — Dedicated Code Repo Panel & Interactive Report
 
-Every `/code-bridge` run produces a persistent **Code Bridge Card** (synced conflict-free across devices via `PaperChatStore`) with a clickable **3-column Hyperparameter KPI strip** (`Discrepancies` · `Undocumented` · `Matches`) and 4 interactive tabs:
+Every `/code-bridge` run opens inside Prism's dedicated **Code Repo Workspace Panel** (with a sticky **`← Chat`**, repository badge, **`Open Remote`**, and **`Re-analyze`** toolbar)—reusing previously cached per-paper reports instantaneously with zero chat clutter, deduplicating repeated clicks while analyzing, and keeping background analyses alive with a live dot on the **`Code Repo`** pill if you switch to **Chat** or **Bilingual**. Clicking **`Ask Follow-Up`** or **`Toy Repro`** switches seamlessly back into **Chat**. Each report features a clickable **3-column Hyperparameter KPI strip** (`Discrepancies` · `Undocumented` · `Matches`) and 4 interactive tabs:
 
 - **Mappings (`Equation & Algorithm ↔ Source`):** Maps `Eq. (3)`, `Eq. (5)`, `Algorithm 1`, or architectural modules to verified line-numbered snippets highlighted offline via bundled `highlight.js`. Every mapping pairs a clickable **`[p. N]`** PDF jump badge (verified against the real PDF text layer) with a clickable external GitHub / Hugging Face line link (`path/to/file.py#L42-L88`), implementation notes, **`Ask Follow-Up`**, **`Inspect File`**, and **`Toy Repro`** handoffs.
 - **Hyperparam Audit (`Paper vs. Code`):** Combines Prism's **deterministic YAML/JSON/Python config parser** (handling scientific notation like `1 × 10^{-4}` vs. `1e-4` vs. `0.0001` with exact line numbers) and LLM synthesis to flag **`Discrepancy`** (e.g., paper states `lr = 1e-4` on `[p. 6]`, while `configs/default.yaml#L14` sets `3e-4`), **`Undocumented`** code settings (e.g., `grad_clip`, `ema_decay`, `label_smoothing`), and **`Matches`**.

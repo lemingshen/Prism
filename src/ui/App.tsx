@@ -232,10 +232,23 @@ import {
   normalizeShortcutSpec,
 } from "../core/uiHelpers";
 import { BILINGUAL_TARGET_LANGUAGES } from "../core/bilingualReader";
+import {
+  buildCodeRepoPanelNodeId,
+  CODE_REPO_PANEL_SESSION_ID,
+  findLatestCodeBridgeReportInStore,
+  isCodeRepoPanelNodeId,
+  loadCachedCodeRepoReport,
+  parseCodeRepoPanelPaperKey,
+  pruneEmptyAssistantNode,
+  saveCachedCodeRepoReport,
+  toggleSidebarWorkspaceMode,
+  type SidebarWorkspaceMode,
+} from "../core/sidebarWorkspace";
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { BilingualReaderPanel } from "./components/BilingualReaderPanel";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
+import { CodeRepoPanel } from "./components/CodeRepoPanel";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import {
   DeepResearchModal,
@@ -382,6 +395,22 @@ function parseDataUrlToImagePart(
     return null;
   }
   return { mimeType: match[1], dataBase64: match[2] };
+}
+
+interface CodeRepoWorkspaceEntry {
+  paperKey: string;
+  repoUrl?: string;
+  focusHint?: string;
+  report: CodeBridgeReport | null;
+  loading: boolean;
+  requestId: string | null;
+  progress: {
+    requestId: string;
+    phase: CodeBridgeProgressPhase;
+    detail?: string;
+  } | null;
+  error: string | null;
+  privacyBlocked: CodeBridgePrivacyBlocked | null;
 }
 
 const INITIAL_VISIBLE_MESSAGES = 14;
@@ -765,9 +794,12 @@ export function App(): JSX.Element {
   const [ocrForceRerun, setOcrForceRerun] = useState(false);
   const [dismissedOcrKey, setDismissedOcrKey] = useState<string | null>(null);
   const [privacyBlocked, setPrivacyBlocked] = useState<PrivacyBlockedEvent | null>(null);
-  const [bilingualOpen, setBilingualOpen] = useState(false);
+  const [sidebarMode, setSidebarMode] = useState<SidebarWorkspaceMode>("chat");
+  const bilingualOpen = sidebarMode === "bilingual";
+  const codeRepoOpen = sidebarMode === "code_repo";
   const [bilingualPageData, setBilingualPageData] = useState<BilingualPageTranslation | null>(null);
   const [bilingualLoading, setBilingualLoading] = useState(false);
+  const [bilingualActiveSig, setBilingualActiveSig] = useState<string | null>(null);
   const [bilingualError, setBilingualError] = useState<string | null>(null);
   const [bilingualPrivacyBlocked, setBilingualPrivacyBlocked] =
     useState<BilingualPrivacyBlocked | null>(null);
@@ -776,6 +808,12 @@ export function App(): JSX.Element {
   );
   const [bilingualInitialPage, setBilingualInitialPage] = useState<number | undefined>(undefined);
   const bilingualReqIdRef = useRef<string | null>(null);
+  const bilingualActiveSigRef = useRef<string>("");
+  const [codeRepoByPaper, setCodeRepoByPaper] = useState<Record<string, CodeRepoWorkspaceEntry>>(
+    {},
+  );
+  const codeRepoByPaperRef = useRef<Record<string, CodeRepoWorkspaceEntry>>({});
+  codeRepoByPaperRef.current = codeRepoByPaper;
 
   const lastDispatchedChatRef = useRef<{
     storeKey: string;
@@ -1093,6 +1131,7 @@ export function App(): JSX.Element {
   );
 
   const openInChatFind = useCallback(() => {
+    setSidebarMode("chat");
     if (!showInChatFind) {
       const activeEl = document.activeElement as HTMLElement | null;
       inChatFindPrevFocusRef.current =
@@ -1264,7 +1303,7 @@ export function App(): JSX.Element {
         if (prev.paperItemKey !== active.storeKey) return prev;
         const sess = prev.sessions[active.sessionId];
         if (!sess) return prev;
-        const nextSess = updateNode(sess, active.assistantNodeId, (n) => ({
+        const updatedSess = updateNode(sess, active.assistantNodeId, (n) => ({
           ...n,
           updatedAt: Date.now(),
           toolActivities: n.toolActivities?.map((act) =>
@@ -1276,6 +1315,7 @@ export function App(): JSX.Element {
             c.status === "pending" ? { ...c, status: "cancelled" as const } : c,
           ),
         }));
+        const { session: nextSess } = pruneEmptyAssistantNode(updatedSess, active.assistantNodeId);
         const nextStore: PaperChatStore = {
           ...prev,
           updatedAt: Date.now(),
@@ -1801,7 +1841,7 @@ export function App(): JSX.Element {
             const sess = prev.sessions[target.sessionId];
             if (!sess) return prev;
             const now = Date.now();
-            const nextSess = updateNode(sess, target.assistantNodeId, (n) => ({
+            const updatedSess = updateNode(sess, target.assistantNodeId, (n) => ({
               ...n,
               parts:
                 typeof data.finalText === "string"
@@ -1821,6 +1861,10 @@ export function App(): JSX.Element {
               ),
               updatedAt: now,
             }));
+            const prunedRes = data.aborted
+              ? pruneEmptyAssistantNode(updatedSess, target.assistantNodeId)
+              : { session: updatedSess, pruned: false };
+            const nextSess = prunedRes.session;
             const nextStore: PaperChatStore = {
               ...prev,
               updatedAt: now,
@@ -1838,8 +1882,9 @@ export function App(): JSX.Element {
             }
             storeDirtyRef.current = false;
             // When Host already persisted the completed stream run directly to synced storage,
-            // skip the redundant second full-store write from the UI iframe.
-            if (!data.hostPersisted) {
+            // skip the redundant second full-store write from the UI iframe — unless we pruned
+            // an empty aborted assistant placeholder so synced storage stays clean too.
+            if (!data.hostPersisted || prunedRes.pruned) {
               postToHost({
                 channel: BRIDGE_CHANNEL,
                 type: "ui:saveChatStore",
@@ -1999,6 +2044,10 @@ export function App(): JSX.Element {
           if (!text) {
             break;
           }
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
           const snippetLabel =
             text.length > 26 ? `“${text.slice(0, 26).trimEnd()}…”` : `“${text}”`;
           const pageSuffix = data.pageNumber ? ` (p. ${data.pageNumber})` : "";
@@ -2031,6 +2080,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:attachMention": {
+          setSidebarMode("chat");
           setAttachedMentions((prev) =>
             prev.some((m) => m.id === data.mention.id) ? prev : [...prev, data.mention],
           );
@@ -2040,6 +2090,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:attachMedia": {
+          setSidebarMode("chat");
           const att: DraftMediaAttachment = {
             id: `img-${createUuid().slice(0, 12)}`,
             mimeType: data.mimeType,
@@ -2060,6 +2111,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:startXRayFromReader": {
+          setSidebarMode("chat");
           setPendingReaderXRay({
             mimeType: data.mimeType,
             dataBase64: data.dataBase64,
@@ -2358,6 +2410,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:startMultiPaperCompare": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -2372,6 +2425,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:runLibraryAction": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -2398,6 +2452,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:runContradictionRadarPreset": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -2417,6 +2472,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:runMathAuditPreset": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -2433,6 +2489,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:runToyReproPreset": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -2672,6 +2729,32 @@ export function App(): JSX.Element {
           break;
         }
         case "host:codeBridgeProgress": {
+          if (isCodeRepoPanelNodeId(data.nodeId)) {
+            const paperKey = parseCodeRepoPanelPaperKey(data.nodeId) || "__workspace__";
+            setCodeRepoByPaper((prev) => {
+              const cur = prev[paperKey];
+              if (cur?.requestId && cur.requestId !== data.requestId) return prev;
+              return {
+                ...prev,
+                [paperKey]: {
+                  paperKey,
+                  repoUrl: cur?.repoUrl,
+                  focusHint: cur?.focusHint,
+                  report: cur?.report ?? null,
+                  loading: true,
+                  requestId: data.requestId,
+                  progress: {
+                    requestId: data.requestId,
+                    phase: data.phase,
+                    detail: data.detail,
+                  },
+                  error: null,
+                  privacyBlocked: null,
+                },
+              };
+            });
+            break;
+          }
           setCodeBridgeProgressByNode((prev) => ({
             ...prev,
             [data.nodeId]: {
@@ -2683,6 +2766,35 @@ export function App(): JSX.Element {
           break;
         }
         case "host:codeBridgeResult": {
+          if (isCodeRepoPanelNodeId(data.nodeId)) {
+            const paperKey = parseCodeRepoPanelPaperKey(data.nodeId) || "__workspace__";
+            if (data.ok && data.report) {
+              saveCachedCodeRepoReport(paperKey, data.report);
+            }
+            setCodeRepoByPaper((prev) => {
+              const cur = prev[paperKey];
+              if (cur?.requestId && cur.requestId !== data.requestId) return prev;
+              const isCancelled = !data.ok && !data.privacyBlocked && data.error === "Cancelled.";
+              return {
+                ...prev,
+                [paperKey]: {
+                  paperKey,
+                  repoUrl: data.report?.repo?.url ?? cur?.repoUrl,
+                  focusHint: cur?.focusHint,
+                  report: data.ok && data.report ? data.report : (cur?.report ?? null),
+                  loading: false,
+                  requestId: null,
+                  progress: null,
+                  privacyBlocked: data.privacyBlocked ?? null,
+                  error:
+                    data.ok || data.privacyBlocked || isCancelled
+                      ? null
+                      : data.error || trRef.current("codeBridge.failedGeneric"),
+                },
+              };
+            });
+            break;
+          }
           setCodeBridgeProgressByNode((prev) => {
             if (!prev[data.nodeId]) return prev;
             const next = { ...prev };
@@ -2708,29 +2820,36 @@ export function App(): JSX.Element {
             const existingNode = sess?.nodes[data.nodeId];
             if (sess && existingNode) {
               const now = Date.now();
-              const patchedSess = updateNode(
-                sess,
-                data.nodeId,
-                (n) => ({
-                  ...n,
-                  ...(data.ok && data.report
-                    ? {
-                        parts: [{ type: "markdown", text: data.markdownSummary ?? "" }],
-                        codeBridge: data.report,
-                        citations: data.citations ?? n.citations,
-                        model: data.modelLabel ?? n.model,
-                        usage: data.usage ?? n.usage,
-                        error: undefined,
-                      }
-                    : data.privacyBlocked
-                      ? { error: undefined }
-                      : {
-                          error: data.error || trRef.current("codeBridge.failedGeneric"),
-                        }),
-                  updatedAt: now,
-                }),
-                true,
-              );
+              const isCancelled = !data.ok && !data.privacyBlocked && data.error === "Cancelled.";
+              let patchedSess: ChatSession;
+              if (isCancelled) {
+                const prunedRes = pruneEmptyAssistantNode(sess, data.nodeId);
+                patchedSess = prunedRes.session;
+              } else {
+                patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    ...(data.ok && data.report
+                      ? {
+                          parts: [{ type: "markdown", text: data.markdownSummary ?? "" }],
+                          codeBridge: data.report,
+                          citations: data.citations ?? n.citations,
+                          model: data.modelLabel ?? n.model,
+                          usage: data.usage ?? n.usage,
+                          error: undefined,
+                        }
+                      : data.privacyBlocked
+                        ? { error: undefined }
+                        : {
+                            error: data.error || trRef.current("codeBridge.failedGeneric"),
+                          }),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+              }
               const nextStore: PaperChatStore = {
                 ...curStore,
                 updatedAt: now,
@@ -2753,6 +2872,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:openDeepResearchLauncher": {
+          setSidebarMode("chat");
           if (data.preset?.collections && data.preset.collections.length > 0) {
             setDeepResearchCollections(data.preset.collections);
           } else {
@@ -2959,7 +3079,7 @@ export function App(): JSX.Element {
           if (data.pageNumber && data.pageNumber >= 1) {
             setBilingualInitialPage(data.pageNumber);
           }
-          setBilingualOpen(true);
+          setSidebarMode("bilingual");
           break;
         }
         case "host:bilingualPageResult": {
@@ -2967,6 +3087,8 @@ export function App(): JSX.Element {
             break;
           }
           bilingualReqIdRef.current = null;
+          bilingualActiveSigRef.current = "";
+          setBilingualActiveSig(null);
           setBilingualLoading(false);
           if (data.aborted) {
             break;
@@ -3181,6 +3303,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:navigateToChatNode": {
+          setSidebarMode("chat");
           setShowChatSearch(false);
           setShowHistory(false);
           setPinnedStoreKey(data.storeKey);
@@ -3192,14 +3315,17 @@ export function App(): JSX.Element {
           break;
         }
         case "host:focusInput": {
+          setSidebarMode("chat");
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           break;
         }
         case "host:openInChatFind": {
+          setSidebarMode("chat");
           openInChatFindRef.current();
           break;
         }
         case "host:openPaperTriagePreflight": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -3280,6 +3406,7 @@ export function App(): JSX.Element {
           break;
         }
         case "host:launchHighlightsOutline": {
+          setSidebarMode("chat");
           setShowHistory(false);
           setShowChatSearch(false);
           setShowAnnotations(false);
@@ -3496,15 +3623,17 @@ export function App(): JSX.Element {
       if (accel && event.shiftKey && event.key.toLowerCase() === "f") {
         event.preventDefault();
         event.stopPropagation();
+        setSidebarMode("chat");
         setShowHistory(false);
         setShowAnnotations(false);
         setShowExportMenu(false);
         setShowChatSearch((v) => !v);
         return;
       }
-      // Quick Abort (FR-13.4): Escape while streaming (when no popover/modal/drawer is open)
+      // Quick Abort (FR-13.4): Escape while streaming (only when Chat window is visible and no popover/modal/drawer is open)
       if (
         event.key === "Escape" &&
+        sidebarMode === "chat" &&
         isStreaming &&
         !showInChatFind &&
         !showHistory &&
@@ -3555,6 +3684,7 @@ export function App(): JSX.Element {
   }, [
     platform,
     toggleShortcut,
+    sidebarMode,
     isStreaming,
     showInChatFind,
     showHistory,
@@ -3625,6 +3755,7 @@ export function App(): JSX.Element {
       setIsSidebarDragOver(false);
       if (handledDropEvents.has(e)) return;
       handledDropEvents.add(e);
+      setSidebarMode("chat");
       composerDropHandlerRef.current?.(e.dataTransfer);
     };
 
@@ -4365,6 +4496,7 @@ export function App(): JSX.Element {
           },
         ];
       });
+      setSidebarMode("chat");
       setShowAnnotations(false);
       showTransientNotice("info", `Attached highlight from p. ${ann.pageNumber} to chat.`);
       setTimeout(() => composerFocusRef.current?.focus(), 40);
@@ -4412,7 +4544,9 @@ export function App(): JSX.Element {
     [],
   );
 
-  // Sync Bilingual PDF Reader open state with host (accelerates Reader page polling to 350ms)
+  // Sync Bilingual PDF Reader open state with host (accelerates Reader page polling to 350ms).
+  // Deliberately keeps any in-flight page translation running in the background when switching
+  // to Chat or Code Repo; only switching to a different paper cancels it below.
   useEffect(() => {
     postToHost({
       channel: BRIDGE_CHANNEL,
@@ -4420,20 +4554,24 @@ export function App(): JSX.Element {
       open: bilingualOpen,
     });
     if (!bilingualOpen) {
-      if (bilingualReqIdRef.current) {
-        postToHost({
-          channel: BRIDGE_CHANNEL,
-          type: "ui:cancelBilingualTranslation",
-          requestId: bilingualReqIdRef.current,
-        });
-        bilingualReqIdRef.current = null;
-      }
-      setBilingualLoading(false);
+      setBilingualInitialTargetLang(undefined);
+      setBilingualInitialPage(undefined);
     }
   }, [bilingualOpen]);
 
-  // Clear bilingual page snapshot when switching active paper / attachment
+  // Clear bilingual page snapshot (and cancel any stale in-flight request) when switching active paper / attachment
   useEffect(() => {
+    if (bilingualReqIdRef.current) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelBilingualTranslation",
+        requestId: bilingualReqIdRef.current,
+      });
+      bilingualReqIdRef.current = null;
+      bilingualActiveSigRef.current = "";
+      setBilingualActiveSig(null);
+      setBilingualLoading(false);
+    }
     setBilingualPageData(null);
     setBilingualError(null);
     setBilingualPrivacyBlocked(null);
@@ -4450,13 +4588,14 @@ export function App(): JSX.Element {
       setShowHistory(false);
       setShowChatSearch(false);
       setShowAnnotations(false);
+      setShowOutlinePopover(false);
       if (opts?.targetLang) {
         setBilingualInitialTargetLang(opts.targetLang);
       }
       if (opts?.pageNumber && opts.pageNumber >= 1) {
         setBilingualInitialPage(opts.pageNumber);
       }
-      setBilingualOpen(true);
+      setSidebarMode("bilingual");
     },
     [],
   );
@@ -4467,7 +4606,8 @@ export function App(): JSX.Element {
     setShowAnnotations(false);
     setShowChatSearch(false);
     setShowExportMenu(false);
-    setBilingualOpen((prev) => !prev);
+    setShowOutlinePopover(false);
+    setSidebarMode((prev) => toggleSidebarWorkspaceMode(prev, "bilingual"));
   }, []);
 
   const handleRequestBilingualPage = useCallback(
@@ -4479,8 +4619,14 @@ export function App(): JSX.Element {
       overrideLocalProviderId?: string;
       overrideLocalModel?: string;
     }) => {
+      const sig = `${context.attachmentKey || context.itemKey || ""}|${params.pageNumber}|${params.targetLang}|${params.engine ?? "auto"}|${params.overrideLocalProviderId || ""}`;
+      if (!params.forceRetranslate && bilingualReqIdRef.current && bilingualActiveSigRef.current === sig) {
+        return;
+      }
       const requestId = `br-${createUuid().slice(0, 12)}`;
       bilingualReqIdRef.current = requestId;
+      bilingualActiveSigRef.current = sig;
+      setBilingualActiveSig(sig);
       setBilingualLoading(true);
       setBilingualError(null);
       setBilingualPrivacyBlocked(null);
@@ -4543,6 +4689,230 @@ export function App(): JSX.Element {
     },
     [context.itemKey, context.libraryID],
   );
+
+  // Dedicated Paper <-> Code Repo Sidebar Workspace (keeps Code Repo cleanly isolated from normal Chat)
+  const activePaperCodeKey = context.itemKey || "__workspace__";
+  const activeCodeRepoEntry = codeRepoByPaper[activePaperCodeKey] ?? null;
+  const effectiveCodeRepoReport = useMemo(() => {
+    if (activeCodeRepoEntry?.report) return activeCodeRepoEntry.report;
+    const fromLocal = loadCachedCodeRepoReport(activePaperCodeKey);
+    if (fromLocal) return fromLocal;
+    if (chatStore.paperItemKey === activePaperCodeKey || activePaperCodeKey === "__workspace__") {
+      return findLatestCodeBridgeReportInStore(chatStore, context.detectedCodeRepo?.url);
+    }
+    return null;
+  }, [
+    activeCodeRepoEntry?.report,
+    activePaperCodeKey,
+    chatStore,
+    context.detectedCodeRepo?.url,
+  ]);
+  const activeCodeRepoLoading = Boolean(activeCodeRepoEntry?.loading);
+
+  const runCodeRepoPanelAnalysis = useCallback(
+    (opts?: {
+      itemKey?: string;
+      libraryID?: number;
+      repoUrl?: string;
+      focusHint?: string;
+      forceRefresh?: boolean;
+      overrideProviderId?: string;
+      overrideModel?: string;
+      localCodeSnippet?: string;
+    }) => {
+      const effectiveProviderId = opts?.overrideProviderId ?? activeProvider?.id;
+      const effectiveModel = opts?.overrideModel ?? activeProvider?.model;
+      if (!effectiveProviderId) {
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        openSettingsWindow({ initialTab: "providers" });
+        return;
+      }
+
+      const paperKey = opts?.itemKey ?? context.itemKey ?? "__workspace__";
+      const existing = codeRepoByPaperRef.current[paperKey];
+      const requestedRepo = (opts?.repoUrl ?? context.detectedCodeRepo?.url ?? "")
+        .trim()
+        .toLowerCase()
+        .replace(/\/+$/, "");
+      const existingRepo = (existing?.repoUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
+
+      // Deduplicate rapid/repeated clicks when an identical Code Repo analysis is already running
+      if (
+        existing?.loading &&
+        !opts?.forceRefresh &&
+        !opts?.localCodeSnippet &&
+        !opts?.overrideProviderId &&
+        !opts?.focusHint &&
+        (!requestedRepo || !existingRepo || requestedRepo === existingRepo)
+      ) {
+        return;
+      }
+
+      if (existing?.loading && existing.requestId) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelCodeBridge",
+          requestId: existing.requestId,
+        });
+      }
+
+      const reqId = createUuid();
+      const nodeId = buildCodeRepoPanelNodeId(paperKey);
+      const resolvedRepoUrl =
+        opts?.repoUrl ?? existing?.repoUrl ?? context.detectedCodeRepo?.url ?? undefined;
+      const preservedReport =
+        existing?.report ??
+        loadCachedCodeRepoReport(paperKey) ??
+        (storeRef.current.paperItemKey === paperKey || paperKey === "__workspace__"
+          ? findLatestCodeBridgeReportInStore(storeRef.current, resolvedRepoUrl)
+          : null);
+
+      setCodeRepoByPaper((prev) => ({
+        ...prev,
+        [paperKey]: {
+          paperKey,
+          repoUrl: resolvedRepoUrl,
+          focusHint: opts?.focusHint,
+          report: preservedReport,
+          loading: true,
+          requestId: reqId,
+          progress: { requestId: reqId, phase: "resolving" },
+          error: null,
+          privacyBlocked: null,
+        },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runCodeBridge",
+        requestId: reqId,
+        storeKey: paperKey,
+        sessionId: CODE_REPO_PANEL_SESSION_ID,
+        nodeId,
+        itemKey: opts?.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts?.libraryID ?? context.libraryID ?? undefined,
+        repoUrl: resolvedRepoUrl,
+        focusHint: opts?.focusHint,
+        forceRefresh: opts?.forceRefresh,
+        localCodeSnippet: opts?.localCodeSnippet,
+        overrideProviderId: effectiveProviderId,
+        overrideModel: effectiveModel,
+      });
+    },
+    [
+      activeProvider?.id,
+      activeProvider?.model,
+      context.detectedCodeRepo?.url,
+      context.itemKey,
+      context.libraryID,
+      openSettingsWindow,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const openCodeRepoPanel = useCallback(
+    (opts?: {
+      itemKey?: string;
+      libraryID?: number;
+      repoUrl?: string;
+      focusHint?: string;
+      forceRefresh?: boolean;
+      overrideProviderId?: string;
+      overrideModel?: string;
+      localCodeSnippet?: string;
+    }) => {
+      setShowStudiosMenu(false);
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      setShowOutlinePopover(false);
+      setSidebarMode("code_repo");
+
+      const paperKey = opts?.itemKey ?? context.itemKey ?? "__workspace__";
+      const entry = codeRepoByPaperRef.current[paperKey];
+      const existingReport =
+        entry?.report ??
+        loadCachedCodeRepoReport(paperKey) ??
+        (storeRef.current.paperItemKey === paperKey || paperKey === "__workspace__"
+          ? findLatestCodeBridgeReportInStore(
+              storeRef.current,
+              opts?.repoUrl ?? context.detectedCodeRepo?.url,
+            )
+          : null);
+
+      const normRequested = (opts?.repoUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
+      const normExisting = (existingReport?.repo?.url ?? "").trim().toLowerCase().replace(/\/+$/, "");
+      const needsDifferentRepo = Boolean(
+        normRequested && normExisting && normRequested !== normExisting,
+      );
+
+      const shouldRun = Boolean(
+        opts?.forceRefresh ||
+          opts?.focusHint ||
+          opts?.localCodeSnippet ||
+          opts?.overrideProviderId ||
+          needsDifferentRepo ||
+          (!existingReport &&
+            !entry?.loading &&
+            (opts?.repoUrl || context.detectedCodeRepo?.url || opts?.itemKey || context.itemKey)),
+      );
+      if (shouldRun) {
+        runCodeRepoPanelAnalysis(opts);
+      }
+    },
+    [context.detectedCodeRepo?.url, context.itemKey, runCodeRepoPanelAnalysis],
+  );
+
+  const toggleCodeRepoPanel = useCallback(
+    (repoUrl?: string) => {
+      setShowStudiosMenu(false);
+      setShowHistory(false);
+      setShowAnnotations(false);
+      setShowChatSearch(false);
+      setShowExportMenu(false);
+      setShowOutlinePopover(false);
+      if (sidebarMode === "code_repo") {
+        setSidebarMode("chat");
+        return;
+      }
+      openCodeRepoPanel({
+        itemKey: context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        repoUrl,
+      });
+    },
+    [context.itemKey, context.libraryID, openCodeRepoPanel, sidebarMode],
+  );
+
+  const cancelCodeRepoPanelRun = useCallback(() => {
+    const entry = codeRepoByPaperRef.current[activePaperCodeKey];
+    if (entry?.requestId) {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:cancelCodeBridge",
+        requestId: entry.requestId,
+      });
+    }
+    setCodeRepoByPaper((prev) => {
+      const cur = prev[activePaperCodeKey];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [activePaperCodeKey]: {
+          ...cur,
+          loading: false,
+          requestId: null,
+          progress: null,
+          error: null,
+        },
+      };
+    });
+  }, [activePaperCodeKey]);
 
   const openExtractionWindow = useCallback(() => {
     setShowProviderMenu(false);
@@ -4871,6 +5241,7 @@ export function App(): JSX.Element {
   ]);
 
   const handleNewSession = () => {
+    setSidebarMode("chat");
     stopStreaming();
     abortCompacting();
     if (sideQuestionReqRef.current) {
@@ -4900,6 +5271,7 @@ export function App(): JSX.Element {
   };
 
   const handleSelectSession = (sessionId: string) => {
+    setSidebarMode("chat");
     if (sessionId === activeSession?.id) {
       setShowHistory(false);
       return;
@@ -5825,12 +6197,11 @@ export function App(): JSX.Element {
       const repoUrl = urlMatch ? urlMatch[0] : undefined;
       const focusHint =
         (repoUrl ? remainder.replace(repoUrl, "").trim() : remainder) || undefined;
-      startCodeBridgeTurn({
+      openCodeRepoPanel({
         itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
         libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
         repoUrl,
         focusHint,
-        attachedMentionsOverride: mentionList,
       });
       return;
     }
@@ -6400,6 +6771,7 @@ export function App(): JSX.Element {
         showTransientNotice("err", tr("host.noActiveProviderError"));
         return;
       }
+      setSidebarMode("chat");
 
       const sessionPath = getActivePath(targetSess);
       const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
@@ -6697,6 +7069,7 @@ export function App(): JSX.Element {
         showTransientNotice("err", tr("host.noActiveProviderError"));
         return;
       }
+      setSidebarMode("chat");
 
       const sessionPath = getActivePath(targetSess);
       const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
@@ -6799,6 +7172,7 @@ export function App(): JSX.Element {
         showTransientNotice("err", tr("host.noActiveProviderError"));
         return;
       }
+      setSidebarMode("chat");
 
       const sessionPath = getActivePath(targetSess);
       const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
@@ -6963,6 +7337,7 @@ export function App(): JSX.Element {
         showTransientNotice("err", tr("host.noActiveProviderError"));
         return;
       }
+      setSidebarMode("chat");
 
       const sessionPath = getActivePath(targetSess);
       const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
@@ -7154,117 +7529,6 @@ export function App(): JSX.Element {
     [context.itemKey, context.libraryID, startToyReproTurn],
   );
 
-  const startCodeBridgeTurn = useCallback(
-    (opts: {
-      itemKey?: string;
-      libraryID?: number;
-      repoUrl?: string;
-      focusHint?: string;
-      forceRefresh?: boolean;
-      attachedMentionsOverride?: AttachedMentionContext[];
-    }) => {
-      if (!activeProvider) {
-        showTransientNotice("err", tr("host.noActiveProviderError"));
-        openSettingsWindow({ initialTab: "providers" });
-        return;
-      }
-
-      const curStore = storeRef.current;
-      const targetSess =
-        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
-        Object.values(curStore.sessions)[0];
-      if (!targetSess) return;
-
-      const sessionPath = getActivePath(targetSess);
-      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
-      const now = Date.now();
-      const promptParts = [opts.repoUrl, opts.focusHint].filter(Boolean);
-      const promptLabel =
-        promptParts.length > 0 ? promptParts.join(" · ") : tr("codeBridge.defaultUserPrompt");
-      const cbCmd: AttachedSlashCommand = {
-        id: "tool:code_bridge",
-        kind: "tool",
-        trigger: "/code-bridge",
-        label: tr("codeBridge.commandLabel"),
-        badge: "Code",
-        toolName: "code_bridge",
-      };
-
-      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
-        parentId,
-        role: "user",
-        parts: [{ type: "markdown", text: promptLabel }],
-        attachedMentions:
-          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
-            ? opts.attachedMentionsOverride
-            : undefined,
-        attachedCommands: [cbCmd],
-        now,
-      });
-
-      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
-        parentId: userNode.id,
-        role: "assistant",
-        parts: [{ type: "markdown", text: "" }],
-        now: now + 1,
-      });
-
-      const nextStore: PaperChatStore = {
-        ...curStore,
-        updatedAt: now + 1,
-        activeSessionId: targetSess.id,
-        sessions: {
-          ...curStore.sessions,
-          [targetSess.id]: sessWithAssistant,
-        },
-      };
-      storeRef.current = nextStore;
-      setChatStore(nextStore);
-      persistStore(nextStore, false);
-      engageAutoFollow(false);
-
-      const reqId = createUuid();
-      codeBridgeRetryMetaRef.current[assistantNode.id] = {
-        storeKey: nextStore.paperItemKey,
-        sessionId: targetSess.id,
-        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
-        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
-        repoUrl: opts.repoUrl,
-        focusHint: opts.focusHint,
-      };
-      setCodeBridgeProgressByNode((prev) => ({
-        ...prev,
-        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
-      }));
-
-      postToHost({
-        channel: BRIDGE_CHANNEL,
-        type: "ui:runCodeBridge",
-        requestId: reqId,
-        storeKey: nextStore.paperItemKey,
-        sessionId: targetSess.id,
-        nodeId: assistantNode.id,
-        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
-        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
-        repoUrl: opts.repoUrl,
-        focusHint: opts.focusHint,
-        forceRefresh: opts.forceRefresh,
-        overrideProviderId: activeProvider.id,
-        overrideModel: activeProvider.model,
-      });
-    },
-    [
-      activeProvider,
-      context.itemKey,
-      context.libraryID,
-      engageAutoFollow,
-      openSettingsWindow,
-      persistStore,
-      showTransientNotice,
-      tr,
-    ],
-  );
-
   const handleCancelCodeBridge = useCallback((requestId: string, nodeId: string) => {
     postToHost({
       channel: BRIDGE_CHANNEL,
@@ -7328,6 +7592,7 @@ export function App(): JSX.Element {
 
   const openDeepResearchLauncher = useCallback(
     (preset?: DeepResearchLauncherPreset) => {
+      setSidebarMode("chat");
       setShowStudiosMenu(false);
       setShowHistory(false);
       setShowChatSearch(false);
@@ -7652,6 +7917,7 @@ export function App(): JSX.Element {
   );
 
   const handleAskCodeBridgeFollowUp = useCallback((prompt: string) => {
+    setSidebarMode("chat");
     handleSendRef.current(prompt);
   }, []);
 
@@ -7661,6 +7927,7 @@ export function App(): JSX.Element {
       seedEquationLatex?: string,
       target?: { itemKey?: string; libraryID?: number },
     ) => {
+      setSidebarMode("chat");
       startToyReproTurn({
         itemKey: target?.itemKey ?? context.itemKey ?? undefined,
         libraryID: target?.libraryID ?? context.libraryID ?? undefined,
@@ -7677,36 +7944,36 @@ export function App(): JSX.Element {
       forceRefresh?: boolean,
       target?: { itemKey?: string; libraryID?: number },
     ) => {
-      startCodeBridgeTurn({
+      openCodeRepoPanel({
         itemKey: target?.itemKey ?? context.itemKey ?? undefined,
         libraryID: target?.libraryID ?? context.libraryID ?? undefined,
         repoUrl,
         forceRefresh,
       });
     },
-    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+    [context.itemKey, context.libraryID, openCodeRepoPanel],
   );
 
   const handleLaunchCodeBridgeFromAudit = useCallback(
     (report: MathTableAuditReport) => {
-      startCodeBridgeTurn({
+      openCodeRepoPanel({
         itemKey: report.itemKey ?? context.itemKey ?? undefined,
         libraryID: report.libraryID ?? context.libraryID ?? undefined,
         focusHint: report.title,
       });
     },
-    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+    [context.itemKey, context.libraryID, openCodeRepoPanel],
   );
 
   const handleLaunchCodeBridgeFromXRay = useCallback(
     (payload: XRayAnalysisPayload) => {
-      startCodeBridgeTurn({
+      openCodeRepoPanel({
         itemKey: payload.itemKey ?? context.itemKey ?? undefined,
         libraryID: context.libraryID ?? undefined,
         focusHint: payload.title,
       });
     },
-    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+    [context.itemKey, context.libraryID, openCodeRepoPanel],
   );
 
   // Execute queued Math & Table Audit launch (Library Actions)
@@ -7763,7 +8030,7 @@ export function App(): JSX.Element {
 
   // Execute queued Paper <-> Code Companion launch (Library Actions / Context Bar)
   useEffect(() => {
-    if (!pendingCodeBridgeLaunch || !storeReady || !activeSession) return;
+    if (!pendingCodeBridgeLaunch || !storeReady) return;
     if (
       pendingCodeBridgeLaunch.itemKey &&
       context.itemKey === pendingCodeBridgeLaunch.itemKey &&
@@ -7773,18 +8040,17 @@ export function App(): JSX.Element {
     }
     const preset = pendingCodeBridgeLaunch;
     setPendingCodeBridgeLaunch(null);
-    startCodeBridgeTurn({
+    openCodeRepoPanel({
       itemKey: preset.itemKey,
       libraryID: preset.libraryID,
       repoUrl: preset.repoUrl,
       focusHint: preset.focusHint,
     });
   }, [
-    activeSession,
     chatStore.paperItemKey,
     context.itemKey,
+    openCodeRepoPanel,
     pendingCodeBridgeLaunch,
-    startCodeBridgeTurn,
     storeReady,
   ]);
 
@@ -9510,7 +9776,7 @@ export function App(): JSX.Element {
         removable: true,
       };
       setAttachedSelections((prev) => [...prev, newAttachment]);
-      setBilingualOpen(false);
+      setSidebarMode("chat");
       window.setTimeout(() => composerFocusRef.current?.focus(), 60);
     },
     [context.itemKey],
@@ -9693,7 +9959,7 @@ export function App(): JSX.Element {
     setChatStore(nextStore);
     persistStore(nextStore, false);
     handleCloseSideQuestion();
-    setBilingualOpen(false);
+    setSidebarMode("chat");
     showTransientNotice("info", tr("sideQuestion.promotedNotice"));
     window.setTimeout(() => {
       scrollToBottomImmediate();
@@ -9822,6 +10088,7 @@ export function App(): JSX.Element {
         title: tr("codeBridge.commandLabel"),
         subtitle: tr("codeBridge.cmdPaletteSub"),
         badge: "/code-bridge",
+        active: codeRepoOpen,
         keywords: ["code", "bridge", "github", "gitlab", "huggingface", "codeberg", "bitbucket", "repo", "repository", "equation", "hyperparameter", "config", "yaml", "source"],
         payload: { kind: "run_code_bridge" },
       },
@@ -10005,6 +10272,7 @@ export function App(): JSX.Element {
     activeReasoningEffort,
     activeSession?.id,
     bilingualOpen,
+    codeRepoOpen,
     chatOutlineItems,
     chatProviders,
     context.itemKey,
@@ -10066,11 +10334,7 @@ export function App(): JSX.Element {
           });
           return;
         case "run_code_bridge":
-          startCodeBridgeTurn({
-            itemKey: context.itemKey ?? undefined,
-            libraryID: context.libraryID ?? undefined,
-            repoUrl: context.detectedCodeRepo?.url,
-          });
+          toggleCodeRepoPanel(context.detectedCodeRepo?.url);
           return;
         case "open_deep_research":
           openDeepResearchLauncher();
@@ -10089,6 +10353,7 @@ export function App(): JSX.Element {
           });
           return;
         case "run_xray_lens": {
+          setSidebarMode("chat");
           const firstImg = draftImages[0];
           const firstSel = attachedSelections[0];
           if (firstImg) {
@@ -10117,6 +10382,7 @@ export function App(): JSX.Element {
           }
           return;
         case "open_outline":
+          setSidebarMode("chat");
           setOutlineTab(pinnedOutlineItems.length > 0 ? "pinned" : "all");
           setShowOutlinePopover(true);
           return;
@@ -10138,6 +10404,7 @@ export function App(): JSX.Element {
             });
             return;
           }
+          setSidebarMode("chat");
           handleSelectSlashCommand(p.command);
           setTimeout(() => composerFocusRef.current?.focus(), 40);
           return;
@@ -10196,6 +10463,8 @@ export function App(): JSX.Element {
       handleXRayDraftImage,
       startXRayLensTurn,
       toggleBilingualReader,
+      toggleCodeRepoPanel,
+      context.detectedCodeRepo?.url,
     ],
   );
 
@@ -10440,7 +10709,11 @@ export function App(): JSX.Element {
                     setShowExportMenu(false);
                     setShowHistory(false);
                     setShowChatSearch(false);
-                    setShowAnnotations((v) => !v);
+                    setShowAnnotations((v) => {
+                      const next = !v;
+                      if (next) setSidebarMode("chat");
+                      return next;
+                    });
                   }}
                 >
                   <span class="prism-studio-menu-icon is-tool">
@@ -10500,7 +10773,11 @@ export function App(): JSX.Element {
                 setShowOutlinePopover(false);
                 setShowChatSearch(false);
                 setShowAnnotations(false);
-                setShowHistory((v) => !v);
+                setShowHistory((v) => {
+                  const next = !v;
+                  if (next) setSidebarMode("chat");
+                  return next;
+                });
               }}
             >
               <HistoryIcon size={15} />
@@ -10543,6 +10820,7 @@ export function App(): JSX.Element {
                     disabled={chatOutlineItems.length === 0}
                     onClick={() => {
                       setShowExportMenu(false);
+                      setSidebarMode("chat");
                       setShowOutlinePopover(true);
                     }}
                   >
@@ -10819,6 +11097,7 @@ export function App(): JSX.Element {
                   class="prism-link-btn prism-btn-inline-icon"
                   title={tr("sidebar.searchAllTooltip")}
                   onClick={() => {
+                    setSidebarMode("chat");
                     setShowHistory(false);
                     setShowChatSearch(true);
                   }}
@@ -11121,13 +11400,13 @@ export function App(): JSX.Element {
           });
         }}
         onLaunchCodeBridge={(repoUrl) => {
-          startCodeBridgeTurn({
-            itemKey: context.itemKey ?? undefined,
-            libraryID: context.libraryID ?? undefined,
-            repoUrl,
-          });
+          toggleCodeRepoPanel(repoUrl);
         }}
+        codeRepoOpen={codeRepoOpen}
+        codeRepoLoading={activeCodeRepoLoading}
+        hasCodeRepoReport={Boolean(effectiveCodeRepoReport)}
         bilingualOpen={bilingualOpen}
+        bilingualLoading={bilingualLoading}
         onToggleBilingualReader={toggleBilingualReader}
       />
 
@@ -11215,7 +11494,7 @@ export function App(): JSX.Element {
         />
       )}
 
-      {bilingualOpen ? (
+      {sidebarMode === "bilingual" ? (
         <>
           <BilingualReaderPanel
             context={context}
@@ -11227,7 +11506,9 @@ export function App(): JSX.Element {
             privacyBlocked={bilingualPrivacyBlocked}
             initialTargetLang={bilingualInitialTargetLang}
             initialPageNumber={bilingualInitialPage}
-            onClose={() => setBilingualOpen(false)}
+            activeRequestSig={bilingualActiveSig}
+            chatStreamingInBackground={Boolean(streamingRequestId)}
+            onClose={() => setSidebarMode("chat")}
             onRequestTranslatePage={handleRequestBilingualPage}
             onUpdateConfig={handleUpdateBilingualConfig}
             onClearCache={handleClearBilingualCache}
@@ -11263,6 +11544,38 @@ export function App(): JSX.Element {
             />
           )}
         </>
+      ) : sidebarMode === "code_repo" ? (
+        <CodeRepoPanel
+          context={context}
+          detectedRepo={context.detectedCodeRepo ?? null}
+          report={effectiveCodeRepoReport}
+          loading={activeCodeRepoLoading}
+          progress={activeCodeRepoEntry?.progress ?? null}
+          error={activeCodeRepoEntry?.error ?? null}
+          privacyBlocked={activeCodeRepoEntry?.privacyBlocked ?? null}
+          chatStreamingInBackground={Boolean(streamingRequestId)}
+          onClose={() => setSidebarMode("chat")}
+          onAnalyze={(opts) =>
+            runCodeRepoPanelAnalysis({
+              itemKey: context.itemKey ?? undefined,
+              libraryID: context.libraryID ?? undefined,
+              ...opts,
+            })
+          }
+          onCancel={cancelCodeRepoPanelRun}
+          onJumpToCitation={handleJumpToCitation}
+          onOpenExternalUrl={handleOpenUrl}
+          onCopyText={handleCopy}
+          onExportReport={handleExportCodeBridge}
+          onAskFollowUp={handleAskCodeBridgeFollowUp}
+          onLaunchToyRepro={handleLaunchToyReproFromCodeBridge}
+          onOpenSettings={() =>
+            openSettingsWindow({
+              initialTab: "providers",
+              newProviderCategory: "other",
+            })
+          }
+        />
       ) : (
         <>
           <div class="prism-chat-viewport">

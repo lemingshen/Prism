@@ -24,6 +24,11 @@
  * 6. 100% offline Bilingual Side-by-Side Markdown & Standalone HTML exporters.
  */
 
+import {
+  HEADER_FOOTER_CHROME_PATTERNS,
+  isGarbledPdfText,
+  looksLikeAuthorRunningHeader,
+} from "./bilingualLayout";
 import { isLocalEndpointUrl } from "./privacyGuard";
 import type {
   BilingualConfiguredEngineId,
@@ -82,8 +87,8 @@ export const BILINGUAL_ENGINE_CATALOG: ReadonlyArray<BilingualEngineMeta> = [
     shortLabel: "Bing",
     requiresKey: false,
     isFreeZeroKey: true,
-    supportsArrayBatch: true,
-    maxBatchChars: 4200,
+    supportsArrayBatch: false,
+    maxBatchChars: 920,
   },
   {
     id: "mymemory",
@@ -169,6 +174,10 @@ export function sanitizeBilingualReaderConfig(raw: unknown): BilingualReaderConf
     typeof obj.azureRegion === "string"
       ? obj.azureRegion.trim().replace(/[^a-zA-Z0-9-]/g, "").slice(0, 48)
       : "";
+  const targetLang =
+    typeof obj.targetLang === "string" && /^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$/.test(obj.targetLang.trim())
+      ? obj.targetLang.trim()
+      : "";
   return {
     engine,
     autoTranslate: obj.autoTranslate !== false,
@@ -176,6 +185,7 @@ export function sanitizeBilingualReaderConfig(raw: unknown): BilingualReaderConf
     viewMode,
     libreTranslateUrl,
     azureRegion,
+    ...(targetLang ? { targetLang } : {}),
   };
 }
 
@@ -475,16 +485,10 @@ export interface SegmentedPdfParagraph {
 }
 
 const RUNNING_NOISE_PATTERNS: RegExp[] = [
-  /^\s*\d{1,4}\s*$/, // bare page number
-  /^\s*(?:page|p\.?|pp\.?)\s*\d{1,4}(?:\s*(?:\/|of)\s*\d{1,4})?\s*$/i,
+  ...HEADER_FOOTER_CHROME_PATTERNS,
   /^\s*\d{1,4}\s*\/\s*\d{1,4}\s*$/,
-  /^\s*arXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?(?:\s*\[[^\]]+\])?(?:\s+\d{1,2}\s+[A-Za-z]+\s+\d{4})?\s*$/i,
-  /^\s*(?:preprint\.?\s*(?:under\s+review|work\s+in\s+progress)?\.?)\s*$/i,
-  /^\s*under\s+review\s+as\s+a\s+conference\s+paper\b.*$/i,
-  /^\s*published\s+as\s+a\s+conference\s+paper\s+at\b.*$/i,
-  /^\s*proceedings\s+of\s+the\s+\d+(?:st|nd|rd|th)?\b.{0,80}$/i,
-  /^\s*©\s*(?:19|20)\d{2}\b.{0,90}$/i,
-  /^\s*copyright\s+©?\s*(?:19|20)\d{2}\b.{0,90}$/i,
+  /^\s*(?:page|p\.?|pp\.?)\s*\d{1,4}(?:\s*(?:\/|of)\s*\d{1,4})?\s*$/i,
+  /^received\s+\d|accepted\s+\d/i,
 ];
 
 const HEADING_EXACT_RE =
@@ -507,12 +511,19 @@ const MATH_SIGNAL_RE =
 function isRunningHeaderOrNoise(line: string, lineIdx: number, totalLines: number): boolean {
   const trimmed = line.trim();
   if (!trimmed) return true;
+  if (isGarbledPdfText(trimmed)) {
+    return true;
+  }
   if (RUNNING_NOISE_PATTERNS.some((re) => re.test(trimmed))) {
+    return true;
+  }
+  // Drop top-edge author-list running header (e.g., `Leming Shen, Qiang Yang, Kaiyan Cui, ...`)
+  if (lineIdx <= 2 && looksLikeAuthorRunningHeader(trimmed)) {
     return true;
   }
   // Drop very short ALL-CAPS running header at the very top/bottom edge (unless standard heading)
   if (
-    (lineIdx === 0 || lineIdx === totalLines - 1) &&
+    (lineIdx <= 1 || lineIdx >= totalLines - 2) &&
     trimmed.length <= 58 &&
     !HEADING_EXACT_RE.test(trimmed) &&
     !NUMBERED_HEADING_RE.test(trimmed) &&
@@ -574,7 +585,7 @@ function stripLeadingMarkdownHeadingHashes(text: string): string {
  * Splits overly dense raw PDF text blocks (> 900 chars without blank lines) at natural sentence
  * boundaries so translated cards stay scannable and fit every MT API's per-segment limits.
  */
-function splitOversizedParagraph(text: string, maxChars = 900): string[] {
+function splitOversizedParagraph(text: string, maxChars = 3200): string[] {
   if (text.length <= maxChars) return [text];
   const sentences = text.split(/(?<=[.!?。！？])\s+(?=[A-Z0-9“"(\u4e00-\u9fff])/);
   if (sentences.length <= 1) return [text];
@@ -612,11 +623,13 @@ function shouldStartNewParagraph(prevLine: string, nextLine: string): boolean {
   if (HEADING_EXACT_RE.test(prev) || NUMBERED_HEADING_RE.test(prev) || MARKDOWN_HEADING_RE.test(prev)) return true;
   if (HEADING_EXACT_RE.test(next) || NUMBERED_HEADING_RE.test(next) || MARKDOWN_HEADING_RE.test(next)) return true;
   if (CAPTION_RE.test(next)) return true;
+  // Never merge body prose beneath a period-terminated Figure/Table caption!
+  if (CAPTION_RE.test(prev) && /[.!?。！？"”)]$/.test(prev)) return true;
   if (LIST_ITEM_RE.test(next)) return true;
   if (DISPLAY_EQUATION_MARKERS_RE.test(prev) || DISPLAY_EQUATION_MARKERS_RE.test(next)) return true;
   if (isPureEquationBlock(prev) || isPureEquationBlock(next)) return true;
   // Short line ending in sentence punctuation followed by capitalized start often marks paragraph boundary
-  if (prev.length < 58 && /[.!?。！？:]$/.test(prev) && /^[A-Z0-9“"(\u4e00-\u9fff]/.test(next)) {
+  if (prev.length < 70 && /[.!?。！？:]$/.test(prev) && /^[A-Z0-9“"(\u4e00-\u9fff]/.test(next)) {
     return true;
   }
   return false;
@@ -754,9 +767,21 @@ export function protectMathAndCodeTokens(text: string): ProtectedTokenMap {
   let masked = text;
 
   for (const pattern of TOKEN_SHIELD_PATTERNS) {
-    masked = masked.replace(pattern, (match) => {
+    masked = masked.replace(pattern, (match, group1?: string) => {
       // Never double-shield an already inserted sentinel
       if (/^ZXM\d+XZ$/.test(match)) return match;
+      // Do not mistake currency pairs like "$5 per GPU and $12" for inline LaTeX math `$...$`
+      if (
+        match.startsWith("$") &&
+        !match.startsWith("$$") &&
+        typeof group1 === "string" &&
+        /^\d[\d,.]*(?:\s+(?:per|to|for|and|or|in|of|at|from|with|by|million|billion|thousand|USD|EUR|GBP)\b)/i.test(
+          group1,
+        ) &&
+        !/[=+\-*/^_\\<>∑∏∫]/.test(group1)
+      ) {
+        return match;
+      }
       const idx = tokens.length;
       tokens.push(match);
       return `ZXM${idx}XZ`;
@@ -766,17 +791,25 @@ export function protectMathAndCodeTokens(text: string): ProtectedTokenMap {
   return { maskedText: masked, tokens };
 }
 
+function normalizeFullwidthSentinelChars(raw: string): string {
+  return raw
+    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF21-\uFF3A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF41-\uFF5A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
 /**
  * Restores shielded math, LaTeX, code, URL, and citation tokens cleanly after machine translation.
- * Tolerates case changes or inserted spaces (`zx m 0 xz`) introduced by MT engines, and wraps bare
- * LaTeX macros in `$...$` so offline KaTeX renders them crisply.
+ * Tolerates case changes, fullwidth CJK digits/letters, or inserted spaces (`zx m ０ xz`) introduced
+ * by MT engines, and wraps bare LaTeX macros in `$...$` so offline KaTeX renders them crisply.
  */
 export function restoreMathAndCodeTokens(
   translatedText: string,
   tokens: readonly string[],
 ): string {
   if (tokens.length === 0) return translatedText.trim();
-  const restored = translatedText.replace(/Z\s*X\s*M\s*(\d+)\s*X\s*Z/gi, (full, rawIdx) => {
+  const normalized = normalizeFullwidthSentinelChars(translatedText);
+  const restored = normalized.replace(/Z\s*X\s*M\s*(\d+)\s*X\s*Z/gi, (full, rawIdx) => {
     const idx = Number(rawIdx);
     const original = tokens[idx];
     if (original === undefined) return full;
@@ -865,7 +898,7 @@ export function splitBatchedTranslationOutput(
   if (expectedCount === 1) return [translatedJoined.trim()];
 
   const parts: string[] = [];
-  let remaining = translatedJoined;
+  let remaining = normalizeFullwidthSentinelChars(translatedJoined);
   for (let i = 1; i < expectedCount; i += 1) {
     const markerRe = new RegExp(`\\s*Z\\s*X\\s*P\\s*${i}\\s*X\\s*Z\\s*`, "i");
     const match = markerRe.exec(remaining);
@@ -922,19 +955,88 @@ export function assembleAlignedBilingualPairs(
   });
 }
 
+/**
+ * Splits a single overly long masked paragraph into sentence-aligned chunks <= `maxChars`
+ * for engines with strict per-request ceilings (Bing Web `ttranslatev3` <= 1000 chars,
+ * MyMemory GET <= 500 chars) without breaking `ZXM<n>XZ` sentinels.
+ */
+export function splitLongTextForEngine(text: string, maxChars: number): string[] {
+  const clean = (text || "").trim();
+  if (!clean || clean.length <= maxChars) return clean ? [clean] : [];
+  const limit = Math.max(80, maxChars);
+
+  const sentences = clean.split(/(?<=[.!?。！？;；])\s+/);
+  const out: string[] = [];
+  let buf = "";
+
+  const pushHardSplit = (longSeg: string) => {
+    let rest = longSeg.trim();
+    while (rest.length > limit) {
+      let cut = rest.lastIndexOf(" ", limit);
+      if (cut < Math.floor(limit * 0.45)) cut = limit;
+      out.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) out.push(rest);
+  };
+
+  for (const sent of sentences) {
+    const piece = sent.trim();
+    if (!piece) continue;
+    if (piece.length > limit) {
+      if (buf) {
+        out.push(buf.trim());
+        buf = "";
+      }
+      pushHardSplit(piece);
+      continue;
+    }
+    const candidate = buf ? `${buf} ${piece}` : piece;
+    if (buf && candidate.length > limit) {
+      out.push(buf.trim());
+      buf = piece;
+    } else {
+      buf = candidate;
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out.length > 0 ? out : [clean];
+}
+
 // ── 6. Non-AI Translation API Response Parsers ───────────────────────────────
 
+const BCP47_SHORT_LANG_RE = /^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/;
+
 /**
- * Parses Google Translate GTX JSON response (`[[["translated", "orig", ...], ...], ...]`).
+ * Parses Google Translate GTX JSON response (`[[["translated", "orig", ...], ...], ...]`)
+ * as well as the `clients5.google.com/translate_a/t` mirror formats (`["translated"]`
+ * or `[["translated", "en"]]`).
  */
 export function parseGoogleGtxResponse(rawJson: unknown): string {
-  if (!Array.isArray(rawJson)) return "";
-  // Format A: clients5 / translate_a/t returns `["translated"]` or `[["translated", "en"]]`
+  if (!Array.isArray(rawJson) || rawJson.length === 0) return "";
+  // Format A: `["translated"]` (single-string clients5 array)
   if (typeof rawJson[0] === "string") {
+    if (
+      rawJson.length === 2 &&
+      typeof rawJson[1] === "string" &&
+      BCP47_SHORT_LANG_RE.test(rawJson[1])
+    ) {
+      return rawJson[0].trim();
+    }
     return rawJson.filter((x): x is string => typeof x === "string").join("").trim();
   }
   const sentences = rawJson[0];
   if (!Array.isArray(sentences)) return "";
+  // Format B: `[["translated", "en"]]` (clients5 auto-detect tuple `[translatedText, sourceLang]`)
+  if (
+    sentences.length === 2 &&
+    typeof sentences[0] === "string" &&
+    typeof sentences[1] === "string" &&
+    BCP47_SHORT_LANG_RE.test(sentences[1])
+  ) {
+    return sentences[0].trim();
+  }
+  // Format C: standard GTX `[[["seg1", "src1", ...], ["seg2", "src2", ...]], ...]`
   const out: string[] = [];
   for (const seg of sentences) {
     if (Array.isArray(seg) && typeof seg[0] === "string") {
@@ -944,6 +1046,35 @@ export function parseGoogleGtxResponse(rawJson: unknown): string {
     }
   }
   return out.join("").trim();
+}
+
+export interface BingWebSessionParams {
+  ig: string;
+  iid: string;
+  key: string;
+  token: string;
+  ttlMs: number;
+}
+
+/**
+ * Extracts session credentials (`IG`, `IID`, and `params_AbusePreventionHelper` key/token/ttl)
+ * from `https://www.bing.com/translator` (or `cn.bing.com/translator`) HTML for free `ttranslatev3`.
+ */
+export function extractBingWebSessionParams(html: string): BingWebSessionParams | null {
+  if (!html) return null;
+  const ig = html.match(/IG:"([A-Za-z0-9_-]{8,64})"/)?.[1];
+  const iid = html.match(/data-iid="([A-Za-z0-9._-]{4,48})"/)?.[1] || "translator.5028";
+  const abuse = html.match(/params_AbusePreventionHelper\s*=\s*\[\s*(\d+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*\]/);
+  if (!ig || !abuse?.[1] || !abuse[2]) return null;
+  const rawTtl = Number(abuse[3]);
+  const ttlMs = Number.isFinite(rawTtl) && rawTtl >= 60_000 ? Math.min(rawTtl, 30 * 60 * 1000) : 10 * 60 * 1000;
+  return {
+    ig,
+    iid,
+    key: abuse[1],
+    token: abuse[2],
+    ttlMs,
+  };
 }
 
 /**
@@ -979,6 +1110,15 @@ export function parseGoogleCloudV2Response(rawJson: unknown): string[] {
   return list.map((t) => (typeof t?.translatedText === "string" ? t.translatedText : ""));
 }
 
+function decodeBasicHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
 /**
  * Parses MyMemory REST JSON response while rejecting quota/warning HTTP-200 payloads.
  */
@@ -991,8 +1131,16 @@ export function parseMyMemoryResponse(rawJson: unknown): string {
   if (obj.responseStatus !== undefined && Number(obj.responseStatus) !== 200) {
     return "";
   }
-  const text = typeof obj.responseData?.translatedText === "string" ? obj.responseData.translatedText.trim() : "";
-  if (!text || /^MYMEMORY WARNING:/i.test(text) || /^PLEASE SELECT TWO DISTINCT LANGUAGES/i.test(text)) {
+  const text =
+    typeof obj.responseData?.translatedText === "string"
+      ? decodeBasicHtmlEntities(obj.responseData.translatedText.trim())
+      : "";
+  if (
+    !text ||
+    /^MYMEMORY WARNING:/i.test(text) ||
+    /^PLEASE SELECT TWO DISTINCT LANGUAGES/i.test(text) ||
+    /^QUERY LENGTH LIMIT EXCEEDED/i.test(text)
+  ) {
     return "";
   }
   return text;
@@ -1025,8 +1173,10 @@ export function parseLibreTranslateResponse(rawJson: unknown): string {
 
 // ── 7. Deterministic Cache Hashing & Serialization (FR-37.2) ─────────────────
 
+export const BILINGUAL_CACHE_SCHEMA_VERSION = 4 as const;
+
 export interface BilingualDiskCacheFile {
-  schemaVersion: 1;
+  schemaVersion: typeof BILINGUAL_CACHE_SCHEMA_VERSION;
   attachmentKey: string;
   updatedAt: number;
   entries: Record<string, BilingualPageTranslation>;
@@ -1060,7 +1210,7 @@ export function serializeBilingualCacheFile(cache: BilingualDiskCacheFile): stri
     sortedEntries[key] = cache.entries[key]!;
   }
   return JSON.stringify({
-    schemaVersion: 1,
+    schemaVersion: BILINGUAL_CACHE_SCHEMA_VERSION,
     attachmentKey: cache.attachmentKey,
     updatedAt: cache.updatedAt,
     entries: sortedEntries,
@@ -1072,7 +1222,7 @@ export function parseBilingualCacheFile(rawJson: string): BilingualDiskCacheFile
     const parsed = JSON.parse(rawJson) as BilingualDiskCacheFile;
     if (
       !parsed ||
-      parsed.schemaVersion !== 1 ||
+      parsed.schemaVersion !== BILINGUAL_CACHE_SCHEMA_VERSION ||
       typeof parsed.attachmentKey !== "string" ||
       !parsed.entries ||
       typeof parsed.entries !== "object"

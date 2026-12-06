@@ -3,11 +3,19 @@ title: 混合 Zotero + 学术网络自主深度研究 (/deep-research)
 description: 运行多阶段自主文献深度调研，融合您的私有 Zotero PDF 文献库与 OpenAlex、arXiv、Semantic Scholar、PubMed、Crossref，提供可编辑子问题规划、可溯源证据台账、PDF 页码跳转、一键批量导入与撤销、多格式学术导出及强制本地隐私护栏。
 ---
 
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
 # 混合 Zotero + 学术网络自主深度研究（`/deep-research`）
 
 市面上的商业“Deep Research”工具无法检索您私有的数千篇 Zotero PDF 文献库，无法将论点精确锚定到本地 PDF 页码，更无法在保密项目上纯本地离线运行；而单轮 RAG 对话又难以跨数十篇本地论文与开放学术库自主多轮迭代，产出出版级深度综述。
 
 Prism 的 **自主深度研究（`/deep-research`）** 在 Zotero 内打通了这一闭环：自动拆解结构化子问题，联合检索本地 **Tier 1 + Tier 2 语义索引** 与免密钥开放学术 API，逐页深读本地核心 PDF，执行一轮定向查漏补缺，最终生成带页码跳转、证据台账与一键批量导入的长篇研究报告。
+
+<DocScreenshot
+  name="deep-research"
+  title="Prism — 混合 Zotero + 学术网络自主深度研究（/deep-research）"
+  caption="从顶部 Studios ▾ 菜单启动的自主深度研究报告卡片（文献库 + 开放学术网络），展示 3 列研究指标（Zotero 论文 · 学术网络论文 · 证据条目）、3 个交互标签页（研究报告 · 证据台账 · 发现的新论文徽章）、绿色可点击 Zotero PDF 页码引用角标、行内圆形网页来源图标与一键复制的对比表格。"
+/>
 
 :::tip 失效关闭隐私护栏（`仅限 Zotero 文献库`）
 只要所选分类或命中的任意论文触发 **仅限本地隐私护栏**（例如 `unpublished`、`confidential` 标签或受保护分类），Prism 会立即阻断 **云端大模型**（并提供一键切换至本地模型），同时自动将本地模型运行严格锁定为 **`仅限 Zotero 文献库`**——在任何网络请求发出前彻底禁用所有 OpenAlex、arXiv、Semantic Scholar、PubMed 和 Crossref 外部联网查询。

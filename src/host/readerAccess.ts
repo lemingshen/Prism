@@ -22,6 +22,7 @@ export interface PdfJsTextItemRaw {
   transform?: ArrayLike<number>;
   width?: number;
   height?: number;
+  fontName?: string;
 }
 
 export interface PdfJsAnnotationRaw {
@@ -36,6 +37,7 @@ export interface PdfJsPageProxyLike {
   rotate?: number;
   getViewport?: (opts: { scale: number }) => { width: number; height: number; viewBox?: ArrayLike<number> };
   getTextContent: () => Promise<{ items?: ArrayLike<PdfJsTextItemRaw | undefined> }>;
+  getOperatorList?: () => Promise<{ fnArray: ArrayLike<number>; argsArray: ArrayLike<unknown> }>;
   getAnnotations?: () => Promise<ArrayLike<PdfJsAnnotationRaw | undefined>>;
   render?: (params: Record<string, unknown>) => { promise: Promise<unknown> };
 }
@@ -208,12 +210,14 @@ export function clonePdfTextItems(rawItems: unknown): PdfTextItemLike[] {
         Number(rawT[5] ?? 0),
       ];
       if (!transform.every(Number.isFinite)) continue;
+      const fontName = typeof it.fontName === "string" && it.fontName ? it.fontName : undefined;
       out.push({
         str,
         transform,
         width: Number(it.width ?? 0) || 0,
         height: Number(it.height ?? 0) || 0,
         hasEOL: Boolean(it.hasEOL),
+        ...(fontName ? { fontName } : {}),
       });
     } catch {
       // Skip unreadable text item

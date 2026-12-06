@@ -49,6 +49,8 @@ export interface BilingualReaderPanelProps {
   privacyBlocked: BilingualPrivacyBlocked | null;
   initialTargetLang?: string;
   initialPageNumber?: number;
+  activeRequestSig?: string | null;
+  chatStreamingInBackground?: boolean;
   onClose: () => void;
   onRequestTranslatePage: (params: {
     pageNumber: number;
@@ -93,6 +95,8 @@ export function BilingualReaderPanel({
   privacyBlocked,
   initialTargetLang,
   initialPageNumber,
+  activeRequestSig = null,
+  chatStreamingInBackground = false,
   onClose,
   onRequestTranslatePage,
   onUpdateConfig,
@@ -110,10 +114,11 @@ export function BilingualReaderPanel({
   const defaultResolvedLang = useMemo(
     () =>
       resolveBilingualTargetLanguage({
+        explicitTargetLang: config?.targetLang,
         persona,
         uiLocale: locale,
       }),
-    [persona, locale],
+    [config?.targetLang, persona, locale],
   );
 
   const [targetLang, setTargetLang] = useState<string>(
@@ -126,6 +131,7 @@ export function BilingualReaderPanel({
   );
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [selectionBar, setSelectionBar] = useState<FloatingSelectionBar | null>(null);
+  const [autoPending, setAutoPending] = useState(false);
   const [localOverride, setLocalOverride] = useState<{
     engine: BilingualTranslationEngineId;
     providerId?: string;
@@ -141,6 +147,13 @@ export function BilingualReaderPanel({
   useEffect(() => {
     setViewMode(effectiveConfig.viewMode);
   }, [effectiveConfig.viewMode]);
+
+  // Sync persisted targetLang if config finishes loading after panel mounts
+  useEffect(() => {
+    if (!initialTargetLang && config?.targetLang) {
+      setTargetLang(config.targetLang);
+    }
+  }, [config?.targetLang, initialTargetLang]);
 
   useEffect(() => {
     if (initialTargetLang) {
@@ -221,18 +234,41 @@ export function BilingualReaderPanel({
       debounceTimerRef.current = null;
     }
     if (!hasPdfTarget || !effectiveConfig.autoTranslate) {
+      setAutoPending(false);
       return;
     }
     const engineToUse = localOverride?.engine ?? effectiveConfig.engine;
     const sig = `${context.attachmentKey || context.itemKey || ""}|${activePageNumber}|${targetLang}|${engineToUse}|${localOverride?.providerId || ""}`;
     if (sig === lastRequestedSigRef.current) {
+      setAutoPending(false);
+      return;
+    }
+    // If returning from Chat / Code Repo while this exact page translation is already in-flight
+    // in the background OR already finished and loaded in `pageData`, adopt the signature without
+    // re-firing a duplicate request or causing flicker.
+    const matchesInFlight = Boolean(loading && activeRequestSig && activeRequestSig === sig);
+    const matchesLoadedPage = Boolean(
+      !loading &&
+        !error &&
+        !privacyBlocked &&
+        pageData &&
+        pageData.pageNumber === activePageNumber &&
+        pageData.targetLang === targetLang &&
+        (!context.attachmentKey || pageData.attachmentKey === context.attachmentKey) &&
+        pageData.engine === engineToUse,
+    );
+    if (matchesInFlight || matchesLoadedPage) {
+      lastRequestedSigRef.current = sig;
+      setAutoPending(false);
       return;
     }
     // Immediate request if first load, 350ms debounce on rapid Reader page flips
     const delayMs = lastRequestedSigRef.current ? 350 : 40;
+    setAutoPending(true);
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       lastRequestedSigRef.current = sig;
+      setAutoPending(false);
       onRequestTranslatePage({
         pageNumber: activePageNumber,
         targetLang,
@@ -247,6 +283,7 @@ export function BilingualReaderPanel({
         window.clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
       }
+      setAutoPending(false);
     };
   }, [
     hasPdfTarget,
@@ -257,6 +294,11 @@ export function BilingualReaderPanel({
     activePageNumber,
     targetLang,
     localOverride,
+    loading,
+    activeRequestSig,
+    error,
+    privacyBlocked,
+    pageData,
     onRequestTranslatePage,
   ]);
 
@@ -460,11 +502,18 @@ export function BilingualReaderPanel({
           <button
             type="button"
             class="prism-btn-mini prism-btn-inline-icon"
-            title={t("bilingual.backToChatTooltip")}
+            title={
+              chatStreamingInBackground
+                ? t("bilingual.chatStreamingDotTooltip")
+                : t("bilingual.backToChatTooltip")
+            }
             onClick={onClose}
           >
             <ArrowLeftIcon size={12} />
             <span>{t("bilingual.backToChatBtn")}</span>
+            {chatStreamingInBackground && (
+              <span class="prism-chat-bg-dot" aria-hidden="true" />
+            )}
           </button>
 
           <div class="prism-br-page-nav">
@@ -532,6 +581,7 @@ export function BilingualReaderPanel({
               onChange={(val) => {
                 setTargetLang(val);
                 lastRequestedSigRef.current = "";
+                onUpdateConfig({ targetLang: val });
                 if (hasPdfTarget && !effectiveConfig.autoTranslate) {
                   const eng = localOverride?.engine ?? effectiveConfig.engine;
                   onRequestTranslatePage({
@@ -915,7 +965,7 @@ export function BilingualReaderPanel({
               </button>
             </div>
           </div>
-        ) : loading && !isCurrentPageLoaded ? (
+        ) : (loading || autoPending) && !isCurrentPageLoaded ? (
           <div class="prism-br-skeleton-list" aria-busy="true">
             <div class="prism-br-loading-label">
               {t("bilingual.translatingPageStatus", { page: activePageNumber })}

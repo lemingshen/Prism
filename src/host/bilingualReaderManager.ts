@@ -17,13 +17,19 @@
  */
 
 import {
+  analyzePdfPageFromGeometry,
+  extractGraphicsForBilingualPage,
+} from "../core/bilingualLayout";
+import {
   assembleAlignedBilingualPairs,
+  BILINGUAL_CACHE_SCHEMA_VERSION,
   buildBatchedTranslationChunks,
   buildBilingualCacheEntryKey,
   computePageTextHash,
   detectMyMemorySourceLang,
   exportBilingualPagesToHtml,
   exportBilingualPagesToMarkdown,
+  extractBingWebSessionParams,
   getBilingualEngineMeta,
   getEngineLangCode,
   parseBilingualCacheFile,
@@ -41,8 +47,11 @@ import {
   segmentPdfPageIntoParagraphs,
   serializeBilingualCacheFile,
   splitBatchedTranslationOutput,
+  splitLongTextForEngine,
   type BilingualDiskCacheFile,
   type BilingualTargetLanguageOption,
+  type BingWebSessionParams,
+  type SegmentedPdfParagraph,
 } from "../core/bilingualReader";
 import { parseResearchPersonaPref } from "../core/persona";
 import { isLocalEndpointUrl } from "../core/privacyGuard";
@@ -62,12 +71,23 @@ import { getPref, setPref } from "../utils/prefs";
 import { detectReadingContext } from "./contextDetector";
 import { credentialStore } from "./credentialStore";
 import { logger } from "./logger";
-import { extractPaperBundle } from "./pdfTextIndex";
+import { readCachedOcrForAttachment } from "./pdfOcrCache";
+import { extractPaperBundle, readPdfAttachmentBytes } from "./pdfTextIndex";
 import {
   evaluatePrivacyForZoteroTargets,
   listConfiguredLocalChatProviders,
 } from "./privacyGuardHost";
 import { providerStore } from "./providerStore";
+import {
+  clonePdfTextItems,
+  findReaderForAttachment,
+  getReaderPdfDocument,
+  getReaderPdfViewerApp,
+  getReaderPdfViewerWindow,
+  readPdfPageDimensions,
+  type PdfJsPageProxyLike,
+} from "./readerAccess";
+import { destroyUnpdfDocument, openUnpdfDocument } from "./unpdfCompat";
 import {
   formatZoteroError,
   getLocalProfileDir,
@@ -75,8 +95,18 @@ import {
 } from "./zoteroDbHelpers";
 
 const HTTP_TIMEOUT_MS = 16_000;
-const BING_TOKEN_TTL_MS = 7 * 60 * 1000;
+const BING_SESSION_SAFETY_MARGIN_MS = 60_000;
 const MAX_MEM_CACHE_ATTACHMENTS = 24;
+const MAX_UNPDF_DOC_CACHE = 3;
+const BING_WEB_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
+interface CachedUnpdfHandle {
+  doc: Awaited<ReturnType<typeof openUnpdfDocument>>;
+  mtimeMs?: number;
+  numPages?: number;
+  lastUsedAt: number;
+}
 
 interface LocalIoUtilsLike {
   readUTF8: (path: string) => Promise<string>;
@@ -135,7 +165,7 @@ async function httpRequest(
     timeoutMs?: number;
     signal?: AbortSignal;
   },
-): Promise<{ ok: boolean; status: number; text: string }> {
+): Promise<{ ok: boolean; status: number; text: string; finalUrl: string }> {
   throwIfAborted(options?.signal);
   const headers: Record<string, string> = {
     "User-Agent": "Mozilla/5.0 (compatible; ZoteroPrism/2.1)",
@@ -160,7 +190,7 @@ async function httpRequest(
       if (resp.status === 0 && !isLocalEndpointUrl(url)) {
         // Fall through to privileged Zotero.HTTP.request
       } else {
-        return { ok: resp.ok, status: resp.status, text };
+        return { ok: resp.ok, status: resp.status, text, finalUrl: resp.url || url };
       }
     } catch (err) {
       if (options?.signal?.aborted) {
@@ -185,7 +215,7 @@ async function httpRequest(
                 m: string,
                 u: string,
                 opts: Record<string, unknown>,
-              ) => Promise<{ status: number; responseText?: string }>;
+              ) => Promise<{ status: number; responseText?: string; responseURL?: string }>;
             };
           }
         ).HTTP
@@ -205,6 +235,7 @@ async function httpRequest(
       ok: status >= 200 && status < 300,
       status,
       text: typeof res?.responseText === "string" ? res.responseText : "",
+      finalUrl: typeof res?.responseURL === "string" && res.responseURL ? res.responseURL : url,
     };
   }
 
@@ -221,10 +252,16 @@ export interface BilingualTranslatePageResult {
 
 class BilingualReaderManager {
   private readonly memCache = new Map<string, BilingualDiskCacheFile>();
+  private readonly unpdfCache = new Map<string, CachedUnpdfHandle>();
   private activeForegroundController: AbortController | null = null;
   private activeForegroundRequestId: string | null = null;
   private prefetchController: AbortController | null = null;
-  private cachedBingToken: { token: string; fetchedAt: number } | null = null;
+  private cachedBingSession: {
+    origin: string;
+    params: BingWebSessionParams;
+    fetchedAt: number;
+    seq: number;
+  } | null = null;
 
   // ── Configuration & Encrypted API Keys ───────────────────────────────────
 
@@ -340,7 +377,7 @@ class BilingualReaderManager {
     if (existing) return existing;
 
     const empty: BilingualDiskCacheFile = {
-      schemaVersion: 1,
+      schemaVersion: BILINGUAL_CACHE_SCHEMA_VERSION,
       attachmentKey,
       updatedAt: Date.now(),
       entries: {},
@@ -394,6 +431,11 @@ class BilingualReaderManager {
 
   public async clearCacheForAttachment(attachmentKey: string): Promise<boolean> {
     this.memCache.delete(attachmentKey);
+    const cachedDoc = this.unpdfCache.get(attachmentKey);
+    if (cachedDoc) {
+      this.unpdfCache.delete(attachmentKey);
+      void destroyUnpdfDocument(cachedDoc.doc).catch(() => {});
+    }
     const filePath = this.getCacheFilePath(attachmentKey);
     const io = getIoUtils();
     if (filePath && io && typeof io.remove === "function") {
@@ -424,8 +466,19 @@ class BilingualReaderManager {
     targetCode: string,
     signal?: AbortSignal,
   ): Promise<string> {
+    // Safety chunking if a single very long academic paragraph exceeds 2,800 chars
+    const chunks = splitLongTextForEngine(text, 2800);
+    if (chunks.length > 1) {
+      const out: string[] = [];
+      for (const piece of chunks) {
+        throwIfAborted(signal);
+        out.push(await this.translateViaGoogleGtxSingle(piece, targetCode, signal));
+      }
+      return out.join(" ").trim();
+    }
+    const payloadText = chunks[0] ?? text;
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetCode)}&dt=t`;
-    const body = `q=${encodeURIComponent(text)}`;
+    const body = `q=${encodeURIComponent(payloadText)}`;
     const res = await httpRequest("POST", url, {
       headers: {
         "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -461,57 +514,116 @@ class BilingualReaderManager {
     return translated2;
   }
 
-  private async getBingAuthToken(signal?: AbortSignal, forceRefresh = false): Promise<string> {
+  private async getBingWebSession(
+    signal?: AbortSignal,
+    forceRefresh = false,
+  ): Promise<{ origin: string; params: BingWebSessionParams; seq: number }> {
     if (
       !forceRefresh &&
-      this.cachedBingToken &&
-      Date.now() - this.cachedBingToken.fetchedAt < BING_TOKEN_TTL_MS
+      this.cachedBingSession &&
+      Date.now() - this.cachedBingSession.fetchedAt <
+        Math.max(60_000, this.cachedBingSession.params.ttlMs - BING_SESSION_SAFETY_MARGIN_MS)
     ) {
-      return this.cachedBingToken.token;
+      this.cachedBingSession.seq += 1;
+      return {
+        origin: this.cachedBingSession.origin,
+        params: this.cachedBingSession.params,
+        seq: this.cachedBingSession.seq,
+      };
     }
-    const res = await httpRequest("GET", "https://edge.microsoft.com/translate/auth", {
-      headers: { Accept: "text/plain,*/*" },
-      timeoutMs: 10_000,
-      signal,
-    });
-    if (!res.ok || !res.text.trim()) {
-      throw new Error(`Bing Translator auth failed (HTTP ${res.status}).`);
+
+    const hosts = ["https://www.bing.com/translator", "https://cn.bing.com/translator"];
+    let lastStatus = 0;
+    for (const pageUrl of hosts) {
+      try {
+        const res = await httpRequest("GET", pageUrl, {
+          headers: {
+            "User-Agent": BING_WEB_UA,
+            Accept: "text/html,application/xhtml+xml,*/*",
+          },
+          timeoutMs: 12_000,
+          signal,
+        });
+        lastStatus = res.status;
+        if (!res.ok || !res.text) continue;
+        const parsed = extractBingWebSessionParams(res.text);
+        if (!parsed) continue;
+        let origin = "https://www.bing.com";
+        try {
+          origin = new URL(res.finalUrl || pageUrl).origin;
+        } catch {
+          origin = pageUrl.startsWith("https://cn.") ? "https://cn.bing.com" : "https://www.bing.com";
+        }
+        this.cachedBingSession = {
+          origin,
+          params: parsed,
+          fetchedAt: Date.now(),
+          seq: 1,
+        };
+        return { origin, params: parsed, seq: 1 };
+      } catch (err) {
+        if (signal?.aborted) throw err;
+      }
     }
-    const token = res.text.trim();
-    this.cachedBingToken = { token, fetchedAt: Date.now() };
-    return token;
+    throw new Error(`Bing Translator session init failed (HTTP ${lastStatus || 0}).`);
   }
 
-  private async translateViaBingBatch(
-    texts: readonly string[],
+  private async translateViaBingWebSingle(
+    text: string,
     targetCode: string,
     signal?: AbortSignal,
-    allowTokenRetry = true,
-  ): Promise<string[]> {
-    const token = await this.getBingAuthToken(signal, !allowTokenRetry);
-    const url = `https://api-edge.cognitive.microsofttranslator.com/translate?from=&to=${encodeURIComponent(targetCode)}&api-version=3.0&includeSentenceLength=false`;
+    allowSessionRetry = true,
+  ): Promise<string> {
+    // Bing Web `ttranslatev3` enforces a strict 1,000-char limit per request
+    const chunks = splitLongTextForEngine(text, 920);
+    if (chunks.length > 1) {
+      const translatedChunks: string[] = [];
+      for (const piece of chunks) {
+        throwIfAborted(signal);
+        translatedChunks.push(await this.translateViaBingWebSingle(piece, targetCode, signal, true));
+      }
+      return translatedChunks.join(" ").trim();
+    }
+
+    const payloadText = chunks[0] ?? text;
+    const session = await this.getBingWebSession(signal, !allowSessionRetry);
+    const url = `${session.origin}/ttranslatev3?isVertical=1&IG=${encodeURIComponent(session.params.ig)}&IID=${encodeURIComponent(session.params.iid)}.${session.seq}`;
+    const body =
+      `fromLang=auto-detect&to=${encodeURIComponent(targetCode)}` +
+      `&text=${encodeURIComponent(payloadText)}` +
+      `&token=${encodeURIComponent(session.params.token)}` +
+      `&key=${encodeURIComponent(session.params.key)}`;
+
     const res = await httpRequest("POST", url, {
       headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json; charset=UTF-8",
-        Accept: "application/json",
+        "User-Agent": BING_WEB_UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json,text/plain,*/*",
+        Referer: `${session.origin}/translator`,
       },
-      body: JSON.stringify(texts.map((t) => ({ Text: t }))),
+      body,
       signal,
     });
-    if ((res.status === 401 || res.status === 403) && allowTokenRetry) {
-      this.cachedBingToken = null;
-      return this.translateViaBingBatch(texts, targetCode, signal, false);
+
+    if ((res.status === 401 || res.status === 403) && allowSessionRetry) {
+      this.cachedBingSession = null;
+      return this.translateViaBingWebSingle(payloadText, targetCode, signal, false);
     }
     if (!res.ok) {
       throw new Error(`Bing Translator returned HTTP ${res.status}.`);
     }
+
     const parsedJson = safeParseJson(res.text);
     const parsed = parsedJson !== null ? parseBingTranslatorResponse(parsedJson) : [];
-    if (parsed.length !== texts.length) {
-      throw new Error("Bing Translator returned mismatched paragraph count.");
+    const translated = (parsed[0] ?? "").trim();
+    if (!translated) {
+      if (allowSessionRetry) {
+        this.cachedBingSession = null;
+        return this.translateViaBingWebSingle(payloadText, targetCode, signal, false);
+      }
+      throw new Error("Bing Translator returned an empty or rate-limited response.");
     }
-    return parsed;
+    return translated;
   }
 
   private async translateViaMyMemorySingle(
@@ -519,8 +631,20 @@ class BilingualReaderManager {
     targetCode: string,
     signal?: AbortSignal,
   ): Promise<string> {
-    const srcLang = detectMyMemorySourceLang(text, targetCode);
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(`${srcLang}|${targetCode}`)}`;
+    // MyMemory GET enforces a strict 500-char query ceiling; split longer academic paragraphs safely
+    const chunks = splitLongTextForEngine(text, 420);
+    if (chunks.length > 1) {
+      const translatedChunks: string[] = [];
+      for (const piece of chunks) {
+        throwIfAborted(signal);
+        translatedChunks.push(await this.translateViaMyMemorySingle(piece, targetCode, signal));
+      }
+      return translatedChunks.join(" ").trim();
+    }
+
+    const payloadText = chunks[0] ?? text;
+    const srcLang = detectMyMemorySourceLang(payloadText, targetCode);
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(payloadText)}&langpair=${encodeURIComponent(`${srcLang}|${targetCode}`)}`;
     const res = await httpRequest("GET", url, {
       headers: { Accept: "application/json" },
       signal,
@@ -751,10 +875,8 @@ class BilingualReaderManager {
             localLlm.runtime,
             signal,
           );
-        case "bing": {
-          const arr = await this.translateViaBingBatch([singleMasked], targetCode, signal);
-          return arr[0] ?? singleMasked;
-        }
+        case "bing":
+          return this.translateViaBingWebSingle(singleMasked, targetCode, signal);
         case "deepl": {
           const arr = await this.translateViaDeepLBatch([singleMasked], targetCode, signal);
           return arr[0] ?? singleMasked;
@@ -780,13 +902,7 @@ class BilingualReaderManager {
       let translatedMaskedList: string[] | null = null;
 
       if (meta.supportsArrayBatch) {
-        if (engine === "bing") {
-          translatedMaskedList = await this.translateViaBingBatch(
-            batch.maskedTexts,
-            targetCode,
-            signal,
-          );
-        } else if (engine === "deepl") {
+        if (engine === "deepl") {
           translatedMaskedList = await this.translateViaDeepLBatch(
             batch.maskedTexts,
             targetCode,
@@ -890,6 +1006,296 @@ class BilingualReaderManager {
     };
   }
 
+  // ── Geometry-First Single-Page PDF Extraction & Segmentation ─────────────
+
+  private resolvePdfAttachmentItem(
+    item: Zotero.Item,
+    explicitAttachmentKey?: string,
+    libraryID?: number,
+  ): Zotero.Item | null {
+    try {
+      if (explicitAttachmentKey && typeof Zotero !== "undefined") {
+        const libId = libraryID ?? item.libraryID ?? Zotero.Libraries.userLibraryID;
+        const att = Zotero.Items.getByLibraryAndKey(libId, explicitAttachmentKey);
+        if (att && !att.deleted && att.isAttachment?.()) {
+          const mime = String(att.attachmentContentType ?? "").toLowerCase();
+          if (att.isPDFAttachment?.() || mime === "application/pdf") {
+            return att;
+          }
+        }
+      }
+      if (item.isAttachment?.()) {
+        const mime = String(item.attachmentContentType ?? "").toLowerCase();
+        return item.isPDFAttachment?.() || mime === "application/pdf" ? item : null;
+      }
+      const attIds = item.getAttachments?.() ?? [];
+      for (const id of attIds) {
+        const att = Zotero.Items.get(id);
+        if (!att || att.deleted) continue;
+        const mime = String(att.attachmentContentType ?? "").toLowerCase();
+        if (att.isPDFAttachment?.() || mime === "application/pdf") {
+          return att;
+        }
+      }
+    } catch {
+      // Fall back to extractPaperBundle
+    }
+    return null;
+  }
+
+  private async getOrOpenUnpdfDoc(
+    win: Window,
+    attachment: Zotero.Item,
+  ): Promise<CachedUnpdfHandle | null> {
+    const attKey = attachment.key;
+    const raw = await readPdfAttachmentBytes(attKey, attachment.libraryID);
+    if (!raw?.bytes?.byteLength) return null;
+
+    const existing = this.unpdfCache.get(attKey);
+    if (existing && (raw.mtimeMs === undefined || existing.mtimeMs === raw.mtimeMs)) {
+      existing.lastUsedAt = Date.now();
+      return existing;
+    }
+    if (existing) {
+      this.unpdfCache.delete(attKey);
+      void destroyUnpdfDocument(existing.doc).catch(() => {});
+    }
+
+    // Evict least-recently-used handle if cache full
+    if (this.unpdfCache.size >= MAX_UNPDF_DOC_CACHE) {
+      let oldestKey: string | null = null;
+      let oldestTs = Number.POSITIVE_INFINITY;
+      for (const [k, h] of this.unpdfCache.entries()) {
+        if (h.lastUsedAt < oldestTs) {
+          oldestTs = h.lastUsedAt;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) {
+        const evicted = this.unpdfCache.get(oldestKey);
+        this.unpdfCache.delete(oldestKey);
+        if (evicted) void destroyUnpdfDocument(evicted.doc).catch(() => {});
+      }
+    }
+
+    const doc = await openUnpdfDocument(raw.bytes, win);
+    const numPages = Math.max(0, Number(doc.numPages ?? 0)) || undefined;
+    const handle: CachedUnpdfHandle = {
+      doc,
+      mtimeMs: raw.mtimeMs,
+      numPages,
+      lastUsedAt: Date.now(),
+    };
+    this.unpdfCache.set(attKey, handle);
+    return handle;
+  }
+
+  private async extractSegmentedPageFromOpenReader(
+    win: Window,
+    attachment: Zotero.Item,
+    pageNum: number,
+    signal?: AbortSignal,
+  ): Promise<{
+    paragraphs: SegmentedPdfParagraph[];
+    canonicalText: string;
+    totalPages?: number;
+    droppedGarbledLines?: number;
+  } | null> {
+    try {
+      // If Vision OCR cache exists for this page, prefer the clean OCR Markdown via text segmenter
+      const ocrRecord = await readCachedOcrForAttachment(attachment);
+      const ocrPage = ocrRecord?.pages?.[String(pageNum)];
+      if (ocrPage?.text?.trim()) {
+        const paragraphs = segmentPdfPageIntoParagraphs(ocrPage.text, pageNum);
+        if (paragraphs.length > 0) {
+          return {
+            paragraphs,
+            canonicalText: paragraphs.map((p) => `${p.kind}:${p.text}`).join("\n"),
+            totalPages: ocrRecord?.totalPages,
+          };
+        }
+      }
+
+      throwIfAborted(signal);
+
+      // Strategy 1 (Primary, Zero-Xray): Bundled `unpdf` (`pdfjs-dist` v5) running directly inside
+      // System Principal — guarantees full `transform`, `fontName`, AND `getOperatorList()` graphics
+      // geometry on every Zotero 7/8/9/10 release without cross-compartment Xray wrapper errors!
+      let spans: ReturnType<typeof clonePdfTextItems> = [];
+      let pageWidth = 612;
+      let pageHeight = 792;
+      let viewBox: [number, number, number, number] = [0, 0, 612, 792];
+      let rotate = 0;
+      let numPages: number | undefined;
+      let graphicPrimitives: ReturnType<typeof extractGraphicsForBilingualPage> = [];
+
+      try {
+        const unpdfHandle = await this.getOrOpenUnpdfDoc(win, attachment);
+        throwIfAborted(signal);
+        if (unpdfHandle && (!unpdfHandle.numPages || pageNum <= unpdfHandle.numPages)) {
+          numPages = unpdfHandle.numPages;
+          const uPage = (await unpdfHandle.doc.getPage(pageNum)) as unknown as {
+            rotate?: number;
+            view?: ArrayLike<number>;
+            getViewport?: (opts: { scale: number }) => {
+              width: number;
+              height: number;
+              viewBox?: ArrayLike<number>;
+            };
+            getTextContent: () => Promise<{ items?: ArrayLike<unknown> }>;
+            getOperatorList?: () => Promise<{
+              fnArray: ArrayLike<number>;
+              argsArray: ArrayLike<unknown>;
+            }>;
+          };
+          throwIfAborted(signal);
+          const tc = await uPage.getTextContent();
+          throwIfAborted(signal);
+          spans = clonePdfTextItems(tc?.items);
+          const vp = typeof uPage.getViewport === "function" ? uPage.getViewport({ scale: 1 }) : null;
+          if (vp && Number.isFinite(vp.width) && Number.isFinite(vp.height) && vp.width > 10 && vp.height > 10) {
+            pageWidth = vp.width;
+            pageHeight = vp.height;
+            if (vp.viewBox && vp.viewBox.length >= 4) {
+              viewBox = [
+                Number(vp.viewBox[0]),
+                Number(vp.viewBox[1]),
+                Number(vp.viewBox[2]),
+                Number(vp.viewBox[3]),
+              ];
+            } else {
+              viewBox = [0, 0, vp.width, vp.height];
+            }
+          } else {
+            const dims = readPdfPageDimensions(uPage as unknown as PdfJsPageProxyLike);
+            pageWidth = dims.width;
+            pageHeight = dims.height;
+            viewBox = dims.viewBox;
+          }
+          rotate = typeof uPage.rotate === "number" ? uPage.rotate : 0;
+
+          if (spans.length > 0 && typeof uPage.getOperatorList === "function") {
+            try {
+              const opList = await uPage.getOperatorList();
+              graphicPrimitives = extractGraphicsForBilingualPage(
+                opList,
+                pageWidth,
+                pageHeight,
+                viewBox,
+                rotate,
+              );
+            } catch {
+              // Caption-anchored exclusion still protects figure labels
+            }
+          }
+        }
+      } catch (unpdfErr) {
+        if (signal?.aborted) throw unpdfErr;
+        logger.debug(`BilingualReader unpdf extraction fell back to open Reader: ${formatZoteroError(unpdfErr)}`);
+      }
+
+      // Strategy 2 (Fallback): Live open Zotero PDF.js reader with Xray `.wrappedJSObject` unwrap
+      if (spans.length === 0) {
+        const openReader = findReaderForAttachment(win, attachment.id);
+        if (openReader) {
+          const pdfApp = getReaderPdfViewerApp(openReader);
+          const viewerWin = getReaderPdfViewerWindow(openReader);
+          let pdfDoc = getReaderPdfDocument(openReader);
+          if (!pdfDoc && pdfApp?.pdfLoadingTask?.promise) {
+            const loaded = await Promise.race([
+              pdfApp.pdfLoadingTask.promise,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+            ]);
+            if (loaded && typeof loaded.getPage === "function") {
+              pdfDoc = loaded;
+            }
+          }
+          throwIfAborted(signal);
+          const pageView = pdfApp?.pdfViewer?._pages?.[pageNum - 1];
+          numPages =
+            numPages ??
+            (Math.max(0, Number(pdfDoc?.numPages ?? 0) || Number(pdfApp?.pagesCount ?? 0)) ||
+              undefined);
+
+          let rawPage: PdfJsPageProxyLike | null = null;
+          if (pdfDoc && typeof pdfDoc.getPage === "function" && (!numPages || pageNum <= numPages)) {
+            try {
+              rawPage = await pdfDoc.getPage(pageNum);
+            } catch {
+              rawPage = null;
+            }
+          }
+          const unwrapPage = (p: PdfJsPageProxyLike | null | undefined): PdfJsPageProxyLike | null => {
+            if (!p) return null;
+            if (typeof p.getTextContent === "function") return p;
+            const unwrapped = (p as unknown as { wrappedJSObject?: PdfJsPageProxyLike }).wrappedJSObject;
+            return unwrapped && typeof unwrapped.getTextContent === "function" ? unwrapped : null;
+          };
+          const pageObj = unwrapPage(rawPage) ?? unwrapPage(pageView?.pdfPage);
+          if (pageObj) {
+            const tc = await pageObj.getTextContent();
+            throwIfAborted(signal);
+            spans = clonePdfTextItems(tc?.items);
+            const dims = readPdfPageDimensions(pageObj, viewerWin, pageView);
+            pageWidth = dims.width;
+            pageHeight = dims.height;
+            viewBox = dims.viewBox;
+            rotate = typeof pageObj.rotate === "number" ? pageObj.rotate : 0;
+            if (spans.length > 0 && typeof pageObj.getOperatorList === "function") {
+              try {
+                const opList = await pageObj.getOperatorList();
+                graphicPrimitives = extractGraphicsForBilingualPage(
+                  opList,
+                  pageWidth,
+                  pageHeight,
+                  viewBox,
+                  rotate,
+                );
+              } catch {
+                // Non-fatal
+              }
+            }
+          }
+        }
+      }
+
+      if (spans.length === 0) return null;
+      throwIfAborted(signal);
+
+      const analyzed = analyzePdfPageFromGeometry({
+        spans,
+        pageWidth,
+        pageHeight,
+        viewBox,
+        rotate,
+        graphicPrimitives,
+        pageNumber: pageNum,
+      });
+      if (analyzed.paragraphs.length === 0) {
+        if (analyzed.droppedGarbledLines >= 4) {
+          return {
+            paragraphs: [],
+            canonicalText: "",
+            totalPages: numPages,
+            droppedGarbledLines: analyzed.droppedGarbledLines,
+          };
+        }
+        return null;
+      }
+
+      return {
+        paragraphs: analyzed.paragraphs,
+        canonicalText: analyzed.paragraphs.map((p) => `${p.kind}:${p.text}`).join("\n"),
+        totalPages: numPages,
+        droppedGarbledLines: analyzed.droppedGarbledLines,
+      };
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      logger.debug(`BilingualReader geometry extraction fell back to text bundle: ${formatZoteroError(err)}`);
+      return null;
+    }
+  }
+
   // ── Core Translate Page Entry Point (FR-37.1, FR-37.2, FR-37.3) ──────────
 
   public async translatePage(params: {
@@ -929,7 +1335,7 @@ class BilingualReaderManager {
       const config = this.getConfig();
       const persona = parseResearchPersonaPref(getPref("researchPersona", ""));
       const resolvedLang = resolveBilingualTargetLanguage({
-        explicitTargetLang: params.targetLang,
+        explicitTargetLang: params.targetLang || config.targetLang,
         persona,
         uiLocale: params.uiLocale,
       });
@@ -1012,35 +1418,83 @@ class BilingualReaderManager {
       const effectiveEngine = policy.effectiveEngine;
       const pageNum = Math.max(1, Math.floor(params.pageNumber));
 
-      // Extract ONLY the requested single page cleanly & cooperatively
-      const bundle = await extractPaperBundle(win, target.item, pageNum, [pageNum], {
-        skipPdf2Md: true,
-        maxPages: 1,
-        signal: ctrl.signal,
-      });
-      throwIfAborted(ctrl.signal);
+      // Prefer exact single-page PDF.js geometry segmentation (column-aware, running header/footer
+      // stripping, diagram label exclusion, strict caption isolation, zero-parskip indent breaks)
+      const pdfAttachment = this.resolvePdfAttachmentItem(
+        target.item,
+        target.attachmentKey,
+        target.libraryID,
+      );
+      let effectiveAttKey = pdfAttachment?.key || target.attachmentKey;
+      let totalPages = target.totalPages;
+      let paragraphs: SegmentedPdfParagraph[] = [];
+      let hashInputText = "";
 
-      if (bundle.extractionSource === "metadata") {
+      let droppedGarbledOnlyPage = false;
+      if (pdfAttachment) {
+        const geo = await this.extractSegmentedPageFromOpenReader(
+          win,
+          pdfAttachment,
+          pageNum,
+          ctrl.signal,
+        );
+        if (geo && geo.paragraphs.length > 0) {
+          paragraphs = geo.paragraphs;
+          hashInputText = geo.canonicalText;
+          totalPages = geo.totalPages ?? totalPages;
+        } else if (geo && (geo.droppedGarbledLines ?? 0) >= 4) {
+          droppedGarbledOnlyPage = true;
+        }
+      }
+
+      if (droppedGarbledOnlyPage && paragraphs.length === 0) {
         return {
           ok: false,
-          error:
-            "This PDF has no extractable text layer. Run Vision OCR first if this is a scanned PDF.",
+          error: `Page ${pageNum} has a garbled PDF font encoding (broken ToUnicode CMap). Run Vision OCR first for clean text & translation.`,
         };
       }
 
-      const pageObj = bundle.pages.find((p) => p.pageNumber === pageNum) ?? null;
-      const rawPageText = pageObj?.text ?? "";
-      const effectiveAttKey = bundle.attachmentKey || target.attachmentKey;
-      const totalPages = bundle.totalPages || target.totalPages;
+      // Graceful fallback when PDF is not open in PDF.js (or EPUB / Zotero fulltext cache)
+      if (paragraphs.length === 0) {
+        const bundle = await extractPaperBundle(win, target.item, pageNum, [pageNum], {
+          skipPdf2Md: true,
+          maxPages: 1,
+          signal: ctrl.signal,
+        });
+        throwIfAborted(ctrl.signal);
 
-      if (!rawPageText.trim()) {
+        if (bundle.extractionSource === "metadata") {
+          return {
+            ok: false,
+            error:
+              "This PDF has no extractable text layer. Run Vision OCR first if this is a scanned PDF.",
+          };
+        }
+
+        const pageObj = bundle.pages.find((p) => p.pageNumber === pageNum) ?? null;
+        const rawPageText = pageObj?.text ?? "";
+        effectiveAttKey = bundle.attachmentKey || effectiveAttKey;
+        totalPages = bundle.totalPages || totalPages;
+
+        if (!rawPageText.trim()) {
+          return {
+            ok: false,
+            error: `Page ${pageNum} contains no extractable text layer. Run Vision OCR first if this is a scanned PDF.`,
+          };
+        }
+
+        paragraphs = segmentPdfPageIntoParagraphs(rawPageText, pageNum);
+        hashInputText = paragraphs.map((p) => `${p.kind}:${p.text}`).join("\n") || rawPageText;
+      }
+
+      if (paragraphs.length === 0) {
         return {
           ok: false,
-          error: `Page ${pageNum} contains no extractable text layer. Run Vision OCR first if this is a scanned PDF.`,
+          error: `No translatable paragraphs found on page ${pageNum}.`,
         };
       }
 
-      const textHash = computePageTextHash(rawPageText);
+      const textHash = computePageTextHash(hashInputText);
       const cache = await this.loadCacheFile(effectiveAttKey);
       const cacheKey = buildBilingualCacheEntryKey(
         pageNum,
@@ -1100,14 +1554,6 @@ class BilingualReaderManager {
             fromCache: true,
             cachedPageNumbers: cachedNums,
           },
-        };
-      }
-
-      const paragraphs = segmentPdfPageIntoParagraphs(rawPageText, pageNum);
-      if (paragraphs.length === 0) {
-        return {
-          ok: false,
-          error: `No translatable paragraphs found on page ${pageNum}.`,
         };
       }
 

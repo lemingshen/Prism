@@ -52,7 +52,7 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/sort-collections` | 歸入分類資料夾（Sort Papers into Collections） | 推薦最適合的現有 Zotero 分類資料夾、附上分類理由並建立歸檔建議 |
 | `/tidy-up` | 稽核與清理中繼資料／標籤（Audit & Clean Metadata/Tags） | 檢查缺失 DOI、期刊會議、摘要、雜亂標籤及未分類項目（明確保留 `Extra` 中的 Better BibTeX `Citation Key:`／`tex.*` 行） |
 
-### 研究探索與極速直答（2 項技能 + 7 項內建工具指令）
+### 研究探索與極速直答（2 項技能 + 11 項內建工具指令）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
@@ -66,9 +66,11 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/code-bridge` | 論文 ↔ 程式碼倉庫伴侶 *（內建工具指令）* | 自動發現官方 GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket 倉庫，將論文公式映射至精確源碼行號，並審計論文與程式碼的超參數差異（[論文 ↔ 程式碼倉庫伴侶指南](./code-bridge)） |
 | `/pulse` | 每週前沿動態（Field Pulse）*（內建工具指令）* | 開啟根據 1–5 個追蹤 Zotero 分類、引文追蹤與本機語意中心向量打造的零金鑰個人化新論文雷達（[每週前沿動態指南](./field-pulse)） |
 | `/canvas` | 空間研究白板（Research Canvas）*（內建工具指令）* | 開啟 60fps 無限二維白板，編排文獻、PDF 即時引文、圖表截圖、KaTeX 便條、語義箭頭、AI 自動聚類與 Obsidian `.canvas` 白板（[研究白板指南](./research-canvas)） |
+| `/deep-research` | 混合自主深度調研 *（內建工具指令）* | 啟動透明的「規劃 → 檢索 → 綜合」流程，結合 Zotero 文獻庫、OpenAlex 與 arXiv 生成結構化文獻綜述、方法比較或資助簡報（[深度調研指南](./deep-research)） |
+| `/bilingual-read` | 頁同步雙語 PDF 閱讀伴侶 *（內建工具指令）* | 開啟預設零 AI Token 消耗的頁同步雙語 PDF 翻譯工作區，支援幾何感知分段、KaTeX 公式保護與點擊段落定位 PDF（[雙語閱讀指南](./bilingual-read)） |
 
 :::tip 聚焦的 `/` 指令選單
-在對話輸入框或訊息編輯框中輸入 **`/`** 時，選單**僅顯示已啟用的研究技能（Skills）與外部 MCP 伺服器**，保持介面俐落清晰。內建工作台與功能指令（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`）仍可透過頂部 **`工作台 ▾`**、**`⌘K` / `Ctrl+K`** 指令面板、文獻庫右鍵 **`Prism Actions ▸`** 或直接輸入指令啟動。
+在對話輸入框或訊息編輯框中輸入 **`/`** 時，選單**僅顯示已啟用的研究技能（Skills）與外部 MCP 伺服器**，保持介面俐落清晰。內建工作台與功能指令（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`）仍可透過頂部 **`工作台 ▾`**、上下文欄膠囊、**`⌘K` / `Ctrl+K`** 指令面板、文獻庫右鍵 **`Prism Actions ▸`** 或直接輸入指令啟動。
 :::
 
 ## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案

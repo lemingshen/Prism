@@ -3,11 +3,19 @@ title: Hybrid Zotero + Web Autonomous Deep Research (/deep-research)
 description: Run multi-stage autonomous literature research that combines your private Zotero PDF library with OpenAlex, arXiv, Semantic Scholar, PubMed, and Crossref—complete with an editable sub-question plan, verifiable Evidence Ledger, clickable PDF page citations, 1-click batch import with Undo, academic exports, and fail-closed Privacy Guardrails.
 ---
 
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
 # Hybrid Zotero + Web Autonomous Deep Research (`/deep-research`)
 
 Commercial "Deep Research" tools cannot search inside your private multi-thousand-paper Zotero PDF library, cannot anchor claims to exact local PDF pages, and cannot run 100% locally on confidential collections. Conversely, single-turn RAG chats cannot autonomously iterate across dozens of papers and open-access databases to produce a structured, publication-grade survey.
 
 Prism's **Autonomous Deep Research (`/deep-research`)** bridges both worlds right inside Zotero—planning structured sub-questions, searching your local **Tier 1 + Tier 2 Semantic Index** alongside zero-key academic APIs, deep-reading top Zotero PDFs page-by-page, running a targeted gap-check pass, and synthesizing a rigorously cited report with 1-click batch import into Zotero.
+
+<DocScreenshot
+  name="deep-research"
+  title="Prism — Hybrid Zotero + Web Autonomous Deep Research (/deep-research)"
+  caption="Autonomous Deep Research inside Zotero launched from the top-bar Studios ▾ menu, rendering a Method Comparison Report across Library + Open Academic Web with 3-column KPIs (Zotero Papers · Web Papers · Evidence Items), interactive tabs (Report · Evidence Ledger · Discovered Papers with new-paper badge), clickable green Zotero PDF citation badges, inline web link chips, and copyable Markdown comparison tables."
+/>
 
 :::tip Fail-Closed Privacy Guardrail (`Zotero Library Only`)
 Whenever any scoped collection or matched paper triggers your **Local-Only Privacy Guardrails** (e.g., `unpublished`, `confidential`, or a protected collection), Prism automatically blocks **cloud LLMs** (offering a 1-click switch to your configured local LLM) and locks local LLM runs strictly to **`Zotero Library Only`**—disabling **all** outbound OpenAlex, arXiv, Semantic Scholar, PubMed, and Crossref queries before any network request can occur.

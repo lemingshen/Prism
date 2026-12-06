@@ -3,11 +3,19 @@ title: ハイブリッド Zotero + 学術 Web 自律ディープリサーチ (/d
 description: 非公開の Zotero PDF ライブラリと OpenAlex・arXiv・Semantic Scholar・PubMed・Crossref を横断する多段階の自律文献調査を実行。編集可能なリサーチ計画、エビデンス台帳、PDF ページジャンプ、Undo 付き一括インポート、学術エクスポート、フェイルクローズのプライバシーガードレールを搭載。
 ---
 
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
 # ハイブリッド Zotero + 学術 Web 自律ディープリサーチ（`/deep-research`）
 
 商用の「Deep Research」ツールは、手元の数千件に及ぶ非公開 Zotero PDF ライブラリを検索できず、記述をローカル PDF の正確なページに紐づけることも、機密プロジェクトで完全ローカル実行することもできません。一方、単発の RAG チャットでは数十本の論文とオープン学術 DB を自律的に反復調査し、論文水準のサーベイをまとめることは困難です。
 
 Prism の **自律ディープリサーチ（`/deep-research`）** は Zotero 内でこの課題を解決します。構造化されたサブクエスチョンを立案し、ローカルの **Tier 1 + Tier 2 セマンティックインデックス** と API キー不要の学術データベースを併用して検索、上位 Zotero PDF をページ単位で精読し、ギャップ補完ラウンドを経て、根拠付きレポートと Zotero への一括インポートを提供します。
+
+<DocScreenshot
+  name="deep-research"
+  title="Prism — ハイブリッド Zotero + 学術 Web 自律ディープリサーチ（/deep-research）"
+  caption="上部 Studios ▾ メニューから起動した自律ディープリサーチの手法比較レポート（ライブラリ + オープン学術 Web）。3 列 KPI（Zotero 論文・Web 論文・根拠アイテム）、3 タブ（レポート・エビデンス台帳・新規発見論文バッジ）、緑色の Zotero PDF 引用バッジ、インライン Web リンクチップ、コピー可能な比較表を表示。"
+/>
 
 :::tip フェイルクローズ型プライバシーガードレール（`Zotero ライブラリのみ`）
 指定コレクションまたはヒットした論文が **ローカル専用プライバシーガードレール**（`unpublished`・`confidential` タグや保護コレクション等）に該当する場合、Prism は **クラウド LLM を即座にブロック**（ローカル LLM へのワンクリック切替を提示）し、ローカル LLM 実行時も自動的に **`Zotero ライブラリのみ`** へロックして OpenAlex・arXiv・Semantic Scholar・PubMed・Crossref への外部通信を一切遮断します。
