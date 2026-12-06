@@ -1,3 +1,4 @@
+import { FEEDBACK_RECIPIENT_EMAIL } from "./feedback";
 import {
   createTranslator,
   getLocalizedTaskRoleMeta,
@@ -1067,6 +1068,32 @@ export function buildSettingsSearchCatalog({
         "support",
         "github issues",
         "diagnostics",
+      ],
+    },
+    {
+      id: "auto-error-reporting",
+      tab: "feedback",
+      anchorId: "auto-error-reporting",
+      kind: "setting",
+      title: tr("feedback.autoErrorTitle"),
+      description: tr("feedback.autoErrorDesc", { email: FEEDBACK_RECIPIENT_EMAIL }),
+      tabLabel: tabLabels.feedback,
+      keywords: [
+        "error",
+        "error reporting",
+        "auto error",
+        "crash",
+        "crash report",
+        "bug",
+        "diagnostics",
+        "google script",
+        "privacy",
+        "telemetry",
+        "错误报告",
+        "自动上报",
+        "錯誤回報",
+        "エラー報告",
+        "오류 보고",
       ],
     },
   ];

@@ -21,6 +21,14 @@ Inside Zotero, open **Prism Settings → Feedback** to submit feedback with auto
 - **Automatic Secret Scrubbing:** All feedback text and subjects pass through Prism's local secret redactor (`sk-*`, `AIza*`, `ghp_*`, `tvly-*`, `Bearer` tokens, auth headers, and URL credentials are automatically scrubbed before sending or copying).
 - **Direct Delivery + Fallbacks:** Supports direct HTTPS submission (with 1-click **`Mail App`**, **`Gmail Web`**, **`Copy Feedback`**, **`GitHub Issues`**, and 1-click recipient copy fallbacks).
 
+## Automatic Anonymous Error Reporting
+
+Under **Prism Settings → Feedback → Automatic Error Reporting**, Prism automatically detects unhandled plugin exceptions, Preact UI render errors, compute-worker faults, and host error logs, scrubs all private information locally, and delivers concise deduplicated crash reports to **`james.leming.shen@gmail.com`** via Prism's HTTPS Google Apps Script relay:
+
+- **Zero Private User Information:** Before anything leaves your machine, Prism strips all API keys, Bearer/JWT tokens, email addresses, OS usernames & local file paths, Zotero profile names, private/custom URLs, IP addresses, UUIDs, Zotero item/collection keys, filenames, paper titles, and long quoted text — sending only sanitized exception types, scrubbed messages/stack frames, and the 6 anonymous environment fields.
+- **Anti-Spam & Noise Filtering:** Ignores unrelated Zotero/other-plugin errors, user cancellations (`AbortError`), offline states, and user API-key/quota errors; batches bursts over 3 seconds and applies 30-minute per-fingerprint deduplication and session rate caps.
+- **Full Transparency & Control:** Inspect any captured scrubbed error entries live inside **Prism Settings → Feedback → Preview captured error log**, or disable automatic error reporting anytime with a single toggle.
+
 ## Support Prism
 
 <SupportCard lang="en" compact />

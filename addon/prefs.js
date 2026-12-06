@@ -21,6 +21,7 @@ pref("extensions.zotero.prism.starterPrompts", "[]");
 pref("extensions.zotero.prism.monthlySpendAlertUsd", "0");
 pref("extensions.zotero.prism.privacyGuard", "{}");
 pref("extensions.zotero.prism.autoCheckUpdates", true);
+pref("extensions.zotero.prism.autoErrorReporting", true);
 pref("extensions.zotero.prism.lastUpdateCheckAt", "0");
 pref("extensions.zotero.prism.cachedLatestVersion", "");
 pref("extensions.zotero.prism.cachedUpdateUrl", "");

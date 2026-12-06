@@ -1,6 +1,9 @@
 import { render } from "preact";
 import { GraphApp } from "./GraphApp";
+import { installUiErrorTrap, PrismErrorBoundary } from "./installUiErrorTrap";
 import "./styles.css";
+
+installUiErrorTrap("graph");
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately
 const stylesheetLink = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');
@@ -13,5 +16,10 @@ if (stylesheetLink) {
 
 const container = document.getElementById("prism-graph-root");
 if (container) {
-  render(<GraphApp />, container);
+  render(
+    <PrismErrorBoundary surface="graph">
+      <GraphApp />
+    </PrismErrorBoundary>,
+    container,
+  );
 }

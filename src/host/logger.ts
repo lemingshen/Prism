@@ -36,6 +36,13 @@ function formatArgs(args: unknown[]): string {
     .join(" ");
 }
 
+type LoggerErrorListener = (error: unknown, context?: string) => void;
+let loggerErrorListener: LoggerErrorListener | null = null;
+
+export function setLoggerErrorListener(listener: LoggerErrorListener | null): void {
+  loggerErrorListener = listener;
+}
+
 export const logger = {
   debug(...args: unknown[]): void {
     const message = `[${PLUGIN_NAME}] ${formatArgs(args)}`;
@@ -53,6 +60,13 @@ export const logger = {
       Zotero.logError(new Error(`${prefix}${details}`));
     } else if (typeof console !== "undefined") {
       console.error(`${prefix}${details}`);
+    }
+    if (loggerErrorListener) {
+      try {
+        loggerErrorListener(error, context);
+      } catch {
+        // Never break host logging if the error listener throws
+      }
     }
   },
 };

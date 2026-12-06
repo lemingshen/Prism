@@ -29,6 +29,7 @@ declare namespace _ZoteroTypes {
       "monthlySpendAlertUsd": string;
       "privacyGuard": string;
       "autoCheckUpdates": boolean;
+      "autoErrorReporting": boolean;
       "lastUpdateCheckAt": string;
       "cachedLatestVersion": string;
       "cachedUpdateUrl": string;

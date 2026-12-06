@@ -1399,6 +1399,31 @@ export function SettingsApp(): JSX.Element {
                   void navigator.clipboard.writeText(text).catch(() => {});
                 }
               }}
+              onToggleAutoErrorReporting={(enabled) => {
+                setFeedbackMeta((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        autoErrorReporting: {
+                          enabled,
+                          endpointConfigured:
+                            prev.autoErrorReporting?.endpointConfigured ??
+                            prev.directSendConfigured,
+                          recipientEmail:
+                            prev.autoErrorReporting?.recipientEmail ?? prev.recipientEmail,
+                          sentCount: prev.autoErrorReporting?.sentCount ?? 0,
+                          lastSentAt: prev.autoErrorReporting?.lastSentAt,
+                          recentEntries: prev.autoErrorReporting?.recentEntries ?? [],
+                        },
+                      }
+                    : prev,
+                );
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:setAutoErrorReporting",
+                  enabled,
+                });
+              }}
             />
           ) : activeTab === "usage" ? (
             <SpendPrivacySettings

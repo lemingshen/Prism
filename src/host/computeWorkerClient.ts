@@ -16,6 +16,7 @@ import {
   type ComputeWorkerRequest,
   type ComputeWorkerResponse,
 } from "../worker/computeWorker";
+import { errorReporterHost } from "./errorReporterHost";
 import { logger } from "./logger";
 
 interface WorkerLike {
@@ -92,6 +93,17 @@ class ComputeWorkerClient {
 
       worker.onerror = (err) => {
         logger.debug(`Prism ChromeWorker error; falling back to async execution: ${String(err)}`);
+        const errObj = err as { message?: unknown; filename?: unknown; lineno?: unknown } | null;
+        const msg =
+          typeof errObj?.message === "string" && errObj.message.trim()
+            ? errObj.message
+            : String(err);
+        errorReporterHost.captureError({
+          source: "worker",
+          name: "ChromeWorkerError",
+          message: msg,
+          context: "Prism compute ChromeWorker runtime error",
+        });
         this.workerUnavailable = true;
         // Fulfill all in-flight jobs via synchronous fallback instead of rejecting active searches
         const inflight = Array.from(this.pending.entries());

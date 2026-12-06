@@ -24,6 +24,7 @@ import {
 import type { FetchLike } from "../core/providers/client";
 import { redactSecrets } from "../core/redact";
 import type {
+  AutoErrorReportingSnapshot,
   FeedbackDiagnostics,
   FeedbackEndpointConfig,
   FeedbackMetaSnapshot,
@@ -51,6 +52,7 @@ export function buildFeedbackMetaSnapshot(options: {
   uiLocale: string;
   zoteroLocale: string;
   activeProviderCategory?: string;
+  autoErrorReporting?: AutoErrorReportingSnapshot;
 }): FeedbackMetaSnapshot {
   const zoteroVersion =
     typeof Zotero !== "undefined" && typeof Zotero.version === "string" && Zotero.version.trim()
@@ -86,6 +88,7 @@ export function buildFeedbackMetaSnapshot(options: {
     directSendConfigured,
     directSendProvider,
     diagnostics,
+    autoErrorReporting: options.autoErrorReporting,
   };
 }
 

@@ -328,7 +328,8 @@
 | **Vision OCR Text Layer & Cache** | Embedded selectable text layer inside the PDF + local Markdown cache (`prism-cache/ocr/`) | 🌗 Embedded PDF text syncs with PDF; cache stays local |
 | **Semantic Index & Citation Graph Cache** | Local Zotero Profile (`prism-cache/`, 7-day graph TTL) | ❌ Device-local only |
 | **Usage & Spend Ledger** | Local Zotero Profile (metadata only — zero prompt/paper text) | ❌ Device-local only |
-| **Telemetry / Analytics** | None — Prism has zero backend servers | ❌ Never collected |
+| **Automatic Error Reports** | Scrubbed runtime exceptions sent via HTTPS Apps Script relay to developer email (toggleable in **Settings → Feedback**; zero keys, paths, emails, prompts, or library data) | ❌ Never synced or stored in Zotero |
+| **Usage Analytics / Tracking** | None — zero tracking cookies, usage analytics, or user accounts | ❌ Never collected |
 
 ---
 

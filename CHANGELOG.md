@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-06
+
+### Added
+- **Automatic Anonymous Error Reporting:**
+  - Automatically detects Prism host errors (`logger.error`), Prism-originated unhandled Zotero main-window exceptions/rejections, compute ChromeWorker faults, and UI window runtime/Preact render errors across all 9 UI surfaces (`sidebar`, `settings`, `history`, `extraction`, `graph`, `slides`, `benchmark`, `field-pulse`, `canvas`) with a graceful recovery Error Boundary.
+  - **Strict Local Privacy Scrubbing:** Strips API keys, Bearer/Basic/JWT tokens, emails, OS usernames & local file paths, cloud-drive folders, Zotero profile names, private/custom URLs, IP addresses, UUIDs, Zotero item/collection keys, filenames, paper titles, and quoted free text locally before transmission — sending only scrubbed exception details, actionable `chrome://prism/...` stack frames, and the 6 anonymous environment fields to `james.leming.shen@gmail.com` via Prism's HTTPS Google Apps Script relay.
+  - **Smart Deduplication, Noise Filtering & User Control:** Filters out unrelated Zotero/plugin errors, user cancellations (`AbortError`), offline states, and API-key/quota errors; batches bursts over `3 s` with `30 min` per-fingerprint deduplication and session rate caps; adds an **Automatic Error Reporting** toggle, session counter, and collapsible **`Preview captured error log`** viewer inside **Prism Settings → Feedback** (localized across all 6 UI languages and documented across all 5 docs locales).
+
 ## [2.0.0] - 2026-12-06
 
 ### Added

@@ -1,6 +1,7 @@
 import "katex/dist/katex.min.css";
 import { render } from "preact";
 import { App } from "./App";
+import { installUiErrorTrap, PrismErrorBoundary } from "./installUiErrorTrap";
 import { UpdatePromptApp } from "./UpdatePromptApp";
 import { VisualPreviewApp } from "./VisualPreviewApp";
 import "./styles.css";
@@ -20,12 +21,30 @@ if (stylesheetLink) {
 const updatePromptContainer = document.getElementById("prism-update-prompt-root");
 const previewContainer = document.getElementById("prism-preview-root");
 if (updatePromptContainer) {
-  render(<UpdatePromptApp />, updatePromptContainer);
+  installUiErrorTrap("update-prompt");
+  render(
+    <PrismErrorBoundary surface="update-prompt">
+      <UpdatePromptApp />
+    </PrismErrorBoundary>,
+    updatePromptContainer,
+  );
 } else if (previewContainer) {
-  render(<VisualPreviewApp />, previewContainer);
+  installUiErrorTrap("visual-preview");
+  render(
+    <PrismErrorBoundary surface="visual-preview">
+      <VisualPreviewApp />
+    </PrismErrorBoundary>,
+    previewContainer,
+  );
 } else {
   const container = document.getElementById("prism-root");
   if (container) {
-    render(<App />, container);
+    installUiErrorTrap("sidebar");
+    render(
+      <PrismErrorBoundary surface="sidebar">
+        <App />
+      </PrismErrorBoundary>,
+      container,
+    );
   }
 }

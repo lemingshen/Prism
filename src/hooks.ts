@@ -1,6 +1,7 @@
 import type { BootstrapInfo } from "./addon";
 import { PLUGIN_ID, PLUGIN_NAME } from "./core/config";
 import { combineAnnotationTextAndComment } from "./core/dropParser";
+import { isPrismOwnedWindowError } from "./core/errorReporter";
 import {
   resolveUiLocale,
   sanitizeUiLocalePreference,
@@ -28,6 +29,7 @@ import {
   PRISM_WORKSPACE_TAG,
 } from "./host/chatStore";
 import { computeWorkerClient } from "./host/computeWorkerClient";
+import { errorReporterHost } from "./host/errorReporterHost";
 import { extractionManager } from "./host/extractionManager";
 import { fieldPulseManager } from "./host/fieldPulseManager";
 import { itemPaneBriefSection } from "./host/itemPaneBriefSection";
@@ -532,6 +534,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
 
   const pluginID = info.id || PLUGIN_ID;
   addon.data.info = info;
+  errorReporterHost.init();
   logger.debug(`Starting ${PLUGIN_NAME} v${info.version} (${__env__})`);
 
   try {
@@ -1611,6 +1614,51 @@ async function onMainWindowLoad(win: Window): Promise<void> {
 
   ensurePdfJsSandboxGlobals(win);
 
+  // Capture unhandled Prism-originated runtime errors on the Zotero main window
+  // (strictly filtered to Prism bundles so unrelated Zotero/plugin errors are ignored)
+  const onWinError = (event: ErrorEvent) => {
+    try {
+      const errObj = event.error instanceof Error ? event.error : null;
+      const filename = typeof event.filename === "string" ? event.filename : "";
+      const stack = errObj?.stack ?? "";
+      const message = errObj?.message || event.message || "";
+      if (!isPrismOwnedWindowError(filename, stack, message)) return;
+      errorReporterHost.captureError({
+        source: "host-window",
+        name: errObj?.name || "Error",
+        message,
+        stack: stack || (filename ? `${filename}:${event.lineno ?? 0}:${event.colno ?? 0}` : undefined),
+        context: "Unhandled Zotero main window error",
+      });
+    } catch {
+      // Never break Zotero window error propagation
+    }
+  };
+  const onWinUnhandledRejection = (event: PromiseRejectionEvent) => {
+    try {
+      const reason = event.reason;
+      const errObj = reason instanceof Error ? reason : null;
+      const stack = errObj?.stack ?? "";
+      const message = errObj?.message ?? (typeof reason === "string" ? reason : "");
+      if (!isPrismOwnedWindowError("", stack, message)) return;
+      errorReporterHost.captureError({
+        source: "host-window",
+        name: errObj?.name || "UnhandledRejection",
+        message: message || String(reason ?? "Unhandled promise rejection"),
+        stack: stack || undefined,
+        context: "Unhandled Zotero main window promise rejection",
+      });
+    } catch {
+      // Never break Zotero rejection propagation
+    }
+  };
+  win.addEventListener("error", onWinError);
+  win.addEventListener("unhandledrejection", onWinUnhandledRejection);
+  addon.registerWindowCleanup(win, () => {
+    win.removeEventListener("error", onWinError);
+    win.removeEventListener("unhandledrejection", onWinUnhandledRejection);
+  });
+
   try {
     const xulWin = win as Window & {
       MozXULElement?: { insertFTLIfNeeded?: (ftl: string) => void };
@@ -1675,6 +1723,7 @@ function onShutdown(): void {
   itemPaneBriefSection.unregister();
   addon.data.itemPaneBriefSectionId = null;
   paperBriefManager.destroy();
+  errorReporterHost.destroy();
 
   for (const entry of addon.data.readerEventHandlers) {
     try {

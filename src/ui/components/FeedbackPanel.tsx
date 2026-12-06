@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
+import { formatRecentErrorsPreview } from "../../core/errorReporter";
 import {
   buildFeedbackGitHubIssueUrl,
   buildFeedbackGmailUrl,
@@ -32,6 +33,7 @@ interface FeedbackPanelProps {
   onOpenMailto: (mailtoUrl: string) => void;
   onOpenExternalUrl: (url: string) => void;
   onCopyText: (text: string) => void;
+  onToggleAutoErrorReporting: (enabled: boolean) => void;
 }
 
 const CATEGORY_LABEL_KEYS: Record<FeedbackCategory, I18nKey> = {
@@ -50,6 +52,7 @@ export function FeedbackPanel({
   onOpenMailto,
   onOpenExternalUrl,
   onCopyText,
+  onToggleAutoErrorReporting,
 }: FeedbackPanelProps): JSX.Element {
   const { t } = useI18n();
   const [category, setCategory] = useState<FeedbackCategory>("general");
@@ -59,12 +62,24 @@ export function FeedbackPanel({
   const [replyEmail, setReplyEmail] = useState("");
   const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
   const [showDiagnosticsPreview, setShowDiagnosticsPreview] = useState(false);
+  const [showCapturedErrors, setShowCapturedErrors] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [copiedRecipient, setCopiedRecipient] = useState(false);
 
   const recipientEmail = meta?.recipientEmail || FEEDBACK_RECIPIENT_EMAIL;
   const directSendConfigured = Boolean(meta?.directSendConfigured);
+  const autoErrorState = meta?.autoErrorReporting;
+  const autoErrorEnabled = autoErrorState ? autoErrorState.enabled : true;
+  const autoErrorEndpointReady = autoErrorState
+    ? autoErrorState.endpointConfigured
+    : directSendConfigured;
+  const autoErrorSentCount = autoErrorState?.sentCount ?? 0;
+  const recentCapturedErrors = autoErrorState?.recentEntries ?? [];
+  const recentErrorsText = useMemo(
+    () => formatRecentErrorsPreview(recentCapturedErrors),
+    [recentCapturedErrors],
+  );
 
   // Reset draft cleanly after a confirmed direct HTTPS submission
   useEffect(() => {
@@ -443,6 +458,69 @@ export function FeedbackPanel({
             </div>
           </div>
         </form>
+      </div>
+
+      <div class="prism-settings-section" data-setting-id="auto-error-reporting">
+        <div class="prism-section-label">{t("feedback.autoErrorSectionTitle")}</div>
+        <div class="prism-appearance-card prism-feedback-card">
+          <label class="prism-switch-row">
+            <span class="prism-switch-copy">
+              <span class="prism-switch-title">{t("feedback.autoErrorTitle")}</span>
+              <span class="prism-switch-desc">
+                {t("feedback.autoErrorDesc", { email: recipientEmail })}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              class="prism-switch"
+              checked={autoErrorEnabled}
+              onChange={(e) =>
+                onToggleAutoErrorReporting((e.currentTarget as HTMLInputElement).checked)
+              }
+            />
+          </label>
+
+          <div class="prism-feedback-auto-status-row">
+            <span
+              class={`prism-key-pill ${
+                autoErrorEnabled && autoErrorEndpointReady ? "is-saved" : ""
+              }`}
+            >
+              {!autoErrorEnabled
+                ? t("feedback.autoErrorStatusPaused")
+                : autoErrorEndpointReady
+                  ? t("feedback.autoErrorStatusActive")
+                  : t("feedback.autoErrorStatusLocalOnly")}
+            </span>
+            <span class="prism-field-hint">
+              {t("feedback.autoErrorSessionCount", { count: String(autoErrorSentCount) })}
+            </span>
+          </div>
+
+          <div class="prism-feedback-privacy-note">
+            <ShieldCheckIcon size={13} class="prism-prefs-trust-icon" />
+            <span>{t("feedback.autoErrorPrivacyNote")}</span>
+          </div>
+
+          {recentCapturedErrors.length > 0 && (
+            <div class="prism-feedback-diag-preview-wrap">
+              <button
+                type="button"
+                class="prism-inline-link"
+                onClick={() => setShowCapturedErrors((v) => !v)}
+              >
+                {showCapturedErrors
+                  ? t("feedback.autoErrorHideLog")
+                  : t("feedback.autoErrorShowLog", {
+                      count: String(recentCapturedErrors.length),
+                    })}
+              </button>
+              {showCapturedErrors && (
+                <pre class="prism-feedback-diag-pre">{recentErrorsText}</pre>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

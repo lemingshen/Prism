@@ -1,8 +1,11 @@
 import "katex/dist/katex.min.css";
 import { render } from "preact";
 import { CanvasApp } from "./CanvasApp";
+import { installUiErrorTrap, PrismErrorBoundary } from "./installUiErrorTrap";
 import "./styles.css";
 import "./canvas.css";
+
+installUiErrorTrap("canvas");
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately
 const stylesheetLink = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');
@@ -15,5 +18,10 @@ if (stylesheetLink) {
 
 const container = document.getElementById("prism-canvas-root");
 if (container) {
-  render(<CanvasApp />, container);
+  render(
+    <PrismErrorBoundary surface="canvas">
+      <CanvasApp />
+    </PrismErrorBoundary>,
+    container,
+  );
 }

@@ -12720,6 +12720,59 @@ div[data-type="block-math"].Tiptap-mathematics-render {
   gap: 6px;
 }
 
+.prism-feedback-auto-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Global UI Error Boundary Fallback */
+.prism-error-boundary-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 20px;
+  box-sizing: border-box;
+  background: var(--prism-bg);
+  color: var(--prism-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.prism-error-boundary-card {
+  max-width: 420px;
+  width: 100%;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-error-boundary-title {
+  font-size: calc(14px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-text);
+}
+
+.prism-error-boundary-desc {
+  font-size: calc(12px * var(--prism-ui-scale));
+  line-height: 1.5;
+  color: var(--prism-text-secondary);
+  word-break: break-word;
+}
+
+.prism-error-boundary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 /* Settings Window Global Search */
 .prism-prefs-search-wrap {
   position: relative;

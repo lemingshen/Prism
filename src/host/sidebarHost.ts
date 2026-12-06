@@ -261,6 +261,7 @@ import {
 import { citationGraphManager } from "./citationGraphManager";
 import { contradictionRadarManager } from "./contradictionRadarManager";
 import { detectReadingContext } from "./contextDetector";
+import { errorReporterHost } from "./errorReporterHost";
 import { extractionManager } from "./extractionManager";
 import {
   buildFeedbackMetaSnapshot,
@@ -748,6 +749,12 @@ export class SidebarHost {
       observePref("privacyGuard", () => this.broadcastProviders()),
       observePref("agentApprovalPolicy", () => this.broadcastProviders()),
       observePref("autoCheckUpdates", () => this.broadcastProviders()),
+      observePref("autoErrorReporting", () => this.broadcastProviders()),
+      errorReporterHost.subscribe(() => {
+        if (this.getSettingsWindow()) {
+          this.broadcastProviders();
+        }
+      }),
       observePref("hasCompletedTour", () => this.broadcastProviders()),
       observePref("toggleShortcut", () => {
         this.refreshSidenavTooltips();
@@ -5576,6 +5583,17 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:setAutoErrorReporting": {
+          errorReporterHost.setEnabled(Boolean(data.enabled));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:reportError": {
+          if (data.report && typeof data.report === "object") {
+            errorReporterHost.captureError(data.report);
+          }
+          break;
+        }
         case "ui:copyText": {
           this.copyText(data.text);
           break;
@@ -10395,6 +10413,7 @@ export class SidebarHost {
           uiLocale: this.getUiLocale(),
           monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
           autoCheckUpdates: updateCheckerHost.isAutoCheckEnabled(),
+          autoErrorReporting: errorReporterHost.isEnabled(),
         },
         researchPersona: this.getResearchPersona(),
         starterPrompts: this.getStarterPrompts(),
@@ -10576,6 +10595,9 @@ export class SidebarHost {
       if (typeof backup.preferences.autoCheckUpdates === "boolean") {
         setPref("autoCheckUpdates", backup.preferences.autoCheckUpdates);
       }
+      if (typeof backup.preferences.autoErrorReporting === "boolean") {
+        errorReporterHost.setEnabled(backup.preferences.autoErrorReporting);
+      }
       if (backup.privacyGuard) {
         savePrivacyGuardConfig(backup.privacyGuard);
       }
@@ -10687,6 +10709,17 @@ export class SidebarHost {
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
       spendDashboard: usageLedgerManager.getSnapshotSync(),
       updateState: updateCheckerHost.getState(Zotero.Prism?.data.info?.version ?? "1.0.0"),
+      feedbackMeta: buildFeedbackMetaSnapshot({
+        prismVersion: Zotero.Prism?.data.info?.version ?? "2.0.0",
+        platform: detectPlatform(),
+        uiLocale: resolveUiLocale(this.getUiLocale(), this.getZoteroLocale()),
+        zoteroLocale: this.getZoteroLocale(),
+        activeProviderCategory: (() => {
+          const pid = providerStore.getActiveProviderId();
+          return pid ? providerStore.getProfile(pid)?.category : undefined;
+        })(),
+        autoErrorReporting: errorReporterHost.getSnapshot(),
+      }),
       hasCompletedTour: getPref<boolean>("hasCompletedTour", false),
       toggleShortcut: this.getToggleShortcut(),
       pinnedModels: this.getPinnedModels(),
@@ -11556,6 +11589,7 @@ export class SidebarHost {
       uiLocale: resolveUiLocale(this.getUiLocale(), this.getZoteroLocale()),
       zoteroLocale: this.getZoteroLocale(),
       activeProviderCategory: activeProvForMeta?.category,
+      autoErrorReporting: errorReporterHost.getSnapshot(),
     });
     this.postToWindow(targetWin, {
       channel: BRIDGE_CHANNEL,

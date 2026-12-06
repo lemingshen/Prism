@@ -287,6 +287,7 @@ export interface PrismSettingsBackup {
     uiLocale: UiLocalePreference;
     monthlySpendAlertUsd?: number;
     autoCheckUpdates?: boolean;
+    autoErrorReporting?: boolean;
   };
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
@@ -400,6 +401,7 @@ export function buildSecretFreeSettingsBackup(
       uiLocale: sanitizeUiLocalePreference(input.preferences.uiLocale),
       monthlySpendAlertUsd: clampMonthlySpendAlertUsd(input.preferences.monthlySpendAlertUsd),
       autoCheckUpdates: Boolean(input.preferences.autoCheckUpdates),
+      autoErrorReporting: input.preferences.autoErrorReporting !== false,
     },
     researchPersona: sanitizeResearchPersonaConfig(input.researchPersona),
     starterPrompts: sanitizeStarterPrompts(input.starterPrompts),
@@ -551,6 +553,7 @@ export function parseSettingsBackup(
         uiLocale: sanitizeUiLocalePreference(rawPrefs.uiLocale),
         monthlySpendAlertUsd: clampMonthlySpendAlertUsd(rawPrefs.monthlySpendAlertUsd),
         autoCheckUpdates: rawPrefs.autoCheckUpdates === true,
+        autoErrorReporting: rawPrefs.autoErrorReporting !== false,
       },
       researchPersona: sanitizeResearchPersonaConfig(obj.researchPersona),
       starterPrompts: sanitizeStarterPrompts(obj.starterPrompts),

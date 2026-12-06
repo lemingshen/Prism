@@ -348,6 +348,49 @@ export interface FeedbackEndpointConfig {
   endpointUrl?: string;
 }
 
+export interface AutoErrorReportEndpointConfig extends FeedbackEndpointConfig {
+  errorReportEndpointUrl?: string;
+}
+
+export type ErrorReportSource =
+  | "host-logger"
+  | "host-window"
+  | "ui-error"
+  | "ui-rejection"
+  | "ui-render"
+  | "worker";
+
+export interface AutoErrorReportInput {
+  source: ErrorReportSource;
+  uiSurface?: string;
+  name?: string;
+  message: string;
+  stack?: string;
+  context?: string;
+  occurredAt?: number;
+}
+
+export interface SanitizedErrorReportEntry {
+  fingerprint: string;
+  source: ErrorReportSource;
+  uiSurface?: string;
+  name: string;
+  message: string;
+  context?: string;
+  stack?: string;
+  occurredAt: number;
+  occurrences: number;
+}
+
+export interface AutoErrorReportingSnapshot {
+  enabled: boolean;
+  endpointConfigured: boolean;
+  recipientEmail: string;
+  sentCount: number;
+  lastSentAt?: number;
+  recentEntries: SanitizedErrorReportEntry[];
+}
+
 export interface FeedbackSubmitInput {
   category: FeedbackCategory;
   subject?: string;
@@ -362,6 +405,7 @@ export interface FeedbackMetaSnapshot {
   directSendConfigured: boolean;
   directSendProvider?: "web3forms" | "formspree" | "custom";
   diagnostics: FeedbackDiagnostics;
+  autoErrorReporting?: AutoErrorReportingSnapshot;
 }
 
 export interface FeedbackSubmitResult {
@@ -5262,6 +5306,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:openUrl"; url: string }
     | { type: "ui:openMailto"; url: string }
     | { type: "ui:submitFeedback"; input: FeedbackSubmitInput }
+    | { type: "ui:setAutoErrorReporting"; enabled: boolean }
+    | { type: "ui:reportError"; report: AutoErrorReportInput }
     | { type: "ui:setTourCompleted"; completed: boolean }
     | { type: "ui:requestLaunchTour"; mode?: "welcome" | "tour" }
     | { type: "ui:copyText"; text: string }

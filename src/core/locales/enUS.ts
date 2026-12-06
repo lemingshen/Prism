@@ -1534,6 +1534,18 @@ export const EN_US = {
     "Opened your email app addressed to {email}. If it didn't open, use Gmail Web or Copy Feedback below.",
   "feedback.sendFailedFallback":
     "Could not send directly ({error}). Use Mail App, Gmail Web, or Copy Feedback below so nothing is lost.",
+  "feedback.autoErrorSectionTitle": "Automatic Error Reporting",
+  "feedback.autoErrorTitle": "Automatically report plugin errors",
+  "feedback.autoErrorDesc":
+    "When a runtime error is detected in Prism, send a scrubbed, anonymous error report to {email} so bugs can be fixed quickly.",
+  "feedback.autoErrorStatusActive": "Active · Google Apps Script",
+  "feedback.autoErrorStatusPaused": "Paused",
+  "feedback.autoErrorStatusLocalOnly": "Local Log Only (No Endpoint Configured)",
+  "feedback.autoErrorSessionCount": "{count} report(s) sent this session",
+  "feedback.autoErrorPrivacyNote":
+    "Zero private user data: API keys, emails, local file paths, Zotero item keys, paper titles, prompts, and private URLs are stripped locally before sending.",
+  "feedback.autoErrorShowLog": "Preview captured error log ({count})",
+  "feedback.autoErrorHideLog": "Hide error log",
 
   // Per-Operation Agent Approval Policy (Read & Write)
   "settings.agentApprovalSection": "Agent Operation Permissions",
