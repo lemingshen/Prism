@@ -33,6 +33,8 @@ const VALID_KINDS = new Set<LibraryActionKind>([
   "benchmark_explorer",
   "audit_numbers",
   "toy_repro",
+  "code_bridge",
+  "deep_research",
 ]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
@@ -484,6 +486,50 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
       "ko-KR": "",
     },
   },
+  {
+    id: "builtin-action-code-bridge",
+    kind: "code_bridge",
+    selectionScope: "single",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Explore Official Code Repo",
+      "en-GB": "Explore Official Code Repo",
+      "zh-CN": "探索官方代码仓库 (/code-bridge)",
+      "zh-HK": "探索官方程式碼倉庫 (/code-bridge)",
+      "ja-JP": "公式コードリポジトリを解析",
+      "ko-KR": "공식 코드 저장소 탐색 (/code-bridge)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-deep-research",
+    kind: "deep_research",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Run Deep Research (/deep-research)",
+      "en-GB": "Run Deep Research (/deep-research)",
+      "zh-CN": "启动深度调研 (/deep-research)",
+      "zh-HK": "啟動深度調研 (/deep-research)",
+      "ja-JP": "ディープリサーチを実行 (/deep-research)",
+      "ko-KR": "딥 리서치 실행 (/deep-research)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
 ];
 
 export function getDefaultLibraryActions(locale: ResolvedUiLocale = "en-US"): LibraryContextAction[] {
@@ -523,7 +569,9 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     kind === "slides_studio" ||
     kind === "benchmark_explorer" ||
     kind === "audit_numbers" ||
-    kind === "toy_repro"
+    kind === "toy_repro" ||
+    kind === "code_bridge" ||
+    kind === "deep_research"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

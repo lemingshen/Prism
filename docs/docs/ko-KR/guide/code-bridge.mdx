@@ -1,0 +1,57 @@
+---
+title: 논문 ↔ 코드 저장소 컴패니언 (/code-bridge)
+description: 논문의 공식 GitHub·GitLab·Hugging Face·Codeberg·Bitbucket 저장소를 (Zotero 메타데이터에 URL이 없어도) 자동으로 탐지하고 PDF 수식·알고리즘을 정확한 소스 줄 번호에 매핑하며, 논문과 코드의 하이퍼파라미터 불일치 및 재현성을 Zotero 안에서 바로 감사합니다.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 논문 ↔ 코드 저장소 컴패니언 (`/code-bridge`)
+
+대부분의 머신러닝·로보틱스·바이오인포매틱스·시스템 논문은 공식 **GitHub, GitLab, Hugging Face, Codeberg 또는 Bitbucket** 저장소를 제공하지만, 구현 세부사항이 논문에서 누락되거나 `config.yaml`과 다를 뿐만 아니라 저장소 URL이 Zotero의 `URL`/`Extra`/`Abstract` 필드가 아닌 PDF 하이퍼링크(`\href{...}{Code}`)나 프로젝트 페이지에만 숨겨져 있는 경우가 많습니다.
+
+Prism의 **논문 ↔ 코드 저장소 컴패니언(`/code-bridge`)**은 공개 저장소에 대해 **API 키 없이** Zotero 사이드바 안에서 논문 PDF와 공식 소스 코드를 직접 연결해 줍니다.
+
+<DocScreenshot
+  name="code-bridge"
+  title="Prism — 논문 ↔ 코드 저장소 컴패니언 (/code-bridge)"
+  caption="Zotero 사이드바 안의 인터랙티브 Code Bridge 카드. 자동 감지된 컨텍스트 바 ‘코드 저장소’ 배지, 스타·라이선스·24시간 캐시 상태, 클릭 필터링 가능한 3열 하이퍼파라미터 감사 KPI(불일치 · 논문 미기재 · 일치), 4개 탭(수식 매핑 · 하이퍼파라미터 감사 · 코드 탐색기 · 재현성), [p. N] PDF 점프 및 정확한 원격 #L 줄 링크를 제공합니다."
+/>
+
+:::tip 페일-클로즈드 로컬 전용 프라이버시 가드레일
+현재 논문이 **로컬 전용 프라이버시 가드레일**(예: `unpublished`, `confidential` 태그 또는 보호된 컬렉션)에 해당하면 Prism은 **클라우드 LLM 호출**과 **외부 저장소·프로젝트 페이지·학술 DB 탐지 요청**을 모두 사전에 차단합니다. 차단 카드 안에 로컬 Python/YAML 코드를 붙여넣으면 로컬 LLM(Ollama / LM Studio)으로 100% 오프라인 감사를 실행할 수 있습니다.
+:::
+
+## 1. 실행 방법
+
+| 진입점 | 사용 방법 |
+| --- | --- |
+| **컨텍스트 바 자동 `코드 저장소` 배지** | Zotero의 `URL`·`Extra`·초록에 링크가 없어도 하위 노트·연결 URL 첨부, PDF 클릭 가능 링크 주석(`\href{...}{Code}`), PDF 본문 및 (비보호 논문의) 프로젝트 페이지·Hugging Face Papers / arXiv를 백그라운드로 탐지해 사이드바 상단에 **`코드 저장소`** 배지를 자동으로 표시합니다. |
+| **채팅 슬래시 명령** | 사이드바 입력창에 **`/code-bridge`**를 입력합니다. 저장소 URL이나 집중 항목을 함께 지정할 수 있습니다(예: `/code-bridge https://github.com/owner/repo Eq. (5)`). |
+| **라이브러리 우클릭** | Zotero 라이브러리에서 논문 우클릭 → **`Prism Actions ▸ 공식 코드 저장소 탐색 (/code-bridge)`**. |
+| **명령 팔레트** | **`⌘K`** / **`Ctrl+K`** → **논문 ↔ 코드 브리지**. |
+| **카드 원클릭 연계** | **X-Ray 렌즈 카드**의 **`코드에서 찾기`** 또는 **수식·표 감사 카드**의 **`공식 코드 탐색`** 버튼으로 즉시 전환할 수 있습니다. |
+
+## 2. 1단계 — 공식 저장소 탐지 및 24시간 로컬 캐시
+
+1. **다층 로컬 우선 공식 저장소 탐지:**
+   - **로컬 탐지 (100% 오프라인, 항상 실행):** 사용자 지정 URL, Zotero 메타데이터(`URL` / `Extra` / `Abstract`), 하위 노트 및 URL 첨부, **PDF 하이퍼링크 주석**(PDF.js `getAnnotations()`, 리더 `.annotationLayer`, 원본 PDF 바이트 `/URI (...)`·16진수 URI 스캔으로 `[Code]`나 `here` 뒤에 숨겨진 링크까지 복원), PDF 본문 전체(2단 줄바꿈·커닝 공백 복원, **GitHub·GitLab(하위 그룹 포함)·Hugging Face / `hf.co`·Codeberg·Bitbucket** 지원).
+   - **무키 온라인 폴백 (로컬에서 못 찾고 비보호 논문인 경우에만 실행):** 논문의 **프로젝트 페이지**(`*.github.io/...`, `Project page:`) HTML에서 공식 코드 링크를 추출하고, **Hugging Face Papers API**, **arXiv API**(`<arxiv:comment>`), **OpenAlex**, 그리고 arXiv ID/제목 검증을 거친 **GitHub 저장소 검색**을 순차 확인합니다. 범용 프레임워크(`pytorch/pytorch`, `numpy/numpy` 등)는 자동 제외됩니다.
+2. **멀티 플랫폼 우선순위 트리 인덱싱:** API 키 없이 **GitHub, GitLab, Hugging Face, Codeberg, Bitbucket** 파일 트리를 가져와 바이너리와 락파일을 건너뛰고 `README.md`, 의존성 매니페스트, 설정 파일, 핵심 알고리즘 소스를 토큰 예산 내에서 우선 읽습니다.
+3. **24시간 로컬 디스크 캐시:** 가져온 저장소 스냅샷은 기기 로컬 `<ZoteroProfile>/prism-cache/code-bridge/`에 24시간 캐시됩니다(동기화되지 않음). 카드 하단의 **`실시간 새로고침`**으로 캐시를 건너뛰고 최신 파일을 다시 불러올 수 있습니다.
+
+## 3. 2단계 — 인터랙티브 Code Bridge 카드
+
+실행 결과는 다중 기기 동기화를 지원하는 **Code Bridge 카드**로 저장되며, 클릭 필터링 가능한 **3열 하이퍼파라미터 KPI**(`불일치` · `논문 미기재` · `일치`)와 4개 탭을 제공합니다.
+
+- **수식 매핑 (`Mappings`):** `Eq. (3)`, `Eq. (5)`, `Algorithm 1` 및 핵심 모듈을 내장 오프라인 `highlight.js` 구문 강조가 적용된 검증 줄 번호 스니펫에 연결합니다. 클릭 가능한 **`[p. N]`** PDF 점프, GitHub/HF 정확한 줄 링크(`path/to/file.py#L42-L88`), 구현 세부사항 노트, **`추가 질문`**, **`파일 보기`**, **`토이 재현 (.ipynb)`** 연계를 제공합니다.
+- **하이퍼파라미터 감사 (`Hyperparam Audit`):** **결정론적 YAML/JSON/Python 설정 파서**(`1 × 10^{-4}`, `1e-4`, `0.0001` 과학적 표기 정규화 및 정확한 줄 번호 추출)와 LLM 분석을 결합해 **`불일치`**(예: 논문 p.6은 `lr = 1e-4`인데 `configs/default.yaml#L14`는 `3e-4`), **`논문 미기재`**(`grad_clip`, `ema_decay`, `label_smoothing` 등), **`일치`** 항목을 분류합니다.
+- **코드 탐색기 (`Code Explorer`):** 인덱싱된 핵심 저장소 파일을 파일명 검색과 함께 오프라인으로 탐색하고, 복사·원격 열기·**`이 파일 질문`**을 바로 실행할 수 있습니다.
+- **재현성 (`Repro`):** 재현성 판정(`재현 준비 완료` / `부분 재현 가능` / `불완전한 공개`), 추정 GPU/VRAM 요구사항, 핵심 의존성, 복사 가능한 실행 명령어, 누락된 아티팩트(체크포인트/데이터셋), 재현 관련 Open GitHub Issues를 한눈에 정리합니다.
+
+## 4. 선택 사항: GitHub 개인 액세스 토큰 (PAT)
+
+공개 GitHub, GitLab, Hugging Face, Codeberg, Bitbucket 저장소는 키 없이 바로 작동합니다(GitHub 비인증 제한: 시간당 60회). 다수의 GitHub 저장소를 감사하거나 비공개 GitHub 저장소를 분석하려면:
+
+1. **Prism 설정 → MCP 및 웹 → 논문 ↔ 코드 브리지 (`/code-bridge`)**로 이동합니다.
+2. 읽기 전용 GitHub PAT(`ghp_…` 또는 `github_pat_…`)를 붙여넣고 **저장**을 클릭합니다.
+3. 토큰은 Zotero의 OS 로그인 관리자(`Services.logins`)에 로컬 암호화 저장되며(동기화·백업·로그 기록 없음) GitHub API 제한이 **시간당 5,000회**로 상향됩니다.

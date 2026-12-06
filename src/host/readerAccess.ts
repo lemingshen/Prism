@@ -24,11 +24,19 @@ export interface PdfJsTextItemRaw {
   height?: number;
 }
 
+export interface PdfJsAnnotationRaw {
+  subtype?: string;
+  url?: string;
+  unsafeUrl?: string;
+  title?: string;
+}
+
 export interface PdfJsPageProxyLike {
   view?: ArrayLike<number>;
   rotate?: number;
   getViewport?: (opts: { scale: number }) => { width: number; height: number; viewBox?: ArrayLike<number> };
   getTextContent: () => Promise<{ items?: ArrayLike<PdfJsTextItemRaw | undefined> }>;
+  getAnnotations?: () => Promise<ArrayLike<PdfJsAnnotationRaw | undefined>>;
   render?: (params: Record<string, unknown>) => { promise: Promise<unknown> };
 }
 

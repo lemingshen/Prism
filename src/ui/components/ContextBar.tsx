@@ -12,6 +12,7 @@ import {
   CloseIcon,
   FileTextIcon,
   FolderIcon,
+  GitBranchIcon,
   GlobeIcon,
   ImageIcon,
   NoteIcon,
@@ -38,6 +39,7 @@ interface ScopeHeaderProps {
   onClearOcrCache?: () => void;
   onExportOcrToNote?: () => void;
   onEmbedOcrTextLayer?: () => void;
+  onLaunchCodeBridge?: (repoUrl: string) => void;
 }
 
 export function ScopeHeader({
@@ -52,6 +54,7 @@ export function ScopeHeader({
   onClearOcrCache,
   onExportOcrToNote,
   onEmbedOcrTextLayer,
+  onLaunchCodeBridge,
 }: ScopeHeaderProps): JSX.Element {
   const tr = createTranslator(locale);
   const [ocrMenuOpen, setOcrMenuOpen] = useState(false);
@@ -82,9 +85,11 @@ export function ScopeHeader({
   const showOcrBadge = Boolean(
     hasPaper && ocrStatus && ocrStatus.itemKey === context.itemKey && ocrStatus.cachedPageCount > 0,
   );
+  const detectedCodeRepo = hasPaper ? (context.detectedCodeRepo ?? null) : null;
+  const showCodeRepoPill = Boolean(detectedCodeRepo && onLaunchCodeBridge);
 
   const renderPersonaBadges = () => {
-    if (!showPersonaPill && !showLangPill && !showOcrBadge) {
+    if (!showPersonaPill && !showLangPill && !showOcrBadge && !showCodeRepoPill) {
       return null;
     }
     const ocrModelLabel = ocrStatus?.providerName
@@ -99,6 +104,17 @@ export function ScopeHeader({
       : "";
     return (
       <span class="prism-scope-badges">
+        {showCodeRepoPill && detectedCodeRepo && onLaunchCodeBridge && (
+          <button
+            type="button"
+            class="prism-code-repo-pill"
+            title={tr("codeBridge.detectedPillTooltip", { repo: detectedCodeRepo.label })}
+            onClick={() => onLaunchCodeBridge(detectedCodeRepo.url)}
+          >
+            <GitBranchIcon size={10} />
+            <span>{tr("codeBridge.detectedPill")}</span>
+          </button>
+        )}
         {showOcrBadge && ocrStatus && (
           <span ref={ocrWrapRef} class="prism-ocr-badge-wrap">
             <button

@@ -1586,6 +1586,137 @@ select {
   opacity: 0.6;
 }
 
+/* Inline External Web Source Link-Chain Icon Chip (visually distinct from green numbered Zotero PDF chips) */
+.prism-web-source-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(18px * var(--prism-ui-scale));
+  height: calc(18px * var(--prism-ui-scale));
+  margin: 0 2px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-hover);
+  color: var(--prism-text-secondary);
+  cursor: pointer;
+  user-select: none;
+  vertical-align: -3px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 110ms ease;
+}
+
+.prism-web-source-chip::before {
+  content: "";
+  display: block;
+  width: calc(11px * var(--prism-ui-scale));
+  height: calc(11px * var(--prism-ui-scale));
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.5 9.5a3.2 3.2 0 0 0 4.5.1l1.8-1.8a3.2 3.2 0 0 0-4.5-4.5L7.3 4.3'/%3E%3Cpath d='M9.5 6.5a3.2 3.2 0 0 0-4.5-.1L3.2 8.2a3.2 3.2 0 0 0 4.5 4.5l1-1'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.5 9.5a3.2 3.2 0 0 0 4.5.1l1.8-1.8a3.2 3.2 0 0 0-4.5-4.5L7.3 4.3'/%3E%3Cpath d='M9.5 6.5a3.2 3.2 0 0 0-4.5-.1L3.2 8.2a3.2 3.2 0 0 0 4.5 4.5l1-1'/%3E%3C/svg%3E");
+}
+
+.prism-web-source-chip:hover,
+.prism-web-source-chip:focus-visible {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+  outline: none;
+  transform: translateY(-0.5px);
+}
+
+:root[data-color-scheme="dark"] .prism-web-source-chip {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+:root[data-color-scheme="dark"] .prism-web-source-chip:hover,
+:root[data-color-scheme="dark"] .prism-web-source-chip:focus-visible {
+  background: rgba(96, 165, 250, 0.2);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-web-source-chip {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.72);
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-web-source-chip:hover,
+  :root:not([data-color-scheme="light"]) .prism-web-source-chip:focus-visible {
+    background: rgba(96, 165, 250, 0.2);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #93c5fd;
+  }
+}
+
+.prism-web-source-pop-domain {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(11px * var(--prism-ui-scale));
+  font-weight: 650;
+  color: var(--prism-accent-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-web-source-pop-num {
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--prism-hover);
+  border: 1px solid var(--prism-border);
+  color: var(--prism-text-secondary);
+  flex-shrink: 0;
+}
+
+.prism-web-source-pop-title {
+  display: block;
+  font-size: calc(12px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-text);
+  line-height: 1.4;
+}
+
+.prism-web-source-pop-url {
+  display: block;
+  margin-top: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(10.2px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-web-source-pop-foot {
+  color: var(--prism-accent-text);
+}
+
+:root[data-color-scheme="dark"] .prism-web-source-pop-domain,
+:root[data-color-scheme="dark"] .prism-web-source-pop-foot {
+  color: #93c5fd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-web-source-pop-domain,
+  :root:not([data-color-scheme="light"]) .prism-web-source-pop-foot {
+    color: #93c5fd;
+  }
+}
+
 .prism-citation-popover {
   position: fixed;
   padding: 0;
@@ -3940,6 +4071,17 @@ select {
 .prism-md li.prism-md-source-item:hover,
 .prism-md-source-item:hover {
   background: var(--prism-hover);
+}
+
+.prism-md li.prism-md-source-item.is-highlighted,
+.prism-md-source-item.is-highlighted {
+  background: var(--prism-accent-soft);
+}
+
+.prism-md-source-item.is-highlighted .prism-md-source-num {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
 }
 
 .prism-md-source-num {

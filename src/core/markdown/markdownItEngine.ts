@@ -1,5 +1,6 @@
 import hljs from "highlight.js/lib/common";
 import MarkdownIt from "markdown-it";
+import { canonicalizeWebSourceUrl } from "../webSourceUrl";
 import type { CitationAnchor } from "../types";
 import { resolveEmojiShortcode } from "./inlineExtras";
 import { renderLatexWithKatex } from "./katexRenderer";
@@ -41,10 +42,20 @@ export interface RenderedCitationEntry {
   citation?: CitationAnchor;
 }
 
+export interface RenderedWebSourceEntry {
+  index: number;
+  href: string;
+  title: string;
+  host?: string;
+  /** Matching 1-based row number in the message's `SOURCES` block when present */
+  sourceNumber?: number;
+}
+
 export interface RenderedMarkdownDocument {
   html: string;
   codeBlocks: RenderedCodeBlockEntry[];
   citations: RenderedCitationEntry[];
+  webSources: RenderedWebSourceEntry[];
   tables: RenderedTableEntry[];
 }
 
@@ -123,6 +134,25 @@ function normalizeLooseGfmTables(markdown: string): string {
       ) {
         continue;
       }
+    }
+    if (!inFence && trimmed.startsWith("|") && line.includes("](")) {
+      // Escape unescaped pipes inside Markdown links on GFM table rows (e.g. `"BLOG | Samsung Research"`)
+      // so `markdown-it`'s table cell splitter never truncates links inside table cells.
+      out.push(
+        line.replace(
+          /\[([^\]\n]+)\]\(((?:https?:\/\/|zotero:\/\/)[^)\s]+)(?:\s+"([^"\n]*)")?\)/g,
+          (_full, label: string, url: string, title?: string) => {
+            const safeLabel = label.replace(/\\?\|/g, "\\|");
+            const safeUrl = url.replace(/\|/g, "%7C");
+            if (typeof title === "string") {
+              const safeTitle = title.replace(/\s*\|\s*/g, " · ");
+              return `[${safeLabel}](${safeUrl} "${safeTitle}")`;
+            }
+            return `[${safeLabel}](${safeUrl})`;
+          },
+        ),
+      );
+      continue;
     }
     out.push(line);
   }
@@ -1268,6 +1298,244 @@ function parseSourcesParagraph(inlineTok: MdToken): {
     state.tokens = out;
   });
 
+  // Compact inline web-source link labels rendered as distinct circular link-chain icon chips
+  // (e.g., `[↗](url)`, `[🔗](url)`, `[source](url)`, `[link](url)`, `[1](url)`, `[W1](url)`).
+  // Parenthesized domain-only citation links emitted by OpenAI Web Search (e.g.
+  // `([research.samsung.com](https://research.samsung.com/...))`, `([flower.ai](...))`) are also
+  // upgraded to circular link-chain icon chips with their parentheses unwrapped.
+  // Normal descriptive links like `[PACT-VLA](url)` remain standard underlined text links.
+  const INLINE_WEB_SOURCE_LABEL_RE =
+    /^(?:↗|🔗|🌐|source|src|link|web|ref|w\d{1,2}|s\d{1,2}|\d{1,2})$/i;
+
+  const isDomainOnlySourceLabel = (labelText: string, href: string): boolean => {
+    const cleanLabel = labelText
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, "")
+      .replace(/\/+$/, "");
+    if (!cleanLabel || /\s/.test(cleanLabel) || !cleanLabel.includes(".")) return false;
+    const host = extractSourceHost(href)?.toLowerCase();
+    if (!host) return false;
+    return cleanLabel === host || host.endsWith(`.${cleanLabel}`) || cleanLabel.endsWith(`.${host}`);
+  };
+
+  // Convert compact inline web-source links (and standalone `[W1]`/`[W2]` refs bound to a
+  // `SOURCES` block) into Gecko-sanitizer-safe `<span class="prism-web-source-chip ...">` chips.
+  md.core.ruler.after("prism_sources_list", "prism_web_source_chips", (state) => {
+    const env = (state.env ?? {}) as {
+      collectedWebSources?: RenderedWebSourceEntry[];
+    };
+    const collected = env.collectedWebSources;
+    if (!collected) return;
+
+    // 1. Index every source listed in any `prism_sources_block` so inline icon chips inherit
+    //    their full human title and matching 1-based `sourceNumber`.
+    const sourcesByCanonUrl = new Map<
+      string,
+      { title: string; href: string; host?: string; sourceNumber: number }
+    >();
+    const sourcesByNumber = new Map<
+      number,
+      { title: string; href: string; host?: string; sourceNumber: number }
+    >();
+    let runningSourceNum = 1;
+    for (const tok of state.tokens) {
+      if (tok.type !== "prism_sources_block") continue;
+      const links = (
+        tok.meta as { links?: Array<{ title: string; href: string; host?: string }> } | undefined
+      )?.links;
+      if (!links) continue;
+      for (const item of links) {
+        const entry = {
+          title: item.title,
+          href: item.href,
+          host: item.host ?? extractSourceHost(item.href),
+          sourceNumber: runningSourceNum,
+        };
+        sourcesByNumber.set(runningSourceNum, entry);
+        const canon = canonicalizeWebSourceUrl(item.href);
+        if (!sourcesByCanonUrl.has(canon)) {
+          sourcesByCanonUrl.set(canon, entry);
+        }
+        runningSourceNum += 1;
+      }
+    }
+
+    const pushWebSourceToken = (
+      target: MdToken[],
+      href: string,
+      rawTitle?: string,
+      explicitSourceNum?: number,
+    ) => {
+      const canon = canonicalizeWebSourceUrl(href);
+      // Deduplicate consecutive identical inline web-source chips separated only by whitespace
+      let lookBack = target.length - 1;
+      while (
+        lookBack >= 0 &&
+        target[lookBack]?.type === "text" &&
+        /^[\s,;]*$/.test(target[lookBack]!.content)
+      ) {
+        lookBack -= 1;
+      }
+      if (lookBack >= 0 && target[lookBack]?.type === "prism_web_source") {
+        const prevHref = String((target[lookBack]!.meta as { href?: string } | undefined)?.href ?? "");
+        if (prevHref && canonicalizeWebSourceUrl(prevHref) === canon) {
+          return;
+        }
+      }
+
+      const fromList = sourcesByCanonUrl.get(canon);
+      const host = fromList?.host ?? extractSourceHost(href);
+      const cleanedTitle = (rawTitle ?? "").replace(/\s+/g, " ").trim();
+      const title =
+        (cleanedTitle &&
+        !INLINE_WEB_SOURCE_LABEL_RE.test(cleanedTitle) &&
+        !isDomainOnlySourceLabel(cleanedTitle, href)
+          ? cleanedTitle
+          : "") ||
+        fromList?.title ||
+        host ||
+        href;
+      const sourceNumber = explicitSourceNum ?? fromList?.sourceNumber;
+      const entryIdx = collected.length;
+      collected.push({
+        index: entryIdx,
+        href,
+        title,
+        host,
+        sourceNumber,
+      });
+      const chipTok = new state.Token("prism_web_source", "span", 0);
+      chipTok.meta = {
+        index: entryIdx,
+        href,
+        title,
+        host,
+        sourceNumber,
+      };
+      target.push(chipTok);
+    };
+
+    // 2. Scan inline token streams and upgrade compact source links, parenthesized domain citations
+    //    `([domain.tld](url))`, and standalone `[W1]` markers.
+    for (const blockTok of state.tokens) {
+      if (blockTok.type !== "inline" || !blockTok.children || blockTok.children.length === 0) {
+        continue;
+      }
+      const children = blockTok.children;
+      const nextChildren: MdToken[] = [];
+      let changed = false;
+
+      for (let i = 0; i < children.length; i += 1) {
+        const tok = children[i]!;
+
+        // Pattern A: Compact Markdown link `[↗](https://... "Optional Title")`, `[source](url)`, `[1](url)`,
+        // OR parenthesized domain-only citation `([research.samsung.com](https://research.samsung.com/...))`
+        if (tok.type === "link_open") {
+          const href = String(tok.attrGet("href") ?? "").trim();
+          const titleAttr = String(tok.attrGet("title") ?? "").trim();
+          let closeIdx = i + 1;
+          const labelParts: string[] = [];
+          let simpleTextOnly = true;
+          while (closeIdx < children.length && children[closeIdx]?.type !== "link_close") {
+            const inner = children[closeIdx]!;
+            if (inner.type === "text" || inner.type === "code_inline") {
+              labelParts.push(inner.content);
+            } else {
+              simpleTextOnly = false;
+            }
+            closeIdx += 1;
+          }
+          const labelText = labelParts.join("").trim();
+          const prevOut = nextChildren[nextChildren.length - 1];
+          const nextIn = children[closeIdx + 1];
+          const isEnclosedInParens =
+            prevOut?.type === "text" &&
+            nextIn?.type === "text" &&
+            prevOut.content.endsWith("(") &&
+            nextIn.content.startsWith(")");
+          // Also handle comma/semicolon-separated domain citations inside parentheses: `([a.com](u1), [b.com](u2))`
+          const prevIsChipSep =
+            prevOut?.type === "text" &&
+            /^[,;]\s*$/.test(prevOut.content) &&
+            nextChildren[nextChildren.length - 2]?.type === "prism_web_source";
+          const isDomainCitation =
+            isDomainOnlySourceLabel(labelText, href) &&
+            (isEnclosedInParens ||
+              (prevOut?.type === "text" &&
+                prevOut.content.endsWith("(") &&
+                nextIn?.type === "text" &&
+                /^[,;]\s*$/.test(nextIn.content)) ||
+              (prevIsChipSep &&
+                nextIn?.type === "text" &&
+                (nextIn.content.startsWith(")") || /^[,;]\s*$/.test(nextIn.content))));
+
+          if (
+            simpleTextOnly &&
+            closeIdx < children.length &&
+            /^https?:\/\//i.test(href) &&
+            (INLINE_WEB_SOURCE_LABEL_RE.test(labelText) || isDomainCitation)
+          ) {
+            if (isEnclosedInParens && prevOut && nextIn) {
+              prevOut.content = prevOut.content.slice(0, -1);
+              nextIn.content = nextIn.content.slice(1);
+            } else if (isDomainCitation) {
+              if (prevOut?.type === "text" && prevOut.content.endsWith("(")) {
+                prevOut.content = prevOut.content.slice(0, -1);
+              } else if (prevIsChipSep && prevOut) {
+                prevOut.content = "";
+              }
+              if (nextIn?.type === "text" && nextIn.content.startsWith(")")) {
+                nextIn.content = nextIn.content.slice(1);
+              }
+            }
+            pushWebSourceToken(nextChildren, href, titleAttr || undefined);
+            changed = true;
+            i = closeIdx;
+            continue;
+          }
+        }
+
+        // Pattern B: Standalone `[W1]`, `[W2]` text refs when a `SOURCES` list exists in the document
+        if (tok.type === "text" && sourcesByNumber.size > 0 && /\[W\d{1,2}\]/i.test(tok.content)) {
+          const text = tok.content;
+          const re = /\[W(\d{1,2})\]/gi;
+          let lastPos = 0;
+          let matchedAny = false;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(text)) !== null) {
+            const num = Number(m[1]);
+            const resolved = sourcesByNumber.get(num);
+            if (!resolved) continue;
+            if (m.index > lastPos) {
+              const tTok = new state.Token("text", "", 0);
+              tTok.content = text.slice(lastPos, m.index);
+              nextChildren.push(tTok);
+            }
+            pushWebSourceToken(nextChildren, resolved.href, resolved.title, num);
+            lastPos = m.index + m[0].length;
+            matchedAny = true;
+            changed = true;
+          }
+          if (matchedAny) {
+            if (lastPos < text.length) {
+              const tailTok = new state.Token("text", "", 0);
+              tailTok.content = text.slice(lastPos);
+              nextChildren.push(tailTok);
+            }
+            continue;
+          }
+        }
+
+        nextChildren.push(tok);
+      }
+
+      if (changed) {
+        blockTok.children = nextChildren;
+      }
+    }
+  });
+
   // Custom renderers for KaTeX math, citations, task checkboxes, links, images, tables, and code blocks
   md.renderer.rules.prism_safe_html_inline = (tokens, idx, _options, env) => {
     const meta = (tokens[idx]?.meta ?? {}) as {
@@ -1314,6 +1582,26 @@ function parseSourcesParagraph(inlineTok: MdToken): {
     // privileged `chrome://` `innerHTML` sanitizer (`nsTreeSanitizer`, which drops form elements
     // like `<button>`/`<input>` and strips `data-*` attributes) never deletes inline citation chips!
     return `<span class="prism-citation-chip${groundedCls} prism-cit-idx-${citIdx}" data-prism-citation-idx="${citIdx}" role="button"${tabIdxAttr}${ariaAttr}>${escapeAttr(meta.label ?? "")}</span>`;
+  };
+
+  md.renderer.rules.prism_web_source = (tokens, idx) => {
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      index?: number;
+      href?: string;
+      title?: string;
+      host?: string;
+      sourceNumber?: number;
+    };
+    const wIdx = meta.index ?? 0;
+    const titleStr = meta.title || meta.host || meta.href || "Web Source";
+    const hostSuffix =
+      meta.host && meta.host.toLowerCase() !== titleStr.toLowerCase() ? ` (${meta.host})` : "";
+    const tooltip = `${titleStr}${hostSuffix}`;
+    const srcNumCls = meta.sourceNumber ? ` prism-wsrc-num-${meta.sourceNumber}` : "";
+    // Gecko chrome:// nsTreeSanitizer guardrail: emit a plain `<span>` with class-encoded index
+    // (zero `<button>`, `<input>`, or `<svg>` inside `innerHTML`); the link-chain icon is drawn
+    // via CSS `::before` mask-image and ARIA/dataset attributes are hydrated in `useLayoutEffect`.
+    return `<span class="prism-web-source-chip prism-wsrc-idx-${wIdx}${srcNumCls}" data-prism-wsrc-idx="${wIdx}" role="button" tabindex="0" title="${escapeAttr(tooltip)}" aria-label="${escapeAttr(tooltip)}"></span>`;
   };
 
   md.renderer.rules.prism_task_checkbox = (tokens, idx) => {
@@ -1451,7 +1739,7 @@ function parseSourcesParagraph(inlineTok: MdToken): {
           ? `<span class="prism-md-source-host">${escapeAttr(item.host!)}</span>`
           : "";
         return (
-          `<li class="prism-md-source-item">` +
+          `<li class="prism-md-source-item prism-md-src-num-${itemIdx + 1}">` +
           `<span class="prism-md-source-num" aria-hidden="true">${itemIdx + 1}</span>` +
           `<a class="prism-md-link prism-md-source-link" href="${safeHref}" data-prism-href="${safeHref}" title="${tooltip}">${safeTitle}</a>` +
           hostHtml +
@@ -1823,7 +2111,7 @@ export function renderMarkdownDocument(
   options?: RenderMarkdownOptions,
 ): RenderedMarkdownDocument {
   if (!markdown) {
-    return { html: "", codeBlocks: [], citations: [], tables: [] };
+    return { html: "", codeBlocks: [], citations: [], webSources: [], tables: [] };
   }
 
   const isStreaming = Boolean(options?.isStreaming);
@@ -1841,6 +2129,7 @@ export function renderMarkdownDocument(
   const normalized = normalizeLooseGfmTables(withoutFootnoteDefs);
   const collectedCodeBlocks: RenderedCodeBlockEntry[] = [];
   const collectedCitations: RenderedCitationEntry[] = [];
+  const collectedWebSources: RenderedWebSourceEntry[] = [];
   const collectedTables: RenderedTableEntry[] = [];
   const footnoteOrder: string[] = [];
   const { index: citationIndex, badgeNumbers: citationBadges } = buildCitationIndex(citations);
@@ -1850,6 +2139,7 @@ export function renderMarkdownDocument(
     citationBadges,
     collectedCodeBlocks,
     collectedCitations,
+    collectedWebSources,
     collectedTables,
     footnoteDefs,
     footnoteOrder,
@@ -1874,6 +2164,7 @@ export function renderMarkdownDocument(
     html,
     codeBlocks: collectedCodeBlocks,
     citations: collectedCitations,
+    webSources: collectedWebSources,
     tables: collectedTables,
   };
 

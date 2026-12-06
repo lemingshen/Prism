@@ -34,6 +34,8 @@ describe("libraryActions core engine", () => {
       "Highlights to Research Outline",
       "Audit Paper Math & Tables",
       "Toy Reproduction Lab (.ipynb)",
+      "Explore Official Code Repo",
+      "Run Deep Research (/deep-research)",
     ]);
 
     const auditNumbers = enUS.find((a) => a.id === "builtin-action-audit-numbers");
@@ -43,6 +45,14 @@ describe("libraryActions core engine", () => {
     const toyRepro = enUS.find((a) => a.id === "builtin-action-toy-repro");
     expect(toyRepro?.kind).toBe("toy_repro");
     expect(toyRepro?.selectionScope).toBe("single");
+
+    const codeBridge = enUS.find((a) => a.id === "builtin-action-code-bridge");
+    expect(codeBridge?.kind).toBe("code_bridge");
+    expect(codeBridge?.selectionScope).toBe("single");
+
+    const deepResearch = enUS.find((a) => a.id === "builtin-action-deep-research");
+    expect(deepResearch?.kind).toBe("deep_research");
+    expect(deepResearch?.selectionScope).toBe("any");
 
     const researchTable = enUS.find((a) => a.id === "builtin-action-research-table");
     expect(researchTable?.kind).toBe("extraction_matrix");

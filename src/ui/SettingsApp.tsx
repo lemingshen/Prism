@@ -1505,6 +1505,12 @@ export function SettingsApp(): JSX.Element {
               onOpenFieldPulse={() =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openFieldPulseWindow" })
               }
+              onSaveCodeBridgeToken={(token) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveCodeBridgeToken", token })
+              }
+              onClearCodeBridgeToken={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:clearCodeBridgeToken" })
+              }
               onSaveSkill={(skill) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })
               }

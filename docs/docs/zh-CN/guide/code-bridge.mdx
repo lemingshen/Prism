@@ -1,0 +1,57 @@
+---
+title: 论文 ↔ 代码仓库伴侣 (/code-bridge)
+description: 自动发现论文官方 GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket 仓库（即使 Zotero 元数据中未记录链接），将 PDF 公式与算法映射到精确源码行号，审计论文与代码的超参数差异，并在 Zotero 内评估可复现性。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 论文 ↔ 代码仓库伴侣（`/code-bridge`）
+
+绝大多数机器学习、机器人、生物信息、物理与系统论文都会附带官方 **GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket** 仓库，但论文往往省略关键实现细节或与 `config.yaml` 存在偏差，且仓库链接常常隐藏在 PDF 隐式超链接（`\href{...}{Code}`）、脚注或项目主页中，并未出现在 Zotero 的 `URL`/`Extra`/`Abstract` 字段里。
+
+Prism 的**论文 ↔ 代码仓库伴侣（`/code-bridge`）**直接在 Zotero 侧边栏中打通 PDF 与官方源码，且公开仓库**无需任何 API Key** 即可开箱使用。
+
+<DocScreenshot
+  name="code-bridge"
+  title="Prism — 论文 ↔ 代码仓库伴侣（/code-bridge）"
+  caption="Zotero 侧边栏中的交互式 Code Bridge 卡片，展示顶部自动检测的「代码仓库」快捷胶囊、仓库星标/协议/24h 缓存徽章、可点击筛选的 3 列超参数审计 KPI（存在差异 · 论文未记录 · 一致）、4 大交互分栏（公式映射 · 超参审计 · 代码浏览 · 可复现性）、可点击 [p. N] PDF 跳转与远端精确 #L 源码外链。"
+/>
+
+:::tip 本地隐私护栏（失效即阻断）
+当当前论文命中**本地隐私护栏**（如 `unpublished`、`confidential` 或受保护分类）时，Prism 会先于一切网络请求同时阻断**云端模型调用**与**外部仓库、项目主页及学术注册库发现请求**。您可直接在拦截卡片内粘贴本地 Python/YAML 代码，配合本地模型（Ollama / LM Studio）进行 100% 离线审计。
+:::
+
+## 1. 启动方式
+
+| 入口 | 说明 |
+| --- | --- |
+| **顶部上下文栏 `代码仓库` 快捷胶囊** | 即使 Zotero 的 `URL`、`Extra` 和摘要中没有任何代码链接，Prism 也会自动扫描子笔记与子链接附件、PDF 可点击超链接标注（`\href{...}{Code}`）、PDF 全文以及（非隐私论文的）项目主页与 Hugging Face Papers / arXiv，在上下文栏自动浮现 **`代码仓库`** 胶囊。 |
+| **对话斜杠指令** | 输入 **`/code-bridge`**，可选附带仓库链接或关注点，例如 `/code-bridge https://github.com/owner/repo Eq. (5)` 或 `/code-bridge Algorithm 1`。 |
+| **文献库右键菜单** | 右键选中任意论文 → **`Prism Actions ▸ 探索官方代码仓库 (/code-bridge)`**。 |
+| **快捷命令面板** | 按 **`⌘K`** / **`Ctrl+K`** → **论文 ↔ 代码伴侣**。 |
+| **卡片一键联动** | 在 **X-Ray 透视卡片**点击 **`在代码中定位`**，或在 **数学与表格核查卡片**点击 **`查看官方代码`**。 |
+
+## 2. 第一阶段：官方仓库发现与本地缓存
+
+1. **多层深度官方仓库发现：** 严格遵循「本地优先」级联策略：
+   - **纯本地（100% 离线，始终执行）：** 用户指定 URL、Zotero 元数据（`URL` / `Extra` / `Abstract`）、子笔记与子链接附件、**PDF 可点击超链接标注**（通过 PDF.js `getAnnotations()`、阅读器 `.annotationLayer` 以及原始 PDF `/URI (...)` 与十六进制字节扫描，精准找回隐藏在 `[Code]` / `here` 背后的真实链接）以及 PDF 全文（自动修复双栏断行与字符间距空格，全面支持 **GitHub、GitLab（含多级子组）、Hugging Face / `hf.co`、Codeberg 与 Bitbucket**）。
+   - **免密钥在线兜底（仅当本地未找到且非隐私保护论文时触发）：** 自动抓取论文**项目主页**（如 `*.github.io/...` 或 `Project page:` 链接）提取官方代码按钮，查询 **Hugging Face Papers API** 与 **arXiv API**（`<arxiv:comment>`），检查 **OpenAlex**，并按 arXiv ID / 标题执行经严格校验的 **GitHub 仓库检索**。通用第三方框架（`pytorch/pytorch`、`numpy/numpy`、`huggingface/transformers` 等）会自动排除，除非论文正是该框架的原始论文。
+2. **多平台目录树优先级索引：** 免 API Key 拉取 **GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket** 目录树，在严格 token 预算内优先拉取 `README.md`、依赖清单（`pyproject.toml` / `requirements.txt`）、超参数配置（`*.yaml` / `*.json`）及核心算法模块（`model*` / `loss*` / `train*` / `attention*`），跳过二进制权重与锁文件。
+3. **24 小时本地磁盘缓存：** 仓库快照仅缓存于本机 `<ZoteroProfile>/prism-cache/code-bridge/`（24 小时 TTL，不同步）。点击卡片底部 **`实时刷新`** 可跳过缓存重新拉取。
+
+## 3. 第二阶段：交互式代码伴侣卡片
+
+每次分析都会生成持久化（支持多端同步）的 **Code Bridge 卡片**，包含可点击筛选的 **3 列超参数 KPI 看板**（`存在差异` · `论文未记录` · `完全一致`）与 4 个交互分栏：
+
+- **公式映射（`Mappings`）：** 将 `Eq. (3)`、`Eq. (5)`、`Algorithm 1` 或架构模块映射到经校验的源码行号片段（内置离线 `highlight.js` 语法高亮），同时附带可点击 **`[p. N]`** PDF 跳转徽章、GitHub/HF 精确行号外链（`path/to/file.py#L42-L88`）、实现细节提示，以及一键 **`追问细节`**、**`查看完整文件`** 与 **`复现实验 (.ipynb)`** 联动。
+- **超参审计（`Hyperparam Audit`）：** 结合 **确定性 YAML/JSON/Python 配置解析器**（精准识别科学计数法 `1 × 10^{-4}` / `1e-4` / `0.0001` 与精确行号）和模型语义核对，清晰标出 **`存在差异`**（如论文第 6 页写 `lr = 1e-4`，而 `configs/default.yaml#L14` 设为 `3e-4`）、**`论文未记录`**（如隐藏的 `grad_clip`、`ema_decay`、`label_smoothing`）与 **`一致`** 项。
+- **代码浏览（`Code Explorer`）：** 按文件名检索并离线浏览所有已索引核心源码，支持一键复制、跳转原仓库与 **`询问此文件`**。
+- **可复现性（`Repro`）：** 汇总可复现评级、硬件/显存需求推断、核心依赖、一键复制启动命令、缺失资源（预训练权重/数据集）以及与复现相关的 Open GitHub Issues。
+
+## 4. 可选 GitHub 个人访问令牌（PAT）
+
+公开的 GitHub、GitLab、Hugging Face、Codeberg 与 Bitbucket 仓库均无需任何密钥即可使用（GitHub 匿名限额为 60 次/小时）。若需高频分析 GitHub 仓库或访问私有 GitHub 仓库：
+
+1. 打开 **Prism 设置 → MCP 与联网 → 论文 ↔ 代码伴侣 (`/code-bridge`)**。
+2. 粘贴只读 GitHub PAT（`ghp_…` 或 `github_pat_…`）并点击 **保存**。
+3. 令牌通过 Zotero 系统凭据库（`Services.logins`）本地加密存储——绝不写入偏好设置、绝不跨设备同步、绝不随备份导出，且将 GitHub 速率上限提升至 **5,000 次/小时**。

@@ -28,6 +28,7 @@ import {
   DownloadIcon,
   FileTextIcon,
   FlaskNotebookIcon,
+  GitBranchIcon,
   ShieldCheckIcon,
 } from "./Icons";
 
@@ -37,6 +38,7 @@ export interface MathAuditCardProps {
   onCopyText: (text: string) => void;
   onExportReport?: (report: MathTableAuditReport, format: MathTableAuditExportFormat) => void;
   onLaunchToyRepro?: (report: MathTableAuditReport) => void;
+  onLaunchCodeBridge?: (report: MathTableAuditReport) => void;
 }
 
 type AuditFilter = "all" | MathAuditCheckStatus;
@@ -47,6 +49,7 @@ export function MathAuditCard({
   onCopyText,
   onExportReport,
   onLaunchToyRepro,
+  onLaunchCodeBridge,
 }: MathAuditCardProps): JSX.Element {
   const { t } = useI18n();
   const [filter, setFilter] = useState<AuditFilter>("all");
@@ -443,16 +446,29 @@ export function MathAuditCard({
           )}
         </div>
 
-        {onLaunchToyRepro && (
-          <button
-            type="button"
-            class="prism-btn-mini prism-btn-inline-icon prism-audit-handoff-btn"
-            onClick={() => onLaunchToyRepro(report)}
-          >
-            <FlaskNotebookIcon size={12} />
-            <span>{t("mathAudit.launchToyRepro")}</span>
-          </button>
-        )}
+        <div class="prism-audit-footer-actions">
+          {onLaunchCodeBridge && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon"
+              title={t("codeBridge.fromAuditTooltip")}
+              onClick={() => onLaunchCodeBridge(report)}
+            >
+              <GitBranchIcon size={12} />
+              <span>{t("codeBridge.fromAuditBtn")}</span>
+            </button>
+          )}
+          {onLaunchToyRepro && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon prism-audit-handoff-btn"
+              onClick={() => onLaunchToyRepro(report)}
+            >
+              <FlaskNotebookIcon size={12} />
+              <span>{t("mathAudit.launchToyRepro")}</span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

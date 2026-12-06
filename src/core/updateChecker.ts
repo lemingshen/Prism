@@ -24,9 +24,9 @@ export const OFFICIAL_RELEASES_URL = `${OFFICIAL_HOMEPAGE_URL}/releases`;
 export const OFFICIAL_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update.json`;
 export const OFFICIAL_BETA_UPDATE_JSON_URL = `${OFFICIAL_RELEASES_URL}/download/release/update-beta.json`;
 export const OFFICIAL_GITHUB_API_RELEASE_TAG_PREFIX = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases/tags/v`;
-export const OFFICIAL_GITHUB_API_RELEASES_LIST_URL = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases?per_page=20`;
+export const OFFICIAL_GITHUB_API_RELEASES_LIST_URL = `https://api.github.com/repos/${OFFICIAL_REPO_OWNER}/${OFFICIAL_REPO_NAME}/releases?per_page=100`;
 
-export const MAX_RELEASE_HISTORY_VERSIONS = 12;
+export const MAX_RELEASE_HISTORY_VERSIONS = 100;
 
 export const RELEASE_NOTES_LOCALE_KEYS: readonly ReleaseNotesLocaleKey[] = [
   "en",
@@ -786,6 +786,7 @@ export interface ParsedUpdateManifestResult {
   releaseNotes?: LocalizedReleaseNotes;
   releaseHistory?: VersionedReleaseNotesEntry[];
   hasManifestHistory?: boolean;
+  oldestManifestHistoryVersion?: string;
 }
 
 /**
@@ -863,6 +864,16 @@ export function parseZoteroUpdateManifest(
     ? filterReleaseHistoryForUpgrade(allHistoryCandidates, currentVersion, best.version)
     : [];
   const hasManifestHistory = embeddedHistory.length > 0 || perUpdateNotes.length > 1;
+  let oldestManifestHistoryVersion: string | undefined;
+  for (const candidate of allHistoryCandidates) {
+    if (!parseSemver(candidate.version)) continue;
+    if (
+      !oldestManifestHistoryVersion ||
+      compareSemver(candidate.version, oldestManifestHistoryVersion) < 0
+    ) {
+      oldestManifestHistoryVersion = candidate.version;
+    }
+  }
 
   return {
     ok: true,
@@ -874,6 +885,7 @@ export function parseZoteroUpdateManifest(
     releaseNotes: best.releaseNotes ?? releaseHistory[0]?.notes,
     releaseHistory: releaseHistory.length > 0 ? releaseHistory : undefined,
     hasManifestHistory,
+    oldestManifestHistoryVersion,
   };
 }
 

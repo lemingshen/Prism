@@ -1540,6 +1540,7 @@ export function formatMarkdownToPlainText(markdown: string): string {
   text = text
     .replace(/`+([^`\n]+?)`+/g, "$1")
     .replace(/!\[([^\]\n]*)\]\([^)\n]+\)/g, "$1")
+    .replace(/\s*\[(?:↗|🔗|🌐)\]\([^)\n]+\)/g, "")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/?(?:sub|sup|u|del|s|mark|kbd|abbr)(?:\s+[^>]*)?>/gi, "")

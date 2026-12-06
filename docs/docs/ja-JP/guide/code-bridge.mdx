@@ -1,0 +1,57 @@
+---
+title: 論文 ↔ コードリポジトリ連携 (/code-bridge)
+description: 論文の公式 GitHub・GitLab・Hugging Face・Codeberg・Bitbucket リポジトリを（Zotero メタデータに URL がない場合でも）自動検出し、PDF の数式・アルゴリズムを正確なソース行番号に対応付け、ハイパーパラメータの不一致や再現性を Zotero 内で監査します。
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# 論文 ↔ コードリポジトリ連携（`/code-bridge`）
+
+機械学習・ロボティクス・バイオインフォマティクス・システム系の論文の多くは公式 **GitHub・GitLab・Hugging Face・Codeberg・Bitbucket** リポジトリを公開していますが、細かな実装詳細が論文から省略されていたり `config.yaml` と食い違っていたりするだけでなく、URL が Zotero の `URL`/`Extra`/`Abstract` に載っておらず PDF 内のハイパーリンク（`\href{...}{Code}`）やプロジェクトページにしか書かれていないこともよくあります。
+
+Prism の **論文 ↔ コードリポジトリ連携（`/code-bridge`）** は、Zotero サイドバー内で論文 PDF と公式ソースコードを直接結びつけます。公開リポジトリは **API キー不要** でそのまま利用できます。
+
+<DocScreenshot
+  name="code-bridge"
+  title="Prism — 論文 ↔ コードリポジトリ連携（/code-bridge）"
+  caption="Zotero サイドバー内のインタラクティブ Code Bridge カード。コンテキストバーの自動検出「コード」バッジ、スター数・ライセンス・24時間キャッシュ表示、3 列ハイパーパラメータ監査 KPI（不一致・論文未記載・一致）、4 つのタブ（数式マッピング・ハイパーパラメータ・コード閲覧・再現性）、[p. N] PDF ジャンプと正確なリモート #L 行リンクを備えます。"
+/>
+
+:::tip フェイルクローズ型プライバシー保護（ローカル限定）
+対象論文が **ローカル専用プライバシーガードレール**（`unpublished`・`confidential`・保護コレクション等）に一致する場合、Prism は外部通信前に **クラウド LLM** と **外部リポジトリ・プロジェクトページ・学術 DB 探索リクエスト** の両方をブロックします。ブロックカード内にローカルの Python / YAML コードを貼り付ければ、ローカル LLM（Ollama / LM Studio）で 100% オフライン監査を実行できます。
+:::
+
+## 1. 起動方法
+
+| 起動経路 | 操作 |
+| --- | --- |
+| **コンテキストバーの自動 `コード` バッジ** | Zotero の `URL`・`Extra`・抄録にコード URL が載っていなくても、子ノート／リンク添付・PDF のクリック可能リンク注釈（`\href{...}{Code}`）・PDF 全文・（非保護論文では）プロジェクトページや Hugging Face Papers / arXiv をバックグラウンド探索し、**`コード`** バッジを自動表示します。 |
+| **チャットのスラッシュコマンド** | **`/code-bridge`** を入力します。任意の URL や注目箇所も指定可能（例：`/code-bridge https://github.com/owner/repo Eq. (5)`）。 |
+| **ライブラリ右クリック** | 論文を右クリック → **`Prism Actions ▸ 公式コードリポジトリを解析`**。 |
+| **コマンドパレット** | **`⌘K`** / **`Ctrl+K`** → **論文 ↔ コード連携**。 |
+| **カード間ワンクリック連携** | **X-Ray レンズカード** の **`コードで探す`** または **数式・表監査カード** の **`公式コードを探索`** から即座に起動できます。 |
+
+## 2. フェーズ 1：公式リポジトリ検出と 24 時間キャッシュ
+
+1. **多層ローカル優先の公式リポジトリ検出：**
+   - **ローカル探索（100% オフライン・常時実行）：** ユーザー指定 URL、Zotero メタデータ（`URL` / `Extra` / `Abstract`）、子ノート・リンク添付、**PDF ハイパーリンク注釈**（PDF.js `getAnnotations()`・リーダー `.annotationLayer`・生 PDF バイトの `/URI (...)`／16 進 URI 抽出で `[Code]` や `here` の背後に隠れた URL も回収）、および PDF 全文（2 段組み改行やカーニング空白を補正し **GitHub・GitLab（サブグループ対応）・Hugging Face / `hf.co`・Codeberg・Bitbucket** に対応）。
+   - **キー不要オンライン補完（ローカルで見つからず非保護論文の場合のみ）：** 論文の**プロジェクトページ**（`*.github.io/...` や `Project page:`）の HTML から公式リポジトリリンクを抽出し、**Hugging Face Papers API**・**arXiv API**（`<arxiv:comment>`）・**OpenAlex**・arXiv ID／タイトル照合付き **GitHub 検索** を順に確認します。汎用フレームワーク（`pytorch/pytorch`・`numpy/numpy` 等）は自動除外されます。
+2. **マルチプラットフォーム優先ツリー取得：** **GitHub・GitLab・Hugging Face・Codeberg・Bitbucket** から API キー不要でファイルツリーを取得し、バイナリ重みやロックファイルを除外しつつ `README.md`・依存マニフェスト・設定ファイル・中核ソースをトークン予算内で優先取得します。
+3. **24 時間ローカルキャッシュ：** 取得結果は端末内の `<ZoteroProfile>/prism-cache/code-bridge/` に 24 時間保存されます（同期対象外）。キャッシュ済みカード下部の **`最新を取得`** で即時再取得も可能です。
+
+## 3. フェーズ 2：インタラクティブ Code Bridge カード
+
+解析結果は複数端末間で同期される **Code Bridge カード** として保存され、クリック絞り込み可能な **3 列ハイパーパラメータ KPI**（`不一致`・`論文未記載`・`一致`）と 4 つのタブを備えます：
+
+- **数式マッピング（`Mappings`）：** `Eq. (3)`・`Eq. (5)`・`Algorithm 1` やモジュールを、同梱 `highlight.js` によるオフライン構文強調付き行番号スニペットへ対応付け。検証済み **`[p. N]`** PDF ジャンプ、GitHub / HF の正確な行リンク（`path/to/file.py#L42-L88`）、実装補足メモ、**`詳しく質問`**・**`ファイルを見る`**・**`トイ再現 (.ipynb)`** 連携を備えます。
+- **ハイパーパラメータ監査（`Hyperparam Audit`）：** **決定論的 YAML/JSON/Python 設定パーサー**（`1 × 10^{-4}` / `1e-4` / `0.0001` の指数表記と行番号を厳密照合）と LLM 解析を統合し、**`不一致`**（例：論文 p.6 では `lr = 1e-4` だが `configs/default.yaml#L14` は `3e-4`）、**`論文未記載`**（`grad_clip`・`ema_decay` 等）、**`一致`** を一覧表示します。
+- **コード閲覧（`Code Explorer`）：** インデックス済みソースをファイル名フィルタ付きでオフライン閲覧でき、コピー・原ファイルを開く・**`このファイルを質問`** を実行できます。
+- **再現性（`Repro`）：** 再現性評価（`再現可能` / `部分的に再現可能` / `公開が不完全`）、推定 GPU/VRAM 要件、主要依存パッケージ、実行コマンド、不足アーティファクト、再現に関連する Open GitHub Issues を集約表示します。
+
+## 4. 任意の GitHub パーソナルアクセストークン（PAT）
+
+公開 GitHub・GitLab・Hugging Face・Codeberg・Bitbucket リポジトリはキー不要で動作します（GitHub 未認証レート制限：60 回/時）。多数の GitHub リポジトリを連続解析する場合やプライベート GitHub リポジトリを調べる場合：
+
+1. **Prism 設定 → MCP と Web → 論文 ↔ コード連携 (`/code-bridge`)** を開きます。
+2. 読み取り専用 GitHub PAT（`ghp_…` または `github_pat_…`）を貼り付けて **保存** します。
+3. トークンは Zotero の OS ログインマネージャー（`Services.logins`）にローカル暗号化保存され（同期・バックアップ・ログ記録なし）、GitHub API 制限が **5,000 回/時** に引き上げられます。

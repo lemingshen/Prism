@@ -88,6 +88,8 @@ interface EcosystemSettingsProps {
   onSaveWebAiHandoffConfig?: (config: WebAiHandoffConfig) => void;
   onSaveFieldPulseConfig?: (config: FieldPulseConfig) => void;
   onOpenFieldPulse?: () => void;
+  onSaveCodeBridgeToken?: (token: string) => void;
+  onClearCodeBridgeToken?: () => void;
   onSaveSkill: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => void;
@@ -235,6 +237,8 @@ export function EcosystemSettings({
   onSaveWebAiHandoffConfig,
   onSaveFieldPulseConfig,
   onOpenFieldPulse,
+  onSaveCodeBridgeToken,
+  onClearCodeBridgeToken,
   onSaveSkill,
   onDeleteSkill,
   onToggleSkill,
@@ -256,6 +260,8 @@ export function EcosystemSettings({
   const [webSearxngUrl, setWebSearxngUrl] = useState<string | null>(null);
   const [webFreeEngines, setWebFreeEngines] = useState<FreeSearchEngineId[] | null>(null);
   const [webSavedHint, setWebSavedHint] = useState(false);
+  const [cbTokenInput, setCbTokenInput] = useState("");
+  const [cbTokenSavedHint, setCbTokenSavedHint] = useState(false);
 
   const [webAiCustomName, setWebAiCustomName] = useState<string | null>(null);
   const [webAiCustomUrl, setWebAiCustomUrl] = useState<string | null>(null);
@@ -1272,6 +1278,74 @@ export function EcosystemSettings({
                       }
                     />
                   </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 6. Paper ↔ Code Repository Companion — Optional GitHub PAT (Epic 34) */}
+        {(() => {
+          const hasGhToken = Boolean(state?.codeBridge?.hasGitHubToken);
+          return (
+            <div class="prism-settings-section" data-setting-id="mcp-code-bridge">
+              <div class="prism-section-label">{t("codeBridge.settingsSection")}</div>
+              <div class="prism-appearance-card">
+                <div class="prism-index-status-head">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-appearance-label">{t("codeBridge.settingsTitle")}</span>
+                    <span class="prism-field-hint">{t("codeBridge.settingsDesc")}</span>
+                  </div>
+                  <span class={`prism-skill-pill ${hasGhToken ? "is-active" : ""}`}>
+                    {hasGhToken
+                      ? t("codeBridge.tokenConfigured")
+                      : t("codeBridge.tokenPublicMode")}
+                  </span>
+                </div>
+                <div class="prism-eco-inline-row" style={{ marginTop: "10px", gap: "8px", display: "flex", alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    type="password"
+                    class="prism-input prism-input-mono"
+                    style={{ flex: "1 1 220px" }}
+                    autocomplete="off"
+                    placeholder={
+                      hasGhToken
+                        ? t("codeBridge.tokenSavedPlaceholder")
+                        : t("codeBridge.tokenInputPlaceholder")
+                    }
+                    value={cbTokenInput}
+                    onInput={(e) => setCbTokenInput((e.currentTarget as HTMLInputElement).value)}
+                  />
+                  <button
+                    type="button"
+                    class="prism-btn-primary prism-btn-sm"
+                    disabled={!cbTokenInput.trim()}
+                    onClick={() => {
+                      const trimmed = cbTokenInput.trim();
+                      if (!trimmed) return;
+                      onSaveCodeBridgeToken?.(trimmed);
+                      setCbTokenInput("");
+                      setCbTokenSavedHint(true);
+                      window.setTimeout(() => setCbTokenSavedHint(false), 2000);
+                    }}
+                  >
+                    {cbTokenSavedHint ? t("common.saved") : t("common.save")}
+                  </button>
+                  {hasGhToken && (
+                    <button
+                      type="button"
+                      class="prism-btn-secondary prism-btn-sm"
+                      onClick={() => {
+                        onClearCodeBridgeToken?.();
+                        setCbTokenInput("");
+                      }}
+                    >
+                      {t("codeBridge.clearTokenBtn")}
+                    </button>
+                  )}
+                </div>
+                <div class="prism-field-hint" style={{ marginTop: "6px" }}>
+                  {t("codeBridge.tokenSecurityNote")}
                 </div>
               </div>
             </div>

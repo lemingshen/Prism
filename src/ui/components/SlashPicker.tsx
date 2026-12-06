@@ -2,18 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import type { SlashCommandCandidate } from "../../core/types";
 import { useI18n } from "../i18nContext";
-import {
-  BenchmarkIcon,
-  CalculatorAuditIcon,
-  CanvasIcon,
-  CloseIcon,
-  FieldPulseIcon,
-  FlaskNotebookIcon,
-  GlobeIcon,
-  NetworkIcon,
-  RadarIcon,
-  SparklesIcon,
-} from "./Icons";
+import { CloseIcon, GlobeIcon, SparklesIcon } from "./Icons";
 
 interface SlashPickerProps {
   query: string;
@@ -96,20 +85,6 @@ export function SlashPicker({
               >
                 {item.kind === "mcp" ? (
                   <GlobeIcon size={12} />
-                ) : item.toolName === "math_audit" ? (
-                  <CalculatorAuditIcon size={12} />
-                ) : item.toolName === "toy_repro" ? (
-                  <FlaskNotebookIcon size={12} />
-                ) : item.toolName === "benchmark_explorer" ? (
-                  <BenchmarkIcon size={12} />
-                ) : item.toolName === "field_pulse" ? (
-                  <FieldPulseIcon size={12} />
-                ) : item.toolName === "research_canvas" ? (
-                  <CanvasIcon size={12} />
-                ) : item.toolName === "contradiction_radar" ? (
-                  <RadarIcon size={12} />
-                ) : item.toolName === "citation_graph" ? (
-                  <NetworkIcon size={12} />
                 ) : (
                   <SparklesIcon size={12} />
                 )}

@@ -58,6 +58,14 @@ export interface ProviderWebSource {
   cited?: boolean;
 }
 
+export interface ProviderWebGroundingSpan {
+  /** Verbatim text segment in the model response backed by `sources` (e.g., Gemini `groundingSupports[].segment.text`) */
+  segmentText?: string;
+  /** Character offset in the step response text where the citation attaches (e.g., OpenAI `url_citation.end_index`) */
+  endIndex?: number;
+  sources: ProviderWebSource[];
+}
+
 export type PdfUploadStrategy = "claude-files" | "openai-files" | "gemini-files" | "none";
 
 export interface ModelCapabilities {
@@ -201,7 +209,9 @@ export type LibraryActionKind =
   | "slides_studio"
   | "benchmark_explorer"
   | "audit_numbers"
-  | "toy_repro";
+  | "toy_repro"
+  | "code_bridge"
+  | "deep_research";
 
 export type PinnedModelBadge = "local" | "fast" | "reasoning" | "vision";
 
@@ -1410,6 +1420,9 @@ export interface EcosystemStateSnapshot {
   webSearch: WebSearchConfigSummary;
   webAiHandoff?: WebAiHandoffConfig;
   fieldPulse?: FieldPulseStatusSummary;
+  codeBridge?: {
+    hasGitHubToken: boolean;
+  };
   skills: PrismSkill[];
   slashCommands: SlashCommandCandidate[];
 }
@@ -1999,6 +2012,10 @@ export interface ChatNode {
   mathAudit?: MathTableAuditReport;
   /** Synthesized Toy Reproduction Lab Jupyter Notebook (.ipynb) card (Epic 27) */
   toyRepro?: ToyReproNotebookPayload;
+  /** Paper <-> Official Code Repository Companion report rendered as an interactive card (Epic 34) */
+  codeBridge?: CodeBridgeReport;
+  /** Hybrid Zotero + Web Autonomous Deep Research report rendered as an interactive card (Epic 36) */
+  deepResearch?: DeepResearchReport;
   usage?: TokenUsage;
   error?: string;
   errorCode?: ProviderErrorCode;
@@ -2103,6 +2120,8 @@ export interface ReadingContextSnapshot {
   selectedText: string | null;
   /** Visible text passage extracted from the current reader viewport (FR-3.2 & FR-12.3) */
   viewportPassage?: string | null;
+  /** Official GitHub or Hugging Face code repository detected synchronously from paper metadata (Epic 34) */
+  detectedCodeRepo?: DetectedCodeRepo | null;
 }
 
 export const BRIDGE_CHANNEL = "prism-sidebar-bridge";
@@ -3320,6 +3339,123 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:runCodeBridgePreset";
+      itemKey?: string;
+      libraryID?: number;
+      repoUrl?: string;
+      focusHint?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:codeBridgeProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: CodeBridgeProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:codeBridgeResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      report?: CodeBridgeReport;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: CodeBridgePrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:codeBridgeExportResult";
+      requestId: string;
+      format: CodeBridgeExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openDeepResearchLauncher";
+      preset?: DeepResearchLauncherPreset;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchCollections";
+      collections: Array<{ key: string; name: string; path: string; itemCount?: number }>;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchPlanReady";
+      requestId: string;
+      ok: boolean;
+      plan?: DeepResearchPlan;
+      collections?: Array<{ key: string; name: string; path: string; itemCount?: number }>;
+      privacyBlocked?: DeepResearchPrivacyBlocked;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      stage: DeepResearchStage;
+      detail?: string;
+      trace: DeepResearchTraceStep[];
+      subQuestions: DeepResearchSubQuestion[];
+      zoteroPaperCount: number;
+      webPaperCount: number;
+      pdfsReadCount: number;
+      evidenceCount: number;
+      privacyLockedToLocal: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      aborted?: boolean;
+      report?: DeepResearchReport;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: DeepResearchPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchImportProposed";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:deepResearchExportResult";
+      requestId: string;
+      format: DeepResearchExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:fieldPulseStatus";
       status: FieldPulseStatusSummary;
     }
@@ -4446,6 +4582,322 @@ export interface ToyReproNotebookPayload {
   citations?: CitationAnchor[];
   privacyLocalOnly?: boolean;
   model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ── Epic 34 — Paper ↔ Code Repository Companion (/code-bridge) ───────────────
+
+export type CodeBridgeRepoHost =
+  | "github"
+  | "gitlab"
+  | "huggingface"
+  | "codeberg"
+  | "bitbucket";
+
+export type CodeBridgeDiscoverySource =
+  | "user"
+  | "url"
+  | "extra"
+  | "abstract"
+  | "note"
+  | "pdf"
+  | "pdf_link"
+  | "project_page"
+  | "hf_papers"
+  | "arxiv"
+  | "openalex"
+  | "github_search"
+  | "local";
+
+export interface DetectedCodeRepo {
+  url: string;
+  canonicalId: string;
+  host: CodeBridgeRepoHost;
+  owner: string;
+  name: string;
+  branch?: string;
+  label: string;
+  source: CodeBridgeDiscoverySource;
+  confidence: number;
+  pageNumber?: number;
+}
+
+export type CodeBridgeProgressPhase =
+  | "resolving"
+  | "discovering"
+  | "fetching"
+  | "analyzing"
+  | "grounding";
+
+export type CodeBridgeExportFormat = "markdown";
+
+export type CodeBridgeHyperparamStatus = "match" | "discrepancy" | "undocumented";
+
+export interface CodeBridgeRepoFile {
+  path: string;
+  language: string;
+  lineCount: number;
+  sizeBytes?: number;
+  url?: string;
+  content: string;
+  truncated?: boolean;
+}
+
+export interface CodeBridgeEquationMapping {
+  id: string;
+  paperRef: string;
+  title: string;
+  symbolOrFormula?: string;
+  filePath: string;
+  startLine?: number;
+  endLine?: number;
+  fileUrl?: string;
+  codeSnippet: string;
+  codeVerified: boolean;
+  explanation: string;
+  implementationNotes?: string;
+  pageNumber?: number;
+  quoteSnippet?: string;
+  verified: boolean;
+  citation?: CitationAnchor;
+}
+
+export interface CodeBridgeHyperparamItem {
+  id: string;
+  name: string;
+  category?: string;
+  status: CodeBridgeHyperparamStatus;
+  paperValue?: string;
+  codeValue?: string;
+  filePath?: string;
+  startLine?: number;
+  endLine?: number;
+  fileUrl?: string;
+  codeVerified?: boolean;
+  explanation: string;
+  detectionSource: "deterministic" | "llm" | "both";
+  pageNumber?: number;
+  quoteSnippet?: string;
+  verified: boolean;
+  citation?: CitationAnchor;
+}
+
+export interface CodeBridgeIssueHint {
+  number: number;
+  title: string;
+  url: string;
+  state: "open" | "closed";
+  comments?: number;
+  updatedAt?: string;
+  relevanceNote?: string;
+}
+
+export interface CodeBridgeReproReadiness {
+  verdict: "ready" | "partial" | "incomplete";
+  summary: string;
+  dependencies: string[];
+  hardwareNotes?: string;
+  missingArtifacts: string[];
+  entryCommands: string[];
+  issues: CodeBridgeIssueHint[];
+}
+
+export interface CodeBridgePrivacyBlocked {
+  providerName: string;
+  model: string;
+  reason: "cloud_llm" | "external_repo_fetch";
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface CodeBridgeReport {
+  id: string;
+  itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperTitle: string;
+  authorsYear?: string;
+  title: string;
+  summary: string;
+  repo: {
+    host: CodeBridgeRepoHost;
+    owner: string;
+    name: string;
+    canonicalId: string;
+    url: string;
+    branch: string;
+    description?: string;
+    stars?: number;
+    license?: string;
+    primaryLanguage?: string;
+    discoverySource: CodeBridgeDiscoverySource;
+    fromCache?: boolean;
+    fetchedAt: number;
+    totalTreeFiles: number;
+    indexedFileCount: number;
+    localOnly?: boolean;
+  };
+  alternateCandidates?: DetectedCodeRepo[];
+  mappings: CodeBridgeEquationMapping[];
+  hyperparams: CodeBridgeHyperparamItem[];
+  matchCount: number;
+  discrepancyCount: number;
+  undocumentedCount: number;
+  reproducibility: CodeBridgeReproReadiness;
+  files: CodeBridgeRepoFile[];
+  privacyLocalOnly?: boolean;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ── Epic 36 — Hybrid Zotero + Web Autonomous Deep Research (/deep-research) ─
+
+export type DeepResearchScope =
+  | "library_only"
+  | "collections_plus_web"
+  | "library_plus_web";
+
+export type DeepResearchOutputFormat = "survey" | "comparison" | "grant_brief";
+
+export type DeepResearchStage =
+  | "resolving"
+  | "planning"
+  | "retrieving_library"
+  | "retrieving_web"
+  | "reading_pdfs"
+  | "gap_check"
+  | "synthesizing"
+  | "grounding";
+
+export type DeepResearchExportFormat =
+  | "markdown"
+  | "docx"
+  | "latex"
+  | "obsidian"
+  | "bibtex"
+  | "zotero_note";
+
+export interface DeepResearchSubQuestion {
+  id: string;
+  question: string;
+  searchQueries: string[];
+  status: "pending" | "active" | "answered" | "gap_filled" | "partial";
+  evidenceCount: number;
+  findingsSummary?: string;
+}
+
+export interface DeepResearchEvidenceItem {
+  id: string;
+  origin: "zotero_pdf" | "web_paper";
+  subQuestionIds: string[];
+  title: string;
+  authorsYear?: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  arxivId?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+  sourceEngine?: string;
+  itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  pageNumber?: number;
+  quoteSnippet: string;
+  keyFinding: string;
+  verified: boolean;
+  citation?: CitationAnchor;
+  alreadyInZotero?: boolean;
+}
+
+export interface DeepResearchExternalPaperCandidate {
+  id: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  doi?: string;
+  arxivId?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+  abstractText?: string;
+  sourceEngine?: string;
+  reason?: string;
+  alreadyInZotero?: boolean;
+}
+
+export interface DeepResearchTraceStep {
+  id: string;
+  stage: DeepResearchStage;
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "skipped";
+  count?: number;
+  timestamp: number;
+}
+
+export interface DeepResearchPlan {
+  id: string;
+  topic: string;
+  scope: DeepResearchScope;
+  effectiveScope: DeepResearchScope;
+  format: DeepResearchOutputFormat;
+  collectionKeys: string[];
+  collectionNames: string[];
+  seedItemKeys?: string[];
+  subQuestions: DeepResearchSubQuestion[];
+  privacyLockedToLocal: boolean;
+  privacyReasons?: string[];
+  createdAt: number;
+}
+
+export interface DeepResearchLauncherPreset {
+  topic?: string;
+  scope?: DeepResearchScope;
+  format?: DeepResearchOutputFormat;
+  collectionKeys?: string[];
+  collectionNames?: string[];
+  seedItemKeys?: string[];
+  libraryID?: number;
+  collections?: Array<{ key: string; name: string; path: string; itemCount?: number }>;
+}
+
+export interface DeepResearchPrivacyBlocked {
+  providerName: string;
+  model: string;
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface DeepResearchReport {
+  id: string;
+  topic: string;
+  title: string;
+  scope: DeepResearchScope;
+  effectiveScope: DeepResearchScope;
+  format: DeepResearchOutputFormat;
+  collectionKeys: string[];
+  collectionNames: string[];
+  libraryID?: number;
+  status: "completed" | "partial_cancelled";
+  executiveSummary: string;
+  reportMarkdown: string;
+  subQuestions: DeepResearchSubQuestion[];
+  evidenceLedger: DeepResearchEvidenceItem[];
+  zoteroPaperCount: number;
+  webPaperCount: number;
+  pdfsReadCount: number;
+  followUpRoundRan: boolean;
+  discoveredExternalPapers: DeepResearchExternalPaperCandidate[];
+  trace: DeepResearchTraceStep[];
+  privacyLockedToLocal: boolean;
+  privacyReasons?: string[];
+  model?: string;
+  usage?: TokenUsage;
+  durationMs?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -5660,6 +6112,91 @@ export type UiToHostMessage = UiBridgeEnvelope &
         nodeId: string;
         payload: ToyReproNotebookPayload;
         libraryID?: number;
+      }
+    | {
+        type: "ui:runCodeBridge";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+        repoUrl?: string;
+        focusHint?: string;
+        localCodeSnippet?: string;
+        forceRefresh?: boolean;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelCodeBridge";
+        requestId: string;
+      }
+    | {
+        type: "ui:exportCodeBridge";
+        requestId: string;
+        report: CodeBridgeReport;
+        format: CodeBridgeExportFormat;
+      }
+    | {
+        type: "ui:saveCodeBridgeToken";
+        token: string;
+      }
+    | {
+        type: "ui:clearCodeBridgeToken";
+      }
+    | {
+        type: "ui:listDeepResearchCollections";
+        libraryID?: number;
+      }
+    | {
+        type: "ui:prepareDeepResearchPlan";
+        requestId: string;
+        topic: string;
+        scope: DeepResearchScope;
+        format: DeepResearchOutputFormat;
+        collectionKeys?: string[];
+        seedItemKeys?: string[];
+        libraryID?: number;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:runDeepResearch";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        topic: string;
+        scope: DeepResearchScope;
+        format: DeepResearchOutputFormat;
+        collectionKeys?: string[];
+        seedItemKeys?: string[];
+        libraryID?: number;
+        subQuestions?: DeepResearchSubQuestion[];
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelDeepResearch";
+        requestId: string;
+      }
+    | {
+        type: "ui:deepResearchProposeImport";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        papers: DeepResearchExternalPaperCandidate[];
+        targetCollectionKey?: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:deepResearchExport";
+        requestId: string;
+        report: DeepResearchReport;
+        citations?: CitationAnchor[];
+        format: DeepResearchExportFormat;
       }
     | {
         type: "ui:openFieldPulseWindow";

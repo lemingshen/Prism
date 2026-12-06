@@ -16,6 +16,7 @@ export type FluentMessageId =
   | 'prism-menu-canvas-collection'
   | 'prism-menu-compare-papers'
   | 'prism-menu-contradictions-collection'
+  | 'prism-menu-deep-research-collection'
   | 'prism-menu-extract-selected'
   | 'prism-menu-field-pulse-collection'
   | 'prism-menu-highlights-outline-collection'

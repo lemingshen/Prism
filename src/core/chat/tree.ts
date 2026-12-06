@@ -1,4 +1,6 @@
+import { sanitizeCodeBridgeReport } from "../codeBridge";
 import { sanitizeContradictionRadarReport } from "../contradictionRadar";
+import { sanitizeDeepResearchReport } from "../deepResearch";
 import {
   sanitizeMathTableAuditReport,
   sanitizeToyReproPayload,
@@ -15,8 +17,10 @@ import type {
   ChatSession,
   CitationAnchor,
   ClarificationRequest,
+  CodeBridgeReport,
   ContentPart,
   ContradictionRadarReport,
+  DeepResearchReport,
   LlmChatMessage,
   MathTableAuditReport,
   MentionKind,
@@ -363,6 +367,8 @@ export interface AppendNodeInput {
   contradictionRadar?: ContradictionRadarReport;
   mathAudit?: MathTableAuditReport;
   toyRepro?: ToyReproNotebookPayload;
+  codeBridge?: CodeBridgeReport;
+  deepResearch?: DeepResearchReport;
   error?: string;
   now?: number;
 }
@@ -404,6 +410,8 @@ export function appendNode(
     ...(input.contradictionRadar ? { contradictionRadar: input.contradictionRadar } : {}),
     ...(input.mathAudit ? { mathAudit: input.mathAudit } : {}),
     ...(input.toyRepro ? { toyRepro: input.toyRepro } : {}),
+    ...(input.codeBridge ? { codeBridge: input.codeBridge } : {}),
+    ...(input.deepResearch ? { deepResearch: input.deepResearch } : {}),
     error: input.error,
     createdAt: now,
     updatedAt: now,
@@ -1522,6 +1530,22 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     if (!pToy && sToy) return sToy;
     return pToy!.updatedAt >= sToy!.updatedAt ? pToy : sToy;
   })();
+  const mergedCodeBridge = (() => {
+    const pCb = primary.codeBridge;
+    const sCb = secondary.codeBridge;
+    if (!pCb && !sCb) return undefined;
+    if (pCb && !sCb) return pCb;
+    if (!pCb && sCb) return sCb;
+    return pCb!.updatedAt >= sCb!.updatedAt ? pCb : sCb;
+  })();
+  const mergedDeepResearch = (() => {
+    const pDr = primary.deepResearch;
+    const sDr = secondary.deepResearch;
+    if (!pDr && !sDr) return undefined;
+    if (pDr && !sDr) return pDr;
+    if (!pDr && sDr) return sDr;
+    return pDr!.updatedAt >= sDr!.updatedAt ? pDr : sDr;
+  })();
 
   return {
     ...secondary,
@@ -1533,6 +1557,8 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ...(mergedRadar ? { contradictionRadar: mergedRadar } : {}),
     ...(mergedMathAudit ? { mathAudit: mergedMathAudit } : {}),
     ...(mergedToyRepro ? { toyRepro: mergedToyRepro } : {}),
+    ...(mergedCodeBridge ? { codeBridge: mergedCodeBridge } : {}),
+    ...(mergedDeepResearch ? { deepResearch: mergedDeepResearch } : {}),
     ...(mergedPinned ? { pinned: true } : { pinned: undefined }),
     ...(mergedPinnedUpdatedAt > 0 ? { pinnedUpdatedAt: mergedPinnedUpdatedAt } : {}),
     childrenIds: mergedChildrenIds,
@@ -2466,6 +2492,14 @@ export function sanitizeStoreForPersistence(
         const cleanToy = sanitizeToyReproPayload(node.toyRepro);
         if (cleanToy) rest.toyRepro = cleanToy;
       }
+      if (node.codeBridge) {
+        const cleanCb = sanitizeCodeBridgeReport(node.codeBridge);
+        if (cleanCb) rest.codeBridge = cleanCb;
+      }
+      if (node.deepResearch) {
+        const cleanDr = sanitizeDeepResearchReport(node.deepResearch);
+        if (cleanDr) rest.deepResearch = cleanDr;
+      }
       if (node.usage) rest.usage = node.usage;
       if (node.error) rest.error = node.error;
       if (node.errorCode) rest.errorCode = node.errorCode;
@@ -2735,6 +2769,8 @@ export function parsePaperChatStore(
         contradictionRadar: sanitizeContradictionRadarReport(nObj.contradictionRadar),
         mathAudit: sanitizeMathTableAuditReport(nObj.mathAudit),
         toyRepro: sanitizeToyReproPayload(nObj.toyRepro),
+        codeBridge: sanitizeCodeBridgeReport(nObj.codeBridge),
+        deepResearch: sanitizeDeepResearchReport(nObj.deepResearch),
         ...(nObj.pinned === true ? { pinned: true } : {}),
         ...(typeof nObj.pinnedUpdatedAt === "number" && Number.isFinite(nObj.pinnedUpdatedAt)
           ? { pinnedUpdatedAt: nObj.pinnedUpdatedAt }
@@ -2878,6 +2914,12 @@ function summarizeTurnForOutline(node: ChatNode, maxChars = 96): string {
     }
     if (node.toyRepro) {
       return node.toyRepro.title || "Toy Reproduction Lab";
+    }
+    if (node.codeBridge) {
+      return node.codeBridge.title || `Code Bridge: ${node.codeBridge.repo.canonicalId}`;
+    }
+    if (node.deepResearch) {
+      return node.deepResearch.title || `Deep Research: ${node.deepResearch.topic}`;
     }
     if (node.proposals && node.proposals.length > 0) {
       return node.proposals[0]!.title;

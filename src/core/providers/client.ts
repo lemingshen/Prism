@@ -9,6 +9,7 @@ import {
 } from "../chat/compaction";
 import { redactSecrets } from "../redact";
 import { estimateTokens } from "../uiHelpers";
+import { canonicalizeWebSourceUrl, extractArxivIdFromUrl } from "../webSourceUrl";
 import type {
   CompactionMethod,
   ConnectionTestResult,
@@ -22,6 +23,7 @@ import type {
   ProviderErrorAction,
   ProviderErrorCode,
   ProviderProfile,
+  ProviderWebGroundingSpan,
   ProviderWebSource,
   ReasoningEffort,
   StreamStatusPhase,
@@ -62,6 +64,7 @@ import {
 } from "./catalog";
 import { parseSseStream, SseIdleTimeoutError } from "./sse";
 
+export { canonicalizeWebSourceUrl };
 export type { ProviderErrorAction, ProviderErrorCode };
 
 export class ProviderRequestError extends Error {
@@ -131,6 +134,7 @@ export interface StreamResult {
   files?: GeneratedFileOutput[];
   toolCalls: ToolCall[];
   webSources?: ProviderWebSource[];
+  webGroundingSpans?: ProviderWebGroundingSpan[];
   stopReason?: string;
   usage?: TokenUsage;
   aborted: boolean;
@@ -450,12 +454,8 @@ function extractRejectedNativeTools(
   return rejected;
 }
 
-const ARXIV_URL_RE =
-  /(?:^|\/\/)(?:(?:www|export)\.)?(?:arxiv\.org\/(?:abs|pdf|html)|ar5iv\.labs\.arxiv\.org\/html)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?\/\d{7})(?:v\d+)?(?:\.pdf)?(?:[/?#]|$)/i;
 const ARXIV_TITLE_PREFIX_RE =
   /^\[?\s*(?:arxiv\s*:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?\s*\]?(?:\s+|[:\-–—|]|$)/i;
-const DOI_URL_RE = /(?:^|\/\/)(?:dx\.)?doi\.org\/(10\.\d{4,9}\/[^\s#?]+)/i;
-const ACL_URL_RE = /(?:^|\/\/)(?:www\.)?aclanthology\.org\/([A-Za-z0-9._-]+?)(?:\.pdf)?(?:\/|[?#]|$)/i;
 const LEADING_SOURCE_NOISE_RES = [
   /^\[?\s*(?:arxiv\s*:\s*)?\d{4}\.\d{4,5}(?:v\d+)?\s*\]?\s*[:\-–—|]?\s+/i,
   /^(?:\[?pdf\]?|quick\s+review|paper\s+review|paper\s+summary|brief\s+review|summary\s+of|review\s+of|notes?\s+on)\s*[:\-–—|]?\s+/i,
@@ -465,73 +465,10 @@ const SITE_SUFFIX_HINT_RE =
 const DISTINCT_WORK_SUFFIX_RE =
   /^(?:part\s+(?:2|3|4|ii|iii|iv)|ii|iii|iv|v\d+|revisited|extended|a\s+survey|survey|erratum|corrigendum|rebuttal|comment\s+on|reply\s+to|addendum|supplement)\b/i;
 const HAS_CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
-const TRACKING_QUERY_PARAMS = new Set([
-  "ref",
-  "source",
-  "fbclid",
-  "gclid",
-  "mc_cid",
-  "mc_eid",
-  "si",
-  "spm",
-]);
-
-function extractArxivIdFromUrl(rawUrl: string): string | null {
-  const m = rawUrl.match(ARXIV_URL_RE);
-  return m?.[1] ? m[1].toLowerCase() : null;
-}
 
 function extractArxivIdFromTitle(title: string): string | null {
   const m = title.trim().match(ARXIV_TITLE_PREFIX_RE);
   return m?.[1] ? m[1].toLowerCase() : null;
-}
-
-/**
- * Normalizes a web source URL to a canonical identity key so mirrors/variants of the same
- * paper (e.g. `arxiv.org/abs/2010.01264` vs `arxiv.org/pdf/2010.01264v2.pdf`, OpenReview
- * `/forum` vs `/pdf`, tracking params, fragments, trailing slashes) deduplicate cleanly.
- */
-export function canonicalizeWebSourceUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  const arxivId = extractArxivIdFromUrl(trimmed);
-  if (arxivId) {
-    return `arxiv:${arxivId}`;
-  }
-  const doiMatch = trimmed.match(DOI_URL_RE);
-  if (doiMatch?.[1]) {
-    return `doi:${doiMatch[1].toLowerCase().replace(/\/+$/, "")}`;
-  }
-  const aclMatch = trimmed.match(ACL_URL_RE);
-  if (aclMatch?.[1]) {
-    return `acl:${aclMatch[1].toLowerCase()}`;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase().replace(/^(?:www|m)\./, "");
-    if (host === "openreview.net" && /^\/(?:forum|pdf)\/?$/i.test(parsed.pathname)) {
-      const id = parsed.searchParams.get("id")?.trim();
-      if (id) {
-        return `openreview:${id}`;
-      }
-    }
-    const cleanParams: Array<[string, string]> = [];
-    parsed.searchParams.forEach((value, key) => {
-      const lower = key.toLowerCase();
-      if (lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower)) {
-        return;
-      }
-      cleanParams.push([key, value]);
-    });
-    cleanParams.sort(([a], [b]) => a.localeCompare(b));
-    const query =
-      cleanParams.length > 0
-        ? `?${cleanParams.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
-        : "";
-    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
-    return `${host}${pathname}${query}`;
-  } catch {
-    return trimmed.replace(/#.*$/, "").replace(/\/+$/, "").toLowerCase();
-  }
 }
 
 function stripWebSourceTitleNoise(title: string): string {
@@ -1076,6 +1013,7 @@ async function streamChatCompletionOnce(options: {
   const pendingGeneratedFiles: ProviderGeneratedFileRef[] = [];
   const openAiCodeInterpreterContainerIds = new Set<string>();
   const webSources: ProviderWebSource[] = [];
+  const webGroundingSpans: ProviderWebGroundingSpan[] = [];
   const completedToolCalls: ToolCall[] = [];
   const pendingToolCalls = new Map<number, { id: string; name: string; argumentsJson: string }>();
   const toolCallRawIndexToSlot = new Map<number, number>();
@@ -1315,6 +1253,17 @@ async function streamChatCompletionOnce(options: {
       }
       if (chunk.webSources) {
         appendUniqueWebSources(webSources, chunk.webSources);
+      }
+      if (chunk.webGroundingSpans && chunk.webGroundingSpans.length > 0) {
+        for (const span of chunk.webGroundingSpans) {
+          if (span.endIndex === -1) {
+            if (text.length > 0) {
+              webGroundingSpans.push({ ...span, endIndex: text.length });
+            }
+          } else {
+            webGroundingSpans.push(span);
+          }
+        }
       }
       if (chunk.reasoningStarted) {
         startReasoningSegment();
@@ -1800,6 +1749,7 @@ async function streamChatCompletionOnce(options: {
       files: files.length > 0 ? files : undefined,
       toolCalls: assembledToolCalls,
       webSources: webSources.length > 0 ? webSources : undefined,
+      webGroundingSpans: webGroundingSpans.length > 0 ? webGroundingSpans : undefined,
       ...(stopReason ? { stopReason } : {}),
       usage,
       aborted: false,
@@ -1928,6 +1878,7 @@ export async function runChatWithTools(options: {
   const totalAudios: GeneratedAudioOutput[] = [];
   const totalFiles: GeneratedFileOutput[] = [];
   const totalWebSources: ProviderWebSource[] = [];
+  const totalWebGroundingSpans: ProviderWebGroundingSpan[] = [];
   let totalInput = 0;
   let totalOutput = 0;
   let totalReasoningTokens = 0;
@@ -2518,6 +2469,16 @@ export async function runChatWithTools(options: {
     if (stepResult.webSources) {
       appendUniqueWebSources(totalWebSources, stepResult.webSources);
     }
+    if (stepResult.webGroundingSpans && stepResult.webGroundingSpans.length > 0) {
+      const baseOffset = Math.max(0, totalText.length - stepResult.text.length);
+      for (const span of stepResult.webGroundingSpans) {
+        totalWebGroundingSpans.push(
+          !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
+            ? { ...span, endIndex: span.endIndex + baseOffset }
+            : span,
+        );
+      }
+    }
     if (stepResult.usage) {
       hasUsage = true;
       totalInput += stepResult.usage.inputTokens;
@@ -2536,6 +2497,7 @@ export async function runChatWithTools(options: {
         audios: totalAudios.length > 0 ? totalAudios : undefined,
         files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+        webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
         aborted: true,
@@ -2590,6 +2552,16 @@ export async function runChatWithTools(options: {
       if (synthResult.webSources) {
         appendUniqueWebSources(totalWebSources, synthResult.webSources);
       }
+      if (synthResult.webGroundingSpans && synthResult.webGroundingSpans.length > 0) {
+        const baseOffset = Math.max(0, totalText.length - synthResult.text.length);
+        for (const span of synthResult.webGroundingSpans) {
+          totalWebGroundingSpans.push(
+            !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
+              ? { ...span, endIndex: span.endIndex + baseOffset }
+              : span,
+          );
+        }
+      }
       if (synthResult.usage) {
         hasUsage = true;
         totalInput += synthResult.usage.inputTokens;
@@ -2606,6 +2578,7 @@ export async function runChatWithTools(options: {
         audios: totalAudios.length > 0 ? totalAudios : undefined,
         files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+        webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
         aborted: synthResult.aborted,
@@ -2621,6 +2594,7 @@ export async function runChatWithTools(options: {
         audios: totalAudios.length > 0 ? totalAudios : undefined,
         files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+        webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: stepResult.toolCalls,
         usage: buildFinalUsage(),
         aborted: false,
@@ -2789,6 +2763,16 @@ export async function runChatWithTools(options: {
       if (synthResult.webSources) {
         appendUniqueWebSources(totalWebSources, synthResult.webSources);
       }
+      if (synthResult.webGroundingSpans && synthResult.webGroundingSpans.length > 0) {
+        const baseOffset = Math.max(0, totalText.length - synthResult.text.length);
+        for (const span of synthResult.webGroundingSpans) {
+          totalWebGroundingSpans.push(
+            !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
+              ? { ...span, endIndex: span.endIndex + baseOffset }
+              : span,
+          );
+        }
+      }
       if (synthResult.usage) {
         hasUsage = true;
         totalInput += synthResult.usage.inputTokens;
@@ -2805,6 +2789,7 @@ export async function runChatWithTools(options: {
         audios: totalAudios.length > 0 ? totalAudios : undefined,
         files: totalFiles.length > 0 ? totalFiles : undefined,
         webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+        webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
         aborted: synthResult.aborted,
@@ -2820,6 +2805,7 @@ export async function runChatWithTools(options: {
     audios: totalAudios.length > 0 ? totalAudios : undefined,
     files: totalFiles.length > 0 ? totalFiles : undefined,
     webSources: totalWebSources.length > 0 ? totalWebSources : undefined,
+    webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
     toolCalls: [],
     usage: buildFinalUsage(),
     aborted: false,

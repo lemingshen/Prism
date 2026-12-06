@@ -63,8 +63,13 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/benchmark` | SOTA 與帕累托基準前沿 *（內建工具指令）* | 從 1–40 篇論文擷取結構化實驗指標，繪製互動式 SOTA 時間軸、2D 帕累托權衡散點圖與分組方法對比圖（[SOTA 基準前沿指南](./benchmark-explorer)） |
 | `/audit-numbers` | 數學與表格數值核查 *（內建工具指令）* | 結合程式碼執行沙盒與本機確定性算術引擎核查表格均值、相對/絕對百分比增幅、樣本劃分總和、比例與 F1 調和均值（[數值核查與複現實驗指南](./math-audit-and-toy-lab)） |
 | `/toy-repro` | 一鍵玩具複現實驗（`.ipynb`）*（內建工具指令）* | 基於確定性合成資料生成並沙盒驗跑嚴格符合 `nbformat: 4` 的自包含 Jupyter Notebook（[數值核查與複現實驗指南](./math-audit-and-toy-lab)） |
+| `/code-bridge` | 論文 ↔ 程式碼倉庫伴侶 *（內建工具指令）* | 自動發現官方 GitHub、GitLab、Hugging Face、Codeberg 或 Bitbucket 倉庫，將論文公式映射至精確源碼行號，並審計論文與程式碼的超參數差異（[論文 ↔ 程式碼倉庫伴侶指南](./code-bridge)） |
 | `/pulse` | 每週前沿動態（Field Pulse）*（內建工具指令）* | 開啟根據 1–5 個追蹤 Zotero 分類、引文追蹤與本機語意中心向量打造的零金鑰個人化新論文雷達（[每週前沿動態指南](./field-pulse)） |
 | `/canvas` | 空間研究白板（Research Canvas）*（內建工具指令）* | 開啟 60fps 無限二維白板，編排文獻、PDF 即時引文、圖表截圖、KaTeX 便條、語義箭頭、AI 自動聚類與 Obsidian `.canvas` 白板（[研究白板指南](./research-canvas)） |
+
+:::tip 聚焦的 `/` 指令選單
+在對話輸入框或訊息編輯框中輸入 **`/`** 時，選單**僅顯示已啟用的研究技能（Skills）與外部 MCP 伺服器**，保持介面俐落清晰。內建工作台與功能指令（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`）仍可透過頂部 **`工作台 ▾`**、**`⌘K` / `Ctrl+K`** 指令面板、文獻庫右鍵 **`Prism Actions ▸`** 或直接輸入指令啟動。
+:::
 
 ## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案
 

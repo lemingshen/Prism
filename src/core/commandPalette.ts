@@ -33,6 +33,8 @@ export type CommandPalettePayload =
   | { kind: "open_research_canvas" }
   | { kind: "run_math_audit" }
   | { kind: "run_toy_repro" }
+  | { kind: "run_code_bridge" }
+  | { kind: "open_deep_research" }
   | { kind: "open_all_history" }
   | { kind: "open_outline" }
   | { kind: "open_settings"; tab?: SettingsTabId }

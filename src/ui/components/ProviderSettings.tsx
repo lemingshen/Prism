@@ -692,7 +692,9 @@ export function ProviderSettings({
       libraryActionDraft.kind === "slides_studio" ||
       libraryActionDraft.kind === "benchmark_explorer" ||
       libraryActionDraft.kind === "audit_numbers" ||
-      libraryActionDraft.kind === "toy_repro"
+      libraryActionDraft.kind === "toy_repro" ||
+      libraryActionDraft.kind === "code_bridge" ||
+      libraryActionDraft.kind === "deep_research"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -3333,6 +3335,14 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeToyRepro")}
                               </span>
+                            ) : action.kind === "code_bridge" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeCodeBridge")}
+                              </span>
+                            ) : action.kind === "deep_research" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeDeepResearch")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3378,7 +3388,11 @@ export function ProviderSettings({
                                           ? tr("settings.libraryActionsAuditDesc")
                                           : action.kind === "toy_repro"
                                             ? tr("settings.libraryActionsToyReproDesc")
-                                            : action.prompt}
+                                            : action.kind === "code_bridge"
+                                              ? tr("settings.libraryActionsCodeBridgeDesc")
+                                              : action.kind === "deep_research"
+                                                ? tr("settings.libraryActionsDeepResearchDesc")
+                                                : action.prompt}
                           </div>
                         </div>
 
@@ -4546,6 +4560,14 @@ export function ProviderSettings({
                               value: "toy_repro",
                               label: tr("settings.libraryActionsTypeToyRepro"),
                             },
+                            {
+                              value: "code_bridge",
+                              label: tr("settings.libraryActionsTypeCodeBridge"),
+                            },
+                            {
+                              value: "deep_research",
+                              label: tr("settings.libraryActionsTypeDeepResearch"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
@@ -4567,7 +4589,11 @@ export function ProviderSettings({
                                               ? "audit_numbers"
                                               : val === "toy_repro"
                                                 ? "toy_repro"
-                                                : "prompt",
+                                                : val === "code_bridge"
+                                                  ? "code_bridge"
+                                                  : val === "deep_research"
+                                                    ? "deep_research"
+                                                    : "prompt",
                             })
                           }
                         />

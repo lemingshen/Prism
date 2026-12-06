@@ -5,11 +5,12 @@ import { renderLatexWithKatex } from "../../core/markdown/katexRenderer";
 import {
   renderMarkdownDocument,
   splitStreamingMarkdownBlocks,
+  type RenderedWebSourceEntry,
 } from "../../core/markdown/markdownItEngine";
 import type { CitationAnchor } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import { InteractiveVisualBlock } from "./DiagramRenderer";
-import { FileTextIcon } from "./Icons";
+import { ExternalWindowIcon, FileTextIcon, GlobeIcon } from "./Icons";
 
 export function MathFormula({
   latex,
@@ -88,9 +89,11 @@ function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
   const dataAttr =
     prefix === "prism-cit-idx-"
       ? el.getAttribute("data-prism-citation-idx")
-      : prefix === "prism-tbl-idx-"
-        ? el.getAttribute("data-prism-table-idx")
-        : el.getAttribute("data-prism-copy-idx");
+      : prefix === "prism-wsrc-idx-"
+        ? el.getAttribute("data-prism-wsrc-idx")
+        : prefix === "prism-tbl-idx-"
+          ? el.getAttribute("data-prism-table-idx")
+          : el.getAttribute("data-prism-copy-idx");
   if (dataAttr !== null && /^\d+$/.test(dataAttr)) {
     return Number(dataAttr);
   }
@@ -176,10 +179,36 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
         el.textContent = t("msg.copyTable");
       }
     }
+
+    const webSrcEls = root.querySelectorAll<HTMLElement>(".prism-web-source-chip");
+    for (let i = 0; i < webSrcEls.length; i += 1) {
+      const el = webSrcEls[i]!;
+      const idx = extractIndexedClass(el, "prism-wsrc-idx-");
+      if (idx === null) continue;
+      const entry = doc.webSources[idx];
+      el.setAttribute("data-prism-wsrc-idx", String(idx));
+      el.setAttribute("role", "button");
+      el.setAttribute("tabindex", "0");
+      if (entry) {
+        const label =
+          entry.host && entry.host.toLowerCase() !== entry.title.toLowerCase()
+            ? `${entry.title} (${entry.host})`
+            : entry.title;
+        el.setAttribute("aria-label", `${t("msg.webSourceLabel")}: ${label}`);
+      }
+    }
   }, [doc, t]);
 
   const [hoveredCitation, setHoveredCitation] = useState<{
     citation: CitationAnchor;
+    left: number;
+    top: number;
+    caretLeft: number;
+    width: number;
+    below: boolean;
+  } | null>(null);
+  const [hoveredWebSource, setHoveredWebSource] = useState<{
+    source: RenderedWebSourceEntry;
     left: number;
     top: number;
     caretLeft: number;
@@ -200,6 +229,7 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     hideTimerRef.current = window.setTimeout(() => {
       hideTimerRef.current = null;
       setHoveredCitation(null);
+      setHoveredWebSource(null);
     }, 150);
   }, [cancelPendingHide]);
 
@@ -207,11 +237,27 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     return () => cancelPendingHide();
   }, [cancelPendingHide]);
 
+  // Subtly highlight the matching row in the bottom `SOURCES` list while hovering an inline link chip
   useEffect(() => {
-    if (!hoveredCitation) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const highlighted = root.querySelectorAll<HTMLElement>(".prism-md-source-item.is-highlighted");
+    for (let i = 0; i < highlighted.length; i += 1) {
+      highlighted[i]!.classList.remove("is-highlighted");
+    }
+    const srcNum = hoveredWebSource?.source.sourceNumber;
+    if (srcNum) {
+      const targetRow = root.querySelector<HTMLElement>(`.prism-md-src-num-${srcNum}`);
+      targetRow?.classList.add("is-highlighted");
+    }
+  }, [hoveredWebSource]);
+
+  useEffect(() => {
+    if (!hoveredCitation && !hoveredWebSource) return;
     const dismiss = () => {
       cancelPendingHide();
       setHoveredCitation(null);
+      setHoveredWebSource(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") dismiss();
@@ -224,14 +270,9 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [hoveredCitation, cancelPendingHide]);
+  }, [hoveredCitation, hoveredWebSource, cancelPendingHide]);
 
-  const showCitationPopover = (btn: HTMLElement) => {
-    const idx = extractIndexedClass(btn, "prism-cit-idx-");
-    if (idx === null) return;
-    const entry = doc.citations[idx];
-    if (!entry?.citation) return;
-    cancelPendingHide();
+  const computePopoverAnchor = (btn: HTMLElement) => {
     const rect = btn.getBoundingClientRect();
     const vw = window.innerWidth || 400;
     const vh = window.innerHeight || 600;
@@ -242,13 +283,38 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const showBelow = spaceBelow >= 176 || spaceBelow >= spaceAbove;
-    setHoveredCitation({
-      citation: entry.citation,
+    return {
       left: clampedLeft,
       top: showBelow ? rect.bottom + 8 : rect.top - 8,
       caretLeft,
       width: popWidth,
       below: showBelow,
+    };
+  };
+
+  const showCitationPopover = (btn: HTMLElement) => {
+    const idx = extractIndexedClass(btn, "prism-cit-idx-");
+    if (idx === null) return;
+    const entry = doc.citations[idx];
+    if (!entry?.citation) return;
+    cancelPendingHide();
+    setHoveredWebSource(null);
+    setHoveredCitation({
+      citation: entry.citation,
+      ...computePopoverAnchor(btn),
+    });
+  };
+
+  const showWebSourcePopover = (btn: HTMLElement) => {
+    const idx = extractIndexedClass(btn, "prism-wsrc-idx-");
+    if (idx === null) return;
+    const entry = doc.webSources[idx];
+    if (!entry) return;
+    cancelPendingHide();
+    setHoveredCitation(null);
+    setHoveredWebSource({
+      source: entry,
+      ...computePopoverAnchor(btn),
     });
   };
 
@@ -298,6 +364,19 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
       return;
     }
 
+    const webSrcBtn = target.closest<HTMLElement>(".prism-web-source-chip, [data-prism-wsrc-idx]");
+    if (webSrcBtn) {
+      const idx = extractIndexedClass(webSrcBtn, "prism-wsrc-idx-");
+      const entry = idx !== null ? doc.webSources[idx] : undefined;
+      if (entry?.href) {
+        event.preventDefault();
+        cancelPendingHide();
+        setHoveredWebSource(null);
+        onOpenUrl(entry.href);
+      }
+      return;
+    }
+
     const link = target.closest<HTMLAnchorElement>("a.prism-md-link, a[data-prism-href]");
     if (link) {
       event.preventDefault();
@@ -329,7 +408,11 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     if (event.key !== "Enter" && event.key !== " ") return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
-    if (target.closest(".prism-citation-chip, .prism-code-copy, .prism-table-copy")) {
+    if (
+      target.closest(
+        ".prism-citation-chip, .prism-web-source-chip, .prism-code-copy, .prism-table-copy",
+      )
+    ) {
       activateTarget(target, event);
     }
   };
@@ -339,15 +422,22 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     const citBtn = target?.closest<HTMLElement>(".prism-citation-chip, [data-prism-citation-idx]");
     if (citBtn) {
       showCitationPopover(citBtn);
+      return;
+    }
+    const webSrcBtn = target?.closest<HTMLElement>(".prism-web-source-chip, [data-prism-wsrc-idx]");
+    if (webSrcBtn) {
+      showWebSourcePopover(webSrcBtn);
     }
   };
 
   const handlePointerOut = (event: MouseEvent) => {
     const target = event.target as HTMLElement | null;
-    const citBtn = target?.closest<HTMLElement>(".prism-citation-chip, [data-prism-citation-idx]");
-    if (citBtn) {
+    const activeChip = target?.closest<HTMLElement>(
+      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx]",
+    );
+    if (activeChip) {
       const related = event.relatedTarget as HTMLElement | null;
-      if (related && citBtn.contains(related)) return;
+      if (related && activeChip.contains(related)) return;
       scheduleHidePopover();
     }
   };
@@ -357,13 +447,20 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     const citBtn = target?.closest<HTMLElement>(".prism-citation-chip, [data-prism-citation-idx]");
     if (citBtn) {
       showCitationPopover(citBtn);
+      return;
+    }
+    const webSrcBtn = target?.closest<HTMLElement>(".prism-web-source-chip, [data-prism-wsrc-idx]");
+    if (webSrcBtn) {
+      showWebSourcePopover(webSrcBtn);
     }
   };
 
   const handleFocusOut = (event: FocusEvent) => {
     const target = event.target as HTMLElement | null;
-    const citBtn = target?.closest<HTMLElement>(".prism-citation-chip, [data-prism-citation-idx]");
-    if (citBtn) {
+    const activeChip = target?.closest<HTMLElement>(
+      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx]",
+    );
+    if (activeChip) {
       scheduleHidePopover();
     }
   };
@@ -446,6 +543,61 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
             <FileTextIcon size={12} class="prism-popover-foot-icon" />
             <span>
               {t("msg.popoverJumpHint", { page: hoveredCitation.citation.pageNumber })}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {hoveredWebSource && (
+        <div
+          class={`prism-citation-popover prism-web-source-popover is-fixed ${hoveredWebSource.below ? "is-below" : "is-above"}`}
+          role="tooltip"
+          style={{
+            left: `${hoveredWebSource.left}px`,
+            top: `${hoveredWebSource.top}px`,
+            width: `${hoveredWebSource.width}px`,
+          }}
+          onMouseEnter={cancelPendingHide}
+          onMouseLeave={scheduleHidePopover}
+        >
+          <span
+            class="prism-citation-popover-caret"
+            aria-hidden="true"
+            style={{ left: `${hoveredWebSource.caretLeft}px` }}
+          />
+          <div class="prism-popover-head">
+            <span class="prism-web-source-pop-domain">
+              <GlobeIcon size={11} />
+              <span>{hoveredWebSource.source.host || t("msg.webSourceLabel")}</span>
+            </span>
+            {hoveredWebSource.source.sourceNumber && (
+              <span class="prism-web-source-pop-num">
+                #{hoveredWebSource.source.sourceNumber}
+              </span>
+            )}
+          </div>
+          <div class="prism-popover-body">
+            <span class="prism-web-source-pop-title">{hoveredWebSource.source.title}</span>
+            <span class="prism-web-source-pop-url" title={hoveredWebSource.source.href}>
+              {hoveredWebSource.source.href}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="prism-popover-foot prism-web-source-pop-foot"
+            onClick={(e) => {
+              e.stopPropagation();
+              const href = hoveredWebSource.source.href;
+              cancelPendingHide();
+              setHoveredWebSource(null);
+              onOpenUrl(href);
+            }}
+          >
+            <ExternalWindowIcon size={11} class="prism-popover-foot-icon" />
+            <span>
+              {t("msg.webSourceOpenHint", {
+                host: hoveredWebSource.source.host || t("msg.webSourceLabel"),
+              })}
             </span>
           </button>
         </div>

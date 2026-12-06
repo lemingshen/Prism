@@ -13,9 +13,20 @@ import type {
   ChatNode,
   CitationAnchor,
   ClarificationAnswer,
+  CodeBridgeExportFormat,
+  CodeBridgePrivacyBlocked,
+  CodeBridgeProgressPhase,
+  CodeBridgeReport,
   ContradictionDraftKind,
   ContradictionRadarExportFormat,
   ContradictionRadarReport,
+  DeepResearchExportFormat,
+  DeepResearchExternalPaperCandidate,
+  DeepResearchPrivacyBlocked,
+  DeepResearchReport,
+  DeepResearchStage,
+  DeepResearchSubQuestion,
+  DeepResearchTraceStep,
   MathAuditPrivacyBlocked,
   MathAuditProgressPhase,
   MathTableAuditExportFormat,
@@ -36,7 +47,9 @@ import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import { ApprovalCard } from "./ApprovalCard";
 import { ClarificationCard } from "./ClarificationCard";
+import { CodeBridgeCard } from "./CodeBridgeCard";
 import { ContradictionRadarCard } from "./ContradictionRadarCard";
+import { DeepResearchCard } from "./DeepResearchCard";
 import {
   BookIcon,
   CalculatorAuditIcon,
@@ -46,6 +59,7 @@ import {
   CloseIcon,
   CodeIcon,
   CopyIcon,
+  DeepResearchIcon,
   DownloadIcon,
   EditIcon,
   ExternalWindowIcon,
@@ -53,6 +67,7 @@ import {
   FileTextIcon,
   FlaskNotebookIcon,
   FolderIcon,
+  GitBranchIcon,
   GlobeIcon,
   MoreHorizontalIcon,
   NoteIcon,
@@ -63,6 +78,7 @@ import {
   ShieldCheckIcon,
   SparklesIcon,
   StarIcon,
+  StopIcon,
   TagIcon,
   XRayLensIcon,
 } from "./Icons";
@@ -212,6 +228,7 @@ interface MessageBubbleProps {
   onSendXRayToCanvas?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
   onSimulateXRayInPython?: (prompt: string) => void;
   onLaunchToyReproFromXRay?: (payload: XRayAnalysisPayload) => void;
+  onLaunchCodeBridgeFromXRay?: (payload: XRayAnalysisPayload) => void;
   mathAuditProgress?: {
     requestId: string;
     phase: MathAuditProgressPhase;
@@ -222,6 +239,7 @@ interface MessageBubbleProps {
   onRetryMathAuditWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
   onExportMathAudit?: (report: MathTableAuditReport, format: MathTableAuditExportFormat) => void;
   onLaunchToyReproFromAudit?: (report: MathTableAuditReport) => void;
+  onLaunchCodeBridgeFromAudit?: (report: MathTableAuditReport) => void;
   toyReproProgress?: {
     requestId: string;
     phase: ToyReproProgressPhase;
@@ -233,6 +251,61 @@ interface MessageBubbleProps {
   onRetryToyReproWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
   onExportToyRepro?: (payload: ToyReproNotebookPayload, format: ToyReproExportFormat) => void;
   onSaveToyReproToZotero?: (nodeId: string, payload: ToyReproNotebookPayload) => void;
+  codeBridgeProgress?: {
+    requestId: string;
+    phase: CodeBridgeProgressPhase;
+    detail?: string;
+  } | null;
+  codeBridgePrivacyBlocked?: CodeBridgePrivacyBlocked | null;
+  onCancelCodeBridge?: (requestId: string, nodeId: string) => void;
+  onRetryCodeBridgeWithLocal?: (
+    nodeId: string,
+    providerId?: string,
+    model?: string,
+    localCodeSnippet?: string,
+  ) => void;
+  onExportCodeBridge?: (report: CodeBridgeReport, format: CodeBridgeExportFormat) => void;
+  onAskCodeBridgeFollowUp?: (prompt: string) => void;
+  onLaunchToyReproFromCodeBridge?: (
+    focusHint: string,
+    seedEquationLatex?: string,
+    target?: { itemKey?: string; libraryID?: number },
+  ) => void;
+  onRunAlternateCodeBridgeRepo?: (
+    repoUrl: string,
+    forceRefresh?: boolean,
+    target?: { itemKey?: string; libraryID?: number },
+  ) => void;
+  deepResearchProgress?: {
+    requestId: string;
+    stage: DeepResearchStage;
+    detail?: string;
+    trace: DeepResearchTraceStep[];
+    subQuestions: DeepResearchSubQuestion[];
+    zoteroPaperCount: number;
+    webPaperCount: number;
+    pdfsReadCount: number;
+    evidenceCount: number;
+    privacyLockedToLocal: boolean;
+    startedAt?: number;
+    cancelling?: boolean;
+  } | null;
+  deepResearchPrivacyBlocked?: DeepResearchPrivacyBlocked | null;
+  deepResearchImportPending?: boolean;
+  onCancelDeepResearch?: (requestId: string, nodeId: string) => void;
+  onRetryDeepResearchWithLocal?: (nodeId: string, providerId: string, model?: string) => void;
+  onDeepResearchProposeImport?: (
+    nodeId: string,
+    papers: DeepResearchExternalPaperCandidate[],
+    targetCollectionKey?: string,
+    libraryID?: number,
+  ) => void;
+  onDeepResearchExport?: (
+    report: DeepResearchReport,
+    citations: CitationAnchor[] | undefined,
+    format: DeepResearchExportFormat,
+  ) => void;
+  onDeepResearchSendToCanvas?: (itemKeys: string[], title: string, libraryID?: number) => void;
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -262,7 +335,7 @@ function LabProgressCard({
   activeIndex,
   onCancel,
 }: {
-  kind: "audit" | "toy";
+  kind: "audit" | "toy" | "code";
   title: string;
   detail?: string;
   steps: ReadonlyArray<{ key: string; label: string }>;
@@ -294,6 +367,8 @@ function LabProgressCard({
           <span class="prism-lab-orbit-glyph">
             {kind === "audit" ? (
               <CalculatorAuditIcon size={14} />
+            ) : kind === "code" ? (
+              <GitBranchIcon size={14} />
             ) : (
               <FlaskNotebookIcon size={14} />
             )}
@@ -1283,12 +1358,14 @@ function MessageBubbleImpl({
   onSendXRayToCanvas,
   onSimulateXRayInPython,
   onLaunchToyReproFromXRay,
+  onLaunchCodeBridgeFromXRay,
   mathAuditProgress = null,
   mathAuditPrivacyBlocked = null,
   onCancelMathAudit,
   onRetryMathAuditWithLocalProvider,
   onExportMathAudit,
   onLaunchToyReproFromAudit,
+  onLaunchCodeBridgeFromAudit,
   toyReproProgress = null,
   toyReproPrivacyBlocked = null,
   toyReproSavingToZotero = false,
@@ -1296,10 +1373,27 @@ function MessageBubbleImpl({
   onRetryToyReproWithLocalProvider,
   onExportToyRepro,
   onSaveToyReproToZotero,
+  codeBridgeProgress = null,
+  codeBridgePrivacyBlocked = null,
+  onCancelCodeBridge,
+  onRetryCodeBridgeWithLocal,
+  onExportCodeBridge,
+  onAskCodeBridgeFollowUp,
+  onLaunchToyReproFromCodeBridge,
+  onRunAlternateCodeBridgeRepo,
+  deepResearchProgress = null,
+  deepResearchPrivacyBlocked = null,
+  deepResearchImportPending = false,
+  onCancelDeepResearch,
+  onRetryDeepResearchWithLocal,
+  onDeepResearchProposeImport,
+  onDeepResearchExport,
+  onDeepResearchSendToCanvas,
 }: MessageBubbleProps): JSX.Element {
   const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
   const [copied, setCopied] = useState(false);
+  const [localCodeDraft, setLocalCodeDraft] = useState("");
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [activeSubmenu, setActiveSubmenu] = useState<
     "copy-academic" | "save-note" | "export" | null
@@ -1314,6 +1408,18 @@ function MessageBubbleImpl({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const [compactionExpanded, setCompactionExpanded] = useState(false);
+  const [drElapsedSec, setDrElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!deepResearchProgress) {
+      setDrElapsedSec(0);
+      return;
+    }
+    const base = deepResearchProgress.startedAt ?? Date.now();
+    const tick = () => setDrElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [deepResearchProgress?.requestId, deepResearchProgress?.startedAt]);
   const [isEditing, setIsEditing] = useState(false);
   const [editInitialText, setEditInitialText] = useState(content);
   const [editHasText, setEditHasText] = useState(content.trim().length > 0);
@@ -2092,6 +2198,7 @@ function MessageBubbleImpl({
                     onSendToCanvas={onSendXRayToCanvas}
                     onSimulateInPython={onSimulateXRayInPython}
                     onLaunchToyRepro={onLaunchToyReproFromXRay}
+                    onLaunchCodeBridge={onLaunchCodeBridgeFromXRay}
                   />
                 );
               })}
@@ -2190,6 +2297,7 @@ function MessageBubbleImpl({
             onCopyText={onCopy}
             onExportReport={onExportMathAudit}
             onLaunchToyRepro={onLaunchToyReproFromAudit}
+            onLaunchCodeBridge={onLaunchCodeBridgeFromAudit}
           />
         ) : mathAuditProgress ? (
           <LabProgressCard
@@ -2362,6 +2470,302 @@ function MessageBubbleImpl({
                 )}
               </div>
             )}
+          </div>
+        ) : node.deepResearch ? (
+          <DeepResearchCard
+            key={node.deepResearch.id}
+            report={node.deepResearch}
+            citations={node.citations}
+            importPending={deepResearchImportPending}
+            onJumpToCitation={onJumpToCitation}
+            onOpenUrl={onOpenUrl}
+            onCopy={onCopy}
+            onOpenImage={onOpenImage}
+            onDownloadImage={onDownloadImage}
+            onSaveImageToNote={onSaveImageToNote}
+            onProposeBatchImport={(papers) =>
+              onDeepResearchProposeImport?.(
+                node.id,
+                papers,
+                node.deepResearch?.collectionKeys[0],
+                node.deepResearch?.libraryID,
+              )
+            }
+            onExportReport={(rep, cits, fmt) => onDeepResearchExport?.(rep, cits, fmt)}
+            onSendToCanvas={(keys, title, libId) =>
+              onDeepResearchSendToCanvas?.(keys, title, libId)
+            }
+          />
+        ) : deepResearchProgress ? (
+          <div class="prism-dr-progress-card">
+            <div class="prism-dr-progress-head">
+              <div class="prism-dr-progress-title-row">
+                <span class="prism-dr-icon-badge is-pulsing">
+                  <DeepResearchIcon size={14} />
+                </span>
+                <div>
+                  <strong>{t("deepResearch.runningTitle")}</strong>
+                  {deepResearchProgress.detail && (
+                    <div class="prism-dr-trace-detail">{deepResearchProgress.detail}</div>
+                  )}
+                </div>
+              </div>
+              <div class="prism-dr-progress-head-actions">
+                <span class="prism-dr-elapsed-pill">
+                  {String(Math.floor(drElapsedSec / 60)).padStart(2, "0")}:
+                  {String(drElapsedSec % 60).padStart(2, "0")}
+                </span>
+                {onCancelDeepResearch && (
+                  <button
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon"
+                    disabled={Boolean(deepResearchProgress.cancelling)}
+                    onClick={() => onCancelDeepResearch(deepResearchProgress.requestId, node.id)}
+                  >
+                    <StopIcon size={11} />
+                    <span>
+                      {deepResearchProgress.cancelling
+                        ? t("deepResearch.stoppingBtn")
+                        : t("deepResearch.stopAndKeepPartialBtn")}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {deepResearchProgress.privacyLockedToLocal && (
+              <div class="prism-dr-privacy-locked-banner">
+                <ShieldCheckIcon size={13} />
+                <span>{t("deepResearch.privacyLockedBanner")}</span>
+              </div>
+            )}
+
+            <div class="prism-dr-stepper">
+              {(
+                [
+                  { key: "planning", label: t("deepResearch.stagePlan") },
+                  { key: "retrieving_library", label: t("deepResearch.stageLibrary") },
+                  { key: "reading_pdfs", label: t("deepResearch.stageReadPdfs") },
+                  { key: "retrieving_web", label: t("deepResearch.stageWeb") },
+                  { key: "gap_check", label: t("deepResearch.stageGapCheck") },
+                  { key: "synthesizing", label: t("deepResearch.stageSynthesize") },
+                ] as const
+              ).map((st, idx) => {
+                const order = [
+                  "resolving",
+                  "planning",
+                  "retrieving_library",
+                  "reading_pdfs",
+                  "retrieving_web",
+                  "gap_check",
+                  "synthesizing",
+                  "grounding",
+                ];
+                const curIdx = order.indexOf(deepResearchProgress.stage);
+                const stepIdx = order.indexOf(st.key);
+                const stateClass =
+                  curIdx > stepIdx
+                    ? "is-done"
+                    : curIdx === stepIdx || (idx === 0 && curIdx === 0)
+                      ? "is-active"
+                      : "";
+                return (
+                  <span key={st.key} class={`prism-dr-step-pill ${stateClass}`}>
+                    {st.label}
+                  </span>
+                );
+              })}
+            </div>
+
+            <div class="prism-dr-progress-stats">
+              <span class="prism-dr-stat-chip">
+                {deepResearchProgress.zoteroPaperCount} {t("deepResearch.kpiZoteroPapers")}
+              </span>
+              <span class="prism-dr-stat-chip">
+                {deepResearchProgress.pdfsReadCount} PDF
+              </span>
+              <span class="prism-dr-stat-chip">
+                {deepResearchProgress.webPaperCount} {t("deepResearch.kpiWebPapers")}
+              </span>
+              <span class="prism-dr-stat-chip">
+                {deepResearchProgress.evidenceCount} {t("deepResearch.kpiEvidence")}
+              </span>
+            </div>
+
+            {deepResearchProgress.trace.length > 0 && (
+              <div class="prism-dr-trace-list">
+                {deepResearchProgress.trace.slice(-4).map((step) => (
+                  <div key={step.id} class={`prism-dr-trace-row is-${step.status}`}>
+                    <span class="prism-dr-trace-dot" />
+                    <div class="prism-dr-trace-body">
+                      <span class="prism-dr-trace-label">{step.label}</span>
+                      {step.detail && <span class="prism-dr-trace-detail">{step.detail}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : deepResearchPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("deepResearch.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("deepResearch.privacyBlockedCloudDesc", {
+                provider: `${deepResearchPrivacyBlocked.providerName} · ${deepResearchPrivacyBlocked.model}`,
+              })}
+            </p>
+            <div class="prism-lab-privacy-actions">
+              {deepResearchPrivacyBlocked.localProviders.length > 0 ? (
+                deepResearchPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryDeepResearchWithLocal?.(node.id, lp.id, lp.model)}
+                  >
+                    <ShieldCheckIcon size={11} />
+                    <span>
+                      {t("deepResearch.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))
+              ) : onOpenSettings ? (
+                <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                  {t("xray.openSettingsForLocal")}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : node.codeBridge ? (
+          <CodeBridgeCard
+            report={node.codeBridge}
+            onJumpToCitation={onJumpToCitation}
+            onOpenExternalUrl={onOpenUrl}
+            onCopyText={onCopy}
+            onExportReport={onExportCodeBridge}
+            onAskFollowUp={onAskCodeBridgeFollowUp}
+            onLaunchToyRepro={onLaunchToyReproFromCodeBridge}
+            onRunAlternateRepo={onRunAlternateCodeBridgeRepo}
+          />
+        ) : codeBridgeProgress ? (
+          <LabProgressCard
+            kind="code"
+            title={
+              codeBridgeProgress.phase === "resolving"
+                ? t("codeBridge.progressResolving")
+                : codeBridgeProgress.phase === "discovering"
+                  ? t("codeBridge.progressDiscovering")
+                  : codeBridgeProgress.phase === "fetching"
+                    ? t("codeBridge.progressFetching")
+                    : codeBridgeProgress.phase === "grounding"
+                      ? t("codeBridge.progressGrounding")
+                      : t("codeBridge.progressAnalyzing")
+            }
+            detail={codeBridgeProgress.detail}
+            steps={[
+              { key: "resolving", label: t("mathAudit.stepPrivacy") },
+              { key: "discovering", label: t("codeBridge.stepDiscover") },
+              { key: "fetching", label: t("codeBridge.stepFetch") },
+              { key: "analyzing", label: t("codeBridge.stepMap") },
+              { key: "grounding", label: t("mathAudit.stepCite") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "discovering", "fetching", "analyzing", "grounding"].indexOf(
+                codeBridgeProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelCodeBridge
+                ? () => onCancelCodeBridge(codeBridgeProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : codeBridgePrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("codeBridge.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {codeBridgePrivacyBlocked.reason === "external_repo_fetch"
+                ? t("codeBridge.privacyBlockedExternalDesc")
+                : t("codeBridge.privacyBlockedCloudDesc", {
+                    provider: `${codeBridgePrivacyBlocked.providerName} · ${codeBridgePrivacyBlocked.model}`,
+                  })}
+            </p>
+            <div class="prism-cb-local-paste-box">
+              <textarea
+                class="prism-cb-local-paste-textarea"
+                placeholder={t("codeBridge.localPastePlaceholder")}
+                value={localCodeDraft}
+                onInput={(e) => setLocalCodeDraft((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+              {codeBridgePrivacyBlocked.reason === "external_repo_fetch" ? (
+                <div class="prism-lab-privacy-actions">
+                  <button
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    disabled={localCodeDraft.trim().length < 16}
+                    onClick={() =>
+                      onRetryCodeBridgeWithLocal?.(
+                        node.id,
+                        undefined,
+                        undefined,
+                        localCodeDraft.trim(),
+                      )
+                    }
+                  >
+                    <GitBranchIcon size={11} />
+                    <span>{t("codeBridge.auditPastedLocalBtn")}</span>
+                  </button>
+                </div>
+              ) : codeBridgePrivacyBlocked.localProviders.length > 0 ? (
+                <div class="prism-lab-privacy-actions">
+                  {codeBridgePrivacyBlocked.localProviders.map((lp) => (
+                    <button
+                      key={lp.id}
+                      type="button"
+                      class="prism-btn-mini prism-btn-inline-icon is-primary"
+                      disabled={localCodeDraft.trim().length < 16}
+                      title={
+                        localCodeDraft.trim().length < 16
+                          ? t("codeBridge.pasteLocalCodeFirstHint")
+                          : undefined
+                      }
+                      onClick={() =>
+                        onRetryCodeBridgeWithLocal?.(
+                          node.id,
+                          lp.id,
+                          lp.model,
+                          localCodeDraft.trim(),
+                        )
+                      }
+                    >
+                      <GitBranchIcon size={11} />
+                      <span>
+                        {t("codeBridge.retryLocalBtn", {
+                          provider: `${lp.name} · ${lp.model}`,
+                        })}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div class="prism-lab-privacy-actions">
+                  {onOpenSettings && (
+                    <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                      {t("xray.openSettingsForLocal")}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         ) : node.contradictionRadar ? (
           <ContradictionRadarCard
@@ -3198,19 +3602,37 @@ function areMessageBubblePropsEqual(
     prev.onSendXRayToCanvas !== next.onSendXRayToCanvas ||
     prev.onSimulateXRayInPython !== next.onSimulateXRayInPython ||
     prev.onLaunchToyReproFromXRay !== next.onLaunchToyReproFromXRay ||
+    prev.onLaunchCodeBridgeFromXRay !== next.onLaunchCodeBridgeFromXRay ||
     prev.mathAuditProgress !== next.mathAuditProgress ||
     prev.mathAuditPrivacyBlocked !== next.mathAuditPrivacyBlocked ||
     prev.onCancelMathAudit !== next.onCancelMathAudit ||
     prev.onRetryMathAuditWithLocalProvider !== next.onRetryMathAuditWithLocalProvider ||
     prev.onExportMathAudit !== next.onExportMathAudit ||
     prev.onLaunchToyReproFromAudit !== next.onLaunchToyReproFromAudit ||
+    prev.onLaunchCodeBridgeFromAudit !== next.onLaunchCodeBridgeFromAudit ||
     prev.toyReproProgress !== next.toyReproProgress ||
     prev.toyReproPrivacyBlocked !== next.toyReproPrivacyBlocked ||
     prev.toyReproSavingToZotero !== next.toyReproSavingToZotero ||
     prev.onCancelToyRepro !== next.onCancelToyRepro ||
     prev.onRetryToyReproWithLocalProvider !== next.onRetryToyReproWithLocalProvider ||
     prev.onExportToyRepro !== next.onExportToyRepro ||
-    prev.onSaveToyReproToZotero !== next.onSaveToyReproToZotero
+    prev.onSaveToyReproToZotero !== next.onSaveToyReproToZotero ||
+    prev.codeBridgeProgress !== next.codeBridgeProgress ||
+    prev.codeBridgePrivacyBlocked !== next.codeBridgePrivacyBlocked ||
+    prev.onCancelCodeBridge !== next.onCancelCodeBridge ||
+    prev.onRetryCodeBridgeWithLocal !== next.onRetryCodeBridgeWithLocal ||
+    prev.onExportCodeBridge !== next.onExportCodeBridge ||
+    prev.onAskCodeBridgeFollowUp !== next.onAskCodeBridgeFollowUp ||
+    prev.onLaunchToyReproFromCodeBridge !== next.onLaunchToyReproFromCodeBridge ||
+    prev.onRunAlternateCodeBridgeRepo !== next.onRunAlternateCodeBridgeRepo ||
+    prev.deepResearchProgress !== next.deepResearchProgress ||
+    prev.deepResearchPrivacyBlocked !== next.deepResearchPrivacyBlocked ||
+    prev.deepResearchImportPending !== next.deepResearchImportPending ||
+    prev.onCancelDeepResearch !== next.onCancelDeepResearch ||
+    prev.onRetryDeepResearchWithLocal !== next.onRetryDeepResearchWithLocal ||
+    prev.onDeepResearchProposeImport !== next.onDeepResearchProposeImport ||
+    prev.onDeepResearchExport !== next.onDeepResearchExport ||
+    prev.onDeepResearchSendToCanvas !== next.onDeepResearchSendToCanvas
   ) {
     return false;
   }

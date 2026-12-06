@@ -1,4 +1,15 @@
-import type { ReadingContextSnapshot } from "../core/types";
+import {
+  extractPrimaryCodeRepoFromMetadata,
+  hasQuickCodeRepoHint,
+  type CodeBridgePdfLinkInput,
+} from "../core/codeBridge";
+import type { DetectedCodeRepo, ReadingContextSnapshot } from "../core/types";
+import {
+  PRISM_BRIEF_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { logger } from "./logger";
 import {
   extractReaderVisibleNonPdfPassage,
@@ -6,6 +17,46 @@ import {
   getReaderPdfViewerWindow,
   type ZoteroReaderCompat,
 } from "./readerAccess";
+
+const DETECTED_REPO_CACHE_TTL_MS = 10 * 60 * 1000;
+const detectedCodeRepoCache = new Map<
+  string,
+  { repo: DetectedCodeRepo | null; checkedAt: number }
+>();
+
+export function hasCachedDetectedCodeRepo(itemKey: string | null | undefined): boolean {
+  if (!itemKey) return false;
+  const entry = detectedCodeRepoCache.get(itemKey);
+  if (!entry) return false;
+  if (Date.now() - entry.checkedAt > DETECTED_REPO_CACHE_TTL_MS) {
+    detectedCodeRepoCache.delete(itemKey);
+    return false;
+  }
+  return true;
+}
+
+export function getCachedDetectedCodeRepo(itemKey: string | null | undefined): DetectedCodeRepo | null {
+  if (!itemKey) return null;
+  const entry = detectedCodeRepoCache.get(itemKey);
+  if (!entry) return null;
+  if (Date.now() - entry.checkedAt > DETECTED_REPO_CACHE_TTL_MS) {
+    detectedCodeRepoCache.delete(itemKey);
+    return null;
+  }
+  return entry.repo;
+}
+
+export function setCachedDetectedCodeRepo(
+  itemKey: string | null | undefined,
+  repo: DetectedCodeRepo | null,
+): void {
+  if (!itemKey) return;
+  if (detectedCodeRepoCache.size > 160) {
+    const oldestKey = detectedCodeRepoCache.keys().next().value;
+    if (oldestKey) detectedCodeRepoCache.delete(oldestKey);
+  }
+  detectedCodeRepoCache.set(itemKey, { repo, checkedAt: Date.now() });
+}
 
 interface ZoteroTabLike {
   id: string;
@@ -127,6 +178,133 @@ function getItemCollectionKeys(paper: Zotero.Item): string[] {
 }
 
 /**
+ * Reads already-rendered clickable hyperlink elements (`.annotationLayer a[href]`) in an open
+ * PDF.js reader DOM without triggering any layout reflow. Catches `\href{https://github.com/...}{Code}`
+ * links synchronously even when the URL never appears in visible PDF text.
+ */
+function extractReaderDomRepoLinks(iframeWin: Window | null | undefined): CodeBridgePdfLinkInput[] {
+  if (!iframeWin?.document) return [];
+  const out: CodeBridgePdfLinkInput[] = [];
+  try {
+    const anchors = iframeWin.document.querySelectorAll<HTMLAnchorElement>(
+      ".annotationLayer a[href], .linkAnnotation a[href]",
+    );
+    const seen = new Set<string>();
+    const cap = Math.min(anchors.length, 160);
+    for (let i = 0; i < cap; i += 1) {
+      const a = anchors[i]!;
+      const href = (a.getAttribute("href") || a.href || "").trim();
+      if (!href || !hasQuickCodeRepoHint(href) || seen.has(href)) continue;
+      seen.add(href);
+      const pageHost = a.closest<HTMLElement>("[data-page-number]");
+      const pageNumRaw = pageHost?.getAttribute("data-page-number");
+      const pageNumber = pageNumRaw && /^\d+$/.test(pageNumRaw) ? Number(pageNumRaw) : undefined;
+      const anchorText = (a.textContent || a.getAttribute("title") || "").trim().slice(0, 80);
+      out.push({ url: href, anchorText: anchorText || undefined, pageNumber });
+    }
+  } catch {
+    // Non-fatal DOM link scan
+  }
+  return out;
+}
+
+/**
+ * Synchronously collects quick repository URL hints from child linked-URL attachments and
+ * user child notes (skipping Prism's internal storage/brief notes).
+ */
+function collectQuickChildNoteAndLinkHints(paper: Zotero.Item): string {
+  const parts: string[] = [];
+  try {
+    const attIds = paper.getAttachments?.() ?? [];
+    for (const aid of attIds.slice(0, 12)) {
+      const att = Zotero.Items.get(aid);
+      if (!att || att.deleted) continue;
+      const attUrl = String(att.getField?.("url") ?? "").trim();
+      if (attUrl && hasQuickCodeRepoHint(attUrl)) {
+        const attTitle = String(att.getField?.("title") ?? "").trim();
+        parts.push(attTitle ? `${attTitle} ${attUrl}` : attUrl);
+      }
+    }
+  } catch {
+    // Ignore child attachment errors
+  }
+  try {
+    const noteIds = paper.getNotes?.() ?? [];
+    for (const nid of noteIds.slice(0, 8)) {
+      const note = Zotero.Items.get(nid);
+      if (!note || note.deleted) continue;
+      const tags = (note.getTags?.() ?? []).map((t) => String(t.tag ?? ""));
+      if (
+        tags.includes(PRISM_CHAT_STORE_TAG) ||
+        tags.includes(PRISM_CHAT_MEDIA_TAG) ||
+        tags.includes(PRISM_WORKSPACE_TAG) ||
+        tags.includes(PRISM_BRIEF_TAG)
+      ) {
+        continue;
+      }
+      const rawHtml = String(note.getNote?.() ?? "");
+      if (!rawHtml || !hasQuickCodeRepoHint(rawHtml)) continue;
+      const hrefs: string[] = [];
+      const hrefRe = /href\s*=\s*["'](https?:\/\/[^"']+)["']/gi;
+      let m: RegExpExecArray | null;
+      while ((m = hrefRe.exec(rawHtml)) !== null) {
+        if (m[1]) hrefs.push(m[1]);
+      }
+      const plain = rawHtml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 1200);
+      parts.push([plain, ...hrefs].filter(Boolean).join(" "));
+    }
+  } catch {
+    // Ignore child note errors
+  }
+  return parts.join("\n");
+}
+
+function detectCodeRepoFromItem(
+  paper: Zotero.Item,
+  viewportPassage?: string | null,
+  readerDomLinks?: readonly CodeBridgePdfLinkInput[],
+): DetectedCodeRepo | null {
+  try {
+    // 1. Instant hit from async background PDF / hyperlink / project-page / registry discovery cache
+    const cached = getCachedDetectedCodeRepo(paper.key);
+    if (cached) return cached;
+
+    const url = String(paper.getField?.("url") ?? "");
+    const extra = String(paper.getField?.("extra") ?? "");
+    const abstractNote = String(paper.getField?.("abstractNote") ?? "");
+    const visibleText = viewportPassage ?? "";
+    const notesText = collectQuickChildNoteAndLinkHints(paper);
+    const pdfLinks = readerDomLinks ?? [];
+
+    if (
+      !hasQuickCodeRepoHint(url) &&
+      !hasQuickCodeRepoHint(extra) &&
+      !hasQuickCodeRepoHint(abstractNote) &&
+      !hasQuickCodeRepoHint(visibleText) &&
+      !notesText &&
+      pdfLinks.length === 0
+    ) {
+      return null;
+    }
+    const title = String(paper.getField?.("title") ?? "");
+    const authors = (paper.getCreators?.() ?? [])
+      .map((c) => String(c.lastName || c.firstName || "").trim())
+      .filter(Boolean);
+    return extractPrimaryCodeRepoFromMetadata({
+      url,
+      extra,
+      abstractNote: [abstractNote, visibleText].filter(Boolean).join("\n"),
+      notesText: notesText || undefined,
+      pdfLinks: pdfLinks.length > 0 ? pdfLinks : undefined,
+      title,
+      authors,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extracts visible text from the active PDF.js reader page textLayer (`FR-3.2`).
  * Fast, synchronous DOM read with zero blocking and a safe character cap.
  */
@@ -204,6 +382,7 @@ export function detectReadingContext(
     estimatedPaperTokens: 0,
     selectedText: null,
     viewportPassage: null,
+    detectedCodeRepo: null,
   };
 
   try {
@@ -236,12 +415,14 @@ export function detectReadingContext(
         if (rawItem) {
           const { paper, attachment } = resolvePaperAndAttachment(rawItem);
           const loc = getReaderLocationInfo(reader, attachment ?? rawItem);
-          const viewerWin = includeViewportPassage ? getReaderPdfViewerWindow(reader) : null;
+          const viewerWin = getReaderPdfViewerWindow(reader);
           const viewportPassage = includeViewportPassage
             ? loc.readerType === "pdf"
               ? extractVisibleViewportPassage(viewerWin ?? undefined, loc.currentPage)
               : extractReaderVisibleNonPdfPassage(reader)
             : null;
+          const readerDomLinks =
+            loc.readerType === "pdf" ? extractReaderDomRepoLinks(viewerWin) : [];
 
           return {
             source: "reader",
@@ -264,6 +445,7 @@ export function detectReadingContext(
               (viewportPassage ? Math.ceil(viewportPassage.length / 4) : 0),
             selectedText: null,
             viewportPassage,
+            detectedCodeRepo: detectCodeRepoFromItem(paper, viewportPassage, readerDomLinks),
           };
         }
       }
@@ -288,6 +470,7 @@ export function detectReadingContext(
         totalPages: null,
         estimatedPaperTokens: 0,
         selectedText: null,
+        detectedCodeRepo: detectCodeRepoFromItem(paper),
       };
     }
 

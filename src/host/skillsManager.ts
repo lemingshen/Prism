@@ -495,6 +495,20 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/code-bridge")) {
+      usedTriggers.add("/code-bridge");
+      out.push({
+        id: "tool:code_bridge",
+        kind: "tool",
+        trigger: "/code-bridge",
+        label: "Paper ↔ Code Repository Companion",
+        description:
+          "Discover the paper's official GitHub or Hugging Face repository, map equations and algorithms to exact source lines, and audit Paper vs. Code hyperparameter discrepancies",
+        badge: "Code",
+        toolName: "code_bridge",
+      });
+    }
+
     if (!usedTriggers.has("/pulse")) {
       usedTriggers.add("/pulse");
       out.push({

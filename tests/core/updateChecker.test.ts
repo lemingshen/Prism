@@ -643,4 +643,71 @@ describe("In-App Update Checker & Zotero Manifest Parser (FR-15.3, NFR-7 & NFR-9
     // Empty when already up to date
     expect(filterReleaseHistoryForUpgrade(merged, "2.0.1", "2.0.1")).toEqual([]);
   });
+
+  it("includes all intermediate versions across long upgrade spans (e.g. 1.0.0 -> 2.0.2) and tracks oldestManifestHistoryVersion", () => {
+    const allVersions = [
+      "2.0.2",
+      "2.0.1",
+      "2.0.0",
+      "1.8.0",
+      "1.7.0",
+      "1.6.2",
+      "1.6.1",
+      "1.6.0",
+      "1.5.0",
+      "1.4.0",
+      "1.3.0",
+      "1.2.10",
+      "1.2.9",
+      "1.2.8",
+      "1.2.7",
+      "1.2.6",
+      "1.2.5",
+      "1.2.0",
+      "1.1.0",
+      "1.0.0",
+    ];
+    const manifest = {
+      addons: {
+        [PLUGIN_ID]: {
+          updates: [
+            {
+              version: "2.0.2",
+              update_link:
+                "https://github.com/lemingshen/Prism/releases/download/v2.0.2/zotero-prism-2.0.2.xpi",
+              update_hash: `sha512:${"e".repeat(128)}`,
+              prism_changelog: { en: "### Added\n- v2.0.2" },
+              prism_changelog_history: allVersions.map((ver) => ({
+                version: ver,
+                changelog: { en: `### Added\n- Notes for v${ver}` },
+              })),
+            },
+          ],
+        },
+      },
+    };
+
+    const from100 = parseZoteroUpdateManifest(manifest, "1.0.0");
+    expect(from100.ok).toBe(true);
+    if (!from100.ok) return;
+    expect(from100.oldestManifestHistoryVersion).toBe("1.0.0");
+    expect(from100.releaseHistory?.map((e) => e.version)).toEqual(allVersions.slice(0, -1));
+    expect(from100.releaseHistory).toHaveLength(19);
+
+    const from140 = parseZoteroUpdateManifest(manifest, "1.4.0");
+    expect(from140.ok).toBe(true);
+    if (from140.ok) {
+      expect(from140.releaseHistory?.map((e) => e.version)).toEqual([
+        "2.0.2",
+        "2.0.1",
+        "2.0.0",
+        "1.8.0",
+        "1.7.0",
+        "1.6.2",
+        "1.6.1",
+        "1.6.0",
+        "1.5.0",
+      ]);
+    }
+  });
 });

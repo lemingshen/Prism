@@ -516,7 +516,12 @@ class UpdateCheckerHost {
 
         let releaseHistory = parsed.releaseHistory ?? [];
         let releaseNotes = parsed.releaseNotes ?? releaseHistory[0]?.notes;
-        if (parsed.hasUpdate && (!parsed.hasManifestHistory || releaseHistory.length === 0)) {
+        const manifestCoversFromCurrent = Boolean(
+          parsed.hasManifestHistory &&
+            parsed.oldestManifestHistoryVersion &&
+            compareSemver(parsed.oldestManifestHistoryVersion, params.currentVersion) <= 0,
+        );
+        if (parsed.hasUpdate && (!manifestCoversFromCurrent || releaseHistory.length === 0)) {
           const fallbackHistory = await this.fetchFallbackReleaseHistory(
             params.currentVersion,
             parsed.latestVersion,
@@ -538,16 +543,26 @@ class UpdateCheckerHost {
         setPref("cachedLatestVersion", parsed.latestVersion);
         setPref("cachedUpdateUrl", parsed.downloadUrl ?? "");
         setPref("cachedUpdateHash", parsed.updateHash ?? "");
-        setPref(
-          "cachedUpdateNotes",
-          releaseNotes || releaseHistory.length > 0
-            ? JSON.stringify({
-                version: parsed.latestVersion,
-                notes: releaseNotes,
-                history: releaseHistory.length > 0 ? releaseHistory : undefined,
-              })
-            : "",
-        );
+        try {
+          setPref(
+            "cachedUpdateNotes",
+            releaseNotes || releaseHistory.length > 0
+              ? JSON.stringify({
+                  version: parsed.latestVersion,
+                  notes: releaseNotes,
+                  history: releaseHistory.length > 0 ? releaseHistory : undefined,
+                })
+              : "",
+          );
+        } catch {
+          // Fallback to latest version notes if pref storage quota is exceeded
+          setPref(
+            "cachedUpdateNotes",
+            releaseNotes
+              ? JSON.stringify({ version: parsed.latestVersion, notes: releaseNotes })
+              : "",
+          );
+        }
         this.lastManualError = undefined;
       } catch (err) {
         logger.debug(`Prism update check skipped/failed (${params.manual ? "manual" : "auto"}): ${String(err)}`);

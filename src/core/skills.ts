@@ -951,6 +951,18 @@ export function buildMcpSlashCommandCandidates(
   return out;
 }
 
+/**
+ * Filters slash command candidates for the interactive `/` popup picker in both the main chat
+ * composer and message edit box so typing `/` displays ONLY enabled Skills and External MCP
+ * servers (excluding built-in studio/feature tool shortcuts, which live in Studios, ⌘K Actions,
+ * and Library right-click menus).
+ */
+export function filterSlashPickerCommands(
+  candidates: readonly SlashCommandCandidate[],
+): SlashCommandCandidate[] {
+  return candidates.filter((c) => c.kind === "skill" || (c.kind === "mcp" && !c.toolName));
+}
+
 function slashCandidatePriority(item: SlashCommandCandidate): number {
   if (item.kind === "skill") return 5;
   if (item.kind === "tool") return 4.8;

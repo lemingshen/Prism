@@ -260,7 +260,7 @@ import {
 } from "./chatStore";
 import { citationGraphManager } from "./citationGraphManager";
 import { contradictionRadarManager } from "./contradictionRadarManager";
-import { detectReadingContext } from "./contextDetector";
+import { detectReadingContext, hasCachedDetectedCodeRepo } from "./contextDetector";
 import { errorReporterHost } from "./errorReporterHost";
 import { extractionManager } from "./extractionManager";
 import {
@@ -274,6 +274,12 @@ import { fieldPulseManager } from "./fieldPulseManager";
 import { researchCanvasManager } from "./researchCanvasManager";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { logger } from "./logger";
+import {
+  extractCompactInlineSourceUrls,
+  injectInlineWebSourceMarkers,
+} from "../core/webSourceMarkers";
+import { codeBridgeManager } from "./codeBridgeManager";
+import { deepResearchManager } from "./deepResearchManager";
 import { mathTableAuditManager } from "./mathTableAuditManager";
 import { mcpClientManager } from "./mcpClientManager";
 import { mcpOAuthManager } from "./mcpOAuthManager";
@@ -539,6 +545,9 @@ export class SidebarHost {
   private ocrInspectTimer: number | null = null;
   private ocrInspectSeq = 0;
   private ocrInspectAbort: AbortController | null = null;
+  private codeRepoInspectTimer: number | null = null;
+  private codeRepoInspectSeq = 0;
+  private codeRepoInspectAbort: AbortController | null = null;
   private readonly loadStoreSeqByWin = new WeakMap<Window, number>();
   private readonly pendingDeltaBuffers = new Map<
     string,
@@ -642,6 +651,16 @@ export class SidebarHost {
     libraryID?: number;
     focusHint?: string;
   } | null = null;
+
+  private pendingCodeBridgePreset: {
+    itemKey?: string;
+    libraryID?: number;
+    repoUrl?: string;
+    focusHint?: string;
+  } | null = null;
+
+  private pendingDeepResearchPreset: import("../core/types").DeepResearchLauncherPreset | null =
+    null;
 
   private pendingPaperTriagePreflight: import("../core/types").PaperTriagePreflightPayload | null =
     null;
@@ -1082,6 +1101,33 @@ export class SidebarHost {
       return;
     }
 
+    if (action.kind === "code_bridge") {
+      const first = items[0];
+      this.launchCodeBridge({
+        itemKey: first?.key,
+        libraryID: first?.libraryID,
+      });
+      return;
+    }
+
+    if (action.kind === "deep_research") {
+      const targetItems = items.slice(0, 12);
+      const first = targetItems[0];
+      const firstTitle = String(first?.getField?.("title") ?? "").trim();
+      this.launchDeepResearch({
+        topic:
+          targetItems.length === 1 && firstTitle
+            ? firstTitle
+            : targetItems.length > 1
+              ? `Research synthesis across ${targetItems.length} selected papers`
+              : "",
+        scope: "library_plus_web",
+        seedItemKeys: targetItems.map((it) => it.key).filter(Boolean),
+        libraryID: first?.libraryID,
+      });
+      return;
+    }
+
     if (action.skillId === "builtin-highlights-outline") {
       const targetItems = items.slice(0, 20);
       const mentions = targetItems
@@ -1217,6 +1263,18 @@ export class SidebarHost {
       this.win.clearTimeout(this.ocrInspectTimer);
       this.ocrInspectTimer = null;
     }
+    if (this.codeRepoInspectTimer !== null) {
+      this.win.clearTimeout(this.codeRepoInspectTimer);
+      this.codeRepoInspectTimer = null;
+    }
+    if (this.codeRepoInspectAbort) {
+      try {
+        this.codeRepoInspectAbort.abort();
+      } catch {
+        // Ignore
+      }
+      this.codeRepoInspectAbort = null;
+    }
     if (this.ocrInspectAbort) {
       try {
         this.ocrInspectAbort.abort();
@@ -1268,6 +1326,62 @@ export class SidebarHost {
     }
   }
 
+  /**
+   * Lightweight debounced background repository discovery for the Sidebar Scope Header
+   * `Code Repo` pill whenever the active paper has no GitHub/GitLab/HF/Codeberg/Bitbucket link
+   * in its Zotero `URL` / `Extra` / `Abstract` fields.
+   */
+  private scheduleCodeRepoDiscovery(
+    itemKey: string | null | undefined,
+    libraryID?: number | null,
+    alreadyDetected?: boolean,
+  ): void {
+    if (this.codeRepoInspectTimer !== null) {
+      this.win.clearTimeout(this.codeRepoInspectTimer);
+      this.codeRepoInspectTimer = null;
+    }
+    if (this.codeRepoInspectAbort) {
+      try {
+        this.codeRepoInspectAbort.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.codeRepoInspectAbort = null;
+    }
+    if (!itemKey || alreadyDetected || hasCachedDetectedCodeRepo(itemKey)) {
+      return;
+    }
+    if (!this.isCurrentTabSlotVisible()) {
+      return;
+    }
+    const seq = ++this.codeRepoInspectSeq;
+    this.codeRepoInspectTimer = this.win.setTimeout(() => {
+      this.codeRepoInspectTimer = null;
+      if (seq !== this.codeRepoInspectSeq) return;
+      if (!this.isCurrentTabSlotVisible()) return;
+      const controller = new AbortController();
+      this.codeRepoInspectAbort = controller;
+      void codeBridgeManager
+        .discoverRepoForSidebarPill(this.win, itemKey, libraryID, controller.signal)
+        .then((repo) => {
+          if (this.codeRepoInspectAbort === controller) {
+            this.codeRepoInspectAbort = null;
+          }
+          if (controller.signal.aborted || seq !== this.codeRepoInspectSeq) return;
+          if (repo) {
+            this.pushContext(false);
+          }
+        })
+        .catch((err) => {
+          if (this.codeRepoInspectAbort === controller) {
+            this.codeRepoInspectAbort = null;
+          }
+          if (controller.signal.aborted) return;
+          logger.debug(`Background Code Repo discovery failed: ${formatZoteroError(err)}`);
+        });
+    }, 300);
+  }
+
   public destroy(): void {
     if (this.contextRefreshTimer !== null) {
       this.win.clearTimeout(this.contextRefreshTimer);
@@ -1298,6 +1412,18 @@ export class SidebarHost {
     if (this.ocrInspectTimer !== null) {
       this.win.clearTimeout(this.ocrInspectTimer);
       this.ocrInspectTimer = null;
+    }
+    if (this.codeRepoInspectTimer !== null) {
+      this.win.clearTimeout(this.codeRepoInspectTimer);
+      this.codeRepoInspectTimer = null;
+    }
+    if (this.codeRepoInspectAbort) {
+      try {
+        this.codeRepoInspectAbort.abort();
+      } catch {
+        // Ignore
+      }
+      this.codeRepoInspectAbort = null;
     }
     this.pendingOcrTriggerItemKey = null;
     this.pendingExternalSyncStoreKeys.clear();
@@ -1345,6 +1471,8 @@ export class SidebarHost {
     slidesStudioManager.cancelAll();
     benchmarkExplorerManager.cancelAll();
     mathTableAuditManager.cancelAll();
+    codeBridgeManager.cancelAll();
+    deepResearchManager.cancelAll();
     for (const sideCtrl of this.activeSideStreams.values()) {
       sideCtrl.abort();
     }
@@ -1352,6 +1480,8 @@ export class SidebarHost {
     this.pendingContradictionPreset = null;
     this.pendingMathAuditPreset = null;
     this.pendingToyReproPreset = null;
+    this.pendingCodeBridgePreset = null;
+    this.pendingDeepResearchPreset = null;
     this.pendingPaperTriagePreflight = null;
     this.pendingHighlightsOutline = null;
     this.pendingXRayFromReader = null;
@@ -3933,6 +4063,62 @@ export class SidebarHost {
           void this.handleSaveToyReproToZotero(replyWin, data);
           break;
         }
+        case "ui:runCodeBridge": {
+          void this.handleRunCodeBridge(replyWin, data);
+          break;
+        }
+        case "ui:cancelCodeBridge": {
+          codeBridgeManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:exportCodeBridge": {
+          void this.handleExportCodeBridge(replyWin, data);
+          break;
+        }
+        case "ui:saveCodeBridgeToken": {
+          void (async () => {
+            await codeBridgeManager.saveGitHubToken(data.token);
+            await this.broadcastEcosystemState();
+          })();
+          break;
+        }
+        case "ui:clearCodeBridgeToken": {
+          codeBridgeManager.clearGitHubToken();
+          void this.broadcastEcosystemState();
+          break;
+        }
+        case "ui:listDeepResearchCollections": {
+          const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+          const collections = deepResearchManager.listAvailableCollections(
+            data.libraryID ?? ctx.libraryID,
+          );
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:deepResearchCollections",
+            collections,
+          });
+          break;
+        }
+        case "ui:prepareDeepResearchPlan": {
+          void this.handlePrepareDeepResearchPlan(replyWin, data);
+          break;
+        }
+        case "ui:runDeepResearch": {
+          void this.handleRunDeepResearch(replyWin, data);
+          break;
+        }
+        case "ui:cancelDeepResearch": {
+          deepResearchManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:deepResearchProposeImport": {
+          void this.handleDeepResearchProposeImport(replyWin, data);
+          break;
+        }
+        case "ui:deepResearchExport": {
+          void this.handleDeepResearchExport(replyWin, data);
+          break;
+        }
         case "ui:launchContradictionRadarFromExtraction": {
           const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
           const libId =
@@ -6306,7 +6492,7 @@ export class SidebarHost {
       "When the user asks you to highlight or annotate passages in a PDF, verify the exact verbatim sentences with `read_paper_pages` if needed and call `propose_pdf_annotations` with Zotero colors (yellow, blue, red, green, purple, orange, magenta, gray).",
       "You can also organize papers, collections, notes, and metadata across the Zotero library (`update_metadata`, `manage_tags`, `assign_collections`, `create_note`, `edit_note`): `itemKey` defaults to the active paper in both Reader and Library views; `assign_collections` accepts collection keys, names, or hierarchical `'Parent / Child'` paths (set `createIfMissing: true` when creating a new collection or subcollection); only inspect tags/metadata issues (`list_library_taxonomy`, `inspect_library_metadata_issues`, `get_paper_notes`, `read_note_content`) when actually organizing or editing them—existing collections are already listed below—and invoke the mutating tool.",
       "General Agent Execution Model — Discover → Clarify → Act & Autonomous Continuity: Across EVERY tool in your toolset (built-in Zotero read/write tools, PDF annotations, notes, paper imports, web/academic search, skills, and any external MCP servers), operate as an intelligent, autonomous multi-step collaborator. (1) **Discover first (Read before Write):** Before performing any create, update, schedule, organize, annotate, send, or external-write action, call relevant read-only inspection tools first so you base decisions on real existing context (existing items, collections, notes, tags, containers, groups, calendars, schemas) rather than guessing or inventing values. (2) **Clarify missing parameters via `ask_user_questions` BEFORE acting or staging Approval Cards:** Whenever meaningful parameters, destination/containers, timing/schedule, categorization, candidate disambiguation, or deliverable scope/structure are unspecified, proactively call `ask_user_questions` with 1–4 concise multiple-choice questions populated with the real options you discovered (mark the best default `recommended: true`, include brief `description`s, use `multiSelect: true` where multiple choices apply, and never add a manual 'Other' option since the UI always adds one). Approval Cards only confirm execution of an already-complete action—NEVER use an Approval Card as a substitute for `ask_user_questions`, NEVER leave important fields blank with 'tell me later', and NEVER write clarifying questions as plain text instead of calling `ask_user_questions`. Skip `ask_user_questions` only for pure reading/factual/translation/explanation questions, read-only lookups, or requests where the user already specified all key parameters. (3) **Continue automatically after every human checkpoint:** Whenever ANY tool pauses for user input (`ask_user_questions`) or user permission (an inline Approval Card), Prism waits inline for the user's response and returns the settled outcome directly to you in the same turn (`approved_and_applied` / `auto_applied` with applied counts, item keys, or skipped items; live external tool output; `rejected_by_user`; or user answers). IMMEDIATELY continue executing any remaining steps of the user's request using that real outcome—NEVER stop mid-workflow to ask the user to say 'continue', NEVER repeat already-answered questions, respect partial selections (operate only on approved items), and if a user rejects an action (`rejected_by_user`), do not blindly retry it—adapt gracefully or confirm what remains. Never claim a change succeeded unless the tool result confirms `auto_applied`, `approved_and_applied`, or a successful execution output.",
-      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources (unless running `/discover` to contrast external results against local holdings), go DIRECTLY to your available external search tools (built-in Web Search, `search_academic_papers`, `web_search`, or `fetch_web_url`) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), ALWAYS classify each paper into appropriate collection(s) based on its actual content (research topic, methodology, and domain): first match the best existing collection(s) or subcollections from the hierarchical list below (a paper bridging two topics can be assigned to multiple collections via `collections`), and ONLY propose a new reusable collection name (optionally nested as `'Existing Parent / New Subcategory'`) when no existing collection genuinely fits—never invent overly narrow one-off collection names when an existing category fits. Also ALWAYS include `openAccessPdfUrl` whenever a direct full-text research paper PDF link (e.g. arXiv `/pdf/...`, OpenReview `/pdf?id=...`, ACL/CVF/PMLR/publisher OA paper PDF — NEVER presentation slides, posters, or talk decks) is found so Prism verifies, downloads, and attaches the actual paper PDF upon user approval.",
+      "External Literature Discovery & Proactive Collection Filing: When the user explicitly asks to search the Internet, web, online, arXiv, or external sources (unless running `/discover` to contrast external results against local holdings), go DIRECTLY to your available external search tools (built-in Web Search, `search_academic_papers`, `web_search`, or `fetch_web_url`) FIRST—do NOT search the local Zotero library or call `list_library_taxonomy` / `search_library_*` / `semantic_search_library` first (active paper metadata and collections are already provided below, and `propose_import_paper` automatically checks for duplicates). Whenever a sentence, bullet, or finding in your response comes from an external web page or online paper retrieved via web/academic search (NOT already in the user's Zotero library), mark the end of that exact sentence/claim inline using a compact source link `[↗](exact_url \"Short Source Title\")` (e.g., `PACT-VLA introduces speculative chunk verification. [↗](https://arxiv.org/abs/2501.12345 \"PACT-VLA\")`; avoid `|` pipe characters inside the title string so Markdown tables never split) — Prism renders `[↗](...)` as a sleek inline link-icon chip distinct from green numbered Zotero PDF citations (`[1]`, `[2]`). Never invent URLs; use only exact URLs returned by search results. Whenever web discovery or the research context reveals important relevant papers not yet in the user's library, verify real bibliographic details from web search results (never fabricate papers or DOIs), ALWAYS classify each paper into appropriate collection(s) based on its actual content (research topic, methodology, and domain): first match the best existing collection(s) or subcollections from the hierarchical list below (a paper bridging two topics can be assigned to multiple collections via `collections`), and ONLY propose a new reusable collection name (optionally nested as `'Existing Parent / New Subcategory'`) when no existing collection genuinely fits—never invent overly narrow one-off collection names when an existing category fits. Also ALWAYS include `openAccessPdfUrl` whenever a direct full-text research paper PDF link (e.g. arXiv `/pdf/...`, OpenReview `/pdf?id=...`, ACL/CVF/PMLR/publisher OA paper PDF — NEVER presentation slides, posters, or talk decks) is found so Prism verifies, downloads, and attaches the actual paper PDF upon user approval.",
     ];
     const dynamicLines: string[] = [];
 
@@ -8102,6 +8288,7 @@ export class SidebarHost {
         }
       }
 
+      const toolWebSources: import("../core/types").ProviderWebSource[] = [];
       const runTurn = () =>
         runChatWithTools({
           profile,
@@ -8173,7 +8360,7 @@ export class SidebarHost {
                     }),
                   };
                 }
-                return executeBuiltinZoteroTool(this.win, call, {
+                const toolRes = await executeBuiltinZoteroTool(this.win, call, {
                   pinnedContext: activeContext,
                   providerBaseUrl: profile.baseUrl,
                   agentApprovalPolicy: this.getAgentApprovalPolicy(),
@@ -8387,6 +8574,38 @@ export class SidebarHost {
                       }
                     : undefined,
                 });
+                if (
+                  !toolRes.isError &&
+                  (call.name === "web_search" ||
+                    call.name === "search_academic_papers" ||
+                    call.name === "fetch_web_url")
+                ) {
+                  try {
+                    const parsedOut = JSON.parse(toolRes.content) as {
+                      hits?: Array<{ title?: string; url?: string }>;
+                      papers?: Array<{ title?: string; url?: string; openAccessPdfUrl?: string }>;
+                      url?: string;
+                      title?: string;
+                    };
+                    const candidates = [
+                      ...(Array.isArray(parsedOut.hits) ? parsedOut.hits : []),
+                      ...(Array.isArray(parsedOut.papers) ? parsedOut.papers : []),
+                      ...(typeof parsedOut.url === "string"
+                        ? [{ url: parsedOut.url, title: parsedOut.title }]
+                        : []),
+                    ];
+                    for (const c of candidates) {
+                      const u = typeof c.url === "string" ? c.url.trim() : "";
+                      if (!/^https?:\/\//i.test(u)) continue;
+                      const tStr =
+                        typeof c.title === "string" && c.title.trim() ? c.title.trim() : u;
+                      toolWebSources.push({ url: u, title: tStr });
+                    }
+                  } catch {
+                    // Non-fatal web source harvest error
+                  }
+                }
+                return toolRes;
               }
             : undefined,
           maxSteps: this.getMaxToolSteps(),
@@ -8940,22 +9159,59 @@ export class SidebarHost {
       }
 
       let finalMarkdown = cleanMarkdown;
-      if (result.webSources && result.webSources.length > 0) {
-        const dedupedSources = deduplicateWebSources(result.webSources);
+      const combinedWebSources = [
+        ...(result.webSources ?? []),
+        ...toolWebSources,
+      ];
+      if (combinedWebSources.length > 0) {
+        const dedupedSources = deduplicateWebSources(combinedWebSources);
         const citedSources = dedupedSources.filter((src) => src.cited);
         const preferredSources = citedSources.length > 0 ? citedSources : dedupedSources;
-        const linkedCanonicalUrls = new Set(
+
+        // 1. Place compact inline web-source icon markers (`[↗](url "Title")`) right next to the
+        //    corresponding sentences (using native Gemini/OpenAI grounding spans first, then
+        //    deterministic title/entity sentence matching for remaining unlinked sources).
+        const originalLinkedCanonicalUrls = new Set(
           extractHttpUrlsFromText(finalMarkdown).map((url) => canonicalizeWebSourceUrl(url)),
         );
-        const unlinkedSources = preferredSources
-          .filter(
-            (src) =>
-              !finalMarkdown.includes(src.url) &&
-              !linkedCanonicalUrls.has(canonicalizeWebSourceUrl(src.url)),
-          )
+        const compactInlineCanonicalUrls = extractCompactInlineSourceUrls(finalMarkdown);
+        const inlineInjected = injectInlineWebSourceMarkers(
+          finalMarkdown,
+          preferredSources,
+          result.webGroundingSpans,
+        );
+        finalMarkdown = inlineInjected.markdown;
+
+        // 2. Keep a clean single-line `**Sources:**` footer for provider/cited web sources (and any
+        //    tool sources matched or cited via compact inline `[↗](url)` icons) unless the model
+        //    already included a Sources section.
+        const hasSourcesSection =
+          /(?:^|\n)(?:#{1,6}\s+|\*\*)?(?:web\s+sources?|sources?|references?|参考来源|參考來源|来源|來源|出典|출처)(?:\*\*)?\s*[:：]?(?:\*\*)?(?:\s*$|\s*\[)/im.test(
+            finalMarkdown,
+          );
+        const footerCandidates = (
+          result.webSources && result.webSources.length > 0
+            ? preferredSources
+            : preferredSources.filter((src) => {
+                const canon = canonicalizeWebSourceUrl(src.url);
+                return (
+                  inlineInjected.injectedUrls.has(canon) || compactInlineCanonicalUrls.has(canon)
+                );
+              })
+        )
+          .filter((src) => {
+            const canon = canonicalizeWebSourceUrl(src.url);
+            // Include if newly injected inline, already linked as a compact icon chip, OR not
+            // already linked as descriptive prose text before injection
+            return (
+              inlineInjected.injectedUrls.has(canon) ||
+              compactInlineCanonicalUrls.has(canon) ||
+              (!originalLinkedCanonicalUrls.has(canon) && !cleanMarkdown.includes(src.url))
+            );
+          })
           .slice(0, 8);
-        if (unlinkedSources.length > 0) {
-          const sourceLines = unlinkedSources.map((src) => {
+        if (!hasSourcesSection && footerCandidates.length > 0) {
+          const sourceLines = footerCandidates.map((src) => {
             const cleaned = src.title
               .replace(/\s+/g, " ")
               .replace(/[[\]()]/g, "")
@@ -11135,6 +11391,9 @@ export class SidebarHost {
       webSearch: getWebSearchConfigSummary(),
       webAiHandoff: this.getWebAiHandoffConfig(),
       fieldPulse: await fieldPulseManager.getStatusSummary(),
+      codeBridge: {
+        hasGitHubToken: codeBridgeManager.hasGitHubToken(),
+      },
       skills,
       slashCommands,
     };
@@ -11571,6 +11830,7 @@ export class SidebarHost {
       context.sectionLabel ?? "",
       context.locationCfi ?? "",
       context.title ?? "",
+      context.detectedCodeRepo?.url ?? "",
     ].join("|");
   }
 
@@ -11669,6 +11929,11 @@ export class SidebarHost {
       });
     } else if (context.itemKey && this.isCurrentTabSlotVisible()) {
       this.scheduleOcrInspection(context.itemKey, context.libraryID, { immediate: false });
+      this.scheduleCodeRepoDiscovery(
+        context.itemKey,
+        context.libraryID,
+        Boolean(context.detectedCodeRepo),
+      );
     }
 
     if (targetWin === this.settingsWin && this.pendingSettingsPreset) {
@@ -11734,6 +11999,11 @@ export class SidebarHost {
       });
       if (targetVisible) {
         this.scheduleOcrInspection(nextPaperKey, context.libraryID);
+        this.scheduleCodeRepoDiscovery(
+          nextPaperKey,
+          context.libraryID,
+          Boolean(context.detectedCodeRepo),
+        );
       }
       if (context.source === "reader" && context.itemKey) {
         semanticIndexManager.notifyPaperOpened(this.win, context.itemKey, context.libraryID);
@@ -11855,6 +12125,29 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runToyReproPreset",
         ...toyPayload,
+      });
+    }
+    if (this.pendingCodeBridgePreset) {
+      const cbPayload = this.pendingCodeBridgePreset;
+      this.pendingCodeBridgePreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runCodeBridgePreset",
+        ...cbPayload,
+      });
+    }
+    if (this.pendingDeepResearchPreset) {
+      const drPayload = this.pendingDeepResearchPreset;
+      this.pendingDeepResearchPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:openDeepResearchLauncher",
+        preset: {
+          ...drPayload,
+          collections:
+            drPayload.collections ??
+            deepResearchManager.listAvailableCollections(drPayload.libraryID),
+        },
       });
     }
     if (this.pendingPaperTriagePreflight) {
@@ -13668,6 +13961,496 @@ export class SidebarHost {
         context: detectReadingContext(this.win),
       });
       this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchCodeBridge(preset: {
+    itemKey?: string;
+    libraryID?: number;
+    repoUrl?: string;
+    focusHint?: string;
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    this.pendingCodeBridgePreset = {
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      repoUrl: preset.repoUrl,
+      focusHint: preset.focusHint,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async handleRunCodeBridge(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey?: string;
+      libraryID?: number;
+      repoUrl?: string;
+      focusHint?: string;
+      localCodeSnippet?: string;
+      forceRefresh?: boolean;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await codeBridgeManager.runCodeBridge({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        repoUrl: data.repoUrl,
+        focusHint: data.focusHint,
+        localCodeSnippet: data.localCodeSnippet,
+        forceRefresh: data.forceRefresh,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:codeBridgeProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:codeBridgeResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.report) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          result.report.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "markdown", text: result.markdownSummary ?? "" }],
+            codeBridge: result.report,
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:codeBridgeResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        report: result.report,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:codeBridgeResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportCodeBridge(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      report: import("../core/types").CodeBridgeReport;
+      format: import("../core/types").CodeBridgeExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await codeBridgeManager.exportReport(this.win, data.report, data.format);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:codeBridgeExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: res.ok,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:codeBridgeExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  public launchDeepResearch(preset: import("../core/types").DeepResearchLauncherPreset): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+    const libraryID = preset.libraryID ?? ctx.libraryID;
+    this.pendingDeepResearchPreset = {
+      ...preset,
+      libraryID,
+      collections: preset.collections ?? deepResearchManager.listAvailableCollections(libraryID),
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async handlePrepareDeepResearchPlan(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      topic: string;
+      scope: import("../core/types").DeepResearchScope;
+      format: import("../core/types").DeepResearchOutputFormat;
+      collectionKeys?: string[];
+      seedItemKeys?: string[];
+      libraryID?: number;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const res = await deepResearchManager.preparePlan({
+        requestId: data.requestId,
+        topic: data.topic,
+        scope: data.scope,
+        format: data.format,
+        collectionKeys: data.collectionKeys,
+        seedItemKeys: data.seedItemKeys,
+        libraryID: data.libraryID ?? ctx.libraryID,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchPlanReady",
+        requestId: data.requestId,
+        ok: res.ok,
+        plan: res.plan,
+        collections: res.collections,
+        privacyBlocked: res.privacyBlocked,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchPlanReady",
+        requestId: data.requestId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunDeepResearch(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      topic: string;
+      scope: import("../core/types").DeepResearchScope;
+      format: import("../core/types").DeepResearchOutputFormat;
+      collectionKeys?: string[];
+      seedItemKeys?: string[];
+      libraryID?: number;
+      subQuestions?: import("../core/types").DeepResearchSubQuestion[];
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const result = await deepResearchManager.runDeepResearch({
+        win: this.win,
+        requestId: data.requestId,
+        topic: data.topic,
+        scope: data.scope,
+        format: data.format,
+        collectionKeys: data.collectionKeys,
+        seedItemKeys: data.seedItemKeys,
+        libraryID: data.libraryID ?? ctx.libraryID,
+        subQuestions: data.subQuestions,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (snap) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:deepResearchProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            stage: snap.stage,
+            detail: snap.detail,
+            trace: snap.trace,
+            subQuestions: snap.subQuestions,
+            zoteroPaperCount: snap.zoteroPaperCount,
+            webPaperCount: snap.webPaperCount,
+            pdfsReadCount: snap.pdfsReadCount,
+            evidenceCount: snap.evidenceCount,
+            privacyLockedToLocal: snap.privacyLockedToLocal,
+          });
+        },
+      });
+
+      if (result.ok && result.report) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          result.report.libraryID ?? data.libraryID ?? ctx.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "markdown", text: result.markdownSummary ?? result.report!.reportMarkdown }],
+            deepResearch: result.report,
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        aborted: result.aborted,
+        report: result.report,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleDeepResearchProposeImport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      papers: import("../core/types").DeepResearchExternalPaperCandidate[];
+      targetCollectionKey?: string;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+      const libraryID =
+        data.libraryID ??
+        ctx.libraryID ??
+        (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+      const selected = data.papers.slice(0, 10);
+      if (selected.length === 0) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:deepResearchImportProposed",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Select at least one external paper to import.",
+        });
+        return;
+      }
+
+      const res = await libraryMutationManager.proposeImportPapers({
+        summary:
+          selected.length === 1
+            ? `Import "${selected[0]!.title.slice(0, 72)}" from Deep Research`
+            : `Batch import ${selected.length} papers discovered by Deep Research`,
+        libraryID,
+        papers: selected.map((p) => ({
+          doi: p.doi,
+          title: p.title,
+          authors: p.authors,
+          year: p.year,
+          venue: p.venue,
+          abstractText: p.abstractText,
+          url: p.url,
+          openAccessPdfUrl: p.openAccessPdfUrl,
+          collectionKey: data.targetCollectionKey,
+          reason: p.reason,
+        })),
+      });
+
+      if (!res.proposal || res.error) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:deepResearchImportProposed",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: res.error || "Could not prepare batch import proposal.",
+        });
+        return;
+      }
+
+      await this.persistContradictionRadarNodeUpdate(
+        data.storeKey,
+        data.sessionId,
+        data.nodeId,
+        libraryID,
+        (node) => ({
+          ...node,
+          proposals: [...(node.proposals ?? []), res.proposal!],
+          updatedAt: Date.now(),
+        }),
+      );
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchImportProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: true,
+        proposal: res.proposal,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchImportProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleDeepResearchExport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      report: import("../core/types").DeepResearchReport;
+      citations?: import("../core/types").CitationAnchor[];
+      format: import("../core/types").DeepResearchExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await deepResearchManager.exportReport({
+        win: this.win,
+        report: data.report,
+        citations: data.citations,
+        format: data.format,
+        copyToClipboard: (text) => this.copyText(text),
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: res.ok,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:deepResearchExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: false,
+        message: formatZoteroError(err),
+      });
     }
   }
 

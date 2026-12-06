@@ -25,7 +25,11 @@ import {
   tryLiveBlockTransformOnNewline,
 } from "../../core/markdown/tiptapMarkdownKit";
 import { extractAtMentionQuery, filterMentionCandidatesByTab } from "../../core/mentions";
-import { extractSlashCommandQuery, scoreAndFilterSlashCommands } from "../../core/skills";
+import {
+  extractSlashCommandQuery,
+  filterSlashPickerCommands,
+  scoreAndFilterSlashCommands,
+} from "../../core/skills";
 import type {
   AttachedExternalFile,
   CitationAnchor,
@@ -728,13 +732,15 @@ export function MarkdownComposer({
     [mentionState, mentionCandidates, mentionFilter],
   );
 
+  const pickerSlashCommands = useMemo(
+    () => filterSlashPickerCommands(slashCommands),
+    [slashCommands],
+  );
+
   const visibleSlashCandidates = useMemo(() => {
     if (!slashState) return EMPTY_SLASH_CANDIDATES;
-    const eligible = slashCommands.filter(
-      (c) => c.kind === "skill" || c.kind === "tool" || (c.kind === "mcp" && !c.toolName),
-    );
-    return scoreAndFilterSlashCommands(eligible, slashState.query, 64);
-  }, [slashCommands, slashState]);
+    return scoreAndFilterSlashCommands(pickerSlashCommands, slashState.query, 64);
+  }, [pickerSlashCommands, slashState]);
 
   // Keep latest callbacks/state accessible inside stable ProseMirror and native DOM event handlers
   const latestRef = useRef({
@@ -763,7 +769,7 @@ export function MarkdownComposer({
     visibleSlashCandidates,
     mentionIndex,
     slashIndex,
-    slashCommands,
+    pickerSlashCommands,
     initialSeedValue,
   });
   latestRef.current = {
@@ -792,7 +798,7 @@ export function MarkdownComposer({
     visibleSlashCandidates,
     mentionIndex,
     slashIndex,
-    slashCommands,
+    pickerSlashCommands,
     initialSeedValue,
   };
 
@@ -802,7 +808,7 @@ export function MarkdownComposer({
 
   useEffect(() => {
     setSlashIndex(0);
-  }, [slashState?.query, slashCommands.length]);
+  }, [slashState?.query, pickerSlashCommands.length]);
 
   useEffect(() => {
     return () => {
@@ -1104,7 +1110,7 @@ export function MarkdownComposer({
 
       if (
         hasSlash &&
-        latestRef.current.slashCommands.length > 0 &&
+        latestRef.current.pickerSlashCommands.length > 0 &&
         latestRef.current.onSelectSlashCommand
       ) {
         const slash = extractSlashCommandQuery(textBefore);

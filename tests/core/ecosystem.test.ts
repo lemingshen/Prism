@@ -22,6 +22,7 @@ import {
   BUILTIN_RESEARCH_SKILLS,
   extractExplicitSlashInvocations,
   extractSlashCommandQuery,
+  filterSlashPickerCommands,
   formatSkillCategoryBadge,
   parseSkillMarkdown,
   scoreAndFilterSlashCommands,
@@ -345,6 +346,59 @@ describe("Custom Skills SKILL.md YAML frontmatter & `/` slash picker (FR-8.5)", 
     expect(invoked.matchedSkillIds).toEqual(["builtin-lit-review"]);
     expect(invoked.matchedToolNames).toEqual(["fetch_web_url"]);
     expect(invoked.matchedMcpServerIds).toEqual(["srv-gh"]);
+
+    // Interactive `/` picker in composer & edit box displays ONLY skills and server-level MCPs
+    const pickerOnly = filterSlashPickerCommands([
+      {
+        id: "skill:summarize",
+        kind: "skill",
+        trigger: "/summarize",
+        label: "Summarize Paper",
+        description: "Summarize the active paper",
+        badge: "Reading",
+        skillId: "builtin-summarize",
+      },
+      {
+        id: "tool:code_bridge",
+        kind: "tool",
+        trigger: "/code-bridge",
+        label: "Paper ↔ Code Repository Companion",
+        description: "Inspect official repo",
+        badge: "Code",
+        toolName: "code_bridge",
+      },
+      {
+        id: "tool:research_canvas",
+        kind: "tool",
+        trigger: "/canvas",
+        label: "Research Canvas",
+        description: "Open spatial canvas",
+        badge: "Canvas",
+        toolName: "research_canvas",
+      },
+      {
+        id: "mcp-server:srv-gh",
+        kind: "mcp",
+        trigger: "/github",
+        label: "GitHub",
+        description: "Use GitHub MCP server",
+        badge: "MCP",
+        serverId: "srv-gh",
+        serverName: "GitHub",
+      },
+      {
+        id: "mcp-tool:srv-gh:search",
+        kind: "mcp",
+        trigger: "/github:search",
+        label: "search",
+        description: "Individual MCP tool",
+        badge: "MCP",
+        serverId: "srv-gh",
+        serverName: "GitHub",
+        toolName: "search",
+      },
+    ]);
+    expect(pickerOnly.map((c) => c.trigger)).toEqual(["/summarize", "/github"]);
   });
 
   it("exposes only enabled external MCP server names (not individual tools) in `/` slash commands with collision-safe triggers", () => {

@@ -9,6 +9,7 @@ import type {
   ModelCapabilities,
   NativeServerToolKind,
   ProviderProfile,
+  ProviderWebGroundingSpan,
   ProviderWebSource,
   ReasoningEffort,
   TokenUsage,
@@ -93,6 +94,8 @@ export interface ParsedStreamChunk {
   serverToolBlockIndex?: number;
   /** Grounded web sources/citations returned by provider built-in search/fetch tools */
   webSources?: ProviderWebSource[];
+  /** Exact inline text spans/offsets grounded by web sources (Gemini groundingSupports / OpenAI url_citation) */
+  webGroundingSpans?: ProviderWebGroundingSpan[];
   /** Provider stop / finish reason (e.g., Anthropic `end_turn`, `pause_turn`, `max_tokens`, `tool_use`) */
   stopReason?: string;
   /** Mid-stream upstream error payload (e.g. Anthropic `error` or OpenAI `response.failed`) */
@@ -2240,7 +2243,15 @@ export function parseProviderSseEvent(
       }
       if (delta?.type === "citations_delta" && delta.citation) {
         const src = normalizeWebSource(delta.citation.url, delta.citation.title, true);
-        return src ? { webSources: [src], anthropicBlockDelta } : anthropicBlockDelta ? { anthropicBlockDelta } : null;
+        return src
+          ? {
+              webSources: [src],
+              webGroundingSpans: [{ endIndex: -1, sources: [src] }],
+              anthropicBlockDelta,
+            }
+          : anthropicBlockDelta
+            ? { anthropicBlockDelta }
+            : null;
       }
       if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
         return {
@@ -2336,6 +2347,7 @@ export function parseProviderSseEvent(
               web?: { uri?: string; title?: string };
             }>;
             groundingSupports?: Array<{
+              segment?: { startIndex?: number; endIndex?: number; text?: string };
               groundingChunkIndices?: number[];
             }>;
           };
@@ -2356,6 +2368,7 @@ export function parseProviderSseEvent(
     const parts = firstCandidate?.content?.parts ?? [];
     const serverToolActivities: ToolActivityRecord[] = [];
     const webSources: ProviderWebSource[] = [];
+    const webGroundingSpans: ProviderWebGroundingSpan[] = [];
     const geminiRawParts: Array<Record<string, unknown>> = [];
 
     for (const part of parts) {
@@ -2464,6 +2477,7 @@ export function parseProviderSseEvent(
           }
         }
       }
+      const normalizedByChunkIdx = new Map<number, ProviderWebSource>();
       for (let i = 0; i < chunks.length; i += 1) {
         const gc = chunks[i];
         const src = normalizeWebSource(
@@ -2471,7 +2485,38 @@ export function parseProviderSseEvent(
           gc?.web?.title,
           citedChunkIndices.has(i) ? true : undefined,
         );
-        if (src) webSources.push(src);
+        if (src) {
+          webSources.push(src);
+          normalizedByChunkIdx.set(i, src);
+        }
+      }
+      if (Array.isArray(grounding.groundingSupports)) {
+        for (const support of grounding.groundingSupports) {
+          const segText =
+            typeof support?.segment?.text === "string" ? support.segment.text.trim() : "";
+          const segEnd =
+            typeof support?.segment?.endIndex === "number" && Number.isFinite(support.segment.endIndex)
+              ? support.segment.endIndex
+              : undefined;
+          const indices = Array.isArray(support?.groundingChunkIndices)
+            ? support.groundingChunkIndices
+            : [];
+          const spanSources: ProviderWebSource[] = [];
+          for (const idx of indices) {
+            if (typeof idx !== "number") continue;
+            const s = normalizedByChunkIdx.get(idx);
+            if (s && !spanSources.some((existing) => existing.url === s.url)) {
+              spanSources.push({ ...s, cited: true });
+            }
+          }
+          if (spanSources.length > 0 && (segText.length >= 6 || segEnd !== undefined)) {
+            webGroundingSpans.push({
+              ...(segText.length >= 6 ? { segmentText: segText } : {}),
+              ...(segEnd !== undefined ? { endIndex: segEnd } : {}),
+              sources: spanSources,
+            });
+          }
+        }
       }
       if (queries.length > 0 || webSources.length > 0) {
         serverToolActivities.push({
@@ -2512,6 +2557,9 @@ export function parseProviderSseEvent(
     if (webSources.length > 0) {
       out.webSources = webSources;
     }
+    if (webGroundingSpans.length > 0) {
+      out.webGroundingSpans = webGroundingSpans;
+    }
 
     const usageMeta = parsed.usageMetadata as
       | {
@@ -2543,6 +2591,7 @@ export function parseProviderSseEvent(
       out.completedToolCalls ||
       out.serverToolActivities ||
       out.webSources ||
+      out.webGroundingSpans ||
       out.stopReason ||
       out.usage
       ? out
@@ -2577,6 +2626,8 @@ export function parseProviderSseEvent(
             type?: string;
             url?: string;
             title?: string;
+            start_index?: number;
+            end_index?: number;
             container_id?: string;
             file_id?: string;
             filename?: string;
@@ -2584,7 +2635,17 @@ export function parseProviderSseEvent(
         | undefined;
       if (ann?.type === "url_citation") {
         const src = normalizeWebSource(ann.url, ann.title, true);
-        return src ? { webSources: [src] } : null;
+        if (!src) return null;
+        const endIndex =
+          typeof ann.end_index === "number" && Number.isFinite(ann.end_index) && ann.end_index > 0
+            ? ann.end_index
+            : undefined;
+        return {
+          webSources: [src],
+          ...(endIndex !== undefined
+            ? { webGroundingSpans: [{ endIndex, sources: [src] }] }
+            : {}),
+        };
       }
       if (
         ann?.type === "container_file_citation" &&

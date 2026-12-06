@@ -6,6 +6,8 @@ import { UpdatePromptApp } from "./UpdatePromptApp";
 import { VisualPreviewApp } from "./VisualPreviewApp";
 import "./styles.css";
 import "./mathAuditLab.css";
+import "./codeBridge.css";
+import "./deepResearch.css";
 import "./fieldPulseSidebar.css";
 import "./sidebarLayout.css";
 

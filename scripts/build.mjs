@@ -4,7 +4,6 @@ import process from "node:process";
 import { Build, Config } from "zotero-plugin-scaffold";
 
 const MAX_CHANGELOG_CHARS = 4_000;
-const MAX_HISTORY_VERSIONS = 15;
 const ALLOWED_LOCALES = ["en", "zh-CN", "zh-HK", "ja-JP", "ko-KR"];
 
 function parseSemverTuple(raw) {
@@ -69,6 +68,27 @@ function extractEnglishSectionFromChangelog(version) {
   return match && match[1] ? clampText(match[1]) : "";
 }
 
+function extractAllEnglishSectionsFromChangelog() {
+  const changelogPath = path.resolve("CHANGELOG.md");
+  const result = new Map();
+  if (!fs.existsSync(changelogPath)) return result;
+  const raw = fs.readFileSync(changelogPath, "utf8").replace(/\r\n?/g, "\n");
+  const headerRe = /^## \[([^\]]+)\][^\n]*\n/gm;
+  const matches = Array.from(raw.matchAll(headerRe));
+  for (let i = 0; i < matches.length; i += 1) {
+    const match = matches[i];
+    const ver = String(match[1] ?? "").trim().replace(/^v/i, "");
+    if (!ver || ver.toLowerCase() === "unreleased" || !parseSemverTuple(ver)) continue;
+    const bodyStart = (match.index ?? 0) + match[0].length;
+    const bodyEnd = i + 1 < matches.length ? (matches[i + 1].index ?? raw.length) : raw.length;
+    const body = clampText(raw.slice(bodyStart, bodyEnd));
+    if (body && !result.has(ver)) {
+      result.set(ver, body);
+    }
+  }
+  return result;
+}
+
 function readLocalizedChangelogJson() {
   const localizedPath = path.resolve("changelogs/localized.json");
   if (!fs.existsSync(localizedPath)) return {};
@@ -105,8 +125,20 @@ function loadLocalizedChangelogForVersion(version, allData = readLocalizedChange
 
 function loadLocalizedChangelogHistory(currentVersion, includePrereleases) {
   const allData = readLocalizedChangelogJson();
+  const markdownSections = extractAllEnglishSectionsFromChangelog();
   const byVersion = new Map();
 
+  // Seed every historical release from CHANGELOG.md (back to v1.0.0) so users on any
+  // old version see the complete cumulative changelog up to the latest release.
+  for (const [ver, enText] of markdownSections.entries()) {
+    const parsed = parseSemverTuple(ver);
+    if (!parsed) continue;
+    if (!includePrereleases && parsed.prerelease.length > 0) continue;
+    if (compareSemver(ver, currentVersion) > 0) continue;
+    byVersion.set(ver, { en: enText });
+  }
+
+  // Overlay all 5-locale entries from changelogs/localized.json
   for (const [ver, rawEntry] of Object.entries(allData)) {
     const cleanVer = String(ver ?? "").trim().replace(/^v/i, "");
     const parsed = parseSemverTuple(cleanVer);
@@ -116,7 +148,8 @@ function loadLocalizedChangelogHistory(currentVersion, includePrereleases) {
 
     const map = sanitizeLocaleMap(rawEntry);
     if (Object.keys(map).length > 0) {
-      byVersion.set(cleanVer, map);
+      const existing = byVersion.get(cleanVer) ?? {};
+      byVersion.set(cleanVer, { ...existing, ...map });
     }
   }
 
@@ -127,7 +160,6 @@ function loadLocalizedChangelogHistory(currentVersion, includePrereleases) {
 
   return Array.from(byVersion.entries())
     .sort(([a], [b]) => compareSemver(b, a))
-    .slice(0, MAX_HISTORY_VERSIONS)
     .map(([version, changelog]) => ({ version, changelog }));
 }
 

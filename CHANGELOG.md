@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-06
+
+### Added
+- **Hybrid Zotero + Web Autonomous Deep Research (`/deep-research`, Epic 36):**
+  - Launch from Sidebar **`Studios ▾` → Deep Research**, Collection right-click (**`Run Deep Research on Collection in Prism`**), Library right-click (**`Prism Actions ▸ Run Deep Research (/deep-research)`**), `⌘K` Command Palette, or typing `/deep-research [topic]`.
+  - **Pre-Flight Scope, Format & Editable Research Plan Modal:** Choose **`Zotero Library Only (100% Private)`** (with optional collection narrowing), **`Selected Collection(s) + Open Academic Web`**, or **`Entire Library + Open Academic Web`**; pick **Technical Literature Survey**, **Method Comparison Report**, or **Grant Background Brief**; and optionally review, edit, reorder (`↑`/`↓`), add, or prune **4–7 planned sub-questions** before execution.
+  - **Cooperative Multi-Stage Pipeline & Live Cancellation:** Searches local **Tier 1 + Tier 2 Semantic Index** (with native Zotero fallback), deep-reads top Zotero PDFs page-by-page, cross-checks zero-key academic APIs (**OpenAlex, arXiv, Semantic Scholar, PubMed, Crossref**), runs 1 targeted gap-check pass, persists deterministic checkpoints (`prism-cache/deep-research/`), and synthesizes a long-form report with prompt-cache reuse—plus a non-blocking **`Stop & Keep Partial Ledger`** button preserving collected evidence cleanly on abort.
+  - **Interactive Report Card, 1-Click Batch Import & Exports:** Persistent synced card with clickable 4-tile KPI strip, **Report** (clickable green `[N]` Zotero PDF badges + circular link-chain web chips), filterable **Evidence Ledger** (with clickable `Q1–Qn` coverage chips and `p. N` jumps), **Discovered Papers** (deduplicated against your Zotero library with **1-Click Batch Import** via atomic `Preview → Approve → Commit` + Undo Approval Card), **Overleaf LaTeX / Cited `.bib` / Obsidian / Word `.docx` / `.md` / Zotero Note** exports, and **`Send to Research Canvas`** handoff.
+  - **Fail-Closed Privacy Guardrails (`FR-36.3`):** Automatically blocks cloud LLMs (offering 1-click local LLM switch) and locks local LLM runs strictly to `Zotero Library Only` with zero outbound web queries whenever any scoped collection or matched paper is protected.
+- **Paper ↔ Code Repository Companion (`/code-bridge`, Epic 34):**
+  - Automatically discovers official **GitHub, GitLab (including subgroups), Hugging Face (`huggingface.co` / `hf.co`), Codeberg, and Bitbucket** repositories even when absent from Zotero's `URL`/`Extra`/`Abstract`—scanning child notes, linked URL attachments, PDF clickable hyperlinks (`\href{...}{Code}` via PDF.js & raw `/URI` bytes), full PDF text, project pages, Hugging Face Papers / arXiv API, OpenAlex, and verified GitHub Search while surfacing a live **`Code Repo`** pill in the Context Bar.
+  - Zero API keys required for public repos (plus optional OS-encrypted GitHub PAT in **Settings → MCP & Web** for 5,000 req/hr or private GitHub repos) with a 24-hour local disk cache (`prism-cache/code-bridge/`).
+  - Interactive **Code Bridge Card** with **Equation & Algorithm ↔ Source Line Mappings** (offline `highlight.js` line-numbered snippets + verified `[p. N]` PDF jumps + clickable `#L` remote line links), deterministic + LLM **Paper vs. Code Hyperparameter Audit** (`Discrepancies` · `Undocumented` · `Matches`), offline **Code Explorer**, **Reproducibility Readiness** checklist with open issues, 1-click **`Ask Follow-Up`** / **`Toy Repro (.ipynb)`** handoffs, Markdown export, and fail-closed **Privacy Guardrails** (with offline pasted-code local-LLM audit mode).
+- **Inline Circular Web Source Chips & Complete Multi-Version Changelog History:**
+  - Upgraded inline web citations across assistant prose and Markdown tables to compact circular link-chain icon chips synchronized with the bottom `Sources` list (including automatic conversion of parenthesized domain citations like `([domain.tld](url))`), and ensured `update.json` embeds every historical release's localized changelog cleanly.
+
+### Changed
+- **Focused `/` Slash Picker (Skills & MCPs Only):** Typing `/` in both the chat composer and message edit box now lists only enabled Skills (`SKILL.md`) and External MCP servers, while built-in tools (`/deep-research`, `/code-bridge`, `/graph`, `/benchmark`, `/canvas`, `/pulse`, etc.) remain accessible via `Studios ▾`, `⌘K`, Library/Collection right-click, or direct typing.
+- **6-Locale UI & 5-Locale Docs Sync:** Added full 6-locale UI + Fluent `.ftl` translations and synced `README.md`, `HomeShowcase.tsx`, and all 5 documentation locales with new `/code-bridge` (with screenshot) and `/deep-research` guides.
+
+### Fixed
+- **Markdown Table Link-Pipe & URL Deduplication:** Fixed pipe (`|`) characters inside link titles breaking GFM tables, prevented duplicate inline web chips next to long URLs, and fixed two-digit line number wrapping in Gecko inside the Code Bridge Explorer.
+
 ## [2.0.2] - 2026-12-06
 
 ### Added

@@ -501,6 +501,32 @@ export function buildSettingsSearchCatalog({
         "论文雷达",
       ],
     },
+    {
+      id: "mcp-code-bridge",
+      tab: "mcp",
+      anchorId: "mcp-code-bridge",
+      kind: "setting",
+      title: tr("codeBridge.settingsTitle"),
+      description: tr("codeBridge.settingsDesc"),
+      tabLabel: tabLabels.mcp,
+      keywords: [
+        "code bridge",
+        "github",
+        "gitlab",
+        "hugging face",
+        "huggingface",
+        "codeberg",
+        "bitbucket",
+        "pat",
+        "personal access token",
+        "repository",
+        "code repo",
+        "hyperparameter",
+        "official code",
+        "代码仓库",
+        "代码映射",
+      ],
+    },
 
     // ── Skills ───────────────────────────────────────────────────────────────
     {

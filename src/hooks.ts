@@ -869,6 +869,39 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             });
           },
         },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-deep-research-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-deep-research-collection",
+              "host.menuDeepResearchCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const cols = win?.ZoteroPane?.getSelectedCollections?.() ?? [];
+            const primaryCol = cols[0] ?? win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !primaryCol || typeof primaryCol !== "object") return;
+            const validCols = cols.length > 0 ? cols : [primaryCol];
+            host.launchDeepResearch({
+              topic: validCols.length === 1 ? validCols[0]!.name : validCols.map((c) => c.name).join(" & "),
+              scope: "collections_plus_web",
+              collectionKeys: validCols.map((c) => c.key).filter(Boolean),
+              collectionNames: validCols.map((c) => c.name).filter(Boolean),
+              libraryID: primaryCol.libraryID,
+            });
+          },
+        },
       ],
     });
   }

@@ -34,6 +34,7 @@ import {
   type QueuedChatMessage,
 } from "../core/chat/messageQueue";
 import { exportSessionToMarkdown } from "../core/chat/serialization";
+import { filterSlashPickerCommands } from "../core/skills";
 import {
   extractChatTurnNavItems,
   type ChatTurnNavItem,
@@ -151,6 +152,21 @@ import {
   type ContradictionRadarExportFormat,
   type ContradictionRadarMatrixHint,
   type ContradictionRadarReport,
+  type CodeBridgeExportFormat,
+  type CodeBridgePrivacyBlocked,
+  type CodeBridgeProgressPhase,
+  type CodeBridgeReport,
+  type DeepResearchExportFormat,
+  type DeepResearchExternalPaperCandidate,
+  type DeepResearchLauncherPreset,
+  type DeepResearchOutputFormat,
+  type DeepResearchPlan,
+  type DeepResearchPrivacyBlocked,
+  type DeepResearchReport,
+  type DeepResearchScope,
+  type DeepResearchStage,
+  type DeepResearchSubQuestion,
+  type DeepResearchTraceStep,
   type EcosystemStateSnapshot,
   type HostToUiMessage,
   type LibraryCollectionOption,
@@ -213,6 +229,10 @@ import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
+import {
+  DeepResearchModal,
+  type DeepResearchCollectionOption,
+} from "./components/DeepResearchModal";
 import { OCR_CONFIRMATION_PAGE_THRESHOLD } from "../core/pdfOcr";
 import { ContextBudgetBar, ScopeHeader } from "./components/ContextBar";
 import { PaperTriageCard } from "./components/PaperTriageCard";
@@ -234,6 +254,7 @@ import {
   CloudCheckIcon,
   CommandIcon,
   CropIcon,
+  DeepResearchIcon,
   EditIcon,
   ExternalWindowIcon,
   FieldPulseIcon,
@@ -536,6 +557,74 @@ export function App(): JSX.Element {
     libraryID?: number;
     focusHint?: string;
   } | null>(null);
+  const [codeBridgeProgressByNode, setCodeBridgeProgressByNode] = useState<
+    Record<string, { requestId: string; phase: CodeBridgeProgressPhase; detail?: string }>
+  >({});
+  const [codeBridgePrivacyByNode, setCodeBridgePrivacyByNode] = useState<
+    Record<string, CodeBridgePrivacyBlocked>
+  >({});
+  const [pendingCodeBridgeLaunch, setPendingCodeBridgeLaunch] = useState<{
+    itemKey?: string;
+    libraryID?: number;
+    repoUrl?: string;
+    focusHint?: string;
+  } | null>(null);
+  const [deepResearchModalOpen, setDeepResearchModalOpen] = useState(false);
+  const [deepResearchPreset, setDeepResearchPreset] = useState<DeepResearchLauncherPreset | null>(
+    null,
+  );
+  const [deepResearchCollections, setDeepResearchCollections] = useState<
+    DeepResearchCollectionOption[]
+  >([]);
+  const [deepResearchPlanLoading, setDeepResearchPlanLoading] = useState(false);
+  const [deepResearchPreparedPlan, setDeepResearchPreparedPlan] = useState<DeepResearchPlan | null>(
+    null,
+  );
+  const [deepResearchPlanError, setDeepResearchPlanError] = useState<string | null>(null);
+  const [deepResearchPlanPrivacyBlocked, setDeepResearchPlanPrivacyBlocked] =
+    useState<DeepResearchPrivacyBlocked | null>(null);
+  const [deepResearchProgressByNode, setDeepResearchProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        stage: DeepResearchStage;
+        detail?: string;
+        trace: DeepResearchTraceStep[];
+        subQuestions: DeepResearchSubQuestion[];
+        zoteroPaperCount: number;
+        webPaperCount: number;
+        pdfsReadCount: number;
+        evidenceCount: number;
+        privacyLockedToLocal: boolean;
+        startedAt?: number;
+        cancelling?: boolean;
+      }
+    >
+  >({});
+  const deepResearchPlanReqIdRef = useRef<string | null>(null);
+  const [deepResearchPrivacyByNode, setDeepResearchPrivacyByNode] = useState<
+    Record<string, DeepResearchPrivacyBlocked>
+  >({});
+  const [deepResearchImportPendingByNode, setDeepResearchImportPendingByNode] = useState<
+    Record<string, boolean>
+  >({});
+  const deepResearchRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        topic: string;
+        scope: DeepResearchScope;
+        format: DeepResearchOutputFormat;
+        collectionKeys: string[];
+        seedItemKeys?: string[];
+        libraryID?: number;
+        subQuestions?: DeepResearchSubQuestion[];
+      }
+    >
+  >({});
   const mathAuditRetryMetaRef = useRef<
     Record<
       string,
@@ -558,6 +647,19 @@ export function App(): JSX.Element {
         libraryID?: number;
         focusHint?: string;
         seedEquationLatex?: string;
+      }
+    >
+  >({});
+  const codeBridgeRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKey?: string;
+        libraryID?: number;
+        repoUrl?: string;
+        focusHint?: string;
       }
     >
   >({});
@@ -2326,6 +2428,23 @@ export function App(): JSX.Element {
           });
           break;
         }
+        case "host:runCodeBridgePreset": {
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          if (data.itemKey) {
+            setPinnedStoreKey(null);
+          }
+          setPendingCodeBridgeLaunch({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            repoUrl: data.repoUrl,
+            focusHint: data.focusHint,
+          });
+          break;
+        }
         case "host:mathAuditProgress": {
           setMathAuditProgressByNode((prev) => ({
             ...prev,
@@ -2529,6 +2648,282 @@ export function App(): JSX.Element {
             storeRef.current = attached.store;
             setChatStore(attached.store);
             persistStore(attached.store, true);
+          }
+          break;
+        }
+        case "host:codeBridgeProgress": {
+          setCodeBridgeProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:codeBridgeResult": {
+          setCodeBridgeProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setCodeBridgePrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setCodeBridgePrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.report
+                    ? {
+                        parts: [{ type: "markdown", text: data.markdownSummary ?? "" }],
+                        codeBridge: data.report,
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : data.privacyBlocked
+                      ? { error: undefined }
+                      : {
+                          error: data.error || trRef.current("codeBridge.failedGeneric"),
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:codeBridgeExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:openDeepResearchLauncher": {
+          if (data.preset?.collections && data.preset.collections.length > 0) {
+            setDeepResearchCollections(data.preset.collections);
+          } else {
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:listDeepResearchCollections",
+              libraryID: data.preset?.libraryID,
+            });
+          }
+          setDeepResearchPreset(data.preset ?? null);
+          setDeepResearchPreparedPlan(null);
+          setDeepResearchPlanError(null);
+          setDeepResearchPlanPrivacyBlocked(null);
+          setDeepResearchPlanLoading(false);
+          setDeepResearchModalOpen(true);
+          break;
+        }
+        case "host:deepResearchCollections": {
+          setDeepResearchCollections(data.collections ?? []);
+          break;
+        }
+        case "host:deepResearchPlanReady": {
+          if (
+            deepResearchPlanReqIdRef.current &&
+            data.requestId !== deepResearchPlanReqIdRef.current
+          ) {
+            break;
+          }
+          setDeepResearchPlanLoading(false);
+          if (data.collections && data.collections.length > 0) {
+            setDeepResearchCollections(data.collections);
+          }
+          if (data.privacyBlocked) {
+            setDeepResearchPlanPrivacyBlocked(data.privacyBlocked);
+            setDeepResearchPlanError(null);
+            setDeepResearchPreparedPlan(null);
+          } else if (data.ok && data.plan) {
+            setDeepResearchPlanPrivacyBlocked(null);
+            setDeepResearchPlanError(null);
+            setDeepResearchPreparedPlan(data.plan);
+          } else {
+            setDeepResearchPlanPrivacyBlocked(null);
+            setDeepResearchPreparedPlan(null);
+            setDeepResearchPlanError(data.error || trRef.current("deepResearch.planFailedGeneric"));
+          }
+          break;
+        }
+        case "host:deepResearchProgress": {
+          setDeepResearchProgressByNode((prev) => {
+            const existing = prev[data.nodeId];
+            return {
+              ...prev,
+              [data.nodeId]: {
+                requestId: data.requestId,
+                stage: data.stage,
+                detail: data.detail,
+                trace: data.trace,
+                subQuestions: data.subQuestions,
+                zoteroPaperCount: data.zoteroPaperCount,
+                webPaperCount: data.webPaperCount,
+                pdfsReadCount: data.pdfsReadCount,
+                evidenceCount: data.evidenceCount,
+                privacyLockedToLocal: data.privacyLockedToLocal,
+                startedAt: existing?.startedAt ?? Date.now(),
+                cancelling: existing?.cancelling,
+              },
+            };
+          });
+          break;
+        }
+        case "host:deepResearchResult": {
+          setDeepResearchProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setDeepResearchPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setDeepResearchPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.report
+                    ? {
+                        parts: [
+                          {
+                            type: "markdown",
+                            text: data.markdownSummary ?? data.report.reportMarkdown,
+                          },
+                        ],
+                        deepResearch: data.report,
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : data.privacyBlocked
+                      ? { error: undefined }
+                      : {
+                          error: data.error || trRef.current("deepResearch.failedGeneric"),
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
+          break;
+        }
+        case "host:deepResearchImportProposed": {
+          setDeepResearchImportPendingByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.proposal) {
+            showTransientNotice(
+              "err",
+              data.error || trRef.current("deepResearch.importProposeFailed"),
+            );
+            break;
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const existingIds = new Set((existingNode.proposals ?? []).map((p) => p.id));
+              if (!existingIds.has(data.proposal.id)) {
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    proposals: [...(n.proposals ?? []), data.proposal!],
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: {
+                    ...curStore.sessions,
+                    [data.sessionId]: patchedSess,
+                  },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          showTransientNotice("info", trRef.current("deepResearch.importProposedNotice"));
+          break;
+        }
+        case "host:deepResearchExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
           }
           break;
         }
@@ -5143,6 +5538,71 @@ export function App(): JSX.Element {
       return;
     }
 
+    // Intercept `/deep-research` manual command to open Pre-Flight Scope & Plan Modal (Epic 36)
+    if (/^\/deep-research(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedCols = mentionList.filter((m) => m.kind === "collection" && m.key);
+      const mentionedItems = mentionList.filter((m) => m.kind === "item" && m.key);
+      const topicRemainder = rawSubmitText.replace(/^\/deep-research\b\s*/i, "").trim();
+      openDeepResearchLauncher({
+        topic: topicRemainder || (context.title ? context.title : ""),
+        scope:
+          mentionedCols.length > 0 || context.collectionKey
+            ? "collections_plus_web"
+            : "library_plus_web",
+        collectionKeys:
+          mentionedCols.length > 0
+            ? mentionedCols.map((c) => c.key)
+            : context.collectionKey
+              ? [context.collectionKey]
+              : undefined,
+        collectionNames:
+          mentionedCols.length > 0
+            ? mentionedCols.map((c) => c.label)
+            : context.collectionName
+              ? [context.collectionName]
+              : undefined,
+        seedItemKeys:
+          mentionedItems.length > 0
+            ? mentionedItems.map((i) => i.key)
+            : context.itemKey
+              ? [context.itemKey]
+              : undefined,
+        libraryID: context.libraryID ?? undefined,
+      });
+      return;
+    }
+
+    // Intercept `/code-bridge` slash command to run Paper <-> Code Repository Companion (Epic 34)
+    const hasCodeBridgeSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/code-bridge" || c.toolName === "code_bridge",
+    );
+    if (hasCodeBridgeSlashChip || /^\/code-bridge(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItem = mentionList.find((m) => m.kind === "item" && m.key);
+      const remainder = rawSubmitText.replace(/^\/code-bridge\b\s*/i, "").trim();
+      const urlMatch = remainder.match(
+        /(?:https?:\/\/)?(?:www\.)?(?:github\.com|huggingface\.co)\/[^\s]+/i,
+      );
+      const repoUrl = urlMatch ? urlMatch[0] : undefined;
+      const focusHint =
+        (repoUrl ? remainder.replace(repoUrl, "").trim() : remainder) || undefined;
+      startCodeBridgeTurn({
+        itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        repoUrl,
+        focusHint,
+        attachedMentionsOverride: mentionList,
+      });
+      return;
+    }
+
     // Intercept `/xray` slash command to launch Interactive Equation & Figure X-Ray Lens (Epic 24)
     const hasXRaySlashChip = activeCmdsForIntercept.some(
       (c) => c.trigger.toLowerCase() === "/xray" || c.skillId === "builtin-xray",
@@ -6462,6 +6922,561 @@ export function App(): JSX.Element {
     [context.itemKey, context.libraryID, startToyReproTurn],
   );
 
+  const startCodeBridgeTurn = useCallback(
+    (opts: {
+      itemKey?: string;
+      libraryID?: number;
+      repoUrl?: string;
+      focusHint?: string;
+      forceRefresh?: boolean;
+      attachedMentionsOverride?: AttachedMentionContext[];
+    }) => {
+      if (!activeProvider) {
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        openSettingsWindow({ initialTab: "providers" });
+        return;
+      }
+
+      const curStore = storeRef.current;
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const promptParts = [opts.repoUrl, opts.focusHint].filter(Boolean);
+      const promptLabel =
+        promptParts.length > 0 ? promptParts.join(" · ") : tr("codeBridge.defaultUserPrompt");
+      const cbCmd: AttachedSlashCommand = {
+        id: "tool:code_bridge",
+        kind: "tool",
+        trigger: "/code-bridge",
+        label: tr("codeBridge.commandLabel"),
+        badge: "Code",
+        toolName: "code_bridge",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [cbCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      codeBridgeRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        repoUrl: opts.repoUrl,
+        focusHint: opts.focusHint,
+      };
+      setCodeBridgeProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runCodeBridge",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKey: opts.itemKey ?? context.itemKey ?? undefined,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        repoUrl: opts.repoUrl,
+        focusHint: opts.focusHint,
+        forceRefresh: opts.forceRefresh,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [
+      activeProvider,
+      context.itemKey,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleCancelCodeBridge = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelCodeBridge",
+      requestId,
+    });
+    setCodeBridgeProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryCodeBridgeWithLocal = useCallback(
+    (nodeId: string, providerId?: string, model?: string, localCodeSnippet?: string) => {
+      const meta = codeBridgeRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      const reqId = createUuid();
+      setCodeBridgePrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setCodeBridgeProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runCodeBridge",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKey: meta.itemKey,
+        libraryID: meta.libraryID,
+        repoUrl: meta.repoUrl,
+        focusHint: meta.focusHint,
+        localCodeSnippet,
+        overrideProviderId: providerId ?? activeProvider?.id,
+        overrideModel: model ?? activeProvider?.model,
+      });
+    },
+    [activeProvider?.id, activeProvider?.model],
+  );
+
+  const handleExportCodeBridge = useCallback(
+    (report: CodeBridgeReport, format: CodeBridgeExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportCodeBridge",
+        requestId: createUuid(),
+        report,
+        format,
+      });
+    },
+    [],
+  );
+
+  const openDeepResearchLauncher = useCallback(
+    (preset?: DeepResearchLauncherPreset) => {
+      setShowStudiosMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      setDeepResearchPreparedPlan(null);
+      setDeepResearchPlanError(null);
+      setDeepResearchPlanPrivacyBlocked(null);
+      setDeepResearchPlanLoading(false);
+      const mergedPreset: DeepResearchLauncherPreset = {
+        topic: preset?.topic ?? "",
+        scope:
+          preset?.scope ??
+          (preset?.collectionKeys && preset.collectionKeys.length > 0
+            ? "collections_plus_web"
+            : context.collectionKey
+              ? "collections_plus_web"
+              : "library_plus_web"),
+        format: preset?.format ?? "survey",
+        collectionKeys:
+          preset?.collectionKeys ??
+          (context.collectionKey ? [context.collectionKey] : undefined),
+        collectionNames:
+          preset?.collectionNames ??
+          (context.collectionName ? [context.collectionName] : undefined),
+        seedItemKeys:
+          preset?.seedItemKeys ?? (context.itemKey ? [context.itemKey] : undefined),
+        libraryID: preset?.libraryID ?? context.libraryID ?? undefined,
+      };
+      setDeepResearchPreset(mergedPreset);
+      setDeepResearchModalOpen(true);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:listDeepResearchCollections",
+        libraryID: mergedPreset.libraryID,
+      });
+    },
+    [context.collectionKey, context.collectionName, context.itemKey, context.libraryID],
+  );
+
+  const handleRequestDeepResearchPlan = useCallback(
+    (params: {
+      topic: string;
+      scope: DeepResearchScope;
+      format: DeepResearchOutputFormat;
+      collectionKeys: string[];
+      seedItemKeys?: string[];
+      libraryID?: number;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    }) => {
+      if (!activeProvider && !params.overrideProviderId) {
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        openSettingsWindow({ initialTab: "providers" });
+        return;
+      }
+      const planReqId = createUuid();
+      deepResearchPlanReqIdRef.current = planReqId;
+      setDeepResearchPlanLoading(true);
+      setDeepResearchPlanError(null);
+      setDeepResearchPlanPrivacyBlocked(null);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:prepareDeepResearchPlan",
+        requestId: planReqId,
+        topic: params.topic,
+        scope: params.scope,
+        format: params.format,
+        collectionKeys: params.collectionKeys,
+        seedItemKeys: params.seedItemKeys,
+        libraryID: params.libraryID ?? context.libraryID ?? undefined,
+        overrideProviderId: params.overrideProviderId ?? activeProvider?.id,
+        overrideModel: params.overrideModel ?? activeProvider?.model,
+      });
+    },
+    [activeProvider, context.libraryID, openSettingsWindow, showTransientNotice, tr],
+  );
+
+  const startDeepResearchTurn = useCallback(
+    (params: {
+      topic: string;
+      scope: DeepResearchScope;
+      format: DeepResearchOutputFormat;
+      collectionKeys: string[];
+      collectionNames: string[];
+      seedItemKeys?: string[];
+      libraryID?: number;
+      subQuestions?: DeepResearchSubQuestion[];
+      overrideProviderId?: string;
+      overrideModel?: string;
+    }) => {
+      if (!activeProvider && !params.overrideProviderId) {
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        openSettingsWindow({ initialTab: "providers" });
+        return;
+      }
+      setDeepResearchModalOpen(false);
+      setDeepResearchPreparedPlan(null);
+
+      const curStore = storeRef.current;
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const drCmd: AttachedSlashCommand = {
+        id: "tool:deep_research",
+        kind: "tool",
+        trigger: "/deep-research",
+        label: tr("deepResearch.commandLabel"),
+        badge: "Research",
+        toolName: "deep_research",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: params.topic.trim() }],
+        attachedCommands: [drCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      deepResearchRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        topic: params.topic.trim(),
+        scope: params.scope,
+        format: params.format,
+        collectionKeys: params.collectionKeys,
+        seedItemKeys: params.seedItemKeys,
+        libraryID: params.libraryID ?? context.libraryID ?? undefined,
+        subQuestions: params.subQuestions,
+      };
+      setDeepResearchProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: {
+          requestId: reqId,
+          stage: "resolving",
+          detail: tr("deepResearch.progressStarting"),
+          trace: [],
+          subQuestions: params.subQuestions ?? [],
+          zoteroPaperCount: 0,
+          webPaperCount: 0,
+          pdfsReadCount: 0,
+          evidenceCount: 0,
+          privacyLockedToLocal: params.scope === "library_only",
+          startedAt: Date.now(),
+        },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runDeepResearch",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        topic: params.topic.trim(),
+        scope: params.scope,
+        format: params.format,
+        collectionKeys: params.collectionKeys,
+        seedItemKeys: params.seedItemKeys,
+        libraryID: params.libraryID ?? context.libraryID ?? undefined,
+        subQuestions: params.subQuestions,
+        overrideProviderId: params.overrideProviderId ?? activeProvider?.id,
+        overrideModel: params.overrideModel ?? activeProvider?.model,
+      });
+    },
+    [
+      activeProvider,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleCancelDeepResearch = useCallback((requestId: string, nodeId: string) => {
+    setDeepResearchProgressByNode((prev) => {
+      const existing = prev[nodeId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [nodeId]: { ...existing, cancelling: true },
+      };
+    });
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelDeepResearch",
+      requestId,
+    });
+  }, []);
+
+  const handleRetryDeepResearchWithLocal = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = deepResearchRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      const reqId = createUuid();
+      setDeepResearchPrivacyByNode((prev) => {
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setDeepResearchProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: {
+          requestId: reqId,
+          stage: "resolving",
+          detail: tr("deepResearch.progressStarting"),
+          trace: [],
+          subQuestions: meta.subQuestions ?? [],
+          zoteroPaperCount: 0,
+          webPaperCount: 0,
+          pdfsReadCount: 0,
+          evidenceCount: 0,
+          privacyLockedToLocal: true,
+          startedAt: Date.now(),
+        },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runDeepResearch",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        topic: meta.topic,
+        scope: "library_only",
+        format: meta.format,
+        collectionKeys: meta.collectionKeys,
+        seedItemKeys: meta.seedItemKeys,
+        libraryID: meta.libraryID,
+        subQuestions: meta.subQuestions,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [tr],
+  );
+
+  const handleDeepResearchProposeImport = useCallback(
+    (
+      nodeId: string,
+      papers: DeepResearchExternalPaperCandidate[],
+      targetCollectionKey?: string,
+      libraryID?: number,
+    ) => {
+      const curStore = storeRef.current;
+      const sessId = curStore.activeSessionId;
+      if (!sessId || papers.length === 0) return;
+      setDeepResearchImportPendingByNode((prev) => ({ ...prev, [nodeId]: true }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:deepResearchProposeImport",
+        requestId: createUuid(),
+        storeKey: curStore.paperItemKey,
+        sessionId: sessId,
+        nodeId,
+        papers,
+        targetCollectionKey,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+      });
+    },
+    [context.libraryID],
+  );
+
+  const handleDeepResearchExport = useCallback(
+    (
+      report: DeepResearchReport,
+      citations: CitationAnchor[] | undefined,
+      format: DeepResearchExportFormat,
+    ) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:deepResearchExport",
+        requestId: createUuid(),
+        report,
+        citations,
+        format,
+      });
+    },
+    [],
+  );
+
+  const handleDeepResearchSendToCanvas = useCallback(
+    (itemKeys: string[], title: string, libraryID?: number) => {
+      if (itemKeys.length === 0) return;
+      openCanvasWindow({
+        source: "items",
+        itemKeys,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+        boardTitle: title,
+      });
+    },
+    [context.libraryID, openCanvasWindow],
+  );
+
+  const handleAskCodeBridgeFollowUp = useCallback((prompt: string) => {
+    handleSendRef.current(prompt);
+  }, []);
+
+  const handleLaunchToyReproFromCodeBridge = useCallback(
+    (
+      focusHint: string,
+      seedEquationLatex?: string,
+      target?: { itemKey?: string; libraryID?: number },
+    ) => {
+      startToyReproTurn({
+        itemKey: target?.itemKey ?? context.itemKey ?? undefined,
+        libraryID: target?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+        seedEquationLatex,
+      });
+    },
+    [context.itemKey, context.libraryID, startToyReproTurn],
+  );
+
+  const handleRunAlternateCodeBridgeRepo = useCallback(
+    (
+      repoUrl: string,
+      forceRefresh?: boolean,
+      target?: { itemKey?: string; libraryID?: number },
+    ) => {
+      startCodeBridgeTurn({
+        itemKey: target?.itemKey ?? context.itemKey ?? undefined,
+        libraryID: target?.libraryID ?? context.libraryID ?? undefined,
+        repoUrl,
+        forceRefresh,
+      });
+    },
+    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+  );
+
+  const handleLaunchCodeBridgeFromAudit = useCallback(
+    (report: MathTableAuditReport) => {
+      startCodeBridgeTurn({
+        itemKey: report.itemKey ?? context.itemKey ?? undefined,
+        libraryID: report.libraryID ?? context.libraryID ?? undefined,
+        focusHint: report.title,
+      });
+    },
+    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+  );
+
+  const handleLaunchCodeBridgeFromXRay = useCallback(
+    (payload: XRayAnalysisPayload) => {
+      startCodeBridgeTurn({
+        itemKey: payload.itemKey ?? context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        focusHint: payload.title,
+      });
+    },
+    [context.itemKey, context.libraryID, startCodeBridgeTurn],
+  );
+
   // Execute queued Math & Table Audit launch (Library Actions)
   useEffect(() => {
     if (!pendingMathAuditLaunch || !storeReady || !activeSession) return;
@@ -6511,6 +7526,33 @@ export function App(): JSX.Element {
     context.itemKey,
     pendingToyReproLaunch,
     startToyReproTurn,
+    storeReady,
+  ]);
+
+  // Execute queued Paper <-> Code Companion launch (Library Actions / Context Bar)
+  useEffect(() => {
+    if (!pendingCodeBridgeLaunch || !storeReady || !activeSession) return;
+    if (
+      pendingCodeBridgeLaunch.itemKey &&
+      context.itemKey === pendingCodeBridgeLaunch.itemKey &&
+      chatStore.paperItemKey !== pendingCodeBridgeLaunch.itemKey
+    ) {
+      return;
+    }
+    const preset = pendingCodeBridgeLaunch;
+    setPendingCodeBridgeLaunch(null);
+    startCodeBridgeTurn({
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      repoUrl: preset.repoUrl,
+      focusHint: preset.focusHint,
+    });
+  }, [
+    activeSession,
+    chatStore.paperItemKey,
+    context.itemKey,
+    pendingCodeBridgeLaunch,
+    startCodeBridgeTurn,
     storeReady,
   ]);
 
@@ -7019,6 +8061,124 @@ export function App(): JSX.Element {
         itemKey,
         libraryID,
         focusHint,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
+    const isCodeBridgeTurn =
+      Boolean(originalTargetNode?.codeBridge) ||
+      parentCmds.some((c) => c.toolName === "code_bridge" || c.trigger.toLowerCase() === "/code-bridge");
+    if (isCodeBridgeTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const mentionedItem = regen.parentUserNode.attachedMentions?.find(
+        (m) => m.kind === "item" && m.key,
+      );
+      const itemKey =
+        originalTargetNode?.codeBridge?.itemKey ?? mentionedItem?.key ?? context.itemKey ?? undefined;
+      const libraryID =
+        originalTargetNode?.codeBridge?.libraryID ??
+        mentionedItem?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const cleanedPrompt = parentUserText.replace(/^\/code-bridge\b\s*/i, "").trim();
+      const urlMatch = cleanedPrompt.match(
+        /(?:https?:\/\/)?(?:www\.)?(?:github\.com|huggingface\.co)\/[^\s]+/i,
+      );
+      const repoUrl =
+        urlMatch?.[0] ??
+        (originalTargetNode?.codeBridge && !originalTargetNode.codeBridge.repo.localOnly
+          ? originalTargetNode.codeBridge.repo.url
+          : undefined);
+      const focusHint =
+        cleanedPrompt && cleanedPrompt !== tr("codeBridge.defaultUserPrompt")
+          ? (urlMatch?.[0] ? cleanedPrompt.replace(urlMatch[0], "").trim() : cleanedPrompt) ||
+            undefined
+          : undefined;
+      codeBridgeRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKey,
+        libraryID,
+        repoUrl,
+        focusHint,
+      };
+      setCodeBridgeProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runCodeBridge",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKey,
+        libraryID,
+        repoUrl,
+        focusHint,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
+    const isDeepResearchTurn =
+      Boolean(originalTargetNode?.deepResearch) ||
+      parentCmds.some(
+        (c) => c.toolName === "deep_research" || c.trigger.toLowerCase() === "/deep-research",
+      );
+    if (isDeepResearchTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const prevDr = originalTargetNode?.deepResearch;
+      const topic =
+        prevDr?.topic || parentUserText.replace(/^\/deep-research\b\s*/i, "").trim() || "Research Survey";
+      const scope = prevDr?.scope ?? "library_plus_web";
+      const format = prevDr?.format ?? "survey";
+      const collectionKeys = prevDr?.collectionKeys ?? [];
+      const libraryID = prevDr?.libraryID ?? context.libraryID ?? undefined;
+      deepResearchRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        topic,
+        scope,
+        format,
+        collectionKeys,
+        libraryID,
+        subQuestions: prevDr?.subQuestions,
+      };
+      setDeepResearchProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: {
+          requestId: reqId,
+          stage: "resolving",
+          detail: tr("deepResearch.progressStarting"),
+          trace: [],
+          subQuestions: prevDr?.subQuestions ?? [],
+          zoteroPaperCount: 0,
+          webPaperCount: 0,
+          pdfsReadCount: 0,
+          evidenceCount: 0,
+          privacyLockedToLocal: scope === "library_only",
+        },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runDeepResearch",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        topic,
+        scope,
+        format,
+        collectionKeys,
+        libraryID,
+        subQuestions: prevDr?.subQuestions,
         overrideProviderId: activeProvider.id,
         overrideModel: activeProvider.model,
       });
@@ -8329,6 +9489,24 @@ export function App(): JSX.Element {
         keywords: ["toy", "repro", "reproduce", "jupyter", "ipynb", "notebook", "python", "sandbox", "algorithm", "equation", "lab"],
         payload: { kind: "run_toy_repro" },
       },
+      {
+        id: "act:code-bridge",
+        category: "actions",
+        title: tr("codeBridge.commandLabel"),
+        subtitle: tr("codeBridge.cmdPaletteSub"),
+        badge: "/code-bridge",
+        keywords: ["code", "bridge", "github", "gitlab", "huggingface", "codeberg", "bitbucket", "repo", "repository", "equation", "hyperparameter", "config", "yaml", "source"],
+        payload: { kind: "run_code_bridge" },
+      },
+      {
+        id: "act:deep-research",
+        category: "actions",
+        title: tr("deepResearch.commandLabel"),
+        subtitle: tr("deepResearch.cmdPaletteSub"),
+        badge: "/deep-research",
+        keywords: ["deep", "research", "survey", "literature", "review", "grant", "comparison", "autonomous", "hybrid", "openalex", "arxiv", "evidence", "ledger"],
+        payload: { kind: "open_deep_research" },
+      },
     );
 
     if (context.itemKey) {
@@ -8375,8 +9553,8 @@ export function App(): JSX.Element {
       },
     );
 
-    // 2. Research Skills & custom SKILL.md commands
-    for (const cmd of ecosystemState?.slashCommands ?? []) {
+    // 2. Research Skills, custom SKILL.md commands & External MCP servers (studio tools live in Actions above)
+    for (const cmd of filterSlashPickerCommands(ecosystemState?.slashCommands ?? [])) {
       list.push({
         id: `skill:${cmd.id}`,
         category: "skills",
@@ -8533,6 +9711,16 @@ export function App(): JSX.Element {
             itemKey: context.itemKey ?? undefined,
             libraryID: context.libraryID ?? undefined,
           });
+          return;
+        case "run_code_bridge":
+          startCodeBridgeTurn({
+            itemKey: context.itemKey ?? undefined,
+            libraryID: context.libraryID ?? undefined,
+            repoUrl: context.detectedCodeRepo?.url,
+          });
+          return;
+        case "open_deep_research":
+          openDeepResearchLauncher();
           return;
         case "open_highlights_outline":
           postToHost({
@@ -8768,6 +9956,23 @@ export function App(): JSX.Element {
                       <span class="prism-studio-menu-slash">/graph</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioGraphDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => openDeepResearchLauncher()}
+                >
+                  <span class="prism-studio-menu-icon is-deep-research">
+                    <DeepResearchIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("deepResearch.commandLabel")}</span>
+                      <span class="prism-studio-menu-slash">/deep-research</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioDeepResearchDesc")}</span>
                   </span>
                 </button>
                 <button
@@ -9541,6 +10746,13 @@ export function App(): JSX.Element {
             forceAllPages: true,
           });
         }}
+        onLaunchCodeBridge={(repoUrl) => {
+          startCodeBridgeTurn({
+            itemKey: context.itemKey ?? undefined,
+            libraryID: context.libraryID ?? undefined,
+            repoUrl,
+          });
+        }}
       />
 
       <VisionOcrBanner
@@ -10058,6 +11270,9 @@ export function App(): JSX.Element {
                     onLaunchToyReproFromXRay={
                       node.role === "assistant" ? handleLaunchToyReproFromXRay : undefined
                     }
+                    onLaunchCodeBridgeFromXRay={
+                      node.role === "assistant" ? handleLaunchCodeBridgeFromXRay : undefined
+                    }
                     mathAuditProgress={mathAuditProgressByNode[node.id] ?? null}
                     mathAuditPrivacyBlocked={mathAuditPrivacyByNode[node.id] ?? null}
                     onCancelMathAudit={
@@ -10072,6 +11287,9 @@ export function App(): JSX.Element {
                     onLaunchToyReproFromAudit={
                       node.role === "assistant" ? handleLaunchToyReproFromAudit : undefined
                     }
+                    onLaunchCodeBridgeFromAudit={
+                      node.role === "assistant" ? handleLaunchCodeBridgeFromAudit : undefined
+                    }
                     toyReproProgress={toyReproProgressByNode[node.id] ?? null}
                     toyReproPrivacyBlocked={toyReproPrivacyByNode[node.id] ?? null}
                     toyReproSavingToZotero={toyReproSavingNodeId === node.id}
@@ -10082,6 +11300,44 @@ export function App(): JSX.Element {
                     onExportToyRepro={node.role === "assistant" ? handleExportToyRepro : undefined}
                     onSaveToyReproToZotero={
                       node.role === "assistant" ? handleSaveToyReproToZotero : undefined
+                    }
+                    codeBridgeProgress={codeBridgeProgressByNode[node.id] ?? null}
+                    codeBridgePrivacyBlocked={codeBridgePrivacyByNode[node.id] ?? null}
+                    onCancelCodeBridge={
+                      node.role === "assistant" ? handleCancelCodeBridge : undefined
+                    }
+                    onRetryCodeBridgeWithLocal={
+                      node.role === "assistant" ? handleRetryCodeBridgeWithLocal : undefined
+                    }
+                    onExportCodeBridge={
+                      node.role === "assistant" ? handleExportCodeBridge : undefined
+                    }
+                    onAskCodeBridgeFollowUp={
+                      node.role === "assistant" ? handleAskCodeBridgeFollowUp : undefined
+                    }
+                    onLaunchToyReproFromCodeBridge={
+                      node.role === "assistant" ? handleLaunchToyReproFromCodeBridge : undefined
+                    }
+                    onRunAlternateCodeBridgeRepo={
+                      node.role === "assistant" ? handleRunAlternateCodeBridgeRepo : undefined
+                    }
+                    deepResearchProgress={deepResearchProgressByNode[node.id] ?? null}
+                    deepResearchPrivacyBlocked={deepResearchPrivacyByNode[node.id] ?? null}
+                    deepResearchImportPending={Boolean(deepResearchImportPendingByNode[node.id])}
+                    onCancelDeepResearch={
+                      node.role === "assistant" ? handleCancelDeepResearch : undefined
+                    }
+                    onRetryDeepResearchWithLocal={
+                      node.role === "assistant" ? handleRetryDeepResearchWithLocal : undefined
+                    }
+                    onDeepResearchProposeImport={
+                      node.role === "assistant" ? handleDeepResearchProposeImport : undefined
+                    }
+                    onDeepResearchExport={
+                      node.role === "assistant" ? handleDeepResearchExport : undefined
+                    }
+                    onDeepResearchSendToCanvas={
+                      node.role === "assistant" ? handleDeepResearchSendToCanvas : undefined
                     }
                   />
                 </div>
@@ -11016,6 +12272,23 @@ export function App(): JSX.Element {
         isMac={platform === "mac"}
         onClose={() => setShowCommandPalette(false)}
         onSelect={handleSelectCommandPaletteItem}
+      />
+
+      <DeepResearchModal
+        open={deepResearchModalOpen}
+        preset={deepResearchPreset}
+        collections={deepResearchCollections}
+        planLoading={deepResearchPlanLoading}
+        preparedPlan={deepResearchPreparedPlan}
+        planError={deepResearchPlanError}
+        planPrivacyBlocked={deepResearchPlanPrivacyBlocked}
+        onClose={() => {
+          deepResearchPlanReqIdRef.current = null;
+          setDeepResearchPlanLoading(false);
+          setDeepResearchModalOpen(false);
+        }}
+        onRequestPlan={handleRequestDeepResearchPlan}
+        onLaunchRun={startDeepResearchTurn}
       />
 
       <WelcomeTourOverlay

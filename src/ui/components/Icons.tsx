@@ -1205,3 +1205,40 @@ export function RedoIcon({ size = 13, class: className }: IconProps): JSX.Elemen
     </svg>
   );
 }
+
+export function GitBranchIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="4.5" cy="3.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
+      <circle cx="4.5" cy="12.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
+      <circle cx="11.5" cy="5.5" r="1.75" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M4.5 5.25V10.75M11.5 7.25C11.5 9.6 9.5 10.6 6.25 11.8"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}
+
+export function DeepResearchIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.35" />
+      <path
+        d="M10.9 10.9L14 14"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+      />
+      <path
+        d="M7.2 4.6V9.8M4.6 7.2H9.8"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linecap="round"
+      />
+      <circle cx="12.6" cy="3.2" r="1.2" fill="currentColor" />
+    </svg>
+  );
+}
