@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - 2026-12-06
 
 ### Added
+- **Page-Synced Bilingual PDF Reading Companion (`/bilingual-read`, Epic 37):**
+  - Toggle from the Context Bar **`Bilingual`** pill, Sidebar **`Studios ▾` → Bilingual Read**, `⌘K` Command Palette, or typing `/bilingual-read [page|lang]` directly in the composer.
+  - **Dedicated Non-AI Machine Translation APIs (Zero AI Token Cost by Default):** Built-in zero-key **Google Translate (Free)** (default, with automatic mirror & **Bing Translator** failover), **Bing Translator (Free)** (Edge v3 native batch arrays with automatic JWT refresh), and **MyMemory (Free)**, plus optional OS-encrypted BYOK **DeepL API** (`:fx` Free & Pro auto-detected), **Azure / Bing Translator API** (with region), **Google Cloud Translation v2**, and **100% offline local/self-hosted LibreTranslate** (`Settings → MCP & Web → Bilingual PDF Reading Companion`).
+  - **Academic Layout Cleanup & KaTeX Formula Protection (`FR-37.1`):** Strips running headers/page numbers/arXiv stamps, rejoins hyphenated wraps, splits oversized dense blocks, skips standalone equations, shields inline/display LaTeX (`$...$`, `$$...$$`, `\alpha_t`, `\mathbb{R}^d`), code spans, URLs/DOIs, and `[1, 2]` citations before MT calls, and renders restored formulas crisply via offline **KaTeX** (with clean italic serif styling for plain Unicode PDF equations).
+  - **Debounced Scroll Sync, Instant Disk Cache & Interactive Reading (`FR-37.2`):** Tracks Zotero PDF Reader `Page N / M` with 350 ms debounce, immediate `AbortController` cancellation, continuous 1-page lookahead prefetch, `< 10 ms` local disk cache (`prism-cache/translations/`), **Bilingual** & **Clean** view modes, **Auto / Paused** toggle, **Click paragraph → jump & flash-highlight in Zotero Reader**, floating text-selection micro-bar (**`Explain`** via ephemeral Side Question Drawer, **`Ask in Chat`**, **`Copy`**), and 100% offline side-by-side **Markdown (`.md`)** & light/dark **Standalone HTML (`.html`)** exports.
+  - **Fail-Closed Privacy Guardrails (`FR-37.3`):** Blocks all cloud translation APIs on protected PDFs (displaying matched protection reasons) and offers 1-click **Local LibreTranslate** or **Local LLM** fallback.
 - **Hybrid Zotero + Web Autonomous Deep Research (`/deep-research`, Epic 36):**
   - Launch from Sidebar **`Studios ▾` → Deep Research**, Collection right-click (**`Run Deep Research on Collection in Prism`**), Library right-click (**`Prism Actions ▸ Run Deep Research (/deep-research)`**), `⌘K` Command Palette, or typing `/deep-research [topic]`.
   - **Pre-Flight Scope, Format & Editable Research Plan Modal:** Choose **`Zotero Library Only (100% Private)`** (with optional collection narrowing), **`Selected Collection(s) + Open Academic Web`**, or **`Entire Library + Open Academic Web`**; pick **Technical Literature Survey**, **Method Comparison Report**, or **Grant Background Brief**; and optionally review, edit, reorder (`↑`/`↓`), add, or prune **4–7 planned sub-questions** before execution.
@@ -25,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Focused `/` Slash Picker (Skills & MCPs Only):** Typing `/` in both the chat composer and message edit box now lists only enabled Skills (`SKILL.md`) and External MCP servers, while built-in tools (`/deep-research`, `/code-bridge`, `/graph`, `/benchmark`, `/canvas`, `/pulse`, etc.) remain accessible via `Studios ▾`, `⌘K`, Library/Collection right-click, or direct typing.
-- **6-Locale UI & 5-Locale Docs Sync:** Added full 6-locale UI + Fluent `.ftl` translations and synced `README.md`, `HomeShowcase.tsx`, and all 5 documentation locales with new `/code-bridge` (with screenshot) and `/deep-research` guides.
+- **6-Locale UI & 5-Locale Docs Sync:** Added full 6-locale UI + Fluent `.ftl` translations and synced `README.md`, `HomeShowcase.tsx`, and all 5 documentation locales with new `/bilingual-read`, `/code-bridge` (with screenshot), and `/deep-research` guides.
 
 ### Fixed
 - **Markdown Table Link-Pipe & URL Deduplication:** Fixed pipe (`|`) characters inside link titles breaking GFM tables, prevented duplicate inline web chips next to long URLs, and fixed two-digit line number wrapping in Gecko inside the Code Bridge Explorer.

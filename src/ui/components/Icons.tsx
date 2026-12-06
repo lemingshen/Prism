@@ -1242,3 +1242,24 @@ export function DeepResearchIcon({ size = 14, class: className }: IconProps): JS
     </svg>
   );
 }
+
+export function LanguagesIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M2.2 4.2H8.6M5.4 2.5V4.2M7.2 4.2C6.8 6.4 5.4 8.2 3.1 9.4M4.1 6.1C4.9 7.2 6.1 8.3 7.5 9.1"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M8.8 13.5L11.2 7.2L13.6 13.5M9.6 11.5H12.8"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}

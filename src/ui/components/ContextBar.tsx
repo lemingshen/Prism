@@ -15,6 +15,7 @@ import {
   GitBranchIcon,
   GlobeIcon,
   ImageIcon,
+  LanguagesIcon,
   NoteIcon,
   QuoteIcon,
   TagIcon,
@@ -40,6 +41,8 @@ interface ScopeHeaderProps {
   onExportOcrToNote?: () => void;
   onEmbedOcrTextLayer?: () => void;
   onLaunchCodeBridge?: (repoUrl: string) => void;
+  bilingualOpen?: boolean;
+  onToggleBilingualReader?: () => void;
 }
 
 export function ScopeHeader({
@@ -55,6 +58,8 @@ export function ScopeHeader({
   onExportOcrToNote,
   onEmbedOcrTextLayer,
   onLaunchCodeBridge,
+  bilingualOpen = false,
+  onToggleBilingualReader,
 }: ScopeHeaderProps): JSX.Element {
   const tr = createTranslator(locale);
   const [ocrMenuOpen, setOcrMenuOpen] = useState(false);
@@ -87,9 +92,21 @@ export function ScopeHeader({
   );
   const detectedCodeRepo = hasPaper ? (context.detectedCodeRepo ?? null) : null;
   const showCodeRepoPill = Boolean(detectedCodeRepo && onLaunchCodeBridge);
+  const showBilingualPill = Boolean(
+    hasPaper &&
+      onToggleBilingualReader &&
+      context.readerType !== "snapshot" &&
+      (context.source === "reader" || Boolean(context.attachmentKey)),
+  );
 
   const renderPersonaBadges = () => {
-    if (!showPersonaPill && !showLangPill && !showOcrBadge && !showCodeRepoPill) {
+    if (
+      !showPersonaPill &&
+      !showLangPill &&
+      !showOcrBadge &&
+      !showCodeRepoPill &&
+      !showBilingualPill
+    ) {
       return null;
     }
     const ocrModelLabel = ocrStatus?.providerName
@@ -104,6 +121,18 @@ export function ScopeHeader({
       : "";
     return (
       <span class="prism-scope-badges">
+        {showBilingualPill && onToggleBilingualReader && (
+          <button
+            type="button"
+            class={`prism-bilingual-pill ${bilingualOpen ? "is-active" : ""}`}
+            title={tr("bilingual.contextPillTooltip")}
+            aria-pressed={bilingualOpen}
+            onClick={onToggleBilingualReader}
+          >
+            <LanguagesIcon size={10} />
+            <span>{tr("bilingual.contextPill")}</span>
+          </button>
+        )}
         {showCodeRepoPill && detectedCodeRepo && onLaunchCodeBridge && (
           <button
             type="button"

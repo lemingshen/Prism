@@ -278,6 +278,7 @@ import {
   extractCompactInlineSourceUrls,
   injectInlineWebSourceMarkers,
 } from "../core/webSourceMarkers";
+import { bilingualReaderManager } from "./bilingualReaderManager";
 import { codeBridgeManager } from "./codeBridgeManager";
 import { deepResearchManager } from "./deepResearchManager";
 import { mathTableAuditManager } from "./mathTableAuditManager";
@@ -661,6 +662,8 @@ export class SidebarHost {
 
   private pendingDeepResearchPreset: import("../core/types").DeepResearchLauncherPreset | null =
     null;
+
+  private bilingualReaderOpen = false;
 
   private pendingPaperTriagePreflight: import("../core/types").PaperTriagePreflightPayload | null =
     null;
@@ -1473,6 +1476,7 @@ export class SidebarHost {
     mathTableAuditManager.cancelAll();
     codeBridgeManager.cancelAll();
     deepResearchManager.cancelAll();
+    bilingualReaderManager.cancelAll();
     for (const sideCtrl of this.activeSideStreams.values()) {
       sideCtrl.abort();
     }
@@ -4117,6 +4121,41 @@ export class SidebarHost {
         }
         case "ui:deepResearchExport": {
           void this.handleDeepResearchExport(replyWin, data);
+          break;
+        }
+        case "ui:setBilingualReaderOpen": {
+          this.setBilingualReaderOpen(Boolean(data.open));
+          break;
+        }
+        case "ui:translateBilingualPage": {
+          void this.handleTranslateBilingualPage(replyWin, data);
+          break;
+        }
+        case "ui:cancelBilingualTranslation": {
+          bilingualReaderManager.cancelForeground(data.requestId);
+          break;
+        }
+        case "ui:saveBilingualConfig": {
+          void (async () => {
+            await bilingualReaderManager.saveConfig(data.config, data.secrets);
+            await this.broadcastEcosystemState();
+          })();
+          break;
+        }
+        case "ui:clearBilingualCache": {
+          void (async () => {
+            const ok = await bilingualReaderManager.clearCacheForAttachment(data.attachmentKey);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:bilingualCacheCleared",
+              attachmentKey: data.attachmentKey,
+              ok,
+            });
+          })();
+          break;
+        }
+        case "ui:exportBilingualReading": {
+          void this.handleExportBilingualReading(replyWin, data);
           break;
         }
         case "ui:launchContradictionRadarFromExtraction": {
@@ -11394,6 +11433,7 @@ export class SidebarHost {
       codeBridge: {
         hasGitHubToken: codeBridgeManager.hasGitHubToken(),
       },
+      bilingualReader: bilingualReaderManager.getConfigSummary(),
       skills,
       slashCommands,
     };
@@ -11797,10 +11837,26 @@ export class SidebarHost {
     this.disposers.push(stopWatching);
   }
 
+  private setBilingualReaderOpen(open: boolean): void {
+    if (this.bilingualReaderOpen === open) return;
+    this.bilingualReaderOpen = open;
+    if (!open) {
+      bilingualReaderManager.cancelAll();
+    }
+    if (this.pollTimer !== null) {
+      this.stopContextPoll();
+      this.startContextPoll();
+    }
+    if (open) {
+      this.pushContext(true);
+    }
+  }
+
   private startContextPoll(): void {
     if (this.pollTimer !== null) {
       return;
     }
+    const intervalMs = this.bilingualReaderOpen ? 350 : 1000;
     this.pollTimer = this.win.setInterval(() => {
       // Only poll for page/location changes when the current tab's Prism slot is active & visible
       // on a Reader tab (Library changes are handled immediately by select + Notifier observers).
@@ -11808,7 +11864,7 @@ export class SidebarHost {
       if (zWin.Zotero_Tabs?.selectedType === "reader" && this.isCurrentTabSlotVisible()) {
         this.pushContext(false);
       }
-    }, 1000);
+    }, intervalMs);
   }
 
   private stopContextPoll(): void {
@@ -14446,6 +14502,108 @@ export class SidebarHost {
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:deepResearchExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: false,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleTranslateBilingualPage(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      itemKey?: string;
+      attachmentKey?: string;
+      libraryID?: number;
+      pageNumber: number;
+      targetLang?: string;
+      engine?: import("../core/types").BilingualTranslationEngineId;
+      forceRetranslate?: boolean;
+      overrideLocalProviderId?: string;
+      overrideLocalModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const uiLocale = resolveUiLocale(this.getUiLocale(), this.getZoteroLocale());
+      const res = await bilingualReaderManager.translatePage({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        attachmentKey: data.attachmentKey,
+        libraryID: data.libraryID,
+        pageNumber: data.pageNumber,
+        targetLang: data.targetLang,
+        engine: data.engine,
+        forceRetranslate: data.forceRetranslate,
+        overrideLocalProviderId: data.overrideLocalProviderId,
+        overrideLocalModel: data.overrideLocalModel,
+        uiLocale,
+        runtime: this.getProviderRuntime(),
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:bilingualPageResult",
+        requestId: data.requestId,
+        ok: res.ok,
+        aborted: res.aborted,
+        page: res.page,
+        privacyBlocked: res.privacyBlocked,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:bilingualPageResult",
+        requestId: data.requestId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportBilingualReading(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      attachmentKey: string;
+      itemKey?: string;
+      libraryID?: number;
+      paperTitle?: string;
+      targetLang: string;
+      format: import("../core/types").BilingualExportFormat;
+      scope: import("../core/types").BilingualExportScope;
+      currentPage?: number;
+      rangeStart?: number;
+      rangeEnd?: number;
+    },
+  ): Promise<void> {
+    try {
+      const res = await bilingualReaderManager.exportReadingCopy({
+        win: this.win,
+        attachmentKey: data.attachmentKey,
+        paperTitle: data.paperTitle,
+        targetLang: data.targetLang,
+        format: data.format,
+        scope: data.scope,
+        currentPage: data.currentPage,
+        rangeStart: data.rangeStart,
+        rangeEnd: data.rangeEnd,
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:bilingualExportResult",
+        requestId: data.requestId,
+        format: data.format,
+        ok: res.ok,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:bilingualExportResult",
         requestId: data.requestId,
         format: data.format,
         ok: false,

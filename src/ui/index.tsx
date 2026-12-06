@@ -8,6 +8,7 @@ import "./styles.css";
 import "./mathAuditLab.css";
 import "./codeBridge.css";
 import "./deepResearch.css";
+import "./bilingualReader.css";
 import "./fieldPulseSidebar.css";
 import "./sidebarLayout.css";
 

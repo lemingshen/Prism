@@ -4,6 +4,7 @@
   { "type": "file", "name": "providers-and-models", "label": "Providers, Routing & Spend" },
   { "type": "section-header", "label": "Deep Reading & Understanding" },
   { "type": "file", "name": "reading-and-chat", "label": "Sidebar Reading, Citations & Chat" },
+  { "type": "file", "name": "bilingual-read", "label": "Bilingual PDF Reading (/bilingual-read)" },
   { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray Lens, Vision OCR & Briefs" },
   { "type": "file", "name": "math-audit-and-toy-lab", "label": "Math Audit & Toy Repro Lab (.ipynb)" },
   { "type": "file", "name": "code-bridge", "label": "Paper ↔ Code Companion (/code-bridge)" },

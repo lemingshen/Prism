@@ -25,9 +25,15 @@ import {
   type ExternalMcpPreset,
   type InboundMcpClientId,
 } from "../../core/mcpPresets";
+import {
+  BILINGUAL_ENGINE_CATALOG,
+  DEFAULT_BILINGUAL_READER_CONFIG,
+} from "../../core/bilingualReader";
 import { DEFAULT_FIELD_PULSE_CONFIG } from "../../core/fieldPulse";
 import { DEFAULT_WEB_AI_HANDOFF_CONFIG } from "../../core/webAiHandoff";
 import type {
+  BilingualConfiguredEngineId,
+  BilingualReaderConfig,
   EcosystemStateSnapshot,
   ExternalMcpSaveInput,
   ExternalMcpServerSummary,
@@ -90,6 +96,15 @@ interface EcosystemSettingsProps {
   onOpenFieldPulse?: () => void;
   onSaveCodeBridgeToken?: (token: string) => void;
   onClearCodeBridgeToken?: () => void;
+  onSaveBilingualConfig?: (
+    config: Partial<BilingualReaderConfig>,
+    secrets?: {
+      deepl?: string | null;
+      microsoft_byok?: string | null;
+      google_byok?: string | null;
+      libretranslate?: string | null;
+    },
+  ) => void;
   onSaveSkill: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => void;
@@ -239,6 +254,7 @@ export function EcosystemSettings({
   onOpenFieldPulse,
   onSaveCodeBridgeToken,
   onClearCodeBridgeToken,
+  onSaveBilingualConfig,
   onSaveSkill,
   onDeleteSkill,
   onToggleSkill,
@@ -262,6 +278,14 @@ export function EcosystemSettings({
   const [webSavedHint, setWebSavedHint] = useState(false);
   const [cbTokenInput, setCbTokenInput] = useState("");
   const [cbTokenSavedHint, setCbTokenSavedHint] = useState(false);
+
+  const [brLibreUrlInput, setBrLibreUrlInput] = useState<string | null>(null);
+  const [brAzureRegionInput, setBrAzureRegionInput] = useState<string | null>(null);
+  const [brDeeplKeyInput, setBrDeeplKeyInput] = useState("");
+  const [brAzureKeyInput, setBrAzureKeyInput] = useState("");
+  const [brGoogleKeyInput, setBrGoogleKeyInput] = useState("");
+  const [brLibreKeyInput, setBrLibreKeyInput] = useState("");
+  const [brSavedHint, setBrSavedHint] = useState<string | null>(null);
 
   const [webAiCustomName, setWebAiCustomName] = useState<string | null>(null);
   const [webAiCustomUrl, setWebAiCustomUrl] = useState<string | null>(null);
@@ -1346,6 +1370,403 @@ export function EcosystemSettings({
                 </div>
                 <div class="prism-field-hint" style={{ marginTop: "6px" }}>
                   {t("codeBridge.tokenSecurityNote")}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 7. Bilingual PDF Reading Companion — Dedicated Translation APIs (Epic 37) */}
+        {(() => {
+          const brSummary = state?.bilingualReader;
+          const brEngine: BilingualConfiguredEngineId =
+            brSummary?.engine ?? DEFAULT_BILINGUAL_READER_CONFIG.engine;
+          const brAutoTranslate =
+            brSummary?.autoTranslate ?? DEFAULT_BILINGUAL_READER_CONFIG.autoTranslate;
+          const brPrefetchNext =
+            brSummary?.prefetchNextPage ?? DEFAULT_BILINGUAL_READER_CONFIG.prefetchNextPage;
+          const effectiveLibreUrl =
+            brLibreUrlInput ??
+            brSummary?.libreTranslateUrl ??
+            DEFAULT_BILINGUAL_READER_CONFIG.libreTranslateUrl;
+          const effectiveAzureRegion = brAzureRegionInput ?? brSummary?.azureRegion ?? "";
+          const hasDeepl = Boolean(brSummary?.hasDeepLKey);
+          const hasAzure = Boolean(brSummary?.hasAzureKey);
+          const hasGoogleCloud = Boolean(brSummary?.hasGoogleKey);
+          const hasLibreKey = Boolean(brSummary?.hasLibreTranslateKey);
+          const selectedMeta =
+            BILINGUAL_ENGINE_CATALOG.find((e) => e.id === brEngine) ?? BILINGUAL_ENGINE_CATALOG[0]!;
+          const selectedIsLocal = selectedMeta.id === "libretranslate";
+
+          const flashBrSaved = (tag: string) => {
+            setBrSavedHint(tag);
+            window.setTimeout(() => setBrSavedHint((cur) => (cur === tag ? null : cur)), 2000);
+          };
+
+          const engineOptions = BILINGUAL_ENGINE_CATALOG.map((eng) => {
+            const isLocalEng = eng.id === "libretranslate";
+            const suffix = isLocalEng
+              ? ` · ${t("bilingual.engineTagLocal")}`
+              : !eng.requiresKey
+                ? ` · ${t("bilingual.engineTagFree")}`
+                : (eng.id === "deepl" && hasDeepl) ||
+                    (eng.id === "microsoft_byok" && hasAzure) ||
+                    (eng.id === "google_byok" && hasGoogleCloud)
+                  ? ` · ${t("bilingual.keySavedBadge")}`
+                  : ` · ${t("bilingual.engineTagByok")}`;
+            return {
+              value: eng.id,
+              label: `${eng.label}${suffix}`,
+            };
+          });
+
+          return (
+            <div class="prism-settings-section" data-setting-id="mcp-bilingual-reader">
+              <div class="prism-section-label">{t("bilingual.settingsSection")}</div>
+              <div class="prism-appearance-card">
+                <div class="prism-index-status-head">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-appearance-label">{t("bilingual.settingsTitle")}</span>
+                    <span class="prism-field-hint">{t("bilingual.settingsDesc")}</span>
+                  </div>
+                  <span
+                    class={`prism-skill-pill ${selectedIsLocal || !selectedMeta.requiresKey ? "is-active" : ""}`}
+                  >
+                    {selectedIsLocal
+                      ? t("bilingual.engineTagLocal")
+                      : !selectedMeta.requiresKey
+                        ? t("bilingual.engineTagFree")
+                        : t("bilingual.engineTagByok")}
+                  </span>
+                </div>
+
+                {/* Default Translation Engine Select (never wrapped in <label> for Gecko!) */}
+                <div class="prism-field" style={{ marginTop: "12px" }}>
+                  <div class="prism-field-label">{t("bilingual.defaultEngineLabel")}</div>
+                  <PrismSelect
+                    ariaLabel={t("bilingual.defaultEngineLabel")}
+                    value={brEngine}
+                    options={engineOptions}
+                    onChange={(val) => {
+                      onSaveBilingualConfig?.({
+                        engine: val as BilingualConfiguredEngineId,
+                      });
+                    }}
+                  />
+                  <div class="prism-field-hint" style={{ marginTop: "4px" }}>
+                    {t("bilingual.engineZeroAiNote")}
+                  </div>
+                </div>
+
+                {/* Auto-Sync & 1-Page Prefetch Toggles */}
+                <div class="prism-webai-setting-row" style={{ marginTop: "10px" }}>
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">{t("bilingual.autoTranslateToggle")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={brAutoTranslate}
+                        onChange={(e) =>
+                          onSaveBilingualConfig?.({
+                            autoTranslate: (e.currentTarget as HTMLInputElement).checked,
+                          })
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+                <div class="prism-webai-setting-row">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">{t("bilingual.prefetchToggle")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={brPrefetchNext}
+                        onChange={(e) =>
+                          onSaveBilingualConfig?.({
+                            prefetchNextPage: (e.currentTarget as HTMLInputElement).checked,
+                          })
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+
+                {/* DeepL BYOK */}
+                {brEngine === "deepl" && (
+                  <div class="prism-field" style={{ marginTop: "12px" }}>
+                    <div class="prism-field-label">
+                      {t("bilingual.deeplKeyLabel")}
+                      {hasDeepl && (
+                        <span class="prism-skill-pill is-active" style={{ marginLeft: "6px" }}>
+                          {t("bilingual.keySavedBadge")}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      class="prism-eco-inline-row"
+                      style={{ gap: "8px", display: "flex", alignItems: "center", flexWrap: "wrap" }}
+                    >
+                      <input
+                        type="password"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "1 1 220px" }}
+                        autocomplete="off"
+                        placeholder={
+                          hasDeepl
+                            ? t("bilingual.keySavedPlaceholder")
+                            : t("bilingual.deeplKeyPlaceholder")
+                        }
+                        value={brDeeplKeyInput}
+                        onInput={(e) =>
+                          setBrDeeplKeyInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="prism-btn-primary prism-btn-sm"
+                        disabled={!brDeeplKeyInput.trim()}
+                        onClick={() => {
+                          const trimmed = brDeeplKeyInput.trim();
+                          if (!trimmed) return;
+                          onSaveBilingualConfig?.({}, { deepl: trimmed });
+                          setBrDeeplKeyInput("");
+                          flashBrSaved("deepl");
+                        }}
+                      >
+                        {brSavedHint === "deepl" ? t("common.saved") : t("common.save")}
+                      </button>
+                      {hasDeepl && (
+                        <button
+                          type="button"
+                          class="prism-btn-secondary prism-btn-sm"
+                          onClick={() => {
+                            onSaveBilingualConfig?.({}, { deepl: null });
+                            setBrDeeplKeyInput("");
+                          }}
+                        >
+                          {t("bilingual.clearKeyBtn")}
+                        </button>
+                      )}
+                    </div>
+                    <div class="prism-field-hint" style={{ marginTop: "4px" }}>
+                      {t("bilingual.deeplKeyHint")}
+                    </div>
+                  </div>
+                )}
+
+                {/* Microsoft Azure Translator BYOK */}
+                {brEngine === "microsoft_byok" && (
+                  <div class="prism-field" style={{ marginTop: "12px" }}>
+                    <div class="prism-field-label">
+                      {t("bilingual.azureKeyLabel")}
+                      {hasAzure && (
+                        <span class="prism-skill-pill is-active" style={{ marginLeft: "6px" }}>
+                          {t("bilingual.keySavedBadge")}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      class="prism-eco-inline-row"
+                      style={{ gap: "8px", display: "flex", alignItems: "center", flexWrap: "wrap" }}
+                    >
+                      <input
+                        type="password"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "1 1 190px" }}
+                        autocomplete="off"
+                        placeholder={
+                          hasAzure
+                            ? t("bilingual.keySavedPlaceholder")
+                            : t("bilingual.azureKeyPlaceholder")
+                        }
+                        value={brAzureKeyInput}
+                        onInput={(e) =>
+                          setBrAzureKeyInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <input
+                        type="text"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "0 1 130px" }}
+                        placeholder={t("bilingual.azureRegionPlaceholder")}
+                        value={effectiveAzureRegion}
+                        onInput={(e) =>
+                          setBrAzureRegionInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="prism-btn-primary prism-btn-sm"
+                        disabled={
+                          !brAzureKeyInput.trim() &&
+                          effectiveAzureRegion.trim() === (brSummary?.azureRegion ?? "")
+                        }
+                        onClick={() => {
+                          const trimmedKey = brAzureKeyInput.trim();
+                          onSaveBilingualConfig?.(
+                            { azureRegion: effectiveAzureRegion.trim() },
+                            trimmedKey ? { microsoft_byok: trimmedKey } : undefined,
+                          );
+                          setBrAzureKeyInput("");
+                          setBrAzureRegionInput(null);
+                          flashBrSaved("azure");
+                        }}
+                      >
+                        {brSavedHint === "azure" ? t("common.saved") : t("common.save")}
+                      </button>
+                      {hasAzure && (
+                        <button
+                          type="button"
+                          class="prism-btn-secondary prism-btn-sm"
+                          onClick={() => {
+                            onSaveBilingualConfig?.({}, { microsoft_byok: null });
+                            setBrAzureKeyInput("");
+                          }}
+                        >
+                          {t("bilingual.clearKeyBtn")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Google Cloud Translation v2 BYOK */}
+                {brEngine === "google_byok" && (
+                  <div class="prism-field" style={{ marginTop: "12px" }}>
+                    <div class="prism-field-label">
+                      {t("bilingual.googleCloudKeyLabel")}
+                      {hasGoogleCloud && (
+                        <span class="prism-skill-pill is-active" style={{ marginLeft: "6px" }}>
+                          {t("bilingual.keySavedBadge")}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      class="prism-eco-inline-row"
+                      style={{ gap: "8px", display: "flex", alignItems: "center", flexWrap: "wrap" }}
+                    >
+                      <input
+                        type="password"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "1 1 220px" }}
+                        autocomplete="off"
+                        placeholder={
+                          hasGoogleCloud
+                            ? t("bilingual.keySavedPlaceholder")
+                            : t("bilingual.googleCloudKeyPlaceholder")
+                        }
+                        value={brGoogleKeyInput}
+                        onInput={(e) =>
+                          setBrGoogleKeyInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="prism-btn-primary prism-btn-sm"
+                        disabled={!brGoogleKeyInput.trim()}
+                        onClick={() => {
+                          const trimmed = brGoogleKeyInput.trim();
+                          if (!trimmed) return;
+                          onSaveBilingualConfig?.({}, { google_byok: trimmed });
+                          setBrGoogleKeyInput("");
+                          flashBrSaved("google");
+                        }}
+                      >
+                        {brSavedHint === "google" ? t("common.saved") : t("common.save")}
+                      </button>
+                      {hasGoogleCloud && (
+                        <button
+                          type="button"
+                          class="prism-btn-secondary prism-btn-sm"
+                          onClick={() => {
+                            onSaveBilingualConfig?.({}, { google_byok: null });
+                            setBrGoogleKeyInput("");
+                          }}
+                        >
+                          {t("bilingual.clearKeyBtn")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Self-Hosted / Local LibreTranslate */}
+                {brEngine === "libretranslate" && (
+                  <div class="prism-field" style={{ marginTop: "12px" }}>
+                    <div class="prism-field-label">{t("bilingual.libreUrlLabel")}</div>
+                    <div
+                      class="prism-eco-inline-row"
+                      style={{ gap: "8px", display: "flex", alignItems: "center", flexWrap: "wrap" }}
+                    >
+                      <input
+                        type="text"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "1 1 200px" }}
+                        placeholder="http://127.0.0.1:5000"
+                        value={effectiveLibreUrl}
+                        onInput={(e) =>
+                          setBrLibreUrlInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <input
+                        type="password"
+                        class="prism-input prism-input-mono"
+                        style={{ flex: "0 1 150px" }}
+                        autocomplete="off"
+                        placeholder={
+                          hasLibreKey
+                            ? t("bilingual.keySavedPlaceholder")
+                            : t("bilingual.libreKeyPlaceholder")
+                        }
+                        value={brLibreKeyInput}
+                        onInput={(e) =>
+                          setBrLibreKeyInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <button
+                        type="button"
+                        class="prism-btn-primary prism-btn-sm"
+                        onClick={() => {
+                          const trimmedKey = brLibreKeyInput.trim();
+                          onSaveBilingualConfig?.(
+                            { libreTranslateUrl: effectiveLibreUrl.trim() },
+                            trimmedKey ? { libretranslate: trimmedKey } : undefined,
+                          );
+                          setBrLibreKeyInput("");
+                          setBrLibreUrlInput(null);
+                          flashBrSaved("libre");
+                        }}
+                      >
+                        {brSavedHint === "libre" ? t("common.saved") : t("common.save")}
+                      </button>
+                      {hasLibreKey && (
+                        <button
+                          type="button"
+                          class="prism-btn-secondary prism-btn-sm"
+                          onClick={() => {
+                            onSaveBilingualConfig?.({}, { libretranslate: null });
+                            setBrLibreKeyInput("");
+                          }}
+                        >
+                          {t("bilingual.clearKeyBtn")}
+                        </button>
+                      )}
+                    </div>
+                    <div class="prism-field-hint" style={{ marginTop: "4px" }}>
+                      {t("bilingual.libreHint")}
+                    </div>
+                  </div>
+                )}
+
+                <div class="prism-field-hint" style={{ marginTop: "8px" }}>
+                  {t("bilingual.securityPrivacyNote")}
                 </div>
               </div>
             </div>

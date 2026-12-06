@@ -131,6 +131,12 @@ import {
   type AnnotationSearchResult,
   type ApprovalProposal,
   type AttachedContextItem,
+  type BilingualExportFormat,
+  type BilingualExportScope,
+  type BilingualPageTranslation,
+  type BilingualPrivacyBlocked,
+  type BilingualReaderConfig,
+  type BilingualTranslationEngineId,
   type AttachedExternalFile,
   type AttachedMentionContext,
   type AttachedQuoteItem,
@@ -225,7 +231,9 @@ import {
   isToggleSidebarShortcut,
   normalizeShortcutSpec,
 } from "../core/uiHelpers";
+import { BILINGUAL_TARGET_LANGUAGES } from "../core/bilingualReader";
 import { AnnotationSearchDrawer } from "./components/AnnotationSearchDrawer";
+import { BilingualReaderPanel } from "./components/BilingualReaderPanel";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
@@ -261,6 +269,7 @@ import {
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
+  LanguagesIcon,
   ListOutlineIcon,
   MoreHorizontalIcon,
   NetworkIcon,
@@ -756,6 +765,17 @@ export function App(): JSX.Element {
   const [ocrForceRerun, setOcrForceRerun] = useState(false);
   const [dismissedOcrKey, setDismissedOcrKey] = useState<string | null>(null);
   const [privacyBlocked, setPrivacyBlocked] = useState<PrivacyBlockedEvent | null>(null);
+  const [bilingualOpen, setBilingualOpen] = useState(false);
+  const [bilingualPageData, setBilingualPageData] = useState<BilingualPageTranslation | null>(null);
+  const [bilingualLoading, setBilingualLoading] = useState(false);
+  const [bilingualError, setBilingualError] = useState<string | null>(null);
+  const [bilingualPrivacyBlocked, setBilingualPrivacyBlocked] =
+    useState<BilingualPrivacyBlocked | null>(null);
+  const [bilingualInitialTargetLang, setBilingualInitialTargetLang] = useState<string | undefined>(
+    undefined,
+  );
+  const [bilingualInitialPage, setBilingualInitialPage] = useState<number | undefined>(undefined);
+  const bilingualReqIdRef = useRef<string | null>(null);
 
   const lastDispatchedChatRef = useRef<{
     storeKey: string;
@@ -2927,6 +2947,58 @@ export function App(): JSX.Element {
           }
           break;
         }
+        case "host:openBilingualReader": {
+          setShowStudiosMenu(false);
+          setShowHistory(false);
+          setShowAnnotations(false);
+          setShowChatSearch(false);
+          setShowExportMenu(false);
+          if (data.targetLang) {
+            setBilingualInitialTargetLang(data.targetLang);
+          }
+          if (data.pageNumber && data.pageNumber >= 1) {
+            setBilingualInitialPage(data.pageNumber);
+          }
+          setBilingualOpen(true);
+          break;
+        }
+        case "host:bilingualPageResult": {
+          if (bilingualReqIdRef.current && data.requestId !== bilingualReqIdRef.current) {
+            break;
+          }
+          bilingualReqIdRef.current = null;
+          setBilingualLoading(false);
+          if (data.aborted) {
+            break;
+          }
+          if (data.privacyBlocked) {
+            setBilingualPrivacyBlocked(data.privacyBlocked);
+            setBilingualError(null);
+            break;
+          }
+          if (data.ok && data.page) {
+            setBilingualPageData(data.page);
+            setBilingualError(null);
+            setBilingualPrivacyBlocked(null);
+          } else {
+            setBilingualError(data.error || "Translation failed.");
+          }
+          break;
+        }
+        case "host:bilingualExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:bilingualCacheCleared": {
+          if (data.ok) {
+            setBilingualPageData(null);
+            setBilingualError(null);
+            showTransientNotice("info", trRef.current("bilingual.cacheClearedNotice"));
+          }
+          break;
+        }
         case "host:contradictionRadarProgress": {
           setRadarProgressByNode((prev) => ({
             ...prev,
@@ -4340,6 +4412,138 @@ export function App(): JSX.Element {
     [],
   );
 
+  // Sync Bilingual PDF Reader open state with host (accelerates Reader page polling to 350ms)
+  useEffect(() => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setBilingualReaderOpen",
+      open: bilingualOpen,
+    });
+    if (!bilingualOpen) {
+      if (bilingualReqIdRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelBilingualTranslation",
+          requestId: bilingualReqIdRef.current,
+        });
+        bilingualReqIdRef.current = null;
+      }
+      setBilingualLoading(false);
+    }
+  }, [bilingualOpen]);
+
+  // Clear bilingual page snapshot when switching active paper / attachment
+  useEffect(() => {
+    setBilingualPageData(null);
+    setBilingualError(null);
+    setBilingualPrivacyBlocked(null);
+    setBilingualInitialPage(undefined);
+  }, [context.attachmentKey, context.itemKey]);
+
+  const openBilingualReader = useCallback(
+    (opts?: { pageNumber?: number; targetLang?: string }) => {
+      setShowStudiosMenu(false);
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      if (opts?.targetLang) {
+        setBilingualInitialTargetLang(opts.targetLang);
+      }
+      if (opts?.pageNumber && opts.pageNumber >= 1) {
+        setBilingualInitialPage(opts.pageNumber);
+      }
+      setBilingualOpen(true);
+    },
+    [],
+  );
+
+  const toggleBilingualReader = useCallback(() => {
+    setShowStudiosMenu(false);
+    setShowHistory(false);
+    setShowAnnotations(false);
+    setShowChatSearch(false);
+    setShowExportMenu(false);
+    setBilingualOpen((prev) => !prev);
+  }, []);
+
+  const handleRequestBilingualPage = useCallback(
+    (params: {
+      pageNumber: number;
+      targetLang: string;
+      engine?: BilingualTranslationEngineId;
+      forceRetranslate?: boolean;
+      overrideLocalProviderId?: string;
+      overrideLocalModel?: string;
+    }) => {
+      const requestId = `br-${createUuid().slice(0, 12)}`;
+      bilingualReqIdRef.current = requestId;
+      setBilingualLoading(true);
+      setBilingualError(null);
+      setBilingualPrivacyBlocked(null);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:translateBilingualPage",
+        requestId,
+        itemKey: context.itemKey ?? undefined,
+        attachmentKey: context.attachmentKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        pageNumber: params.pageNumber,
+        targetLang: params.targetLang,
+        engine: params.engine,
+        forceRetranslate: params.forceRetranslate,
+        overrideLocalProviderId: params.overrideLocalProviderId,
+        overrideLocalModel: params.overrideLocalModel,
+      });
+    },
+    [context.attachmentKey, context.itemKey, context.libraryID],
+  );
+
+  const handleUpdateBilingualConfig = useCallback((patch: Partial<BilingualReaderConfig>) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:saveBilingualConfig",
+      config: patch,
+    });
+  }, []);
+
+  const handleClearBilingualCache = useCallback((attachmentKey: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:clearBilingualCache",
+      attachmentKey,
+    });
+  }, []);
+
+  const handleExportBilingual = useCallback(
+    (params: {
+      attachmentKey: string;
+      paperTitle?: string;
+      targetLang: string;
+      format: BilingualExportFormat;
+      scope: BilingualExportScope;
+      currentPage: number;
+    }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportBilingualReading",
+        requestId: `br-exp-${createUuid().slice(0, 12)}`,
+        attachmentKey: params.attachmentKey,
+        itemKey: context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        paperTitle: params.paperTitle,
+        targetLang: params.targetLang,
+        format: params.format,
+        scope: params.scope,
+        currentPage: params.currentPage,
+      });
+    },
+    [context.itemKey, context.libraryID],
+  );
+
   const openExtractionWindow = useCallback(() => {
     setShowProviderMenu(false);
     setShowEffortMenu(false);
@@ -5535,6 +5739,34 @@ export function App(): JSX.Element {
         focusHint,
         attachedMentionsOverride: mentionList,
       });
+      return;
+    }
+
+    // Intercept `/bilingual-read` manual command to open Page-Synced Bilingual PDF Companion (Epic 37)
+    if (/^\/bilingual-read(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const remainder = rawSubmitText.replace(/^\/bilingual-read\b\s*/i, "").trim();
+      let targetLang: string | undefined;
+      let pageNumber: number | undefined;
+      if (remainder) {
+        const pageMatch = remainder.match(/^(?:p\.?\s*)?(\d+)$/i);
+        if (pageMatch) {
+          pageNumber = Number(pageMatch[1]);
+        } else {
+          const lowerRem = remainder.toLowerCase();
+          const matchedLang = BILINGUAL_TARGET_LANGUAGES.find(
+            (l) =>
+              l.code.toLowerCase() === lowerRem ||
+              l.label.toLowerCase().includes(lowerRem),
+          );
+          if (matchedLang) {
+            targetLang = matchedLang.code;
+          }
+        }
+      }
+      openBilingualReader({ pageNumber, targetLang });
       return;
     }
 
@@ -9190,6 +9422,100 @@ export function App(): JSX.Element {
     ],
   );
 
+  const handleBilingualExplainTerm = useCallback(
+    (selectedText: string, sourceParagraph: string, pageNumber: number) => {
+      const cleanTerm = selectedText.trim();
+      if (!cleanTerm) return;
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+      if (sideQuestionReqRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelSideQuestion",
+          requestId: sideQuestionReqRef.current,
+        });
+        sideQuestionReqRef.current = null;
+      }
+      const requestId = `side-${createUuid().slice(0, 12)}`;
+      sideQuestionReqRef.current = requestId;
+      const userLabel = tr("selectionPopover.explainUserPrompt");
+      const parentContext = `[Page ${pageNumber}]\n${sourceParagraph}`;
+      const sourceNodeId = `bilingual-p${pageNumber}`;
+
+      setSideQuestionState({
+        selectedText: cleanTerm,
+        parentAssistantText: parentContext,
+        sourceNodeId,
+        mode: "explain",
+        turns: [
+          {
+            id: createUuid(),
+            role: "user",
+            text: userLabel,
+            createdAt: Date.now(),
+          },
+        ],
+        activeRequestId: requestId,
+        streamingText: "",
+        privacyBlocked: null,
+      });
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:sendSideQuestion",
+        request: {
+          requestId,
+          selectedText: cleanTerm,
+          parentAssistantText: parentContext,
+          sourceNodeId,
+          turns: [],
+          question: userLabel,
+          mode: "explain",
+          scope,
+          includeActivePaper,
+          itemKey: context.itemKey,
+          libraryID: context.libraryID,
+        },
+      });
+    },
+    [
+      activeProvider,
+      context.itemKey,
+      context.libraryID,
+      includeActivePaper,
+      openSettingsWindow,
+      scope,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleBilingualAskInChat = useCallback(
+    (selectedText: string, sourceParagraph: string, pageNumber: number) => {
+      const clean = selectedText.trim();
+      if (!clean) return;
+      const snippetLabel = clean.length > 48 ? `${clean.slice(0, 48).trimEnd()}…` : clean;
+      const newAttachment: AttachedContextItem = {
+        id: createUuid(),
+        kind: "selection",
+        label: snippetLabel,
+        detail: `[p.${pageNumber}] ${sourceParagraph.slice(0, 280)}`,
+        text: clean,
+        pageNumber,
+        key: context.itemKey ?? undefined,
+        estimatedTokens: estimateTokens(clean),
+        removable: true,
+      };
+      setAttachedSelections((prev) => [...prev, newAttachment]);
+      setBilingualOpen(false);
+      window.setTimeout(() => composerFocusRef.current?.focus(), 60);
+    },
+    [context.itemKey],
+  );
+
   const handleAskSideQuestion = useCallback(
     (question: string, override?: { providerId: string; model: string }) => {
       const cleanQ = question.trim();
@@ -9367,6 +9693,7 @@ export function App(): JSX.Element {
     setChatStore(nextStore);
     persistStore(nextStore, false);
     handleCloseSideQuestion();
+    setBilingualOpen(false);
     showTransientNotice("info", tr("sideQuestion.promotedNotice"));
     window.setTimeout(() => {
       scrollToBottomImmediate();
@@ -9506,6 +9833,31 @@ export function App(): JSX.Element {
         badge: "/deep-research",
         keywords: ["deep", "research", "survey", "literature", "review", "grant", "comparison", "autonomous", "hybrid", "openalex", "arxiv", "evidence", "ledger"],
         payload: { kind: "open_deep_research" },
+      },
+      {
+        id: "act:bilingual-read",
+        category: "actions",
+        title: tr("bilingual.commandLabel"),
+        subtitle: tr("bilingual.cmdPaletteSub"),
+        badge: "/bilingual-read",
+        active: bilingualOpen,
+        keywords: [
+          "bilingual",
+          "translate",
+          "translation",
+          "pdf",
+          "parallel",
+          "side by side",
+          "google translate",
+          "bing",
+          "deepl",
+          "libretranslate",
+          "双语",
+          "翻译",
+          "翻訳",
+          "번역",
+        ],
+        payload: { kind: "toggle_bilingual_reader" },
       },
     );
 
@@ -9652,6 +10004,7 @@ export function App(): JSX.Element {
     activeProvider,
     activeReasoningEffort,
     activeSession?.id,
+    bilingualOpen,
     chatOutlineItems,
     chatProviders,
     context.itemKey,
@@ -9721,6 +10074,9 @@ export function App(): JSX.Element {
           return;
         case "open_deep_research":
           openDeepResearchLauncher();
+          return;
+        case "toggle_bilingual_reader":
+          toggleBilingualReader();
           return;
         case "open_highlights_outline":
           postToHost({
@@ -9839,6 +10195,7 @@ export function App(): JSX.Element {
       draftImages,
       handleXRayDraftImage,
       startXRayLensTurn,
+      toggleBilingualReader,
     ],
   );
 
@@ -9973,6 +10330,23 @@ export function App(): JSX.Element {
                       <span class="prism-studio-menu-slash">/deep-research</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioDeepResearchDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class={`prism-studio-menu-item ${bilingualOpen ? "is-active" : ""}`}
+                  role="menuitem"
+                  onClick={() => toggleBilingualReader()}
+                >
+                  <span class="prism-studio-menu-icon is-bilingual">
+                    <LanguagesIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("bilingual.commandLabel")}</span>
+                      <span class="prism-studio-menu-slash">/bilingual-read</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioBilingualDesc")}</span>
                   </span>
                 </button>
                 <button
@@ -10753,6 +11127,8 @@ export function App(): JSX.Element {
             repoUrl,
           });
         }}
+        bilingualOpen={bilingualOpen}
+        onToggleBilingualReader={toggleBilingualReader}
       />
 
       <VisionOcrBanner
@@ -10839,7 +11215,57 @@ export function App(): JSX.Element {
         />
       )}
 
-      <div class="prism-chat-viewport">
+      {bilingualOpen ? (
+        <>
+          <BilingualReaderPanel
+            context={context}
+            persona={researchPersona}
+            config={ecosystemState?.bilingualReader ?? null}
+            pageData={bilingualPageData}
+            loading={bilingualLoading}
+            error={bilingualError}
+            privacyBlocked={bilingualPrivacyBlocked}
+            initialTargetLang={bilingualInitialTargetLang}
+            initialPageNumber={bilingualInitialPage}
+            onClose={() => setBilingualOpen(false)}
+            onRequestTranslatePage={handleRequestBilingualPage}
+            onUpdateConfig={handleUpdateBilingualConfig}
+            onClearCache={handleClearBilingualCache}
+            onExport={handleExportBilingual}
+            onJumpToCitation={handleJumpToCitation}
+            onOpenUrl={handleOpenUrl}
+            onCopy={handleCopy}
+            onExplainTerm={handleBilingualExplainTerm}
+            onAskInChat={handleBilingualAskInChat}
+            onOpenTranslationSettings={() => openSettingsWindow({ initialTab: "mcp" })}
+          />
+          {sideQuestionState && (
+            <SideQuestionDrawer
+              selectedText={sideQuestionState.selectedText}
+              mode={sideQuestionState.mode}
+              turns={sideQuestionState.turns}
+              streamingText={sideQuestionState.streamingText}
+              isStreaming={Boolean(sideQuestionState.activeRequestId)}
+              privacyBlocked={sideQuestionState.privacyBlocked}
+              onAsk={handleAskSideQuestion}
+              onStop={handleStopSideQuestion}
+              onCopy={handleCopy}
+              onPromoteToMainChat={handlePromoteSideQuestionToMainChat}
+              onClose={handleCloseSideQuestion}
+              onOpenUrl={handleOpenUrl}
+              onJumpToCitation={handleJumpToCitation}
+              onOpenSettings={() =>
+                openSettingsWindow({
+                  initialTab: "providers",
+                  newProviderCategory: "other",
+                })
+              }
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <div class="prism-chat-viewport">
         <main
           ref={chatScrollRef}
           class={`prism-chat-scroll ${chatTurnNavItems.length >= 2 ? "has-turn-nav" : ""}`}
@@ -11048,6 +11474,16 @@ export function App(): JSX.Element {
                   <div class="prism-welcome-studios">
                     <span class="prism-welcome-studios-label">{tr("welcome.studiosLabel")}</span>
                     <div class="prism-welcome-studios-dock">
+                      {context.itemKey && (
+                        <button
+                          type="button"
+                          class="prism-welcome-studio-chip"
+                          onClick={() => openBilingualReader()}
+                        >
+                          <LanguagesIcon size={12} />
+                          <span>{tr("bilingual.commandLabel")}</span>
+                        </button>
+                      )}
                       {context.itemKey && (
                         <button
                           type="button"
@@ -12182,6 +12618,8 @@ export function App(): JSX.Element {
           </div>
         </div>
       </footer>
+        </>
+      )}
 
       {pendingDeleteSession && (
         <div

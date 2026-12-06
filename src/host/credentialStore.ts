@@ -21,6 +21,10 @@ const LOGIN_CONFIG = {
     origin: "chrome://prism-code-bridge",
     realm: "Prism GitHub Personal Access Token",
   },
+  translation: {
+    origin: "chrome://prism-translation",
+    realm: "Prism Translation API Key",
+  },
 } as const;
 
 export type SecretNamespace = keyof typeof LOGIN_CONFIG;

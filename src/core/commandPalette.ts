@@ -35,6 +35,7 @@ export type CommandPalettePayload =
   | { kind: "run_toy_repro" }
   | { kind: "run_code_bridge" }
   | { kind: "open_deep_research" }
+  | { kind: "toggle_bilingual_reader" }
   | { kind: "open_all_history" }
   | { kind: "open_outline" }
   | { kind: "open_settings"; tab?: SettingsTabId }

@@ -4,6 +4,7 @@
   { "type": "file", "name": "providers-and-models", "label": "模型服務商、任務路由與費用" },
   { "type": "section-header", "label": "深度精讀與理解" },
   { "type": "file", "name": "reading-and-chat", "label": "側邊欄精讀、溯源引用與樹狀對話" },
+  { "type": "file", "name": "bilingual-read", "label": "頁同步雙語 PDF 閱讀 (/bilingual-read)" },
   { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray 透視鏡、視覺 OCR 與速覽卡片" },
   { "type": "file", "name": "math-audit-and-toy-lab", "label": "數學與表格核查 & 複現實驗 (.ipynb)" },
   { "type": "file", "name": "code-bridge", "label": "論文 ↔ 程式碼倉庫伴侶 (/code-bridge)" },

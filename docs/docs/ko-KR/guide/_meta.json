@@ -4,6 +4,7 @@
   { "type": "file", "name": "providers-and-models", "label": "프로바이더 · 라우팅 · 비용" },
   { "type": "section-header", "label": "심층 독해와 이해" },
   { "type": "file", "name": "reading-and-chat", "label": "사이드바 독해 · 인용 · 트리 채팅" },
+  { "type": "file", "name": "bilingual-read", "label": "이중 언어 PDF 읽기 (/bilingual-read)" },
   { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray 렌즈 · Vision OCR · 브리프" },
   { "type": "file", "name": "math-audit-and-toy-lab", "label": "수식·표 감사 & 토이 재현 실습 (.ipynb)" },
   { "type": "file", "name": "code-bridge", "label": "논문 ↔ 코드 저장소 컴패니언 (/code-bridge)" },

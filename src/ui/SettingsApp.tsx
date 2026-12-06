@@ -1511,6 +1511,14 @@ export function SettingsApp(): JSX.Element {
               onClearCodeBridgeToken={() =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:clearCodeBridgeToken" })
               }
+              onSaveBilingualConfig={(config, secrets) =>
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:saveBilingualConfig",
+                  config,
+                  secrets,
+                })
+              }
               onSaveSkill={(skill) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })
               }

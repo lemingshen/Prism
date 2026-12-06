@@ -1423,6 +1423,7 @@ export interface EcosystemStateSnapshot {
   codeBridge?: {
     hasGitHubToken: boolean;
   };
+  bilingualReader?: BilingualReaderConfigSummary;
   skills: PrismSkill[];
   slashCommands: SlashCommandCandidate[];
 }
@@ -3456,6 +3457,37 @@ export type HostToUiMessage =
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
+      type: "host:openBilingualReader";
+      pageNumber?: number;
+      targetLang?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:bilingualPageResult";
+      requestId: string;
+      ok: boolean;
+      aborted?: boolean;
+      page?: BilingualPageTranslation;
+      privacyBlocked?: BilingualPrivacyBlocked;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:bilingualExportResult";
+      requestId: string;
+      format: BilingualExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:bilingualCacheCleared";
+      attachmentKey: string;
+      ok: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
       type: "host:fieldPulseStatus";
       status: FieldPulseStatusSummary;
     }
@@ -4902,6 +4934,85 @@ export interface DeepResearchReport {
   updatedAt: number;
 }
 
+// ── Epic 37 — Page-Synced Bilingual PDF Reading Companion (/bilingual-read) ─
+
+export type BilingualTranslationEngineId =
+  | "google"
+  | "bing"
+  | "mymemory"
+  | "deepl"
+  | "microsoft_byok"
+  | "google_byok"
+  | "libretranslate"
+  | "local_llm";
+
+export type BilingualConfiguredEngineId = Exclude<BilingualTranslationEngineId, "local_llm">;
+
+export type BilingualParagraphKind =
+  | "heading"
+  | "paragraph"
+  | "caption"
+  | "list_item"
+  | "equation";
+
+export type BilingualViewMode = "bilingual" | "translation_only";
+export type BilingualExportFormat = "markdown" | "html";
+export type BilingualExportScope = "current_page" | "all_cached" | "page_range";
+
+export interface BilingualParagraphPair {
+  id: string;
+  index: number;
+  kind: BilingualParagraphKind;
+  sourceText: string;
+  translatedText: string;
+  anchorSnippet: string;
+  hasMath?: boolean;
+  untranslated?: boolean;
+}
+
+export interface BilingualPageTranslation {
+  attachmentKey: string;
+  itemKey?: string;
+  libraryID?: number;
+  paperTitle?: string;
+  pageNumber: number;
+  totalPages?: number;
+  targetLang: string;
+  targetLangLabel: string;
+  engine: BilingualTranslationEngineId;
+  engineLabel: string;
+  textHash: string;
+  paragraphs: BilingualParagraphPair[];
+  fromCache: boolean;
+  cachedPageNumbers: number[];
+  translatedAt: number;
+  durationMs?: number;
+  fallbackUsed?: string;
+}
+
+export interface BilingualPrivacyBlocked {
+  engineLabel: string;
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  hasLocalLibreTranslate: boolean;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface BilingualReaderConfig {
+  engine: BilingualConfiguredEngineId;
+  autoTranslate: boolean;
+  prefetchNextPage: boolean;
+  viewMode: BilingualViewMode;
+  libreTranslateUrl: string;
+  azureRegion: string;
+}
+
+export interface BilingualReaderConfigSummary extends BilingualReaderConfig {
+  hasDeepLKey: boolean;
+  hasAzureKey: boolean;
+  hasGoogleKey: boolean;
+  hasLibreTranslateKey: boolean;
+}
+
 // ── Epic 29 — "Weekly Field Pulse" Personalized New-Paper Radar ──────────────
 
 export type FieldPulseSourceId = "openalex" | "arxiv" | "semantic_scholar" | "pubmed";
@@ -6197,6 +6308,55 @@ export type UiToHostMessage = UiBridgeEnvelope &
         report: DeepResearchReport;
         citations?: CitationAnchor[];
         format: DeepResearchExportFormat;
+      }
+    | {
+        type: "ui:setBilingualReaderOpen";
+        open: boolean;
+      }
+    | {
+        type: "ui:translateBilingualPage";
+        requestId: string;
+        itemKey?: string;
+        attachmentKey?: string;
+        libraryID?: number;
+        pageNumber: number;
+        targetLang?: string;
+        engine?: BilingualTranslationEngineId;
+        forceRetranslate?: boolean;
+        overrideLocalProviderId?: string;
+        overrideLocalModel?: string;
+      }
+    | {
+        type: "ui:cancelBilingualTranslation";
+        requestId?: string;
+      }
+    | {
+        type: "ui:saveBilingualConfig";
+        config: Partial<BilingualReaderConfig>;
+        secrets?: {
+          deepl?: string | null;
+          microsoft_byok?: string | null;
+          google_byok?: string | null;
+          libretranslate?: string | null;
+        };
+      }
+    | {
+        type: "ui:clearBilingualCache";
+        attachmentKey: string;
+      }
+    | {
+        type: "ui:exportBilingualReading";
+        requestId: string;
+        attachmentKey: string;
+        itemKey?: string;
+        libraryID?: number;
+        paperTitle?: string;
+        targetLang: string;
+        format: BilingualExportFormat;
+        scope: BilingualExportScope;
+        currentPage?: number;
+        rangeStart?: number;
+        rangeEnd?: number;
       }
     | {
         type: "ui:openFieldPulseWindow";
