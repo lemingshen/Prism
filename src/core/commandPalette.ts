@@ -29,6 +29,8 @@ export type CommandPalettePayload =
   | { kind: "run_xray_lens" }
   | { kind: "open_slides_studio" }
   | { kind: "open_benchmark_explorer" }
+  | { kind: "open_field_pulse" }
+  | { kind: "open_research_canvas" }
   | { kind: "run_math_audit" }
   | { kind: "run_toy_repro" }
   | { kind: "open_all_history" }

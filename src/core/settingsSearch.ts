@@ -474,6 +474,32 @@ export function buildSettingsSearchCatalog({
         "doi",
       ],
     },
+    {
+      id: "mcp-field-pulse",
+      tab: "mcp",
+      anchorId: "mcp-field-pulse",
+      kind: "setting",
+      title: tr("fieldPulse.settingsSection"),
+      description: tr("fieldPulse.settingsDesc"),
+      tabLabel: tabLabels.mcp,
+      keywords: [
+        "field pulse",
+        "weekly pulse",
+        "radar",
+        "digest",
+        "new papers",
+        "personalized",
+        "recommendations",
+        "watched collections",
+        "arxiv",
+        "openalex",
+        "semantic scholar",
+        "pubmed",
+        "auto check",
+        "每周前沿",
+        "论文雷达",
+      ],
+    },
 
     // ── Skills ───────────────────────────────────────────────────────────────
     {

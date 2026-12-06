@@ -9,6 +9,8 @@
   { "type": "section-header", "label": "연구 스튜디오와 집필" },
   { "type": "file", "name": "slides-studio", "label": "논문 슬라이드 스튜디오" },
   { "type": "file", "name": "benchmark-explorer", "label": "SOTA 및 파레토 벤치마크 탐색기" },
+  { "type": "file", "name": "field-pulse", "label": "주간 분야 펄스 (신규 논문 레이더)" },
+  { "type": "file", "name": "research-canvas", "label": "공간 리서치 캔버스 화이트보드" },
   { "type": "file", "name": "synthesis-and-writing", "label": "인용 그래프 · 모순 레이더 · 매트릭스 · 집필" },
   { "type": "section-header", "label": "자동화 · MCP · 개인정보" },
   { "type": "file", "name": "skills-and-mcp", "label": "스킬 · 에이전트 도구 · MCP · 웹 AI" },

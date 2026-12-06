@@ -688,4 +688,53 @@ describe("Off-the-shelf markdown-it + KaTeX + highlight.js engine", () => {
     expect(wrappedDustpan).toEqual(["Novel Objects", "(dustpan)"]);
     expect(wrappedRubbish).not.toEqual(wrappedDustpan);
   });
+
+  it("renders both legacy inline and bulleted Sources blocks as a clean one-link-per-line list", () => {
+    // 1. Legacy persisted format (`---\n**Sources:** [long caption](url1) · [Robotics](url2)`)
+    const legacyMd = [
+      "Final summary paragraph.",
+      "",
+      "---",
+      "**Sources:** [1Same policy, same episode, less time. a, Frozen π 0.5 on a LIBERO-Long task with very long caption](https://www.nature.com/articles/s41586-026-0001) · [Robotics](https://arxiv.org/abs/2601.00001)",
+    ].join("\n");
+    const legacyRendered = renderMarkdownDocument(legacyMd);
+    expect(legacyRendered.html).toContain('<div class="prism-md-sources has-divider">');
+    expect(legacyRendered.html).toContain('<div class="prism-md-sources-label">Sources</div>');
+    expect(legacyRendered.html).toContain('<ul class="prism-md-sources-list">');
+    expect(legacyRendered.html).toContain('class="prism-md-link prism-md-source-link"');
+    expect(legacyRendered.html).toContain('<span class="prism-md-source-host">nature.com</span>');
+    expect(legacyRendered.html).toContain('<span class="prism-md-source-host">arxiv.org</span>');
+    // Preceding `<hr>` absorbed cleanly into `.has-divider` (no double divider)
+    expect(legacyRendered.html).not.toContain('<hr class="prism-md-hr" />');
+    // Gecko chrome:// sanitizer safety: zero `<button>`/`<input>` elements inside rendered Sources HTML
+    expect(legacyRendered.html).not.toContain("<button");
+    expect(legacyRendered.html).not.toContain("<input");
+
+    // 2. New bulleted Markdown format (`---\n**Sources:**\n- [A](u1)\n- [B](u2)`)
+    const listMd = [
+      "Answer body.",
+      "",
+      "---",
+      "**Sources:**",
+      "- [Paper One](https://arxiv.org/abs/2602.00002)",
+      "- [nature.com](https://nature.com/articles/123)",
+    ].join("\n");
+    const listRendered = renderMarkdownDocument(listMd);
+    expect(listRendered.html).toContain('<div class="prism-md-sources has-divider">');
+    expect(listRendered.html).toContain('href="https://arxiv.org/abs/2602.00002"');
+    expect(listRendered.html).toContain('href="https://nature.com/articles/123"');
+    // When link title equals hostname, omit duplicate host badge
+    expect(listRendered.html).not.toContain('<span class="prism-md-source-host">nature.com</span>');
+
+    // 3. Unsafe javascript: link inside a Sources block never emits an href
+    const xssSources = "**Sources:**\n- [Bad XSS](javascript:alert(1))";
+    const xssRendered = renderMarkdownDocument(xssSources);
+    expect(xssRendered.html).not.toContain('href="javascript:');
+
+    // 4. Normal prose mentioning Sources stays untouched
+    const normalProse = "**Sources:** This paper draws from two datasets and [one link](https://example.org).";
+    const normalRendered = renderMarkdownDocument(normalProse);
+    expect(normalRendered.html).not.toContain("prism-md-sources");
+    expect(normalRendered.html).toContain("This paper draws from two datasets");
+  });
 });

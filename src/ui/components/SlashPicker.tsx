@@ -5,7 +5,9 @@ import { useI18n } from "../i18nContext";
 import {
   BenchmarkIcon,
   CalculatorAuditIcon,
+  CanvasIcon,
   CloseIcon,
+  FieldPulseIcon,
   FlaskNotebookIcon,
   GlobeIcon,
   NetworkIcon,
@@ -100,6 +102,10 @@ export function SlashPicker({
                   <FlaskNotebookIcon size={12} />
                 ) : item.toolName === "benchmark_explorer" ? (
                   <BenchmarkIcon size={12} />
+                ) : item.toolName === "field_pulse" ? (
+                  <FieldPulseIcon size={12} />
+                ) : item.toolName === "research_canvas" ? (
+                  <CanvasIcon size={12} />
                 ) : item.toolName === "contradiction_radar" ? (
                   <RadarIcon size={12} />
                 ) : item.toolName === "citation_graph" ? (

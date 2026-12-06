@@ -1359,6 +1359,7 @@ export interface EcosystemStateSnapshot {
   mcpOAuthRedirectUri?: string;
   webSearch: WebSearchConfigSummary;
   webAiHandoff?: WebAiHandoffConfig;
+  fieldPulse?: FieldPulseStatusSummary;
   skills: PrismSkill[];
   slashCommands: SlashCommandCandidate[];
 }
@@ -3266,6 +3267,127 @@ export type HostToUiMessage =
       ok: boolean;
       proposal?: ApprovalProposal;
       error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseStatus";
+      status: FieldPulseStatusSummary;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseInitContext";
+      context: FieldPulseInitContext;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseScanProgress";
+      progress: FieldPulseScanProgress;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseScanResult";
+      requestId: string;
+      ok: boolean;
+      digest?: FieldPulseDigestRun;
+      tasteSummary?: FieldPulseTasteMemorySummary;
+      aborted?: boolean;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseImportProposal";
+      requestId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      paperIds: string[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseImportCommitted";
+      requestId: string;
+      proposal: ApprovalProposal;
+      importedPaperIds: string[];
+      importedItemKeys: Record<string, string>;
+      tasteSummary?: FieldPulseTasteMemorySummary;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:fieldPulseImportUndone";
+      requestId: string;
+      proposal: ApprovalProposal;
+      revertedPaperIds: string[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasInitContext";
+      context: ResearchCanvasInitContext;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasStoreSaved";
+      ok: boolean;
+      syncedAt?: number;
+      mergedConflictCount?: number;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasLibrarySearchResult";
+      requestId: string;
+      papers: ResearchCanvasPaperCandidate[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasNodesHydrated";
+      requestId: string;
+      nodes: ResearchCanvasNode[];
+      edges?: ResearchCanvasEdge[];
+      notice?: string;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasAutoClusterResult";
+      requestId: string;
+      ok: boolean;
+      clusters?: ResearchCanvasClusterPlan[];
+      usedLlmLabels?: boolean;
+      usedSemanticVectors?: boolean;
+      privacyBlocked?: ResearchCanvasPrivacyBlock;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasSynthesizeResult";
+      requestId: string;
+      ok: boolean;
+      draftTitle?: string;
+      draftMarkdown?: string;
+      modelLabel?: string;
+      privacyBlocked?: ResearchCanvasPrivacyBlock;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasExportResult";
+      requestId: string;
+      format: ResearchCanvasExportFormat;
+      ok: boolean;
+      cancelled?: boolean;
+      message?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:canvasImportResult";
+      requestId: string;
+      ok: boolean;
+      cancelled?: boolean;
+      board?: ResearchCanvasBoard;
+      message?: string;
     };
 
 export type ContradictionStance =
@@ -3938,6 +4060,8 @@ export type UiSourceKind =
   | "graph"
   | "slides"
   | "benchmark"
+  | "fieldPulse"
+  | "canvas"
   | "updatePrompt";
 
 // ── Epic 26 — Live SOTA & Pareto Benchmark Explorer ──────────────────────────
@@ -4274,6 +4398,470 @@ export interface ToyReproNotebookPayload {
   model?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+// ── Epic 29 — "Weekly Field Pulse" Personalized New-Paper Radar ──────────────
+
+export type FieldPulseSourceId = "openalex" | "arxiv" | "semantic_scholar" | "pubmed";
+export type FieldPulseLookbackDays = 7 | 14 | 30;
+export type FieldPulseAutoCheckIntervalDays = 3 | 7 | 14;
+export type FieldPulseFocusPreset =
+  | "balanced"
+  | "citation_radar"
+  | "deep_niche"
+  | "broad_discovery"
+  | "custom";
+export type FieldPulseDismissReason =
+  | "off_topic"
+  | "already_know"
+  | "too_broad"
+  | "wrong_subfield"
+  | "other";
+
+export interface FieldPulseRankingWeights {
+  topicSemantic: number;
+  citationLink: number;
+  authorVenue: number;
+  recencyImpact: number;
+}
+
+export interface FieldPulsePersonalizationProfile {
+  focusPreset: FieldPulseFocusPreset;
+  weights: FieldPulseRankingWeights;
+  boostTopics: string[];
+  mutedTopics: string[];
+  followedAuthors: string[];
+  preferredVenues: string[];
+  useResearchPersona: boolean;
+  preferOpenAccess: boolean;
+  useFastLlmSummaries: boolean;
+  maxDigestItems: number;
+}
+
+export interface FieldPulseConfig {
+  watchedCollectionKeys: string[];
+  lookbackDays: FieldPulseLookbackDays;
+  enabledSources: FieldPulseSourceId[];
+  /** Opt-in weekly background check — strictly OFF by default until user enables it */
+  autoCheckEnabled: boolean;
+  autoCheckIntervalDays: FieldPulseAutoCheckIntervalDays;
+  personalization: FieldPulsePersonalizationProfile;
+}
+
+export interface FieldPulseCollectionOption {
+  key: string;
+  name: string;
+  path: string;
+  itemCount: number;
+  publicItemCount: number;
+  isProtected: boolean;
+  protectedReason?: string;
+}
+
+export interface FieldPulseSeedWork {
+  itemKey: string;
+  collectionKey: string;
+  collectionName: string;
+  title: string;
+  year?: number;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  weight: number;
+}
+
+export interface FieldPulseCollectionFingerprint {
+  collectionKey: string;
+  collectionName: string;
+  collectionPath: string;
+  totalItems: number;
+  publicItemsUsed: number;
+  excludedProtectedItems: number;
+  excludedUnpublishedItems: number;
+  topKeywords: Array<{ term: string; score: number }>;
+  topAuthors: Array<{ name: string; count: number }>;
+  topVenues: Array<{ name: string; count: number }>;
+  seedWorks: FieldPulseSeedWork[];
+  publicQueries: string[];
+  hasEmbeddingCentroid: boolean;
+  embeddingItemCount: number;
+}
+
+export interface FieldPulseFeedbackEntry {
+  paperId: string;
+  title: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  normalizedTitle: string;
+  terms: string[];
+  authors: string[];
+  venue?: string;
+  reason?: FieldPulseDismissReason;
+  collectionKey?: string;
+  vector?: number[];
+  timestamp: number;
+}
+
+export interface FieldPulseScoreBreakdown {
+  topicSemantic: number;
+  citationLink: number;
+  authorVenue: number;
+  recencyImpact: number;
+  tasteAdjustment: number;
+  usedSemanticVector: boolean;
+  /** Immutable baseline topic/semantic score prior to boost/persona/muted modifiers (prevents offline rerank drift) */
+  baseTopicSemantic?: number;
+  /** Immutable baseline collection-only author/venue affinity prior to followed/preferred/taste modifiers */
+  baseAuthorVenue?: number;
+  /** Immutable baseline recency/citation score prior to preferOpenAccess bonus */
+  baseRecencyImpact?: number;
+}
+
+export interface FieldPulseCitedLibraryRef {
+  itemKey: string;
+  title: string;
+  year?: number;
+  collectionKey: string;
+  collectionName: string;
+}
+
+export interface FieldPulseDigestItem {
+  id: string;
+  title: string;
+  authors: string[];
+  publishedDate?: string;
+  year?: number;
+  venue?: string;
+  abstractText?: string;
+  url: string;
+  openAccessPdfUrl?: string;
+  doi?: string;
+  arxivId?: string;
+  pmid?: string;
+  citationCount?: number;
+  sources: FieldPulseSourceId[];
+  relevanceScore: number;
+  scoreBreakdown: FieldPulseScoreBreakdown;
+  matchedCollectionKey: string;
+  matchedCollectionName: string;
+  matchedCollectionKeys: string[];
+  matchedKeywords: string[];
+  matchedBoostTopics: string[];
+  matchedAuthors: string[];
+  matchedVenue?: string;
+  /** Immutable authors matched purely from watched collection fingerprints (for reversible offline reranking) */
+  collectionMatchedAuthors?: string[];
+  /** Immutable venue matched purely from watched collection fingerprints (for reversible offline reranking) */
+  collectionMatchedVenue?: string;
+  citesLibraryPapers: FieldPulseCitedLibraryRef[];
+  whyItMatters: string;
+  whyItMattersSource: "lexical" | "fast_llm";
+  liked?: boolean;
+  bookmarked?: boolean;
+  importedItemKey?: string;
+  discoveredAt: number;
+}
+
+export interface FieldPulseSourceRunStatus {
+  source: FieldPulseSourceId;
+  ok: boolean;
+  fetchedCount: number;
+  error?: string;
+}
+
+export interface FieldPulseTasteMemorySummary {
+  likedCount: number;
+  dismissedCount: number;
+  bookmarkedCount: number;
+  learnedPositiveTerms: Array<{ term: string; weight: number }>;
+  learnedNegativeTerms: Array<{ term: string; weight: number }>;
+  learnedPositiveAuthors: string[];
+  hasSemanticTasteAdaptation: boolean;
+}
+
+export interface FieldPulseDigestRun {
+  id: string;
+  generatedAt: number;
+  lookbackDays: FieldPulseLookbackDays;
+  rankingMode: "semantic_hybrid" | "lexical_bm25";
+  embeddingModel?: string;
+  usedFastLlmSummaries: boolean;
+  fingerprints: FieldPulseCollectionFingerprint[];
+  totalCandidatesFetched: number;
+  deduplicatedInLibrary: number;
+  filteredDismissed: number;
+  filteredOutsideWindow: number;
+  excludedProtectedCollections: number;
+  excludedProtectedItems: number;
+  excludedUnpublishedItems: number;
+  sourceStatuses: FieldPulseSourceRunStatus[];
+  items: FieldPulseDigestItem[];
+}
+
+export interface FieldPulseBookmarkedPaper {
+  item: FieldPulseDigestItem;
+  savedAt: number;
+}
+
+export interface FieldPulseCacheFile {
+  schemaVersion: 1;
+  lastCheckedAt?: number;
+  lastViewedAt?: number;
+  unreadCount: number;
+  lastDigest?: FieldPulseDigestRun;
+  dismissedPapers: FieldPulseFeedbackEntry[];
+  positiveFeedback: FieldPulseFeedbackEntry[];
+  bookmarkedPapers: FieldPulseBookmarkedPaper[];
+}
+
+export interface FieldPulsePreviewPaper {
+  id: string;
+  title: string;
+  relevanceScore: number;
+  matchedCollectionName: string;
+  publishedDate?: string;
+  hasOaPdf: boolean;
+  citesCount: number;
+  whyItMatters: string;
+}
+
+export interface FieldPulseStatusSummary {
+  config: FieldPulseConfig;
+  watchedCollectionLabels: Array<{ key: string; name: string }>;
+  lastCheckedAt?: number;
+  unreadCount: number;
+  digestItemCount: number;
+  topPreviewItems: FieldPulsePreviewPaper[];
+  hasSemanticIndex: boolean;
+  hasFastLlmModel: boolean;
+  isScanning: boolean;
+}
+
+export interface FieldPulseInitContext {
+  config: FieldPulseConfig;
+  collections: FieldPulseCollectionOption[];
+  privacyGuardActive: boolean;
+  lastCheckedAt?: number;
+  unreadCount: number;
+  digest: FieldPulseDigestRun | null;
+  bookmarkedPapers: FieldPulseBookmarkedPaper[];
+  dismissedPapers: FieldPulseFeedbackEntry[];
+  tasteSummary: FieldPulseTasteMemorySummary;
+  hasSemanticIndex: boolean;
+  semanticEmbeddingModel?: string;
+  hasFastLlmModel: boolean;
+  fastLlmModelLabel?: string;
+  hasResearchPersona: boolean;
+  isScanning: boolean;
+  autoScanOnOpen?: boolean;
+}
+
+export interface FieldPulseScanProgress {
+  requestId: string;
+  phase:
+    | "fingerprinting"
+    | "querying_citations"
+    | "querying_topics"
+    | "deduplicating"
+    | "reranking"
+    | "summarizing"
+    | "done";
+  detail?: string;
+  percent: number;
+  sourceStatuses?: FieldPulseSourceRunStatus[];
+}
+
+// ── Epic 31 — Spatial "Research Canvas" Whiteboard ───────────────────────────
+
+export type ResearchCanvasNodeKind = "paper" | "quote" | "figure" | "note" | "frame";
+
+export type ResearchCanvasFrameKind = "group" | "cluster" | "contradiction";
+
+export type ResearchCanvasEdgeSide = "auto" | "top" | "right" | "bottom" | "left";
+
+export type ResearchCanvasEdgeRelation =
+  | "extends"
+  | "refutes"
+  | "supports"
+  | "uses_dataset"
+  | "outperforms"
+  | "inspired_by"
+  | "custom";
+
+export type ResearchCanvasColorToken =
+  | "default"
+  | "blue"
+  | "green"
+  | "amber"
+  | "rose"
+  | "purple"
+  | "teal";
+
+export type ResearchCanvasExportFormat = "json_canvas" | "svg" | "markdown";
+
+export type ResearchCanvasSynthesisMode = "related_work" | "research_plan" | "summary";
+
+export interface ResearchCanvasViewport {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+export interface ResearchCanvasNode {
+  id: string;
+  kind: ResearchCanvasNodeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: ResearchCanvasColorToken;
+  zIndex?: number;
+  /** Shared paper/source linkage (live Zotero PDF jump) */
+  itemKey?: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  annotationKey?: string;
+  pageNumber?: number;
+  pageIndex?: number;
+  rects?: number[][];
+  /** Paper card fields */
+  title?: string;
+  authors?: string[];
+  year?: number;
+  venue?: string;
+  tags?: string[];
+  doi?: string;
+  abstractSnippet?: string;
+  brief?: PrismPaperBrief | null;
+  briefExpanded?: boolean;
+  /** Quote / highlight card fields */
+  quoteText?: string;
+  comment?: string;
+  highlightColor?: string;
+  paperTitle?: string;
+  authorYear?: string;
+  /** Figure / equation crop card fields */
+  caption?: string;
+  imageDataUrl?: string;
+  /** Sticky note / hypothesis card fields */
+  markdown?: string;
+  /** Group / cluster / contradiction frame fields */
+  frameLabel?: string;
+  frameKind?: ResearchCanvasFrameKind;
+  frameSubtitle?: string;
+  /** Conflict-free sync timestamps */
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export interface ResearchCanvasEdge {
+  id: string;
+  fromNode: string;
+  toNode: string;
+  fromSide: ResearchCanvasEdgeSide;
+  toSide: ResearchCanvasEdgeSide;
+  relation: ResearchCanvasEdgeRelation;
+  label: string;
+  color?: ResearchCanvasColorToken;
+  dashed?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export interface ResearchCanvasBoard {
+  id: string;
+  name: string;
+  description?: string;
+  collectionKey?: string;
+  viewport: ResearchCanvasViewport;
+  nodes: ResearchCanvasNode[];
+  edges: ResearchCanvasEdge[];
+  createdAt: number;
+  updatedAt: number;
+  deletedAt?: number;
+}
+
+export interface ResearchCanvasStore {
+  schemaVersion: 1;
+  activeBoardId: string;
+  boards: ResearchCanvasBoard[];
+  updatedAt: number;
+}
+
+export interface ResearchCanvasPaperCandidate {
+  itemKey: string;
+  libraryID: number;
+  attachmentKey?: string;
+  title: string;
+  authors: string[];
+  year?: number;
+  venue?: string;
+  tags: string[];
+  doi?: string;
+  hasBrief?: boolean;
+}
+
+export interface ResearchCanvasClusterPlan {
+  id: string;
+  label: string;
+  subtitle?: string;
+  color: ResearchCanvasColorToken;
+  nodeIds: string[];
+}
+
+export interface ResearchCanvasPrivacyBlock {
+  providerName: string;
+  model: string;
+  matches: PrivacyMatchDetail[];
+  localOptions: Array<{
+    profileId: string;
+    providerName: string;
+    model: string;
+  }>;
+}
+
+export interface ResearchCanvasSeedPayload {
+  source?: "collection" | "items" | "citation_graph" | "contradiction_radar" | "annotation" | "xray";
+  boardTitle?: string;
+  collectionKey?: string;
+  itemKeys?: string[];
+  libraryID?: number;
+  /** Pre-built quote/figure/frame nodes or semantic edges (e.g. from Contradiction Radar, Citation Graph, or X-Ray Lens) */
+  annotations?: AnnotationSearchResult[];
+  contradictionReport?: ContradictionRadarReport;
+  xrayFigure?: {
+    caption: string;
+    imageDataUrl?: string;
+    itemKey?: string;
+    attachmentKey?: string;
+    libraryID?: number;
+    pageNumber?: number;
+    paperTitle?: string;
+    latex?: string;
+  };
+  graphEdges?: Array<{
+    fromItemKey: string;
+    toItemKey: string;
+    relation: ResearchCanvasEdgeRelation;
+    label: string;
+  }>;
+}
+
+export interface ResearchCanvasInitContext {
+  store: ResearchCanvasStore;
+  collections: Array<{ key: string; name: string; path: string; itemCount: number }>;
+  recentPapers: ResearchCanvasPaperCandidate[];
+  hasSemanticIndex: boolean;
+  activeModelLabel?: string;
+  privacyGuardActive: boolean;
+  pendingSeedNodes?: ResearchCanvasNode[];
+  pendingSeedEdges?: ResearchCanvasEdge[];
+  pendingSeedBoardTitle?: string;
+  pendingSeedNotice?: string;
+  lastSyncedAt?: number;
 }
 
 export interface UiBridgeEnvelope {
@@ -5020,5 +5608,133 @@ export type UiToHostMessage = UiBridgeEnvelope &
         nodeId: string;
         payload: ToyReproNotebookPayload;
         libraryID?: number;
+      }
+    | {
+        type: "ui:openFieldPulseWindow";
+        collectionKey?: string;
+        autoScan?: boolean;
+      }
+    | {
+        type: "ui:saveFieldPulseConfig";
+        config: FieldPulseConfig;
+        rerankCached?: boolean;
+      }
+    | {
+        type: "ui:runFieldPulseScan";
+        requestId: string;
+        configOverride?: FieldPulseConfig;
+      }
+    | {
+        type: "ui:cancelFieldPulseScan";
+        requestId: string;
+      }
+    | {
+        type: "ui:fieldPulseFeedback";
+        action: "like" | "unlike" | "dismiss" | "restore_dismissed" | "bookmark" | "unbookmark";
+        paperId: string;
+        item?: FieldPulseDigestItem;
+        reason?: FieldPulseDismissReason;
+      }
+    | {
+        type: "ui:fieldPulseResetFeedback";
+        scope: "all" | "dismissed" | "likes";
+      }
+    | {
+        type: "ui:fieldPulseProposeImport";
+        requestId: string;
+        items: FieldPulseDigestItem[];
+      }
+    | {
+        type: "ui:fieldPulseCommitImport";
+        requestId: string;
+        proposalId: string;
+        paperIds: string[];
+      }
+    | {
+        type: "ui:fieldPulseRejectImport";
+        requestId: string;
+        proposalId: string;
+      }
+    | {
+        type: "ui:fieldPulseUndoImport";
+        requestId: string;
+        proposalId: string;
+        paperIds: string[];
+      }
+    | {
+        type: "ui:fieldPulseMarkViewed";
+      }
+    | {
+        type: "ui:openCanvasWindow";
+        seed?: ResearchCanvasSeedPayload;
+      }
+    | {
+        type: "ui:canvasSaveStore";
+        store: ResearchCanvasStore;
+      }
+    | {
+        type: "ui:canvasSearchLibrary";
+        requestId: string;
+        query: string;
+        collectionKey?: string;
+      }
+    | {
+        type: "ui:canvasHydrateItems";
+        requestId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        dropX?: number;
+        dropY?: number;
+      }
+    | {
+        type: "ui:canvasResolveDrop";
+        requestId: string;
+        snapshot: {
+          types: string[];
+          dataByType: Record<string, string>;
+          mozFilePaths?: string[];
+          hasBrowserFiles?: boolean;
+        };
+        dropX: number;
+        dropY: number;
+      }
+    | {
+        type: "ui:canvasJumpToSource";
+        itemKey?: string;
+        attachmentKey?: string;
+        libraryID?: number;
+        pageNumber?: number;
+        pageIndex?: number;
+        rects?: number[][];
+        quoteText?: string;
+      }
+    | {
+        type: "ui:canvasAutoCluster";
+        requestId: string;
+        nodes: ResearchCanvasNode[];
+        overrideProviderId?: string;
+        overrideModel?: string;
+        offlineOnly?: boolean;
+      }
+    | {
+        type: "ui:canvasSynthesizeRegion";
+        requestId: string;
+        nodes: ResearchCanvasNode[];
+        edges: ResearchCanvasEdge[];
+        mode: ResearchCanvasSynthesisMode;
+        target: "canvas_note" | "workspace_chat";
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:canvasExport";
+        requestId: string;
+        board: ResearchCanvasBoard;
+        format: ResearchCanvasExportFormat;
+      }
+    | {
+        type: "ui:canvasImportJsonCanvas";
+        requestId: string;
       }
   );

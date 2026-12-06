@@ -495,6 +495,34 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/pulse")) {
+      usedTriggers.add("/pulse");
+      out.push({
+        id: "tool:field_pulse",
+        kind: "tool",
+        trigger: "/pulse",
+        label: "Weekly Field Pulse",
+        description:
+          "Open your personalized zero-key new-paper radar tailored to watched Zotero collections, citation links, and local semantic centroids",
+        badge: "Pulse",
+        toolName: "field_pulse",
+      });
+    }
+
+    if (!usedTriggers.has("/canvas")) {
+      usedTriggers.add("/canvas");
+      out.push({
+        id: "tool:research_canvas",
+        kind: "tool",
+        trigger: "/canvas",
+        label: "Research Canvas",
+        description:
+          "Open the infinite spatial whiteboard to map papers, PDF quotes, figure crops, semantic edges, AI clusters, and Obsidian .canvas exports",
+        badge: "Canvas",
+        toolName: "research_canvas",
+      });
+    }
+
     out.push(...buildMcpSlashCommandCandidates(externalMcpServers, usedTriggers));
 
     return out;

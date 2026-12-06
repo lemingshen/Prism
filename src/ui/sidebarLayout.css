@@ -1,0 +1,432 @@
+/* ── Streamlined Sidebar Top Bar, Studios Hub Popover, Session Actions & Refined Main Page ──
+ * Built on Prism's native Zotero Light & Dark design tokens (`--prism-*`) and `--prism-ui-scale`.
+ */
+
+/* ── Top Bar Polish ───────────────────────────────────────────────────────── */
+.prism-topbar {
+  gap: 10px;
+  padding: 5px 8px 5px 11px;
+}
+
+.prism-topbar-actions {
+  gap: 3px;
+}
+
+.prism-topbar-pill-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.prism-topbar-pill-btn:hover {
+  background: var(--prism-hover);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-topbar-pill-btn:active {
+  transform: scale(0.96);
+}
+
+.prism-topbar-pill-btn.is-active {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
+.prism-topbar-pill-caret {
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+
+/* On very narrow sidebars, gracefully collapse the "Studios" label so the bar never crowds */
+@media (max-width: 340px) {
+  .prism-topbar-pill-label {
+    display: none;
+  }
+  .prism-topbar-pill-btn {
+    padding: 0 6px;
+    gap: 3px;
+  }
+}
+
+/* ── Studios Hub & Session Actions Popovers ───────────────────────────────── */
+.prism-studios-popover {
+  width: 288px;
+  max-width: calc(100vw - 18px);
+  padding: 6px;
+}
+
+.prism-more-popover {
+  width: 264px;
+  max-width: calc(100vw - 18px);
+  padding: 6px;
+}
+
+.prism-menu-section-head {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--prism-text-secondary);
+  padding: 4px 8px 4px;
+}
+
+.prism-menu-section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 6px;
+}
+
+.prism-menu-section-link {
+  border: none;
+  background: transparent;
+  color: var(--prism-accent-text);
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.prism-menu-section-link:hover {
+  text-decoration: underline;
+}
+
+.prism-studio-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--prism-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.prism-studio-menu-item:hover {
+  background: var(--prism-hover);
+}
+
+.prism-studio-menu-item.is-active {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-studio-menu-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--prism-hover);
+  color: var(--prism-text-secondary);
+}
+
+.prism-studio-menu-icon.is-pulse {
+  background: var(--prism-cite-bg);
+  color: var(--prism-cite-text);
+}
+
+.prism-studio-menu-icon.is-graph {
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-studio-menu-icon.is-canvas {
+  background: color-mix(in srgb, #14b8a6 16%, transparent);
+  color: #0d9488;
+}
+
+.prism-studio-menu-icon.is-matrix {
+  background: color-mix(in srgb, #8b5cf6 15%, transparent);
+  color: #7c3aed;
+}
+
+.prism-studio-menu-icon.is-benchmark {
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: #d97706;
+}
+
+.prism-studio-menu-icon.is-slides {
+  background: color-mix(in srgb, #ec4899 14%, transparent);
+  color: #db2777;
+}
+
+:root[data-color-scheme="dark"] .prism-studio-menu-icon.is-matrix {
+  color: #c4b5fd;
+}
+
+:root[data-color-scheme="dark"] .prism-studio-menu-icon.is-benchmark {
+  color: #fbbf24;
+}
+
+:root[data-color-scheme="dark"] .prism-studio-menu-icon.is-slides {
+  color: #f472b6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-matrix {
+    color: #c4b5fd;
+  }
+  :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-benchmark {
+    color: #fbbf24;
+  }
+  :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-slides {
+    color: #f472b6;
+  }
+}
+
+.prism-studio-menu-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.prism-studio-menu-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.prism-studio-menu-title {
+  font-size: calc(12px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  color: var(--prism-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-studio-menu-desc {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  color: var(--prism-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-studio-menu-slash {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--prism-hover);
+  border: 1px solid var(--prism-border);
+  color: var(--prism-text-secondary);
+  flex-shrink: 0;
+}
+
+.prism-studio-menu-badge.is-new {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--prism-cite-bg);
+  border: 1px solid var(--prism-cite-border);
+  color: var(--prism-cite-text);
+  flex-shrink: 0;
+}
+
+.prism-popover-option-row {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px;
+}
+
+.prism-popover-option-row:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.prism-popover-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.prism-popover-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 3px 6px 6px;
+}
+
+.prism-popover-pill-btn {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  color: var(--prism-text);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.prism-popover-pill-btn:hover {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
+/* ── Refined Main Page Empty State Layout ─────────────────────────────────── */
+.prism-welcome {
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 16px 8px 12px;
+}
+
+.prism-welcome-emblem {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  border: 1px solid var(--prism-accent-border);
+  margin-bottom: 9px;
+}
+
+.prism-welcome-desc {
+  max-width: 340px;
+  margin-bottom: 14px;
+  line-height: 1.45;
+}
+
+/* Balanced 2-column Quick Starters grid on normal/wide sidebars, 1-column when narrow */
+.prism-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  width: 100%;
+}
+
+@media (max-width: 340px) {
+  .prism-starter-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.prism-starter-card {
+  align-items: flex-start;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  box-shadow: var(--prism-card-shadow);
+  line-height: 1.35;
+}
+
+.prism-starter-card > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.prism-starter-icon {
+  margin-top: 2px;
+}
+
+/* Compact Research Studios Quick-Launch Dock on Main Page */
+.prism-welcome-studios {
+  width: 100%;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.prism-welcome-studios-label {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--prism-text-secondary);
+}
+
+.prism-welcome-studios-dock {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.prism-welcome-studio-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 130ms ease,
+    background-color 130ms ease,
+    color 130ms ease,
+    transform 120ms ease;
+}
+
+.prism-welcome-studio-chip svg {
+  color: var(--prism-accent-text);
+  flex-shrink: 0;
+}
+
+.prism-welcome-studio-chip.is-pulse svg {
+  color: var(--prism-cite-text);
+}
+
+.prism-welcome-studio-chip:hover {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  transform: translateY(-1px);
+}
+
+.prism-welcome-studio-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--prism-ok);
+  flex-shrink: 0;
+}

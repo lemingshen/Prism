@@ -1095,3 +1095,113 @@ export function FlaskNotebookIcon({ size = 14, class: className }: IconProps): J
     </svg>
   );
 }
+
+export function FieldPulseIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.25" stroke-opacity="0.45" />
+      <path
+        d="M8 1.8a6.2 6.2 0 0 1 6.2 6.2"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+      />
+      <circle cx="8" cy="8" r="3.4" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.7" />
+      <path
+        d="M8 8L12.1 4.1"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+      />
+      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ThumbUpIcon({
+  size = 14,
+  class: className,
+  filled = false,
+}: IconProps & { filled?: boolean }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M5.5 7.2V13.5H3.2a1 1 0 0 1-1-1V8.2a1 1 0 0 1 1-1h2.3zm0 0 2.3-4.6a1.1 1.1 0 0 1 2 .55v2.85h2.6a1.3 1.3 0 0 1 1.27 1.56l-.8 3.9A1.5 1.5 0 0 1 11.4 13.5H5.5"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        fill={filled ? "currentColor" : "none"}
+        fill-opacity={filled ? "0.22" : "0"}
+      />
+    </svg>
+  );
+}
+
+export function BookmarkIcon({
+  size = 14,
+  class: className,
+  filled = false,
+}: IconProps & { filled?: boolean }): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M4 2.4h8a1 1 0 0 1 1 1v10.4L8 10.6 3 13.8V3.4a1 1 0 0 1 1-1Z"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        fill={filled ? "currentColor" : "none"}
+        fill-opacity={filled ? "0.24" : "0"}
+      />
+    </svg>
+  );
+}
+
+export function StudiosGridIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+      <rect x="9" y="2.2" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+      <rect x="2.2" y="9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+      <rect x="9" y="9" width="4.8" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+    </svg>
+  );
+}
+
+export function CanvasIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect x="1.8" y="2.2" width="5.2" height="4.2" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+      <rect x="9.0" y="9.6" width="5.2" height="4.2" rx="1.1" stroke="currentColor" stroke-width="1.3" />
+      <rect x="9.6" y="2.4" width="4.4" height="3.6" rx="1.0" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.7" />
+      <path
+        d="M7 4.3C8.2 4.3 8.2 11.7 9 11.7"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+      />
+      <circle cx="4.4" cy="11.7" r="1.4" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.7" />
+    </svg>
+  );
+}
+
+export function RedoIcon({ size = 13, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M10.5 3.6L13.5 6.4L10.5 9.2"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M13 6.4H6.4C4.2 6.4 2.6 8 2.6 10C2.6 12 4.2 13.4 6.4 13.4H9.4"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+      />
+    </svg>
+  );
+}

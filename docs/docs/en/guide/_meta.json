@@ -9,6 +9,8 @@
   { "type": "section-header", "label": "Research Studios & Synthesis" },
   { "type": "file", "name": "slides-studio", "label": "Paper-to-Slides Studio" },
   { "type": "file", "name": "benchmark-explorer", "label": "SOTA & Pareto Benchmark Explorer" },
+  { "type": "file", "name": "field-pulse", "label": "Weekly Field Pulse (New-Paper Radar)" },
+  { "type": "file", "name": "research-canvas", "label": "Spatial Research Canvas Whiteboard" },
   { "type": "file", "name": "synthesis-and-writing", "label": "Citation Graph, Radar, Matrix & Writing" },
   { "type": "section-header", "label": "Automation, MCP & Privacy" },
   { "type": "file", "name": "skills-and-mcp", "label": "Skills, Agent Tools, MCP & Web AI" },

@@ -1,0 +1,182 @@
+/* ── Epic 29: Field Pulse Sidebar Badge, Workspace Empty-State Card & Settings Card ──
+ * Uses Prism's native Zotero Light & Dark design tokens (`--prism-card-bg`,
+ * `--prism-pane-bg`, `--prism-text`, `--prism-text-secondary`, `--prism-accent-*`,
+ * `--prism-cite-*`) so sidebar & settings blend seamlessly in every Zotero theme.
+ */
+
+.prism-toolbar-pulse-btn {
+  position: relative;
+}
+
+.prism-toolbar-pulse-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--prism-ok);
+  box-shadow: 0 0 0 1.5px var(--prism-pane-bg);
+  pointer-events: none;
+}
+
+.prism-welcome-pulse-card {
+  width: 100%;
+  max-width: 420px;
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--prism-accent-border);
+  background: var(--prism-card-bg);
+  box-shadow: var(--prism-card-shadow);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-welcome-pulse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-welcome-pulse-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(12px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  color: var(--prism-text);
+}
+
+.prism-welcome-pulse-title svg {
+  color: var(--prism-accent-text);
+}
+
+.prism-welcome-pulse-pill {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--prism-cite-bg);
+  border: 1px solid var(--prism-cite-border);
+  color: var(--prism-cite-text);
+}
+
+.prism-welcome-pulse-desc {
+  margin: 0;
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  color: var(--prism-text-secondary);
+  line-height: 1.44;
+}
+
+.prism-welcome-pulse-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-welcome-pulse-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  color: var(--prism-text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.prism-welcome-pulse-item:hover {
+  border-color: var(--prism-accent);
+  background: var(--prism-hover);
+}
+
+.prism-welcome-pulse-item-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.prism-welcome-pulse-item-title {
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  color: var(--prism-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-welcome-pulse-item-sub {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  color: var(--prism-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-welcome-pulse-score {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--prism-cite-bg);
+  border: 1px solid var(--prism-cite-border);
+  color: var(--prism-cite-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.prism-welcome-pulse-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-welcome-pulse-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--prism-accent-text);
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+
+.prism-welcome-pulse-open:hover {
+  text-decoration: underline;
+}
+
+/* Settings -> MCP & Web -> Weekly Field Pulse */
+.prism-settings-pulse-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-settings-pulse-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--prism-accent-soft);
+  border: 1px solid var(--prism-accent-border);
+  color: var(--prism-accent-text);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+}

@@ -268,6 +268,9 @@ import {
   submitUserFeedback,
 } from "./feedbackHost";
 import { getWebSearchConfigSummary, saveWebSearchConfig } from "./externalDiscovery";
+import { buildWorkspaceChatSynthesisPrompt } from "../core/researchCanvas";
+import { fieldPulseManager } from "./fieldPulseManager";
+import { researchCanvasManager } from "./researchCanvasManager";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { logger } from "./logger";
 import { mathTableAuditManager } from "./mathTableAuditManager";
@@ -464,6 +467,13 @@ export class SidebarHost {
     matrixSnapshot?: ExtractionTableState;
     datasetId?: string;
   } | null = null;
+  private fieldPulseWin: Window | null = null;
+  private pendingFieldPulseLaunch: {
+    collectionKey?: string;
+    autoScan?: boolean;
+  } | null = null;
+  private canvasWin: Window | null = null;
+  private pendingCanvasSeed: import("../core/types").ResearchCanvasSeedPayload | null = null;
   private pendingGraphPreset: {
     seedItemKeys?: string[];
     collectionKey?: string;
@@ -721,6 +731,8 @@ export class SidebarHost {
         this.syncGraphWindowTitle();
         this.syncSlidesWindowTitle();
         this.syncBenchmarkWindowTitle();
+        this.syncFieldPulseWindowTitle();
+        this.syncCanvasWindowTitle();
         this.syncUpdatePromptWindowTitle();
         this.broadcastProviders();
       }),
@@ -743,6 +755,9 @@ export class SidebarHost {
       }),
       semanticIndexManager.subscribeStatus(() => {
         this.broadcastSemanticIndexStatus();
+      }),
+      fieldPulseManager.subscribeStatus((status) => {
+        this.broadcastFieldPulseStatus(status);
       }),
       usageLedgerManager.subscribe((dashboard) => {
         this.broadcastSpendDashboard(dashboard);
@@ -1360,6 +1375,25 @@ export class SidebarHost {
     }
     this.benchmarkWin = null;
     this.pendingBenchmarkLaunch = null;
+    if (this.fieldPulseWin && !this.fieldPulseWin.closed) {
+      try {
+        this.fieldPulseWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.fieldPulseWin = null;
+    this.pendingFieldPulseLaunch = null;
+    if (this.canvasWin && !this.canvasWin.closed) {
+      try {
+        this.canvasWin.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    this.canvasWin = null;
+    this.pendingCanvasSeed = null;
+    researchCanvasManager.destroy();
     if (this.previewWin && !this.previewWin.closed) {
       try {
         this.previewWin.close();
@@ -1753,6 +1787,32 @@ export class SidebarHost {
       try {
         if (benchWin.document) {
           benchWin.document.title = t(this.getResolvedUiLocale(), "benchmark.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncFieldPulseWindowTitle(): void {
+    const pulseWin = this.getFieldPulseWindow();
+    if (pulseWin && !pulseWin.closed) {
+      try {
+        if (pulseWin.document) {
+          pulseWin.document.title = t(this.getResolvedUiLocale(), "fieldPulse.windowTitle");
+        }
+      } catch {
+        // Ignore cross-compartment title sync failures
+      }
+    }
+  }
+
+  private syncCanvasWindowTitle(): void {
+    const canvasWin = this.getCanvasWindow();
+    if (canvasWin && !canvasWin.closed) {
+      try {
+        if (canvasWin.document) {
+          canvasWin.document.title = t(this.getResolvedUiLocale(), "canvas.windowTitle");
         }
       } catch {
         // Ignore cross-compartment title sync failures
@@ -2480,6 +2540,84 @@ export class SidebarHost {
     return null;
   }
 
+  private getFieldPulseWindow(): Window | null {
+    if (this.fieldPulseWin && !this.fieldPulseWin.closed) {
+      return this.fieldPulseWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (
+            candidate &&
+            !candidate.closed &&
+            String(candidate.location?.href ?? "").includes(
+              `chrome://${PLUGIN_REF}/content/field-pulse.html`,
+            )
+          ) {
+            this.fieldPulseWin = candidate;
+            return candidate;
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
+  private getCanvasWindow(): Window | null {
+    if (this.canvasWin && !this.canvasWin.closed) {
+      return this.canvasWin;
+    }
+    try {
+      const wm = (
+        Services as unknown as {
+          wm?: {
+            getEnumerator?: (type: string | null) => {
+              hasMoreElements: () => boolean;
+              getNext: () => Window;
+            };
+          };
+        }
+      )?.wm;
+      const enumerator = wm?.getEnumerator?.(null);
+      while (enumerator?.hasMoreElements()) {
+        const candidate = enumerator.getNext();
+        try {
+          if (
+            candidate &&
+            !candidate.closed &&
+            String(candidate.location?.href ?? "").includes(
+              `chrome://${PLUGIN_REF}/content/canvas.html`,
+            )
+          ) {
+            this.canvasWin = candidate;
+            return candidate;
+          }
+        } catch {
+          // Ignore non-inspectable windows
+        }
+      }
+    } catch {
+      // Ignore Services.wm fallback failure
+    }
+    return null;
+  }
+
   private getPreviewWindow(): Window | null {
     if (this.previewWin && !this.previewWin.closed) {
       return this.previewWin;
@@ -2595,6 +2733,14 @@ export class SidebarHost {
       const replyWin = this.getBenchmarkWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
     }
+    if (sourceKind === "fieldPulse") {
+      const replyWin = this.getFieldPulseWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
+    if (sourceKind === "canvas") {
+      const replyWin = this.getCanvasWindow() ?? ((source as Window | null) ?? null);
+      return { replyWin };
+    }
     if (sourceKind === "preview") {
       const replyWin = this.getPreviewWindow() ?? ((source as Window | null) ?? null);
       return { replyWin };
@@ -2637,6 +2783,14 @@ export class SidebarHost {
       const benchmarkWin = this.getBenchmarkWindow();
       if (benchmarkWin && benchmarkWin === source) {
         return { replyWin: benchmarkWin };
+      }
+      const fieldPulseWin = this.getFieldPulseWindow();
+      if (fieldPulseWin && fieldPulseWin === source) {
+        return { replyWin: fieldPulseWin };
+      }
+      const canvasWin = this.getCanvasWindow();
+      if (canvasWin && canvasWin === source) {
+        return { replyWin: canvasWin };
       }
       const previewWin = this.getPreviewWindow();
       if (previewWin && previewWin === source) {
@@ -2881,6 +3035,12 @@ export class SidebarHost {
             } else if (replyWin === this.getBenchmarkWindow()) {
               this.syncBenchmarkWindowTitle();
               void this.sendBenchmarkInitToWindow(replyWin);
+            } else if (replyWin === this.getFieldPulseWindow()) {
+              this.syncFieldPulseWindowTitle();
+              void this.sendFieldPulseInitToWindow(replyWin);
+            } else if (replyWin === this.getCanvasWindow()) {
+              this.syncCanvasWindowTitle();
+              void this.sendCanvasInitToWindow(replyWin);
             } else if (replyWin === this.getPreviewWindow() && this.pendingVisualPreview) {
               this.postToWindow(replyWin, {
                 channel: BRIDGE_CHANNEL,
@@ -2920,6 +3080,16 @@ export class SidebarHost {
             }
           } else if (replyWin === this.getBenchmarkWindow()) {
             const shellWin = this.getBenchmarkWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
+          } else if (replyWin === this.getFieldPulseWindow()) {
+            const shellWin = this.getFieldPulseWindow();
+            if (shellWin && !shellWin.closed) {
+              shellWin.close();
+            }
+          } else if (replyWin === this.getCanvasWindow()) {
+            const shellWin = this.getCanvasWindow();
             if (shellWin && !shellWin.closed) {
               shellWin.close();
             }
@@ -3303,6 +3473,366 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:openFieldPulseWindow": {
+          this.openFieldPulseWindow({
+            collectionKey: data.collectionKey,
+            autoScan: data.autoScan,
+          });
+          break;
+        }
+        case "ui:saveFieldPulseConfig": {
+          void (async () => {
+            const context = await fieldPulseManager.saveConfig(
+              data.config,
+              data.rerankCached !== false,
+            );
+            const pulseWin = this.getFieldPulseWindow();
+            if (pulseWin) {
+              this.postToWindow(pulseWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:fieldPulseInitContext",
+                context,
+              });
+            }
+            void this.broadcastEcosystemState();
+          })();
+          break;
+        }
+        case "ui:runFieldPulseScan": {
+          void (async () => {
+            const res = await fieldPulseManager.runScan({
+              requestId: data.requestId,
+              configOverride: data.configOverride,
+              onProgress: (progress) => {
+                this.postToWindow(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:fieldPulseScanProgress",
+                  progress,
+                });
+              },
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseScanResult",
+              requestId: data.requestId,
+              ok: res.ok,
+              digest: res.digest,
+              tasteSummary: res.tasteSummary,
+              aborted: res.aborted,
+              error: res.error,
+            });
+          })();
+          break;
+        }
+        case "ui:cancelFieldPulseScan": {
+          fieldPulseManager.cancelScan(data.requestId);
+          break;
+        }
+        case "ui:fieldPulseFeedback": {
+          void (async () => {
+            const context = await fieldPulseManager.applyFeedback({
+              action: data.action,
+              paperId: data.paperId,
+              item: data.item,
+              reason: data.reason,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseInitContext",
+              context,
+            });
+          })();
+          break;
+        }
+        case "ui:fieldPulseResetFeedback": {
+          void (async () => {
+            const context = await fieldPulseManager.resetFeedback(data.scope);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseInitContext",
+              context,
+            });
+          })();
+          break;
+        }
+        case "ui:fieldPulseMarkViewed": {
+          void fieldPulseManager.markViewed();
+          break;
+        }
+        case "ui:fieldPulseProposeImport": {
+          void (async () => {
+            const res = await fieldPulseManager.proposeImport(data.items);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseImportProposal",
+              requestId: data.requestId,
+              ok: Boolean(res.proposal),
+              proposal: res.proposal,
+              paperIds: res.paperIds,
+              error: res.error,
+            });
+          })();
+          break;
+        }
+        case "ui:fieldPulseCommitImport": {
+          void (async () => {
+            const libraryID =
+              typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1;
+            const committed = await libraryMutationManager.commitProposal(data.proposalId, {
+              libraryID,
+            });
+            if (!committed) {
+              const now = Date.now();
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:fieldPulseImportCommitted",
+                requestId: data.requestId,
+                proposal: {
+                  id: data.proposalId,
+                  kind: "import_paper",
+                  title: "Import Paper",
+                  status: "pending",
+                  summary: "Import failed",
+                  items: [],
+                  createdAt: now,
+                  updatedAt: now,
+                  error: "Import proposal could not be committed.",
+                },
+                importedPaperIds: [],
+                importedItemKeys: {},
+                error: "Import proposal could not be committed.",
+              });
+              return;
+            }
+            const importedItemKeys: Record<string, string> = {};
+            const importedPaperIds: string[] = [];
+            (committed.paperImports ?? []).forEach((spec, idx) => {
+              const pid = data.paperIds[idx];
+              if (pid && spec.importedItemKey) {
+                importedItemKeys[pid] = spec.importedItemKey;
+                importedPaperIds.push(pid);
+              }
+            });
+            const tasteSummary = await fieldPulseManager.markPapersImported(importedItemKeys);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseImportCommitted",
+              requestId: data.requestId,
+              proposal: committed,
+              importedPaperIds,
+              importedItemKeys,
+              tasteSummary,
+              error: committed.error,
+            });
+          })();
+          break;
+        }
+        case "ui:fieldPulseRejectImport": {
+          libraryMutationManager.rejectProposal(data.proposalId);
+          break;
+        }
+        case "ui:fieldPulseUndoImport": {
+          void (async () => {
+            const undone = await libraryMutationManager.undoProposal(data.proposalId);
+            if (undone && undone.status === "undone") {
+              await fieldPulseManager.revertPapersImported(data.paperIds);
+            }
+            const now = Date.now();
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:fieldPulseImportUndone",
+              requestId: data.requestId,
+              proposal: undone ?? {
+                id: data.proposalId,
+                kind: "import_paper",
+                title: "Import Paper",
+                status: "undone",
+                summary: "Import undone",
+                items: [],
+                createdAt: now,
+                updatedAt: now,
+              },
+              revertedPaperIds: undone && undone.status === "undone" ? data.paperIds : [],
+              error: undone?.error,
+            });
+          })();
+          break;
+        }
+        case "ui:openCanvasWindow": {
+          this.openCanvasWindow(data.seed);
+          break;
+        }
+        case "ui:canvasSaveStore": {
+          researchCanvasManager.scheduleSaveStore(data.store, (res) => {
+            const cWin = this.getCanvasWindow() ?? replyWin;
+            if (cWin && !cWin.closed) {
+              this.postToWindow(cWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasStoreSaved",
+                ok: res.ok,
+                syncedAt: res.syncedAt,
+                mergedConflictCount: res.mergedConflictCount,
+                error: res.error,
+              });
+            }
+          });
+          break;
+        }
+        case "ui:canvasSearchLibrary": {
+          void (async () => {
+            try {
+              const papers = await researchCanvasManager.searchLibraryItems(
+                data.query,
+                data.collectionKey,
+              );
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasLibrarySearchResult",
+                requestId: data.requestId,
+                papers,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasLibrarySearchResult",
+                requestId: data.requestId,
+                papers: [],
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:canvasHydrateItems": {
+          void (async () => {
+            try {
+              const res = await researchCanvasManager.hydrateItemsToNodes({
+                itemKeys: data.itemKeys,
+                collectionKey: data.collectionKey,
+                libraryID: data.libraryID,
+                dropX: data.dropX,
+                dropY: data.dropY,
+              });
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasNodesHydrated",
+                requestId: data.requestId,
+                nodes: res.nodes,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasNodesHydrated",
+                requestId: data.requestId,
+                nodes: [],
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:canvasResolveDrop": {
+          void (async () => {
+            try {
+              const res = await researchCanvasManager.resolveDropSnapshot(
+                data.snapshot,
+                data.dropX,
+                data.dropY,
+              );
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasNodesHydrated",
+                requestId: data.requestId,
+                nodes: res.nodes,
+                notice: res.notice,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:canvasNodesHydrated",
+                requestId: data.requestId,
+                nodes: [],
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:canvasJumpToSource": {
+          void researchCanvasManager.jumpToSource(this.win, {
+            itemKey: data.itemKey,
+            attachmentKey: data.attachmentKey,
+            libraryID: data.libraryID,
+            pageNumber: data.pageNumber,
+            pageIndex: data.pageIndex,
+            rects: data.rects,
+            quoteText: data.quoteText,
+          });
+          break;
+        }
+        case "ui:canvasAutoCluster": {
+          void (async () => {
+            const res = await researchCanvasManager.runAutoCluster({
+              nodes: data.nodes,
+              overrideProviderId: data.overrideProviderId,
+              overrideModel: data.overrideModel,
+              offlineOnly: data.offlineOnly,
+              runtime: this.getProviderRuntime(),
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:canvasAutoClusterResult",
+              requestId: data.requestId,
+              ok: res.ok,
+              clusters: res.clusters,
+              usedLlmLabels: res.usedLlmLabels,
+              usedSemanticVectors: res.usedSemanticVectors,
+              privacyBlocked: res.privacyBlocked,
+              error: res.error,
+            });
+          })();
+          break;
+        }
+        case "ui:canvasSynthesizeRegion": {
+          void this.handleCanvasSynthesizeRegion(replyWin, data);
+          break;
+        }
+        case "ui:canvasExport": {
+          void (async () => {
+            const darkMode = readZoteroTheme(this.win).colorScheme === "dark";
+            const res = await researchCanvasManager.exportCanvasFile(
+              replyWin,
+              data.board,
+              data.format,
+              darkMode,
+            );
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:canvasExportResult",
+              requestId: data.requestId,
+              format: data.format,
+              ok: res.ok,
+              cancelled: res.cancelled,
+              message: res.message,
+            });
+          })();
+          break;
+        }
+        case "ui:canvasImportJsonCanvas": {
+          void (async () => {
+            const res = await researchCanvasManager.importJsonCanvasFile(replyWin);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:canvasImportResult",
+              requestId: data.requestId,
+              ok: res.ok,
+              cancelled: res.cancelled,
+              board: res.board,
+              message: res.message,
+            });
+          })();
+          break;
+        }
         case "ui:graphReady": {
           this.syncGraphWindowTitle();
           this.sendInitPayloadToWindow(replyWin);
@@ -3567,6 +4097,8 @@ export class SidebarHost {
           this.syncGraphWindowTitle();
           this.syncSlidesWindowTitle();
           this.syncBenchmarkWindowTitle();
+          this.syncFieldPulseWindowTitle();
+          this.syncCanvasWindowTitle();
           this.broadcastProviders();
           break;
         }
@@ -8405,15 +8937,19 @@ export class SidebarHost {
           )
           .slice(0, 8);
         if (unlinkedSources.length > 0) {
-          const linksLine = unlinkedSources
-            .map((src) => {
-              const safeTitle = src.title.replace(/[[\]()]/g, "").trim() || src.url;
-              return `[${safeTitle}](${src.url})`;
-            })
-            .join(" · ");
+          const sourceLines = unlinkedSources.map((src) => {
+            const cleaned = src.title
+              .replace(/\s+/g, " ")
+              .replace(/[[\]()]/g, "")
+              .trim();
+            const safeTitle =
+              cleaned.length > 180 ? `${cleaned.slice(0, 177).trimEnd()}…` : cleaned || src.url;
+            return `- [${safeTitle}](${src.url})`;
+          });
+          const sourcesBlock = `**Sources:**\n${sourceLines.join("\n")}`;
           finalMarkdown = finalMarkdown.trim()
-            ? `${finalMarkdown.trimEnd()}\n\n---\n**Sources:** ${linksLine}`
-            : `**Sources:** ${linksLine}`;
+            ? `${finalMarkdown.trimEnd()}\n\n---\n${sourcesBlock}`
+            : sourcesBlock;
         }
       }
 
@@ -10188,6 +10724,14 @@ export class SidebarHost {
     if (benchmarkWin) {
       this.postToWindow(benchmarkWin, payload);
     }
+    const fieldPulseWin = this.getFieldPulseWindow();
+    if (fieldPulseWin) {
+      this.postToWindow(fieldPulseWin, payload);
+    }
+    const canvasWin = this.getCanvasWindow();
+    if (canvasWin) {
+      this.postToWindow(canvasWin, payload);
+    }
     const previewWin = this.getPreviewWindow();
     if (previewWin) {
       this.postToWindow(previewWin, payload);
@@ -10557,6 +11101,7 @@ export class SidebarHost {
       mcpOAuthRedirectUri: mcpOAuthManager.getRedirectUri(),
       webSearch: getWebSearchConfigSummary(),
       webAiHandoff: this.getWebAiHandoffConfig(),
+      fieldPulse: await fieldPulseManager.getStatusSummary(),
       skills,
       slashCommands,
     };
@@ -10939,6 +11484,14 @@ export class SidebarHost {
       const benchmarkWin = this.getBenchmarkWindow();
       if (benchmarkWin) {
         this.postToWindow(benchmarkWin, payload);
+      }
+      const fieldPulseWin = this.getFieldPulseWindow();
+      if (fieldPulseWin) {
+        this.postToWindow(fieldPulseWin, payload);
+      }
+      const canvasWin = this.getCanvasWindow();
+      if (canvasWin) {
+        this.postToWindow(canvasWin, payload);
       }
       const previewWin = this.getPreviewWindow();
       if (previewWin) {
@@ -12035,6 +12588,247 @@ export class SidebarHost {
       });
     } catch (err) {
       logger.error(err, "Failed to initialize Prism Benchmark Explorer context");
+    }
+  }
+
+  public openFieldPulseWindow(opts?: { collectionKey?: string; autoScan?: boolean }): void {
+    try {
+      this.pendingFieldPulseLaunch = opts ?? null;
+      const existing = this.getFieldPulseWindow();
+      if (existing) {
+        existing.focus();
+        this.syncFieldPulseWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendFieldPulseInitToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/field-pulse.html?slot=fieldPulse&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(960, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(660, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1320, Math.max(1020, availW - 80));
+      const initH = Math.min(860, Math.max(660, availH - 80));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-field-pulse-window", features, this.win)
+          : this.win.open(url, "prism-field-pulse-window", features);
+
+      if (opened) {
+        this.fieldPulseWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.fieldPulseWin = opened;
+            this.syncFieldPulseWindowTitle();
+            opened.addEventListener(
+              "unload",
+              () => {
+                if (this.fieldPulseWin === opened) {
+                  this.fieldPulseWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Field Pulse window");
+    }
+  }
+
+  private async sendFieldPulseInitToWindow(targetWin: Window): Promise<void> {
+    try {
+      const launch = this.pendingFieldPulseLaunch ?? undefined;
+      this.pendingFieldPulseLaunch = null;
+      const context = await fieldPulseManager.getInitContext({
+        preselectCollectionKey: launch?.collectionKey,
+        autoScan: launch?.autoScan,
+      });
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:fieldPulseInitContext",
+        context,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to initialize Prism Field Pulse context");
+    }
+  }
+
+  public openCanvasWindow(seed?: import("../core/types").ResearchCanvasSeedPayload): void {
+    try {
+      this.pendingCanvasSeed = seed ?? null;
+      const existing = this.getCanvasWindow();
+      if (existing) {
+        existing.focus();
+        this.syncCanvasWindowTitle();
+        this.sendInitPayloadToWindow(existing);
+        void this.sendCanvasInitToWindow(existing);
+        return;
+      }
+
+      const url = `chrome://${PLUGIN_REF}/content/canvas.html?slot=canvas&token=${encodeURIComponent(this.bridgeToken)}`;
+      const availW = Math.max(1040, Number(this.win.screen?.availWidth ?? 1440));
+      const availH = Math.max(700, Number(this.win.screen?.availHeight ?? 900));
+      const initW = Math.min(1460, Math.max(1120, availW - 64));
+      const initH = Math.min(920, Math.max(700, availH - 64));
+      const features = `chrome,centerscreen,resizable,dialog=no,width=${initW},height=${initH}`;
+      const opened =
+        typeof this.win.openDialog === "function"
+          ? this.win.openDialog(url, "prism-research-canvas-window", features, this.win)
+          : this.win.open(url, "prism-research-canvas-window", features);
+
+      if (opened) {
+        this.canvasWin = opened;
+        opened.addEventListener(
+          "load",
+          () => {
+            this.canvasWin = opened;
+            this.syncCanvasWindowTitle();
+            opened.addEventListener(
+              "unload",
+              () => {
+                void researchCanvasManager.flushSyncSave();
+                if (this.canvasWin === opened) {
+                  this.canvasWin = null;
+                }
+              },
+              { once: true },
+            );
+          },
+          { once: true },
+        );
+      }
+    } catch (err) {
+      logger.error(err, "Failed to open Prism Research Canvas window");
+    }
+  }
+
+  private async sendCanvasInitToWindow(targetWin: Window): Promise<void> {
+    try {
+      const seed = this.pendingCanvasSeed ?? undefined;
+      this.pendingCanvasSeed = null;
+      const context = await researchCanvasManager.getInitContext(seed);
+      this.postToWindow(targetWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:canvasInitContext",
+        context,
+      });
+    } catch (err) {
+      logger.error(err, "Failed to initialize Prism Research Canvas context");
+    }
+  }
+
+  private async handleCanvasSynthesizeRegion(
+    replyWin: Window,
+    data: Extract<UiToHostMessage, { type: "ui:canvasSynthesizeRegion" }>,
+  ): Promise<void> {
+    if (data.target === "workspace_chat") {
+      try {
+        const prompt = buildWorkspaceChatSynthesisPrompt(data.nodes, data.edges, data.mode);
+        const mentions: MentionCandidate[] = [];
+        const seenKeys = new Set<string>();
+        const libId = Zotero.Libraries.userLibraryID;
+        for (const n of data.nodes) {
+          if (n.deletedAt || !n.itemKey || seenKeys.has(n.itemKey)) continue;
+          seenKeys.add(n.itemKey);
+          const item =
+            Zotero.Items.getByLibraryAndKey(n.libraryID ?? libId, n.itemKey) ??
+            (await this.resolveItemAcrossLibraries(n.itemKey, n.libraryID));
+          if (item && !item.deleted && item.isRegularItem?.()) {
+            const m = buildMentionCandidateFromItem(item);
+            if (m) mentions.push(m);
+          }
+          if (mentions.length >= 15) break;
+        }
+
+        this.pendingLibraryAction = {
+          actionId: "canvas-synthesize-region",
+          label: "Research Canvas Synthesis",
+          prompt,
+          sendImmediately: false,
+          targetStoreKey: WORKSPACE_STORE_KEY,
+          mentions,
+          totalSelected: seenKeys.size,
+          cappedAt: 15,
+        };
+
+        try {
+          this.win.focus();
+        } catch {
+          // Ignore focus errors
+        }
+        this.tryMountSlots();
+        const slot = this.slots.get("library") ?? this.getCurrentSlot();
+        if (slot) {
+          this.activateSlot(slot);
+          if (slot.uiReady) {
+            this.postToSlot(slot, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:contextUpdated",
+              context: detectReadingContext(this.win),
+            });
+            this.flushPendingAttachments(slot);
+            this.focusSlotInput(slot);
+          }
+        }
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:canvasSynthesizeResult",
+          requestId: data.requestId,
+          ok: true,
+        });
+      } catch (err) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:canvasSynthesizeResult",
+          requestId: data.requestId,
+          ok: false,
+          error: formatZoteroError(err),
+        });
+      }
+      return;
+    }
+
+    const res = await researchCanvasManager.runSynthesizeRegion({
+      nodes: data.nodes,
+      edges: data.edges,
+      mode: data.mode,
+      overrideProviderId: data.overrideProviderId,
+      overrideModel: data.overrideModel,
+      runtime: this.getProviderRuntime(),
+    });
+    this.postToWindow(replyWin, {
+      channel: BRIDGE_CHANNEL,
+      type: "host:canvasSynthesizeResult",
+      requestId: data.requestId,
+      ok: res.ok,
+      draftTitle: res.draftTitle,
+      draftMarkdown: res.draftMarkdown,
+      modelLabel: res.modelLabel,
+      privacyBlocked: res.privacyBlocked,
+      error: res.error,
+    });
+  }
+
+  private broadcastFieldPulseStatus(
+    status: import("../core/types").FieldPulseStatusSummary,
+  ): void {
+    const payload: HostToUiMessage = {
+      channel: BRIDGE_CHANNEL,
+      type: "host:fieldPulseStatus",
+      status,
+    };
+    const settingsWin = this.getSettingsWindow();
+    if (settingsWin) {
+      this.postToWindow(settingsWin, payload);
+    }
+    for (const slot of this.slots.values()) {
+      if (slot.uiReady) {
+        this.postToSlot(slot, payload);
+      }
     }
   }
 

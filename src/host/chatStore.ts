@@ -39,6 +39,7 @@ export const PRISM_CHAT_STORE_TAG = "_ai_chat_store";
 export const PRISM_CHAT_MEDIA_TAG = "_ai_chat_media";
 export const PRISM_WORKSPACE_TAG = "_ai_research_workspace";
 export const PRISM_BRIEF_TAG = "_ai_prism_brief";
+export const PRISM_CANVAS_STORE_TAG = "_ai_canvas_store";
 export const PRISM_CHAT_FILENAME = "prism-chat-history.json";
 export const PRISM_CHAT_MEDIA_PREFIX = "prism-media-";
 const PRISM_WORKSPACE_TITLE = "[Prism AI Research Workspace]";

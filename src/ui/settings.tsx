@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { SettingsApp } from "./SettingsApp";
 import "./styles.css";
+import "./fieldPulseSidebar.css";
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately
 const stylesheetLink = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"]');

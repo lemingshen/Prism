@@ -1,0 +1,59 @@
+---
+title: Weekly Field Pulse — Personalized New-Paper Radar
+description: Automated zero-API-key new-paper radar tailored to 1–5 watched Zotero collections using local research fingerprints, Tier 1 semantic centroids, Rocchio online taste learning, forward-citation tracking, and strict privacy guardrails.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Weekly Field Pulse — Personalized New-Paper Radar (`/pulse`)
+
+**Weekly Field Pulse** turns your Zotero collections and local Semantic Index into a calm, high-signal, **zero-API-key research radar** that spots newly published papers citing your core references or matching your evolving research focus — without drowning in noisy keyword alerts.
+
+<DocScreenshot
+  name="field-pulse"
+  title="Prism — Weekly Field Pulse (/pulse)"
+  caption="Two-pane Weekly Field Pulse studio showing watched collections, focus presets, Boost/Muted topics, Followed Authors, live zero-key source status pills (OpenAlex, arXiv, Semantic Scholar, PubMed), forward-citation callouts ('Cites your library'), and 1-click Import to Zotero."
+/>
+
+:::tip Privacy-Strict & Opt-In by Default
+- **Zero private leaks:** Collections and items matching your **Local-Only Privacy Guardrail** (including nested subcollections and protected tags like `confidential` or `unpublished`) and **unpublished local drafts lacking public scholarly identifiers** (DOI, arXiv ID, PMID, or public URL) are strictly excluded before any outward query is ever built.
+- **Strictly off by default:** Background weekly checks never run until you pick watched collections and explicitly enable the opt-in check under **Field Pulse** or **Settings → MCP & Web → Weekly Field Pulse**.
+- **Local-only memory:** Digest cache, likes, bookmarks, and dismissed paper IDs stay strictly on-device in `<ZoteroProfile>/prism-cache/field-pulse.v1.json` (never synced).
+:::
+
+## 1. Six Ways to Open Field Pulse
+
+| Entry Point | Best Used For |
+| --- | --- |
+| **Sidebar Toolbar → `Studios ▾` → `Weekly Field Pulse`** | Quick launcher access (the `Studios` pill shows a green unread dot whenever an opt-in weekly check discovers fresh matches) |
+| **Workspace Empty State → Weekly Field Pulse card** | Glance at your top 2 personalized matches right when opening Zotero Workspace |
+| **Zotero Menu Bar → `Tools → Open Prism Weekly Field Pulse`** | Open the standalone 2-pane Field Pulse Studio directly |
+| **Slash Command `/pulse`** (or **`⌘K` / `Ctrl+K` Command Palette**) | Jump straight from the chat composer (optionally `@`-mention a collection to pre-watch & scan it) |
+| **Collection Right-Click → `Watch & Scan in Prism Field Pulse`** | Immediately add a collection to your watched list and run a fresh scan |
+| **Settings → `MCP & Web → Weekly Field Pulse`** | Manage opt-in weekly cadence (`3d` / `7d` / `14d`), lookback window, and watched collection summary |
+
+## 2. Deep Multi-Signal Personalization Engine
+
+Instead of relying on brittle keyword alerts, Field Pulse builds a transparent, tunable **Local Research Fingerprint** per watched collection (`1–5` collections):
+
+- **Recency- & Highlight-Weighted Local Fingerprint:** Extracts TF-IDF unigrams and bigrams from your watched collections' public papers (weighting recently added papers higher), and locally boosts concepts from your own Zotero PDF highlights and annotations without ever transmitting private highlight text externally.
+- **Tier 1 Semantic Centroid + Rocchio Taste Adaptation:** When your local Tier 1 Semantic Index is built, Prism computes an L2-normalized embedding centroid per watched collection and adapts it online using your **Likes / Imports** (pulling the centroid closer) and **Dismissals** (repelling off-topic clusters). When no embedding model is configured, Field Pulse falls back seamlessly to BM25 + bigram lexical scoring with zero errors.
+- **Forward-Citation Radar:** Resolves key public seed papers from your watched collections via OpenAlex to catch brand-new papers published in the last **`7` / `14` / `30` days** that directly **cite your library**.
+- **Focus Presets & Custom Weight Sliders:** Switch between **`Balanced Mix`**, **`Citation Watch`**, **`Precision Match`**, and **`Fresh & Adjacent`**, or expand **`Tune weights`** to customize the 4 ranking sliders (**Topic & Semantic Fit**, **Cites My Library**, **Author & Venue**, **Recency & Impact**) — re-ranking your digest instantaneously offline.
+- **Custom Interest Signals:**
+  - **Boost Topics (`+`):** Add positive concepts (or click 1-click suggestions from your watched collections) to expand queries and lift matching candidates.
+  - **Muted Topics (`−`):** Suppress noisy subfields or unwanted genres (e.g., `survey`, `blockchain`).
+  - **Followed Authors & Preferred Venues:** Track new preprints by specific researchers and prioritize target conferences/journals.
+  - **Optional Research Persona Integration:** Opt in to blend non-sensitive keywords from your global/collection Research Persona into local re-ranking.
+- **Reason-Weighted Feedback Learning:**
+  - Click **`More like this`** (`👍`) or **`Import to Zotero`** to strengthen similar topics and authors in future digests.
+  - Click **`Dismiss`** and choose *why* (**`Off-topic`**, **`Wrong subfield`**, **`Too broad`**, or **`Already know`**): dismissed papers **never reappear**, while **`Already know`** hides the paper without penalizing your interest in that topic!
+  - Expand **`Fingerprint & Taste Memory`** anytime to inspect active public queries, learned positive/negative terms, restore any dismissed paper, or reset learned preferences.
+
+## 3. Zero-Key Discovery, Explainable Cards & One-Click OA Import
+
+- **4 Zero-API-Key Sources:** Toggle **OpenAlex**, **arXiv**, **Semantic Scholar**, and **PubMed** independently — no API keys or external accounts required.
+- **Full-Library Deduplication:** Automatically skips papers already present in your Zotero library (matched by DOI, arXiv ID, PMID, or normalized title).
+- **Transparent Match Breakdown:** Click any **`XX% Match`** pill on a card to view exact sub-scores (**Semantic/Topic**, **Cites My Library**, **Author & Venue**, **Recency & Impact**, and **Learned Taste Adjustment**).
+- **Zero-LLM or Optional Fast-LLM Takeaways:** By default (`0 LLM`), every card explains *"Why this matters"* from concrete matched signals (e.g., which library paper it cites and which topics/authors matched). Opt in to **`Craft 1-line takeaways with Fast LLM`** to synthesize concise 1-sentence summaries using your configured `fast` route.
+- **Atomic `Import to Zotero` (Single or Batch):** Select one or multiple cards and click **`Import to Zotero`** — Prism resolves Open-Access PDFs, auto-targets the matching watched collection, and previews the import inline inside a standard **`Preview → Approve → Commit` + Undo** Approval Card.

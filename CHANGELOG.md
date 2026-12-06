@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-06
+
+### Added
+- **Spatial Research Canvas Whiteboard (`/canvas`, Epic 31):**
+  - Launch a smooth **60fps viewport-culled 2D infinite whiteboard** natively inside Zotero via **`Tools → Open Prism Research Canvas`**, Sidebar **`Studios ▾`**, Main Page Research Studios dock, **`/canvas`**, **`⌘K` / `Ctrl+K`**, Collection right-click (**`Open in Prism Research Canvas`**), Library multi-select (**`Prism Actions ▸ Send to Prism Research Canvas`**), or **`Send to Canvas`** inside **Citation Graph**, **Contradiction Radar**, **X-Ray Lens**, and the **Paper Annotations Drawer**.
+  - Supports **5 live-linked card types** — **Paper cards** (with expandable cached **Prism Briefs** and 1-click **`Open PDF`**), **Quote / Highlight cards** (with verbatim text, inline commentary, and click-to-jump **`p. N`** flashing highlight), **Figure / Equation Crop cards** (with click-to-zoom lightbox, editable captions, and PDF jump), **Markdown + offline KaTeX Sticky Notes**, and **Group / AI Cluster / Contradiction Frames** (dragging a frame moves enclosed cards together) — linked by live curved Bézier directional semantic arrows (`extends`, `refutes`, `supports`, `uses dataset`, `outperforms`, `inspired by`, or custom labels).
+  - Includes a slide-over **Zotero Library Drawer** with emerald **`On board`** deduplication badges, direct drag-and-drop of Zotero papers/collections/highlights/area crops/local images, marquee lasso selection, alignment snap guides, **Grid** & **Chronological Timeline** auto-layouts, **`⌘F` / `Ctrl+F` Quick-Find**, click-and-drag interactive **Minimap**, and 60-step **Undo / Redo** (`⌘Z` / `⇧⌘Z`).
+  - **`AI Auto-Cluster`** (using local **Tier 1 Semantic Index** vectors or deterministic offline TF-IDF fallback + fast LLM theme naming) and **`Synthesize Selected Region`** (**`Draft on Canvas`** inline Markdown+KaTeX note or **`Open in Chat`** with pre-attached `@` mentions) — both enforced by Prism's fail-closed **Local-Only Privacy Guardrail** (checking both `itemKey` and `attachmentKey` with 1-click local LLM or offline clustering fallback).
+  - **Conflict-free Zotero Workspace Sync & Lossless Obsidian `.canvas`:** Persists boards locally and as synced Zotero Workspace attachments (`prism-research-canvas.v1.json`, tag `_ai_canvas_store`) using deterministic UUID + LWW + tombstone merging, with lossless **Obsidian `.canvas` (JSON Canvas 1.0)** import/export (preserving clickable `zotero://open-pdf/...` & `zotero://select/...` links), plus offline vector **SVG** and structured **Markdown** outline exports.
+- **Weekly Field Pulse — Personalized New-Paper Radar (`/pulse`, Epic 29):**
+  - Monitor **1–5 watched Zotero collections** with a **zero-API-key** personalized radar scanning **OpenAlex** (including forward-citation tracking **`Cites your library`**), **arXiv**, **Semantic Scholar**, and **PubMed** across `7` / `14` / `30`-day lookback windows.
+  - Deep multi-signal personalization engine combining recency- & highlight-weighted local TF-IDF fingerprints, **Tier 1 Semantic Centroids** with **Rocchio online taste learning** (Likes/Imports attract, Dismissals repel), 4 focus presets (`Balanced Mix`, `Citation Watch`, `Precision Match`, `Fresh & Adjacent`) + 4 tunable ranking sliders, **Boost / Muted Topics**, **Followed Authors**, **Preferred Venues**, optional Research Persona & `fast` LLM 1-line takeaways (`0 LLM` by default), live per-source telemetry pills, transparent score breakdowns, reason-weighted **Dismiss** memory, strictly opt-in weekly background checks (off by default), atomic single/batch **Import to Zotero** with OA PDF auto-filing, and strict **Privacy Guardrail** & unpublished-draft exclusion.
+
+### Changed
+- **Streamlined Sidebar Top Bar & Main Page Research Studios Dock:** Consolidated standalone studio icons into a calm **`Studios ▾`** popover (with unread Field Pulse indicator) and an interactive **Research Studios** quick-launch dock on the workspace landing screen for a cleaner, clutter-free sidebar layout.
+- **6-Locale UI & 5-Locale Documentation Sync:** Added complete localization across all 6 plugin locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`) and Fluent `.ftl` menus, plus new 5-locale **Research Canvas** and **Weekly Field Pulse** guides and screenshots (`research-canvas.png`, `field-pulse.png`) across `README.md`, `HomeShowcase`, and all 5 Rspress documentation locales.
+
+### Fixed
+- **Assistant Source Link Rendering:** Formatted web-search and grounding `Sources:` output links so each source occupies its own clean, scannable line instead of wrapping inline into a dense paragraph.
+
 ## [1.8.0] - 2026-12-05
 
 ### Added

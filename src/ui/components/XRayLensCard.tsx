@@ -12,6 +12,7 @@ import {
 } from "../../core/xrayLens";
 import { useI18n } from "../i18nContext";
 import {
+  CanvasIcon,
   CheckIcon,
   CodeIcon,
   CopyIcon,
@@ -34,6 +35,7 @@ interface XRayLensCardProps {
   onExpand?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
   onSimulateInPython?: (prompt: string) => void;
   onLaunchToyRepro?: (payload: XRayAnalysisPayload) => void;
+  onSendToCanvas?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
 }
 
 function copyTextFallback(text: string): void {
@@ -67,6 +69,7 @@ export function XRayLensCard({
   onExpand,
   onSimulateInPython,
   onLaunchToyRepro,
+  onSendToCanvas,
 }: XRayLensCardProps): JSX.Element {
   const { t } = useI18n();
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(
@@ -551,6 +554,17 @@ export function XRayLensCard({
             >
               <CodeIcon size={12} />
               <span>{t("xray.simulatePythonBtn")}</span>
+            </button>
+          )}
+          {onSendToCanvas && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon"
+              title={t("canvas.sendToCanvas")}
+              onClick={() => onSendToCanvas(payload, imageSrc)}
+            >
+              <CanvasIcon size={12} />
+              <span>{t("canvas.sendToCanvas")}</span>
             </button>
           )}
           {onLaunchToyRepro && (

@@ -29,6 +29,7 @@ import {
 } from "./host/chatStore";
 import { computeWorkerClient } from "./host/computeWorkerClient";
 import { extractionManager } from "./host/extractionManager";
+import { fieldPulseManager } from "./host/fieldPulseManager";
 import { itemPaneBriefSection } from "./host/itemPaneBriefSection";
 import { libraryMutationManager } from "./host/libraryMutationManager";
 import { logger } from "./host/logger";
@@ -364,6 +365,31 @@ function registerLibraryItemContextMenu(pluginID: string): void {
     },
     {
       menuType: "menuitem",
+      l10nID: "prism-menu-send-to-canvas",
+      onShowing: (_event, context) => {
+        applyLocalizedMenuElem(
+          context.menuElem,
+          "prism-menu-send-to-canvas",
+          "host.menuSendToCanvas",
+        );
+      },
+      onCommand: (_event, context) => {
+        const win = getActiveMainWindow() as
+          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
+          | undefined;
+        const host = getActiveSidebarHost();
+        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+        const regular = resolveSelectedRegularItems(rawItems, 40);
+        if (!host || regular.length === 0) return;
+        host.openCanvasWindow({
+          source: "items",
+          itemKeys: regular.map((it) => it.key),
+          libraryID: regular[0]?.libraryID,
+        });
+      },
+    },
+    {
+      menuType: "menuitem",
       l10nID: "prism-menu-run-vision-ocr",
       onShowing: (_event, context) => {
         applyLocalizedMenuElem(
@@ -575,6 +601,34 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             getActiveSidebarHost()?.openBenchmarkExplorerWindow();
           },
         },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-open-field-pulse",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-open-field-pulse",
+              "host.openFieldPulse",
+            );
+          },
+          onCommand: () => {
+            getActiveSidebarHost()?.openFieldPulseWindow();
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-open-research-canvas",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-open-research-canvas",
+              "host.openResearchCanvas",
+            );
+          },
+          onCommand: () => {
+            getActiveSidebarHost()?.openCanvasWindow();
+          },
+        },
       ],
     });
 
@@ -747,6 +801,68 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               collectionKey: col.key,
               libraryID: col.libraryID,
               sourceLabel: col.name,
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-field-pulse-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-field-pulse-collection",
+              "host.menuFieldPulseCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.openFieldPulseWindow({
+              collectionKey: col.key,
+              autoScan: true,
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-canvas-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-canvas-collection",
+              "host.menuCanvasCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.openCanvasWindow({
+              source: "collection",
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              boardTitle: col.name,
             });
           },
         },
@@ -1480,6 +1596,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
   });
 
   semanticIndexManager.startNotifier();
+  fieldPulseManager.startWeeklyScheduler();
   inboundMcpServer.syncWithPrefs();
   mcpOAuthManager.registerCallbackEndpoint();
   mcpClientManager.restoreCachedTools();
@@ -1541,6 +1658,7 @@ function onShutdown(): void {
   }
 
   extractionManager.cancelActiveRun();
+  fieldPulseManager.destroy();
   semanticIndexManager.destroy();
   inboundMcpServer.destroy();
   mcpOAuthManager.destroy();

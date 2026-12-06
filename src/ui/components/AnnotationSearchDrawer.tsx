@@ -9,6 +9,7 @@ import type {
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import {
+  CanvasIcon,
   CloseIcon,
   EyeIcon,
   FileTextIcon,
@@ -31,6 +32,7 @@ interface AnnotationSearchDrawerProps {
   onSearch: (query: AnnotationSearchQuery) => void;
   onJump: (ann: AnnotationSearchResult) => void;
   onAttachQuote: (ann: AnnotationSearchResult) => void;
+  onSendToCanvas?: (ann: AnnotationSearchResult) => void;
   onClose: () => void;
 }
 
@@ -60,6 +62,7 @@ export function AnnotationSearchDrawer({
   onSearch,
   onJump,
   onAttachQuote,
+  onSendToCanvas,
   onClose,
 }: AnnotationSearchDrawerProps): JSX.Element {
   const { t } = useI18n();
@@ -422,6 +425,17 @@ export function AnnotationSearchDrawer({
                   <QuoteIcon size={11} />
                   <span>{t("annSearch.addToChat")}</span>
                 </button>
+                {onSendToCanvas && (
+                  <button
+                    type="button"
+                    class="prism-ann-action-btn"
+                    title={t("canvas.sendToCanvas")}
+                    onClick={() => onSendToCanvas(ann)}
+                  >
+                    <CanvasIcon size={11} />
+                    <span>{t("canvas.sendToCanvas")}</span>
+                  </button>
+                )}
               </div>
             </article>
           ))

@@ -170,6 +170,7 @@ import {
   type ProviderProfileSummary,
   type ReadingContextSnapshot,
   type ReasoningEffort,
+  type ResearchCanvasSeedPayload,
   type ResearchPersonaConfig,
   type SendWhileStreamingMode,
   type SettingsTabId,
@@ -225,19 +226,22 @@ import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
   ArrowDownIcon,
   BenchmarkIcon,
+  CanvasIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronUpIcon,
   CloseIcon,
   CloudCheckIcon,
   CommandIcon,
   CropIcon,
-  DownloadIcon,
   EditIcon,
   ExternalWindowIcon,
+  FieldPulseIcon,
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
   ListOutlineIcon,
+  MoreHorizontalIcon,
   NetworkIcon,
   PinIcon,
   PlusIcon,
@@ -251,6 +255,7 @@ import {
   SparklesIcon,
   StarIcon,
   StopIcon,
+  StudiosGridIcon,
   TableIcon,
   TrashIcon,
   ZapIcon,
@@ -410,6 +415,7 @@ export function App(): JSX.Element {
   const [showProviderMenu, setShowProviderMenu] = useState(false);
   const [showEffortMenu, setShowEffortMenu] = useState(false);
   const [showSendModeMenu, setShowSendModeMenu] = useState(false);
+  const [showStudiosMenu, setShowStudiosMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showWebAiMenu, setShowWebAiMenu] = useState(false);
   const [mcpOAuthPendingIds, setMcpOAuthPendingIds] = useState<Record<string, boolean>>({});
@@ -761,6 +767,7 @@ export function App(): JSX.Element {
   const annotationsMenuRef = useRef<HTMLDivElement>(null);
   const historyBtnRef = useRef<HTMLButtonElement>(null);
   const historyMenuRef = useRef<HTMLElement>(null);
+  const studiosWrapRef = useRef<HTMLDivElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
   const webAiWrapRef = useRef<HTMLDivElement>(null);
   const outlineWrapRef = useRef<HTMLDivElement>(null);
@@ -2183,6 +2190,10 @@ export function App(): JSX.Element {
           setMcpOAuthPendingIds(pendingMap);
           break;
         }
+        case "host:fieldPulseStatus": {
+          setEcosystemState((prev) => (prev ? { ...prev, fieldPulse: data.status } : prev));
+          break;
+        }
         case "host:mcpOAuthResult": {
           setMcpOAuthPendingIds((prev) => {
             if (!prev[data.serverId]) return prev;
@@ -3032,8 +3043,10 @@ export function App(): JSX.Element {
         !showHistory &&
         !showChatSearch &&
         !showAnnotations &&
+        !showStudiosMenu &&
         !showExportMenu &&
         !showWebAiMenu &&
+        !showOutlinePopover &&
         !showProviderMenu &&
         !showEffortMenu &&
         !showSendModeMenu &&
@@ -3080,8 +3093,10 @@ export function App(): JSX.Element {
     showHistory,
     showChatSearch,
     showAnnotations,
+    showStudiosMenu,
     showExportMenu,
     showWebAiMenu,
+    showOutlinePopover,
     showProviderMenu,
     showEffortMenu,
     showSendModeMenu,
@@ -4054,6 +4069,65 @@ export function App(): JSX.Element {
     [attachedMentions, context.itemKey, context.collectionKey, context.collectionName, context.libraryID],
   );
 
+  const openFieldPulseWindow = useCallback(
+    (opts?: { collectionKey?: string; autoScan?: boolean }) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openFieldPulseWindow",
+        collectionKey: opts?.collectionKey ?? mentionedCol?.key,
+        autoScan: opts?.autoScan,
+      });
+    },
+    [attachedMentions],
+  );
+
+  const openCanvasWindow = useCallback(
+    (seed?: ResearchCanvasSeedPayload) => {
+      setShowProviderMenu(false);
+      setShowEffortMenu(false);
+      setShowSendModeMenu(false);
+      setShowExportMenu(false);
+      setShowHistory(false);
+      setShowChatSearch(false);
+      setShowAnnotations(false);
+      let resolvedSeed = seed;
+      if (!resolvedSeed) {
+        const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+        const mentionedItems = attachedMentions
+          .filter((m) => m.kind === "item" && m.key)
+          .map((m) => m.key);
+        if (mentionedCol) {
+          resolvedSeed = {
+            source: "collection",
+            collectionKey: mentionedCol.key,
+            libraryID: context.libraryID ?? undefined,
+            boardTitle: mentionedCol.label,
+          };
+        } else if (mentionedItems.length > 0) {
+          resolvedSeed = {
+            source: "items",
+            itemKeys: mentionedItems,
+            libraryID: context.libraryID ?? undefined,
+          };
+        }
+      }
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openCanvasWindow",
+        seed: resolvedSeed,
+      });
+    },
+    [attachedMentions, context.libraryID],
+  );
+
   const openVisualPreviewWindow = useCallback((payload: VisualPreviewPayload) => {
     const hasZoteroHost = Boolean(window.parent && window.parent !== window);
     if (hasZoteroHost) {
@@ -4093,8 +4167,10 @@ export function App(): JSX.Element {
       !showHistory &&
       !showChatSearch &&
       !showAnnotations &&
+      !showStudiosMenu &&
       !showExportMenu &&
       !showWebAiMenu &&
+      !showOutlinePopover &&
       !showSendModeMenu
     ) {
       return;
@@ -4122,9 +4198,13 @@ export function App(): JSX.Element {
       if (
         showAnnotations &&
         !annotationsMenuRef.current?.contains(target) &&
-        !annotationsBtnRef.current?.contains(target)
+        !annotationsBtnRef.current?.contains(target) &&
+        !studiosWrapRef.current?.contains(target)
       ) {
         setShowAnnotations(false);
+      }
+      if (showStudiosMenu && !studiosWrapRef.current?.contains(target)) {
+        setShowStudiosMenu(false);
       }
       if (showExportMenu && !exportWrapRef.current?.contains(target)) {
         setShowExportMenu(false);
@@ -4132,7 +4212,11 @@ export function App(): JSX.Element {
       if (showWebAiMenu && !webAiWrapRef.current?.contains(target)) {
         setShowWebAiMenu(false);
       }
-      if (showOutlinePopover && !outlineWrapRef.current?.contains(target)) {
+      if (
+        showOutlinePopover &&
+        !outlineWrapRef.current?.contains(target) &&
+        !exportWrapRef.current?.contains(target)
+      ) {
         setShowOutlinePopover(false);
       }
       if (showSendModeMenu && !sendModeWrapRef.current?.contains(target)) {
@@ -4151,6 +4235,9 @@ export function App(): JSX.Element {
       }
       if (showAnnotations) {
         setShowAnnotations(false);
+      }
+      if (showStudiosMenu) {
+        setShowStudiosMenu(false);
       }
       if (showExportMenu) {
         setShowExportMenu(false);
@@ -4175,6 +4262,7 @@ export function App(): JSX.Element {
     showHistory,
     showChatSearch,
     showAnnotations,
+    showStudiosMenu,
     showExportMenu,
     showWebAiMenu,
     showOutlinePopover,
@@ -4960,6 +5048,58 @@ export function App(): JSX.Element {
         focusHint,
         sourceLabel: mentionedCol?.label,
       });
+      return;
+    }
+
+    // Intercept `/pulse` or `/field-pulse` slash command to open Weekly Field Pulse (Epic 29)
+    const hasFieldPulseSlashChip = activeCmdsForIntercept.some(
+      (c) =>
+        c.trigger.toLowerCase() === "/pulse" ||
+        c.trigger.toLowerCase() === "/field-pulse" ||
+        c.toolName === "field_pulse",
+    );
+    if (hasFieldPulseSlashChip || /^\/(?:pulse|field-pulse)(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      openFieldPulseWindow({
+        collectionKey: mentionedCol?.key,
+        autoScan: Boolean(mentionedCol?.key),
+      });
+      return;
+    }
+
+    // Intercept `/canvas` slash command to open Research Canvas Whiteboard (Epic 31)
+    const hasCanvasSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/canvas" || c.toolName === "research_canvas",
+    );
+    if (hasCanvasSlashChip || /^\/canvas(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      const mentionedItems = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      if (mentionedCol) {
+        openCanvasWindow({
+          source: "collection",
+          collectionKey: mentionedCol.key,
+          libraryID: context.libraryID ?? undefined,
+          boardTitle: mentionedCol.label,
+        });
+      } else if (mentionedItems.length > 0) {
+        openCanvasWindow({
+          source: "items",
+          itemKeys: mentionedItems,
+          libraryID: context.libraryID ?? undefined,
+        });
+      } else {
+        openCanvasWindow();
+      }
       return;
     }
 
@@ -6981,6 +7121,7 @@ export function App(): JSX.Element {
   const handleOpenInWebAi = useCallback(
     (target: WebAiTargetId) => {
       setShowWebAiMenu(false);
+      setShowExportMenu(false);
       const mentionedItemKeys = attachedMentions
         .filter((m) => (m.kind === "item" || m.kind === "pdf") && m.key)
         .map((m) => m.key);
@@ -8153,6 +8294,24 @@ export function App(): JSX.Element {
         payload: { kind: "open_benchmark_explorer" },
       },
       {
+        id: "act:field-pulse",
+        category: "actions",
+        title: tr("fieldPulse.commandLabel"),
+        subtitle: tr("fieldPulse.cmdPaletteSub"),
+        badge: "/pulse",
+        keywords: ["pulse", "field pulse", "radar", "weekly", "digest", "new papers", "recommendations", "arxiv", "openalex", "personalized", "alerts"],
+        payload: { kind: "open_field_pulse" },
+      },
+      {
+        id: "act:research-canvas",
+        category: "actions",
+        title: tr("canvas.commandLabel"),
+        subtitle: tr("canvas.cmdPaletteSub"),
+        badge: "/canvas",
+        keywords: ["canvas", "whiteboard", "spatial", "board", "obsidian", "cluster", "mindmap", "map", "synthesize", "sticky", "frame"],
+        payload: { kind: "open_research_canvas" },
+      },
+      {
         id: "act:math-audit",
         category: "actions",
         title: tr("mathAudit.commandLabel"),
@@ -8357,6 +8516,12 @@ export function App(): JSX.Element {
         case "open_benchmark_explorer":
           openBenchmarkExplorerWindow();
           return;
+        case "open_field_pulse":
+          openFieldPulseWindow();
+          return;
+        case "open_research_canvas":
+          openCanvasWindow();
+          return;
         case "run_math_audit":
           startMathAuditTurn({
             itemKey: context.itemKey ?? undefined,
@@ -8475,6 +8640,8 @@ export function App(): JSX.Element {
       openSettingsWindow,
       openSlidesStudioWindow,
       openBenchmarkExplorerWindow,
+      openFieldPulseWindow,
+      openCanvasWindow,
       startMathAuditTurn,
       startToyReproTurn,
       pinnedOutlineItems.length,
@@ -8506,179 +8673,252 @@ export function App(): JSX.Element {
         <div class="prism-topbar-actions">
           <button
             type="button"
-            class={`prism-icon-btn ${showCommandPalette ? "is-active" : ""}`}
-            title={tr("cmdPalette.openTooltip", {
-              shortcut: platform === "mac" ? "⌘K" : "Ctrl+K",
-            })}
-            aria-label={tr("cmdPalette.ariaLabel")}
-            onClick={() => {
-              setShowHistory(false);
-              setShowChatSearch(false);
-              setShowAnnotations(false);
-              setShowExportMenu(false);
-              setShowWebAiMenu(false);
-              setShowOutlinePopover(false);
-              setShowCommandPalette((v) => !v);
-            }}
-          >
-            <CommandIcon size={14} />
-          </button>
-          <button
-            type="button"
             class="prism-icon-btn"
             title={tr("sidebar.newChat")}
-            onClick={handleNewSession}
+            aria-label={tr("sidebar.newChat")}
+            onClick={() => {
+              setShowStudiosMenu(false);
+              setShowExportMenu(false);
+              setShowOutlinePopover(false);
+              handleNewSession();
+            }}
           >
             <PlusIcon size={15} />
           </button>
-          <div ref={outlineWrapRef} class="prism-export-wrap">
+
+          {/* Unified Research Studios & Quick Tools Launcher (replaces 6 cramped toolbar icons) */}
+          <div
+            ref={studiosWrapRef}
+            class="prism-export-wrap prism-tour-btn-group"
+            data-tour-id="toolbar-tools"
+          >
             <button
               type="button"
-              class={`prism-icon-btn prism-outline-trigger ${showOutlinePopover ? "is-active" : ""} ${pinnedOutlineItems.length > 0 ? "has-pins" : ""}`}
-              title={tr("outline.buttonTooltip")}
-              aria-label={tr("outline.title")}
-              aria-expanded={showOutlinePopover}
-              aria-haspopup="dialog"
-              disabled={chatOutlineItems.length === 0}
+              class={`prism-topbar-pill-btn prism-toolbar-pulse-btn ${showStudiosMenu || showAnnotations ? "is-active" : ""}`}
+              title={tr("sidebar.studiosTooltip")}
+              aria-label={tr("sidebar.studiosTooltip")}
+              aria-expanded={showStudiosMenu}
+              aria-haspopup="menu"
               onClick={() => {
                 setShowHistory(false);
                 setShowChatSearch(false);
-                setShowAnnotations(false);
                 setShowExportMenu(false);
                 setShowWebAiMenu(false);
-                setShowOutlinePopover((v) => !v);
+                setShowOutlinePopover(false);
+                setShowStudiosMenu((v) => !v);
               }}
             >
-              <ListOutlineIcon size={14} />
-              {pinnedOutlineItems.length > 0 && (
-                <span class="prism-outline-pin-count">{pinnedOutlineItems.length}</span>
+              <StudiosGridIcon size={13} />
+              <span class="prism-topbar-pill-label">{tr("sidebar.studiosBtn")}</span>
+              <ChevronDownIcon size={10} class="prism-topbar-pill-caret" />
+              {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 && (
+                <span class="prism-toolbar-pulse-badge" aria-hidden="true" />
               )}
             </button>
-            {showOutlinePopover && (
+            {showStudiosMenu && (
               <div
-                class="prism-export-popover prism-outline-popover"
-                role="dialog"
-                aria-label={tr("outline.title")}
+                class="prism-export-popover prism-studios-popover"
+                role="menu"
+                aria-label={tr("sidebar.studiosTooltip")}
               >
-                <div class="prism-outline-head">
-                  <span class="prism-outline-head-title">{tr("outline.title")}</span>
-                  <div class="prism-outline-tabs" role="tablist">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={outlineTab === "all"}
-                      class={`prism-outline-tab ${outlineTab === "all" ? "is-active" : ""}`}
-                      onClick={() => setOutlineTab("all")}
-                    >
-                      {tr("outline.tabAll", { count: chatOutlineItems.length })}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={outlineTab === "pinned"}
-                      class={`prism-outline-tab ${outlineTab === "pinned" ? "is-active" : ""}`}
-                      onClick={() => setOutlineTab("pinned")}
-                    >
-                      <StarIcon size={10} filled={outlineTab === "pinned"} />
-                      <span>{tr("outline.tabPinned", { count: pinnedOutlineItems.length })}</span>
-                    </button>
-                  </div>
-                </div>
-                <div class="prism-outline-list">
-                  {displayedOutlineItems.length === 0 ? (
-                    <div class="prism-outline-empty">
-                      {outlineTab === "pinned"
-                        ? tr("outline.emptyPinned")
-                        : tr("outline.emptyAll")}
-                    </div>
-                  ) : (
-                    displayedOutlineItems.map((entry) => (
-                      <button
-                        key={entry.nodeId}
-                        type="button"
-                        class={`prism-outline-item ${entry.pinned ? "is-pinned" : ""}`}
-                        onClick={() => {
-                          setShowOutlinePopover(false);
-                          handleJumpToTurn(entry.nodeId);
-                        }}
-                      >
-                        <span class="prism-outline-item-badge">
-                          {entry.pinned ? (
-                            <StarIcon size={10} filled />
-                          ) : (
-                            <span>#{entry.turnNumber}</span>
-                          )}
+                <div class="prism-menu-section-head">{tr("sidebar.studiosSection")}</div>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openFieldPulseWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-pulse">
+                    <FieldPulseIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("fieldPulse.title")}</span>
+                      {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 ? (
+                        <span class="prism-studio-menu-badge is-new">
+                          {tr("fieldPulse.newBadge", {
+                            count: ecosystemState!.fieldPulse!.unreadCount,
+                          })}
                         </span>
-                        <span class="prism-outline-item-text">{entry.snippet}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
+                      ) : (
+                        <span class="prism-studio-menu-slash">/pulse</span>
+                      )}
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioPulseDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openCitationGraphWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-graph">
+                    <NetworkIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("sidebar.citationGraph")}</span>
+                      <span class="prism-studio-menu-slash">/graph</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioGraphDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openCanvasWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-canvas">
+                    <CanvasIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("canvas.title")}</span>
+                      <span class="prism-studio-menu-slash">/canvas</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioCanvasDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openExtractionWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-matrix">
+                    <TableIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("sidebar.extractionMatrix")}</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioMatrixDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openBenchmarkExplorerWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-benchmark">
+                    <BenchmarkIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("benchmark.commandLabel")}</span>
+                      <span class="prism-studio-menu-slash">/benchmark</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioBenchmarkDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    openSlidesStudioWindow();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-slides">
+                    <PresentationIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("slides.commandLabel")}</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("sidebar.studioSlidesDesc")}</span>
+                  </span>
+                </button>
+
+                <div class="prism-popover-sep" />
+                <div class="prism-menu-section-head">{tr("sidebar.quickToolsSection")}</div>
+                <button
+                  ref={annotationsBtnRef}
+                  type="button"
+                  class={`prism-studio-menu-item ${showAnnotations ? "is-active" : ""}`}
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    setShowExportMenu(false);
+                    setShowHistory(false);
+                    setShowChatSearch(false);
+                    setShowAnnotations((v) => !v);
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-tool">
+                    <HighlighterIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("sidebar.searchAnnotations")}</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">
+                      {tr("sidebar.studioAnnotationsDesc")}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    setShowHistory(false);
+                    setShowChatSearch(false);
+                    setShowAnnotations(false);
+                    setShowExportMenu(false);
+                    setShowOutlinePopover(false);
+                    setShowCommandPalette(true);
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-tool">
+                    <CommandIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("cmdPalette.ariaLabel")}</span>
+                      <span class="prism-studio-menu-slash">
+                        {platform === "mac" ? "⌘K" : "Ctrl+K"}
+                      </span>
+                    </span>
+                  </span>
+                </button>
               </div>
             )}
           </div>
-          <span class="prism-tour-btn-group" data-tour-id="toolbar-tools">
-            <button
-              type="button"
-              class="prism-icon-btn"
-              title={tr("sidebar.extractionMatrix")}
-              onClick={openExtractionWindow}
-            >
-              <TableIcon size={14} />
-            </button>
-            <button
-              type="button"
-              class="prism-icon-btn"
-              title={tr("sidebar.citationGraph")}
-              onClick={() => openCitationGraphWindow()}
-            >
-              <NetworkIcon size={14} />
-            </button>
-            <button
-              type="button"
-              class="prism-icon-btn"
-              title={tr("slides.commandLabel")}
-              aria-label={tr("slides.commandLabel")}
-              onClick={() => openSlidesStudioWindow()}
-            >
-              <PresentationIcon size={14} />
-            </button>
-            <button
-              type="button"
-              class="prism-icon-btn"
-              title={tr("benchmark.commandLabel")}
-              aria-label={tr("benchmark.commandLabel")}
-              onClick={() => openBenchmarkExplorerWindow()}
-            >
-              <BenchmarkIcon size={14} />
-            </button>
-            <button
-              ref={annotationsBtnRef}
-              type="button"
-              class={`prism-icon-btn ${showAnnotations ? "is-active" : ""}`}
-              title={tr("sidebar.searchAnnotations")}
-              aria-expanded={showAnnotations}
-              aria-haspopup="true"
-              onClick={() => {
-                setShowExportMenu(false);
-                setShowHistory(false);
-                setShowChatSearch(false);
-                setShowAnnotations((v) => !v);
-              }}
-            >
-              <HighlighterIcon size={14} />
-            </button>
-          </span>
+
           <span class="prism-tour-btn-group" data-tour-id="toolbar-history-export">
             <button
               ref={historyBtnRef}
               type="button"
               class={`prism-icon-btn ${showHistory || showChatSearch ? "is-active" : ""}`}
               title={tr("sidebar.chatSessions")}
+              aria-label={tr("sidebar.chatSessions")}
               aria-expanded={showHistory}
               aria-haspopup="true"
               onClick={() => {
+                setShowStudiosMenu(false);
                 setShowExportMenu(false);
+                setShowOutlinePopover(false);
                 setShowChatSearch(false);
                 setShowAnnotations(false);
                 setShowHistory((v) => !v);
@@ -8686,171 +8926,277 @@ export function App(): JSX.Element {
             >
               <HistoryIcon size={15} />
             </button>
+
+            {/* Unified Session Actions, Outline, Export & Web AI Menu */}
             <div ref={exportWrapRef} class="prism-export-wrap">
               <button
                 type="button"
-                class={`prism-icon-btn ${showExportMenu ? "is-active" : ""}`}
-                title={tr("sidebar.exportSession")}
-                disabled={!activeSession || activePath.length === 0}
+                class={`prism-icon-btn prism-outline-trigger ${showExportMenu || showOutlinePopover ? "is-active" : ""} ${pinnedOutlineItems.length > 0 ? "has-pins" : ""}`}
+                title={tr("sidebar.moreActionsBtn")}
+                aria-label={tr("sidebar.moreActionsBtn")}
+                aria-expanded={showExportMenu || showOutlinePopover}
+                aria-haspopup="menu"
                 onClick={() => {
+                  setShowStudiosMenu(false);
                   setShowHistory(false);
                   setShowChatSearch(false);
                   setShowAnnotations(false);
                   setShowWebAiMenu(false);
-                  setShowExportMenu((v) => !v);
+                  if (showOutlinePopover) {
+                    setShowOutlinePopover(false);
+                  } else {
+                    setShowExportMenu((v) => !v);
+                  }
                 }}
               >
-                <DownloadIcon size={14} />
+                <MoreHorizontalIcon size={15} />
+                {pinnedOutlineItems.length > 0 && (
+                  <span class="prism-outline-pin-count">{pinnedOutlineItems.length}</span>
+                )}
               </button>
+
               {showExportMenu && (
-                <div class="prism-export-popover" role="menu">
+                <div class="prism-export-popover prism-more-popover" role="menu">
+                  <div class="prism-menu-section-head">{tr("sidebar.moreNavigateSection")}</div>
                   <button
                     type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleExport("markdown-file", "active-branch")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.activeBranchMd")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.activeBranchDesc")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={handleExportSessionDocx}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.reviewDocx")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.reviewDocxDesc")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleExport("markdown-file", "full-session")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.fullTreeMd")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.fullTreeDesc")}</span>
-                  </button>
-                  <div class="prism-popover-sep" />
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleCopyBranchAcademicFormat("latex")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.copyLatex")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.copyLatexDesc")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleCopyBranchAcademicFormat("obsidian")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.copyObsidian")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.copyObsidianDesc")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleCopyBranchAcademicFormat("bibtex")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.copyBibtex")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.copyBibtexDesc")}</span>
-                  </button>
-                  <div class="prism-popover-sep" />
-                  <button
-                    type="button"
-                    class="prism-popover-option"
-                    onClick={() => handleExport("zotero-note", "active-branch")}
-                  >
-                    <span class="prism-popover-opt-name">{tr("export.saveZoteroNote")}</span>
-                    <span class="prism-popover-opt-model">{tr("export.saveZoteroNoteDesc")}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-            {(ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG).enabled && (() => {
-              const webAiCfg = ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG;
-              return (
-                <div ref={webAiWrapRef} class="prism-export-wrap">
-                  <button
-                    type="button"
-                    class={`prism-icon-btn ${showWebAiMenu ? "is-active" : ""}`}
-                    title={tr("webAi.sidebarBtnTooltip")}
-                    aria-expanded={showWebAiMenu}
-                    aria-haspopup="menu"
+                    class="prism-popover-option prism-popover-option-row"
+                    disabled={chatOutlineItems.length === 0}
                     onClick={() => {
-                      setShowHistory(false);
-                      setShowChatSearch(false);
-                      setShowAnnotations(false);
                       setShowExportMenu(false);
-                      setShowWebAiMenu((v) => !v);
+                      setShowOutlinePopover(true);
                     }}
                   >
-                    <ExternalWindowIcon size={14} />
+                    <span class="prism-popover-row-left">
+                      <ListOutlineIcon size={13} />
+                      <span class="prism-popover-opt-name">{tr("outline.title")}</span>
+                    </span>
+                    <span class="prism-popover-opt-model">
+                      {pinnedOutlineItems.length > 0
+                        ? `${chatOutlineItems.length} · ★${pinnedOutlineItems.length}`
+                        : String(chatOutlineItems.length)}
+                    </span>
                   </button>
-                  {showWebAiMenu && (
-                    <div class="prism-export-popover prism-webai-popover" role="menu">
-                      <div class="prism-webai-popover-head">{tr("webAi.menuTitle")}</div>
-                      <button
-                        type="button"
-                        class="prism-popover-option"
-                        onClick={() => handleOpenInWebAi("chatgpt")}
-                      >
-                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("chatgpt")}</span>
-                        <span class="prism-popover-opt-model">chatgpt.com</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="prism-popover-option"
-                        onClick={() => handleOpenInWebAi("claude")}
-                      >
-                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("claude")}</span>
-                        <span class="prism-popover-opt-model">claude.ai</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="prism-popover-option"
-                        onClick={() => handleOpenInWebAi("gemini")}
-                      >
-                        <span class="prism-popover-opt-name">{getWebAiTargetLabel("gemini")}</span>
-                        <span class="prism-popover-opt-model">gemini.google.com</span>
-                      </button>
-                      {webAiCfg.customUrl && (
+                  <button
+                    type="button"
+                    class="prism-popover-option prism-popover-option-row"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      setShowCommandPalette(true);
+                    }}
+                  >
+                    <span class="prism-popover-row-left">
+                      <CommandIcon size={13} />
+                      <span class="prism-popover-opt-name">{tr("cmdPalette.ariaLabel")}</span>
+                    </span>
+                    <span class="prism-studio-menu-slash">
+                      {platform === "mac" ? "⌘K" : "Ctrl+K"}
+                    </span>
+                  </button>
+
+                  {activeSession && activePath.length > 0 && (
+                    <>
+                      <div class="prism-popover-sep" />
+                      <div class="prism-menu-section-head">{tr("sidebar.moreExportSection")}</div>
+                      <div class="prism-popover-pill-row" role="group">
                         <button
                           type="button"
-                          class="prism-popover-option"
-                          onClick={() => handleOpenInWebAi("custom")}
+                          class="prism-popover-pill-btn"
+                          title={tr("export.copyLatexDesc")}
+                          onClick={() => handleCopyBranchAcademicFormat("latex")}
                         >
-                          <span class="prism-popover-opt-name">
-                            {getWebAiTargetLabel("custom", webAiCfg.customName)}
-                          </span>
-                          <span class="prism-popover-opt-model">{tr("webAi.customTag")}</span>
+                          LaTeX
                         </button>
-                      )}
-                      <div class="prism-popover-sep" />
+                        <button
+                          type="button"
+                          class="prism-popover-pill-btn"
+                          title={tr("export.copyObsidianDesc")}
+                          onClick={() => handleCopyBranchAcademicFormat("obsidian")}
+                        >
+                          Obsidian
+                        </button>
+                        <button
+                          type="button"
+                          class="prism-popover-pill-btn"
+                          title={tr("export.copyBibtexDesc")}
+                          onClick={() => handleCopyBranchAcademicFormat("bibtex")}
+                        >
+                          BibTeX
+                        </button>
+                      </div>
                       <button
                         type="button"
                         class="prism-popover-option"
-                        onClick={() => {
-                          setShowWebAiMenu(false);
-                          openSettingsWindow({ initialTab: "mcp" });
-                        }}
+                        onClick={() => handleExport("markdown-file", "active-branch")}
                       >
-                        <span class="prism-popover-opt-name">{tr("webAi.configureBtn")}</span>
+                        <span class="prism-popover-opt-name">{tr("export.activeBranchMd")}</span>
+                        <span class="prism-popover-opt-model">{tr("export.activeBranchDesc")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={handleExportSessionDocx}
+                      >
+                        <span class="prism-popover-opt-name">{tr("export.reviewDocx")}</span>
+                        <span class="prism-popover-opt-model">{tr("export.reviewDocxDesc")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => handleExport("markdown-file", "full-session")}
+                      >
+                        <span class="prism-popover-opt-name">{tr("export.fullTreeMd")}</span>
+                        <span class="prism-popover-opt-model">{tr("export.fullTreeDesc")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        onClick={() => handleExport("zotero-note", "active-branch")}
+                      >
+                        <span class="prism-popover-opt-name">{tr("export.saveZoteroNote")}</span>
                         <span class="prism-popover-opt-model">
-                          {webAiCfg.revealPdfInFinder
-                            ? tr("webAi.revealPdfActiveHint")
-                            : tr("webAi.clipboardOnlyHint")}
+                          {tr("export.saveZoteroNoteDesc")}
+                        </span>
+                      </button>
+                    </>
+                  )}
+
+                  {(ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG).enabled &&
+                    (() => {
+                      const webAiCfg =
+                        ecosystemState?.webAiHandoff ?? DEFAULT_WEB_AI_HANDOFF_CONFIG;
+                      return (
+                        <>
+                          <div class="prism-popover-sep" />
+                          <div class="prism-menu-section-head-row">
+                            <span class="prism-menu-section-head">{tr("webAi.menuTitle")}</span>
+                            <button
+                              type="button"
+                              class="prism-menu-section-link"
+                              onClick={() => {
+                                setShowExportMenu(false);
+                                openSettingsWindow({ initialTab: "mcp" });
+                              }}
+                            >
+                              {tr("webAi.configureBtn")}
+                            </button>
+                          </div>
+                          <div class="prism-popover-pill-row" role="group">
+                            <button
+                              type="button"
+                              class="prism-popover-pill-btn"
+                              onClick={() => handleOpenInWebAi("chatgpt")}
+                            >
+                              <ExternalWindowIcon size={10} />
+                              <span>{getWebAiTargetLabel("chatgpt")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="prism-popover-pill-btn"
+                              onClick={() => handleOpenInWebAi("claude")}
+                            >
+                              <ExternalWindowIcon size={10} />
+                              <span>{getWebAiTargetLabel("claude")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              class="prism-popover-pill-btn"
+                              onClick={() => handleOpenInWebAi("gemini")}
+                            >
+                              <ExternalWindowIcon size={10} />
+                              <span>{getWebAiTargetLabel("gemini")}</span>
+                            </button>
+                            {webAiCfg.customUrl && (
+                              <button
+                                type="button"
+                                class="prism-popover-pill-btn"
+                                onClick={() => handleOpenInWebAi("custom")}
+                              >
+                                <ExternalWindowIcon size={10} />
+                                <span>{getWebAiTargetLabel("custom", webAiCfg.customName)}</span>
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
+                </div>
+              )}
+
+              {showOutlinePopover && (
+                <div
+                  ref={outlineWrapRef}
+                  class="prism-export-popover prism-outline-popover"
+                  role="dialog"
+                  aria-label={tr("outline.title")}
+                >
+                  <div class="prism-outline-head">
+                    <span class="prism-outline-head-title">{tr("outline.title")}</span>
+                    <div class="prism-outline-tabs" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={outlineTab === "all"}
+                        class={`prism-outline-tab ${outlineTab === "all" ? "is-active" : ""}`}
+                        onClick={() => setOutlineTab("all")}
+                      >
+                        {tr("outline.tabAll", { count: chatOutlineItems.length })}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={outlineTab === "pinned"}
+                        class={`prism-outline-tab ${outlineTab === "pinned" ? "is-active" : ""}`}
+                        onClick={() => setOutlineTab("pinned")}
+                      >
+                        <StarIcon size={10} filled={outlineTab === "pinned"} />
+                        <span>
+                          {tr("outline.tabPinned", { count: pinnedOutlineItems.length })}
                         </span>
                       </button>
                     </div>
-                  )}
+                  </div>
+                  <div class="prism-outline-list">
+                    {displayedOutlineItems.length === 0 ? (
+                      <div class="prism-outline-empty">
+                        {outlineTab === "pinned"
+                          ? tr("outline.emptyPinned")
+                          : tr("outline.emptyAll")}
+                      </div>
+                    ) : (
+                      displayedOutlineItems.map((entry) => (
+                        <button
+                          key={entry.nodeId}
+                          type="button"
+                          class={`prism-outline-item ${entry.pinned ? "is-pinned" : ""}`}
+                          onClick={() => {
+                            setShowOutlinePopover(false);
+                            handleJumpToTurn(entry.nodeId);
+                          }}
+                        >
+                          <span class="prism-outline-item-badge">
+                            {entry.pinned ? (
+                              <StarIcon size={10} filled />
+                            ) : (
+                              <span>#{entry.turnNumber}</span>
+                            )}
+                          </span>
+                          <span class="prism-outline-item-text">{entry.snippet}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
                 </div>
-              );
-            })()}
+              )}
+            </div>
           </span>
+
           <button
             type="button"
             class="prism-icon-btn"
             data-tour-id="toolbar-settings"
             title={tr("sidebar.openSettings")}
+            aria-label={tr("sidebar.openSettings")}
             onClick={() => openSettingsWindow()}
           >
             <SettingsIcon size={15} />
@@ -9058,6 +9404,12 @@ export function App(): JSX.Element {
               onSearch={handleSearchAnnotations}
               onJump={handleJumpToAnnotation}
               onAttachQuote={handleAttachAnnotationQuote}
+              onSendToCanvas={(ann) =>
+                openCanvasWindow({
+                  source: "annotation",
+                  annotations: [ann],
+                })
+              }
               onClose={() => setShowAnnotations(false)}
             />
           </div>
@@ -9410,6 +9762,137 @@ export function App(): JSX.Element {
                     </button>
                   ))}
                 </div>
+                {!context.itemKey && !isSynthesisMode && (
+                  <div class="prism-welcome-pulse-card">
+                    <div class="prism-welcome-pulse-head">
+                      <span class="prism-welcome-pulse-title">
+                        <FieldPulseIcon size={13} />
+                        <span>{tr("fieldPulse.title")}</span>
+                      </span>
+                      {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 ? (
+                        <span class="prism-welcome-pulse-pill">
+                          {tr("fieldPulse.newBadge", {
+                            count: ecosystemState!.fieldPulse!.unreadCount,
+                          })}
+                        </span>
+                      ) : (
+                        <span class="prism-welcome-pulse-pill">
+                          {tr("fieldPulse.zeroKeyBadge")}
+                        </span>
+                      )}
+                    </div>
+
+                    {ecosystemState?.fieldPulse &&
+                    ecosystemState.fieldPulse.topPreviewItems.length > 0 ? (
+                      <div class="prism-welcome-pulse-list">
+                        {ecosystemState.fieldPulse.topPreviewItems.slice(0, 2).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            class="prism-welcome-pulse-item"
+                            onClick={() => openFieldPulseWindow()}
+                          >
+                            <span class="prism-welcome-pulse-item-main">
+                              <span class="prism-welcome-pulse-item-title">{p.title}</span>
+                              <span class="prism-welcome-pulse-item-sub">
+                                {p.matchedCollectionName} · {p.whyItMatters}
+                              </span>
+                            </span>
+                            <span class="prism-welcome-pulse-score">{p.relevanceScore}%</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p class="prism-welcome-pulse-desc">
+                        {tr("fieldPulse.workspaceCardDesc")}
+                      </p>
+                    )}
+
+                    <div class="prism-welcome-pulse-foot">
+                      <span class="prism-welcome-pulse-item-sub">
+                        {ecosystemState?.fieldPulse?.watchedCollectionLabels.length
+                          ? tr("fieldPulse.watchingCollectionsCount", {
+                              count: ecosystemState.fieldPulse.watchedCollectionLabels.length,
+                            })
+                          : tr("fieldPulse.notWatchingYet")}
+                      </span>
+                      <button
+                        type="button"
+                        class="prism-welcome-pulse-open"
+                        onClick={() => openFieldPulseWindow()}
+                      >
+                        <span>
+                          {ecosystemState?.fieldPulse?.watchedCollectionLabels.length
+                            ? tr("fieldPulse.openDigestLink")
+                            : tr("fieldPulse.setupLink")}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact Research Studios Quick-Launch Dock on Main Empty State */}
+                {!isSynthesisMode && (
+                  <div class="prism-welcome-studios">
+                    <span class="prism-welcome-studios-label">{tr("welcome.studiosLabel")}</span>
+                    <div class="prism-welcome-studios-dock">
+                      {context.itemKey && (
+                        <button
+                          type="button"
+                          class="prism-welcome-studio-chip is-pulse"
+                          onClick={() => openFieldPulseWindow()}
+                        >
+                          <FieldPulseIcon size={12} />
+                          <span>{tr("fieldPulse.title")}</span>
+                          {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 && (
+                            <span class="prism-welcome-studio-dot" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="prism-welcome-studio-chip"
+                        onClick={() => openCitationGraphWindow()}
+                      >
+                        <NetworkIcon size={12} />
+                        <span>{tr("sidebar.citationGraph")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-welcome-studio-chip"
+                        onClick={() => openCanvasWindow()}
+                      >
+                        <CanvasIcon size={12} />
+                        <span>{tr("canvas.title")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-welcome-studio-chip"
+                        onClick={openExtractionWindow}
+                      >
+                        <TableIcon size={12} />
+                        <span>{tr("sidebar.extractionMatrix")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-welcome-studio-chip"
+                        onClick={() => openBenchmarkExplorerWindow()}
+                      >
+                        <BenchmarkIcon size={12} />
+                        <span>{tr("benchmark.commandLabel")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-welcome-studio-chip"
+                        onClick={() => openSlidesStudioWindow()}
+                      >
+                        <PresentationIcon size={12} />
+                        <span>{tr("slides.commandLabel")}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {!isSynthesisMode && (
                   <div class="prism-welcome-customize-row">
                     <button
@@ -9524,6 +10007,15 @@ export function App(): JSX.Element {
                     onCreateSlidesFromRadar={
                       node.role === "assistant" ? handleCreateSlidesFromRadar : undefined
                     }
+                    onSendRadarToCanvas={
+                      node.role === "assistant"
+                        ? (report) =>
+                            openCanvasWindow({
+                              source: "contradiction_radar",
+                              contradictionReport: report,
+                            })
+                        : undefined
+                    }
                     onCancelContradictionRadar={
                       node.role === "assistant" ? handleCancelContradictionRadar : undefined
                     }
@@ -9536,6 +10028,30 @@ export function App(): JSX.Element {
                       node.role === "assistant" ? handleRetryXRayWithLocalProvider : undefined
                     }
                     onExpandXRay={node.role === "assistant" ? handleExpandXRay : undefined}
+                    onSendXRayToCanvas={
+                      node.role === "assistant"
+                        ? (payload, imageSrc) =>
+                            openCanvasWindow({
+                              source: "xray",
+                              xrayFigure: {
+                                caption: payload.title || payload.summary || "X-Ray Figure / Equation",
+                                imageDataUrl: imageSrc,
+                                itemKey: payload.itemKey ?? context.itemKey ?? undefined,
+                                attachmentKey:
+                                  payload.attachmentKey ??
+                                  payload.pdfCropRef?.attachmentKey ??
+                                  context.attachmentKey ??
+                                  undefined,
+                                libraryID: context.libraryID ?? undefined,
+                                pageNumber:
+                                  payload.sourcePageNumber ??
+                                  (payload.pdfCropRef ? payload.pdfCropRef.pageIndex + 1 : undefined),
+                                paperTitle: payload.paperTitle ?? context.title ?? undefined,
+                                latex: payload.latex,
+                              },
+                            })
+                        : undefined
+                    }
                     onSimulateXRayInPython={
                       node.role === "assistant" ? handleSimulateXRayInPython : undefined
                     }

@@ -130,7 +130,7 @@ function normalizeWebSource(
   if (typeof url !== "string") return null;
   const trimmedUrl = url.trim();
   if (!/^https?:\/\//i.test(trimmedUrl)) return null;
-  let cleanTitle = typeof title === "string" ? title.trim() : "";
+  let cleanTitle = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
   if (!cleanTitle) {
     try {
       cleanTitle = new URL(trimmedUrl).hostname.replace(/^www\./i, "");

@@ -24,6 +24,7 @@ import type {
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import {
+  CanvasIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -57,6 +58,7 @@ export interface ContradictionRadarCardProps {
     format: ContradictionRadarExportFormat,
   ) => void;
   onCreateSlides?: (report: ContradictionRadarReport) => void;
+  onSendToCanvas?: (report: ContradictionRadarReport) => void;
 }
 
 type StanceFilter = "all" | ContradictionStance;
@@ -72,6 +74,7 @@ export function ContradictionRadarCard({
   onDraftParagraph,
   onExportReport,
   onCreateSlides,
+  onSendToCanvas,
 }: ContradictionRadarCardProps): JSX.Element {
   const { t } = useI18n();
   const [stanceFilter, setStanceFilter] = useState<StanceFilter>("all");
@@ -504,8 +507,18 @@ export function ContradictionRadarCard({
           )}
         </div>
 
-        {(onExportReport || onCreateSlides) && (
+        {(onExportReport || onCreateSlides || onSendToCanvas) && (
           <div class="prism-radar-footer-group is-export">
+            {onSendToCanvas && (
+              <button
+                type="button"
+                class="prism-btn-mini prism-btn-inline-icon"
+                onClick={() => onSendToCanvas(report)}
+              >
+                <CanvasIcon size={11} />
+                <span>{t("canvas.sendToCanvas")}</span>
+              </button>
+            )}
             {onCreateSlides && (
               <button
                 type="button"

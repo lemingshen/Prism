@@ -961,6 +961,313 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
     }
   });
 
+  type MdToken = ReturnType<typeof md.parse>[number];
+
+interface ExtractedSourceLink {
+  title: string;
+  href: string;
+  host?: string;
+}
+
+const SOURCES_LABEL_RE =
+  /^(?:web\s+sources?|sources?|references?|citations?|参考来源|參考來源|来源|來源|出典|参考文献|참고\s*자료|출처)\s*[:：]?$/i;
+
+const SOURCES_INLINE_PREFIX_RE =
+  /^(web\s+sources?|sources?|references?|参考来源|參考來源|来源|來源|出典|출처)\s*[:：]\s*/i;
+
+function extractSourceHost(href: string): string | undefined {
+  if (!/^https?:\/\//i.test(href)) return undefined;
+  try {
+    const host = new URL(href).hostname.replace(/^www\./i, "").trim();
+    return host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isAllowedSourceHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  return /^(?:https?:\/\/|zotero:\/\/)/i.test(trimmed);
+}
+
+/**
+ * Extracts a clean list of `{ title, href }` entries from inline tokens when every
+ * non-separator token is a markdown link (e.g. `[A](u1) · [B](u2)` or a single `[A](u1)`).
+ */
+function extractPureSourceLinksFromInlineChildren(
+  children: MdToken[],
+  startIdx = 0,
+): ExtractedSourceLink[] | null {
+  const links: ExtractedSourceLink[] = [];
+  let i = startIdx;
+  while (i < children.length) {
+    const tok = children[i]!;
+    if (tok.type === "softbreak" || tok.type === "hardbreak") {
+      i += 1;
+      continue;
+    }
+    if (tok.type === "text") {
+      // Only allow trivial link separators (`·`, `•`, `|`, `,`, `;`, `/`, `-`, whitespace)
+      if (!/^[\s·•|,;/\-—–]*$/.test(tok.content)) {
+        return null;
+      }
+      i += 1;
+      continue;
+    }
+    if (tok.type === "link_open") {
+      const href = String(tok.attrGet("href") ?? "").trim();
+      let closeIdx = i + 1;
+      const parts: string[] = [];
+      while (closeIdx < children.length && children[closeIdx]?.type !== "link_close") {
+        const inner = children[closeIdx]!;
+        if (inner.type === "text" || inner.type === "code_inline") {
+          parts.push(inner.content);
+        } else if (inner.type === "softbreak" || inner.type === "hardbreak") {
+          parts.push(" ");
+        }
+        closeIdx += 1;
+      }
+      if (closeIdx >= children.length) return null;
+      if (isAllowedSourceHref(href)) {
+        const title = parts.join("").replace(/\s+/g, " ").trim() || href;
+        const host = extractSourceHost(href);
+        links.push({ title, href, host });
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+    // Non-link inline content (prose, math, image, etc.) -> keep normal markdown rendering
+    return null;
+  }
+  return links.length > 0 ? links : null;
+}
+
+/**
+ * Recognizes an inline `**Sources:** [A](url1) · [B](url2)` paragraph (legacy & model-emitted)
+ * or a standalone `**Sources:**` label paragraph.
+ */
+function parseSourcesParagraph(inlineTok: MdToken): {
+  label: string;
+  inlineLinks: ExtractedSourceLink[] | null;
+  isLabelOnly: boolean;
+} | null {
+  const children = inlineTok.children;
+  if (!children || children.length === 0) return null;
+
+  let start = 0;
+  while (
+    start < children.length &&
+    children[start]?.type === "text" &&
+    children[start]!.content.trim() === ""
+  ) {
+    start += 1;
+  }
+  if (start >= children.length) return null;
+
+  // Case 1: Bold label `**Sources:**` or `**Sources**:`
+  if (children[start]?.type === "strong_open") {
+    let closeStrong = start + 1;
+    const labelParts: string[] = [];
+    while (closeStrong < children.length && children[closeStrong]?.type !== "strong_close") {
+      const inner = children[closeStrong]!;
+      if (inner.type === "text" || inner.type === "code_inline") {
+        labelParts.push(inner.content);
+      } else {
+        return null;
+      }
+      closeStrong += 1;
+    }
+    if (closeStrong >= children.length) return null;
+    const rawLabel = labelParts.join("").trim();
+    if (!SOURCES_LABEL_RE.test(rawLabel)) return null;
+    const label = rawLabel.replace(/[:：]+$/, "").trim();
+    let idx = closeStrong + 1;
+    // Skip optional trailing colon/whitespace text token right after `</strong>`
+    while (idx < children.length) {
+      const next = children[idx]!;
+      if (next.type === "text" && /^[\s:：]*$/.test(next.content)) {
+        idx += 1;
+        continue;
+      }
+      if (next.type === "softbreak" || next.type === "hardbreak") {
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    if (idx >= children.length) {
+      return { label, inlineLinks: null, isLabelOnly: true };
+    }
+    const links = extractPureSourceLinksFromInlineChildren(children, idx);
+    return links ? { label, inlineLinks: links, isLabelOnly: false } : null;
+  }
+
+  // Case 2: Plain text `Sources: [A](u1) · [B](u2)` or standalone `Sources:`
+  if (children[start]?.type === "text") {
+    const firstText = children[start]!.content.trim();
+    if (start === children.length - 1 && SOURCES_LABEL_RE.test(firstText) && /[:：]$/.test(firstText)) {
+      return {
+        label: firstText.replace(/[:：]+$/, "").trim(),
+        inlineLinks: null,
+        isLabelOnly: true,
+      };
+    }
+    const m = children[start]!.content.match(SOURCES_INLINE_PREFIX_RE);
+    if (m?.[1]) {
+      const rest = children[start]!.content.slice(m[0].length);
+      if (rest && !/^[\s·•|,;/\-—–]*$/.test(rest)) return null;
+      const links = extractPureSourceLinksFromInlineChildren(children, start + 1);
+      if (links) {
+        return {
+          label: m[1].trim(),
+          inlineLinks: links,
+          isLabelOnly: false,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+  // Convert `Sources:` blocks (both inline `**Sources:** [A](u1) · [B](u2)` and bullet/numbered
+  // lists under `**Sources:**` / `### Sources`) into a compact single-line-per-source list.
+  md.core.ruler.after("prism_collect_tables", "prism_sources_list", (state) => {
+    const tokens = state.tokens;
+    const out: MdToken[] = [];
+
+    const extractListSources = (
+      listStartIdx: number,
+    ): { links: ExtractedSourceLink[]; listEndIdx: number } | null => {
+      const openType = tokens[listStartIdx]?.type;
+      const closeType =
+        openType === "bullet_list_open"
+          ? "bullet_list_close"
+          : openType === "ordered_list_open"
+            ? "ordered_list_close"
+            : null;
+      if (!closeType) return null;
+
+      let depth = 1;
+      let listEndIdx = -1;
+      for (let j = listStartIdx + 1; j < tokens.length; j += 1) {
+        if (tokens[j]?.type === openType) depth += 1;
+        else if (tokens[j]?.type === closeType) {
+          depth -= 1;
+          if (depth === 0) {
+            listEndIdx = j;
+            break;
+          }
+        }
+      }
+      if (listEndIdx < 0) return null;
+
+      const links: ExtractedSourceLink[] = [];
+      let k = listStartIdx + 1;
+      while (k < listEndIdx) {
+        if (tokens[k]?.type !== "list_item_open") return null;
+        let itemEnd = k + 1;
+        let itemDepth = 1;
+        while (itemEnd < listEndIdx) {
+          if (tokens[itemEnd]?.type === "list_item_open") itemDepth += 1;
+          else if (tokens[itemEnd]?.type === "list_item_close") {
+            itemDepth -= 1;
+            if (itemDepth === 0) break;
+          }
+          itemEnd += 1;
+        }
+        // Expect simple list item: list_item_open -> paragraph_open -> inline -> paragraph_close -> list_item_close
+        if (
+          itemEnd - k !== 4 ||
+          tokens[k + 1]?.type !== "paragraph_open" ||
+          tokens[k + 2]?.type !== "inline" ||
+          tokens[k + 3]?.type !== "paragraph_close"
+        ) {
+          return null;
+        }
+        const itemChildren = tokens[k + 2]?.children ?? [];
+        const itemLinks = extractPureSourceLinksFromInlineChildren(itemChildren, 0);
+        if (!itemLinks || itemLinks.length === 0) return null;
+        links.push(...itemLinks);
+        k = itemEnd + 1;
+      }
+
+      return links.length > 0 ? { links, listEndIdx } : null;
+    };
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+
+      // Pattern 1: Heading like `### Sources` followed by a pure-link list
+      if (
+        tok.type === "heading_open" &&
+        tokens[i + 1]?.type === "inline" &&
+        tokens[i + 2]?.type === "heading_close" &&
+        SOURCES_LABEL_RE.test(tokens[i + 1]!.content.trim())
+      ) {
+        const listInfo = extractListSources(i + 3);
+        if (listInfo) {
+          const hadHr = out.length > 0 && out[out.length - 1]?.type === "hr";
+          if (hadHr) out.pop();
+          const blockTok = new state.Token("prism_sources_block", "div", 0);
+          blockTok.meta = {
+            label: tokens[i + 1]!.content.trim().replace(/[:：]+$/, ""),
+            links: listInfo.links,
+            withDivider: hadHr,
+          };
+          out.push(blockTok);
+          i = listInfo.listEndIdx;
+          continue;
+        }
+      }
+
+      // Pattern 2: Paragraph starting with `**Sources:**` (either inline links OR followed by pure-link list)
+      if (
+        tok.type === "paragraph_open" &&
+        tokens[i + 1]?.type === "inline" &&
+        tokens[i + 2]?.type === "paragraph_close"
+      ) {
+        const parsed = parseSourcesParagraph(tokens[i + 1]!);
+        if (parsed) {
+          if (parsed.inlineLinks && parsed.inlineLinks.length > 0) {
+            const hadHr = out.length > 0 && out[out.length - 1]?.type === "hr";
+            if (hadHr) out.pop();
+            const blockTok = new state.Token("prism_sources_block", "div", 0);
+            blockTok.meta = {
+              label: parsed.label,
+              links: parsed.inlineLinks,
+              withDivider: hadHr,
+            };
+            out.push(blockTok);
+            i += 2;
+            continue;
+          }
+          if (parsed.isLabelOnly) {
+            const listInfo = extractListSources(i + 3);
+            if (listInfo) {
+              const hadHr = out.length > 0 && out[out.length - 1]?.type === "hr";
+              if (hadHr) out.pop();
+              const blockTok = new state.Token("prism_sources_block", "div", 0);
+              blockTok.meta = {
+                label: parsed.label,
+                links: listInfo.links,
+                withDivider: hadHr,
+              };
+              out.push(blockTok);
+              i = listInfo.listEndIdx;
+              continue;
+            }
+          }
+        }
+      }
+
+      out.push(tok);
+    }
+
+    state.tokens = out;
+  });
+
   // Custom renderers for KaTeX math, citations, task checkboxes, links, images, tables, and code blocks
   md.renderer.rules.prism_safe_html_inline = (tokens, idx, _options, env) => {
     const meta = (tokens[idx]?.meta ?? {}) as {
@@ -1120,6 +1427,45 @@ function createPrismMarkdownIt(): InstanceType<typeof MarkdownIt> {
   md.renderer.rules.blockquote_open = () => `<blockquote class="prism-md-blockquote">\n`;
 
   md.renderer.rules.hr = () => `<hr class="prism-md-hr" />\n`;
+
+  md.renderer.rules.prism_sources_block = (tokens, idx) => {
+    const meta = (tokens[idx]?.meta ?? {}) as {
+      label?: string;
+      links?: Array<{ title: string; href: string; host?: string }>;
+      withDivider?: boolean;
+    };
+    const label = escapeAttr(meta.label || "Sources");
+    const links = meta.links ?? [];
+    if (links.length === 0) return "";
+    const dividerCls = meta.withDivider ? " has-divider" : "";
+    const itemsHtml = links
+      .map((item, itemIdx) => {
+        const safeHref = escapeAttr(item.href);
+        const safeTitle = escapeAttr(item.title);
+        const tooltip = escapeAttr(
+          item.title !== item.href ? `${item.title}\n${item.href}` : item.href,
+        );
+        const showHost =
+          Boolean(item.host) && item.host!.toLowerCase() !== item.title.trim().toLowerCase();
+        const hostHtml = showHost
+          ? `<span class="prism-md-source-host">${escapeAttr(item.host!)}</span>`
+          : "";
+        return (
+          `<li class="prism-md-source-item">` +
+          `<span class="prism-md-source-num" aria-hidden="true">${itemIdx + 1}</span>` +
+          `<a class="prism-md-link prism-md-source-link" href="${safeHref}" data-prism-href="${safeHref}" title="${tooltip}">${safeTitle}</a>` +
+          hostHtml +
+          `</li>`
+        );
+      })
+      .join("");
+    return (
+      `<div class="prism-md-sources${dividerCls}">` +
+      `<div class="prism-md-sources-label">${label}</div>` +
+      `<ul class="prism-md-sources-list">${itemsHtml}</ul>` +
+      `</div>\n`
+    );
+  };
 
   const renderCodeBlockToken = (
     code: string,

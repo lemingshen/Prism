@@ -9,6 +9,8 @@
   { "type": "section-header", "label": "科研工作室与综合写作" },
   { "type": "file", "name": "slides-studio", "label": "论文转幻灯片工作室" },
   { "type": "file", "name": "benchmark-explorer", "label": "SOTA 与帕累托基准探索器" },
+  { "type": "file", "name": "field-pulse", "label": "每周前沿动态（新论文雷达）" },
+  { "type": "file", "name": "research-canvas", "label": "空间研究白板（Research Canvas）" },
   { "type": "file", "name": "synthesis-and-writing", "label": "引文图谱、矛盾雷达、抽取矩阵与写作" },
   { "type": "section-header", "label": "自动化、MCP 与隐私" },
   { "type": "file", "name": "skills-and-mcp", "label": "技能、Agent 工具、MCP 与网页 AI" },

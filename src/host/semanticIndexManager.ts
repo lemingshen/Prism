@@ -41,6 +41,7 @@ import { redactSecrets } from "../core/redact";
 import { getPref, setPref } from "../utils/prefs";
 import {
   PRISM_BRIEF_TAG,
+  PRISM_CANVAS_STORE_TAG,
   PRISM_CHAT_MEDIA_TAG,
   PRISM_CHAT_STORE_TAG,
   PRISM_WORKSPACE_TAG,
@@ -98,7 +99,8 @@ function isInternalItem(item: Zotero.Item): boolean {
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
       item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
       item.hasTag?.(PRISM_WORKSPACE_TAG) ||
-      item.hasTag?.(PRISM_BRIEF_TAG)
+      item.hasTag?.(PRISM_BRIEF_TAG) ||
+      item.hasTag?.(PRISM_CANVAS_STORE_TAG)
     ) {
       return true;
     }
@@ -1452,6 +1454,76 @@ class SemanticIndexManager {
       if (this.dirtyItemIds.size > 0 || this.deletedItemKeys.size > 0) {
         this.scheduleIncrementalFlush();
       }
+    }
+  }
+
+  /**
+   * Returns stored Tier 1 embedding vectors for a subset of Zotero item keys (read-only),
+   * enabling Epic 29 Field Pulse to compute watched-collection semantic centroids locally.
+   */
+  public async getTier1VectorsByItemKeys(itemKeys: string[]): Promise<{
+    vectors: Map<string, number[]>;
+    dimensions: number;
+    embeddingModel: string | null;
+    hasIndex: boolean;
+  }> {
+    const data = await this.ensureLoaded();
+    const wanted = new Set(itemKeys);
+    const vectors = new Map<string, number[]>();
+    let totalTier1 = 0;
+    for (const chunk of Object.values(data.chunks)) {
+      if (chunk.tier !== "tier1") continue;
+      totalTier1 += 1;
+      if (wanted.has(chunk.itemKey) && Array.isArray(chunk.vector) && chunk.vector.length > 0) {
+        vectors.set(chunk.itemKey, chunk.vector);
+      }
+    }
+    return {
+      vectors,
+      dimensions: data.dimensions,
+      embeddingModel: data.embeddingModel,
+      hasIndex: totalTier1 > 0 && data.dimensions > 0,
+    };
+  }
+
+  /**
+   * Embeds public candidate paper texts (titles + abstracts) using the currently configured
+   * embedding profile when it matches the local Tier 1 index model & dimensions.
+   * Gracefully returns `null` if no compatible embedding profile is configured or reachable.
+   */
+  public async embedTextsForLocalRerank(
+    texts: string[],
+    signal?: AbortSignal,
+  ): Promise<{ vectors: number[][]; embeddingModel: string } | null> {
+    if (texts.length === 0) return null;
+    const data = await this.ensureLoaded();
+    if (data.dimensions <= 0 || Object.keys(data.chunks).length === 0) {
+      return null;
+    }
+    const resolved = this.resolveEmbeddingProfile();
+    if (!resolved) return null;
+    if (data.embeddingModel && data.embeddingModel !== resolved.profile.model) {
+      return null;
+    }
+
+    try {
+      const out: number[][] = [];
+      for (let i = 0; i < texts.length; i += EMBED_BATCH_SIZE) {
+        if (signal?.aborted) return null;
+        const batch = texts.slice(i, i + EMBED_BATCH_SIZE);
+        const { vectors } = await this.embedBatch(resolved.profile, resolved.apiKey, batch, signal);
+        for (const v of vectors) {
+          out.push(v && v.length === data.dimensions ? v : []);
+        }
+        await yieldToUi(10);
+      }
+      return {
+        vectors: out,
+        embeddingModel: resolved.profile.model,
+      };
+    } catch (err) {
+      logger.debug(`Field Pulse candidate embedding skipped (falling back to BM25): ${String(err)}`);
+      return null;
     }
   }
 

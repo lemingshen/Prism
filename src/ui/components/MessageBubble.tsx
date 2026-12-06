@@ -193,6 +193,7 @@ interface MessageBubbleProps {
     format: ContradictionRadarExportFormat,
   ) => void;
   onCreateSlidesFromRadar?: (report: ContradictionRadarReport) => void;
+  onSendRadarToCanvas?: (report: ContradictionRadarReport) => void;
   onCancelContradictionRadar?: (requestId: string, nodeId: string) => void;
   mcpOAuthPendingIds?: Record<string, boolean>;
   onReconnectMcpOAuth?: (serverId: string, nodeId: string) => void;
@@ -208,6 +209,7 @@ interface MessageBubbleProps {
   onCancelXRay?: (requestId: string, nodeId: string) => void;
   onRetryXRayWithLocalProvider?: (nodeId: string, providerId: string, model?: string) => void;
   onExpandXRay?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
+  onSendXRayToCanvas?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
   onSimulateXRayInPython?: (prompt: string) => void;
   onLaunchToyReproFromXRay?: (payload: XRayAnalysisPayload) => void;
   mathAuditProgress?: {
@@ -1266,6 +1268,7 @@ function MessageBubbleImpl({
   onDraftContradictionParagraph,
   onExportContradictionRadar,
   onCreateSlidesFromRadar,
+  onSendRadarToCanvas,
   onCancelContradictionRadar,
   mcpOAuthPendingIds,
   onReconnectMcpOAuth,
@@ -1277,6 +1280,7 @@ function MessageBubbleImpl({
   onCancelXRay,
   onRetryXRayWithLocalProvider,
   onExpandXRay,
+  onSendXRayToCanvas,
   onSimulateXRayInPython,
   onLaunchToyReproFromXRay,
   mathAuditProgress = null,
@@ -2085,6 +2089,7 @@ function MessageBubbleImpl({
                     onJumpToCitation={onJumpToCitation}
                     onCopyText={onCopy}
                     onExpand={onExpandXRay}
+                    onSendToCanvas={onSendXRayToCanvas}
                     onSimulateInPython={onSimulateXRayInPython}
                     onLaunchToyRepro={onLaunchToyReproFromXRay}
                   />
@@ -2379,6 +2384,7 @@ function MessageBubbleImpl({
             }
             onExportReport={onExportContradictionRadar}
             onCreateSlides={onCreateSlidesFromRadar}
+            onSendToCanvas={onSendRadarToCanvas}
           />
         ) : radarProgress ? (
           <div class="prism-radar-progress-card">
@@ -3177,6 +3183,7 @@ function areMessageBubblePropsEqual(
     prev.onDraftContradictionParagraph !== next.onDraftContradictionParagraph ||
     prev.onExportContradictionRadar !== next.onExportContradictionRadar ||
     prev.onCreateSlidesFromRadar !== next.onCreateSlidesFromRadar ||
+    prev.onSendRadarToCanvas !== next.onSendRadarToCanvas ||
     prev.onCancelContradictionRadar !== next.onCancelContradictionRadar ||
     prev.mcpOAuthPendingIds !== next.mcpOAuthPendingIds ||
     prev.onReconnectMcpOAuth !== next.onReconnectMcpOAuth ||
@@ -3188,6 +3195,7 @@ function areMessageBubblePropsEqual(
     prev.onCancelXRay !== next.onCancelXRay ||
     prev.onRetryXRayWithLocalProvider !== next.onRetryXRayWithLocalProvider ||
     prev.onExpandXRay !== next.onExpandXRay ||
+    prev.onSendXRayToCanvas !== next.onSendXRayToCanvas ||
     prev.onSimulateXRayInPython !== next.onSimulateXRayInPython ||
     prev.onLaunchToyReproFromXRay !== next.onLaunchToyReproFromXRay ||
     prev.mathAuditProgress !== next.mathAuditProgress ||

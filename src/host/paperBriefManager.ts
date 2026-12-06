@@ -38,7 +38,12 @@ import {
 import { redactSecrets } from "../core/redact";
 import type { PrismPaperBrief, PrivacyMatchDetail, ProviderProfile } from "../core/types";
 import { getPref } from "../utils/prefs";
-import { PRISM_CHAT_MEDIA_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
+import {
+  PRISM_CANVAS_STORE_TAG,
+  PRISM_CHAT_MEDIA_TAG,
+  PRISM_CHAT_STORE_TAG,
+  PRISM_WORKSPACE_TAG,
+} from "./chatStore";
 import { logger } from "./logger";
 import { readCachedOcrForAttachment, statPdfAttachmentFile } from "./pdfOcrCache";
 import { extractPaperBundle, formatAuthorYear } from "./pdfTextIndex";
@@ -120,7 +125,8 @@ function isInternalPrismItem(item: Zotero.Item | null | undefined): boolean {
       item.hasTag?.(PRISM_CHAT_STORE_TAG) ||
         item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
         item.hasTag?.(PRISM_WORKSPACE_TAG) ||
-        item.hasTag?.(PRISM_BRIEF_TAG),
+        item.hasTag?.(PRISM_BRIEF_TAG) ||
+        item.hasTag?.(PRISM_CANVAS_STORE_TAG),
     );
   } catch {
     return false;

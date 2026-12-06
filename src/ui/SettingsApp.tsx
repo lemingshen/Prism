@@ -474,6 +474,10 @@ export function SettingsApp(): JSX.Element {
           setEcosystemState(data.state);
           break;
         }
+        case "host:fieldPulseStatus": {
+          setEcosystemState((prev) => (prev ? { ...prev, fieldPulse: data.status } : prev));
+          break;
+        }
         case "host:mcpTestResult": {
           setTestingMcpIds((prev) => ({ ...prev, [data.serverId]: false }));
           setMcpTestResults((prev) => ({
@@ -1464,6 +1468,17 @@ export function SettingsApp(): JSX.Element {
               }
               onSaveWebAiHandoffConfig={(config) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveWebAiHandoffConfig", config })
+              }
+              onSaveFieldPulseConfig={(config) =>
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:saveFieldPulseConfig",
+                  config,
+                  rerankCached: false,
+                })
+              }
+              onOpenFieldPulse={() =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:openFieldPulseWindow" })
               }
               onSaveSkill={(skill) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })

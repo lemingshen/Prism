@@ -9,6 +9,8 @@
   { "type": "section-header", "label": "研究スタジオと執筆" },
   { "type": "file", "name": "slides-studio", "label": "論文スライドスタジオ" },
   { "type": "file", "name": "benchmark-explorer", "label": "SOTA・パレートベンチマーク探索" },
+  { "type": "file", "name": "field-pulse", "label": "ウィークリー分野パルス（新着論文レーダー）" },
+  { "type": "file", "name": "research-canvas", "label": "空間リサーチキャンバス（Research Canvas）" },
   { "type": "file", "name": "synthesis-and-writing", "label": "引用グラフ・矛盾レーダー・マトリクス・執筆" },
   { "type": "section-header", "label": "自動化・MCP・プライバシー" },
   { "type": "file", "name": "skills-and-mcp", "label": "スキル・ツール・MCP・Web AI 連携" },

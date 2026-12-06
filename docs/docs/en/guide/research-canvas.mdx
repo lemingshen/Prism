@@ -1,0 +1,57 @@
+---
+title: Spatial Research Canvas Whiteboard
+description: Infinite 60fps 2D research canvas inside Zotero for arranging papers, live PDF quotes, figure crops, KaTeX notes, semantic arrows, AI Auto-Clustering, region synthesis, Zotero Sync, and lossless Obsidian .canvas import/export.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Spatial Research Canvas Whiteboard (`/canvas`)
+
+Reading a single paper is linear, but synthesizing 15–40 papers across methods, cropped figures, conflicting results, and evolving hypotheses is inherently spatial. **Prism Research Canvas** gives you a buttery-smooth, **60fps zoomable 2D whiteboard** natively inside Zotero where every card stays live-linked to its exact PDF page and highlight.
+
+<DocScreenshot
+  name="research-canvas"
+  title="Prism — Spatial Research Canvas Whiteboard (/canvas)"
+  caption="Standalone 60fps Prism Research Canvas showing the synced status bar, slide-over Zotero Library drawer with emerald 'On board' deduplication badges, Paper cards with direct 'Open PDF' links, Markdown + KaTeX Note cards, a dashed Theme Group frame, AI Auto-Cluster, Obsidian .canvas export/import, Quick-Find, and the interactive Minimap."
+/>
+
+## 1. Seven Ways to Open & Seed a Canvas
+
+| Entry Point | What Happens |
+| --- | --- |
+| **Sidebar Toolbar → `Studios ▾` → `Research Canvas`** (or Empty State dock) | Opens your synced Research Canvas whiteboard (pre-seeding any `@`-mentioned papers or collection) |
+| **Slash Command `/canvas`** (or **`⌘K` / `Ctrl+K` Command Palette**) | Launch directly from the composer; attach `@collection` or `@papers` to seed a fresh board |
+| **Zotero Menu Bar → `Tools → Open Prism Research Canvas`** | Opens the standalone Research Canvas window anytime |
+| **Collection Right-Click → `Open in Prism Research Canvas`** | Seeds a new spatial board populated with up to 40 papers (plus cached **Prism Briefs**) from that collection |
+| **Library Item Right-Click → `Prism Actions ▸ Send to Prism Research Canvas`** | Drops 1–40 selected papers directly onto the canvas |
+| **`Send to Canvas` inside Citation Graph / Contradiction Radar / X-Ray Lens** | Exports selected Citation Graph papers & citation arrows, converts a **Contradiction Radar** report into **Contradiction Frames**, verified quote cards, and `refutes` / `supports` arrows, or sends an **X-Ray Lens** figure/equation crop directly with live `p. N` jump |
+| **`Send to Canvas` inside Paper Annotations Drawer** | Drops any saved PDF highlight or saved PDF area figure crop onto the canvas with live `p. N` jump |
+
+## 2. Five Rich Card Types & Semantic Directional Arrows
+
+- **Paper Card:** Displays title, authors, publication year, venue, tags, an expandable cached **Prism Brief** (Problem, Method, Key Results), and a 1-click **`Open PDF`** button.
+- **Quote / Highlight Card:** Dragged straight from Zotero PDF Reader highlights or sent from the Annotations drawer — displays the verbatim quote, margin comment, author-year, and a 1-click **`p. N`** jump that opens and flashes the exact sentence in Zotero Reader.
+- **Figure / Equation Crop Card:** Dragged from Zotero Reader area annotations, sent straight from **X-Ray Lens**, or dropped as local/browser images — retaining live PDF page jump links, inline editable captions, and click-to-zoom lightbox previews.
+- **Sticky Note / Hypothesis Card:** Supports full **Markdown** and offline **KaTeX** equations (`$...$` / `$$...$$`); double-click or click **`Edit`** to revise inline (`⌘↵` / `Ctrl+Enter` to finish). Quote cards also support inline commentary editing.
+- **Group / AI Cluster / Contradiction Frame:** Tinted dashed container rendered behind cards; dragging a frame moves all cards inside it together seamlessly, and clicking the frame badge cycles between **Group**, **AI Cluster**, and **Contradiction**.
+- **Semantic Directional Edges:** Hover or select any card to reveal 4 connection ports (`top`, `right`, `bottom`, `left`), then drag a live curved Bézier preview arrow onto any highlighted target card. Click any arrow or pill to pick a semantic relation (**`extends`**, **`refutes`**, **`supports`**, **`uses dataset`**, **`outperforms`**, **`inspired by`**, or a custom label), flip direction, or delete.
+
+## 3. Smooth 60fps Navigation, Quick-Find & Drag-and-Drop
+
+- **Viewport-Culled Engine:** Only cards and edges intersecting the live viewport (plus a smooth overscan buffer) are mounted, keeping pan and zoom fluid at 100+ cards and 200+ edges inside Gecko.
+- **Intuitive Controls:** Trackpad pinch-zoom (`Ctrl/⌘ + wheel` or `+`/`-`), two-finger pan or **`Space` + drag** / middle-mouse drag, marquee lasso selection on empty space, live alignment **snap guides**, corner resize handles, click-and-drag **Minimap**, **`⌘F` / `Ctrl+F` Quick-Find** to highlight and jump to any card, Library drawer **`On board`** deduplication badges, **Grid** & **Chronological Timeline** auto-layouts, **`F`** Fit-to-View, and 60-step **Undo / Redo** (`⌘Z` / `⇧⌘Z`).
+- **Direct Zotero Drag-and-Drop:** Drag library papers, collections, PDF Reader highlights, saved area annotations, or local image files right onto the stage.
+
+## 4. AI Spatial Actions & Fail-Closed Privacy Guardrails
+
+- **`AI Auto-Cluster`:** Groups selected cards (or all non-frame cards) spatially into colored theme frames using your local **Tier 1 Semantic Index** vectors (or deterministic offline TF-IDF when no embedding index is present), then optionally names each cluster with your fast LLM.
+- **`Synthesize Selected Region`:** Marquee-lasso any cluster of papers, quotes, figures, notes, and semantic arrows, choose **`Related Work`**, **`Research Plan`**, or **`Synthesis Note`**, and either:
+  - **`Draft on Canvas`** — spawns an editable, citation-grounded Markdown + KaTeX note card right beside your selection; or
+  - **`Open in Chat`** — opens **Prism Workspace Chat** pre-attached with those exact `@` papers and your structured synthesis prompt.
+- **Strict Local-Only Privacy Guardrail:** Before any cloud LLM call, Prism inspects **every item inside the target canvas region** against your protected tags and collections (fail-closed on unreadable metadata). If blocked, Prism lets you **switch to a local model (Ollama / LM Studio)** in one click or **Apply Offline Clusters** with zero cloud traffic.
+
+## 5. Multi-Device Zotero Sync & Lossless Obsidian `.canvas`
+
+- **Conflict-Free Zotero Workspace Sync:** Boards are saved both locally (`<ZoteroProfile>/prism-cache/research-canvas.v1.json`) and as a synced Zotero Workspace attachment (`prism-research-canvas.v1.json`, tagged `_ai_canvas_store`). Concurrent edits across devices merge deterministically by immutable node/edge UUID with timestamp LWW and deletion tombstones.
+- **Lossless Obsidian `.canvas` (JSON Canvas 1.0):** Export any board to **`.canvas`** and open it directly in **Obsidian Canvas** with working `zotero://open-pdf/...` and `zotero://select/...` links — or import existing Obsidian `.canvas` boards back into Prism without losing card metadata.
+- **Offline Vector SVG & Markdown Outline:** Export publication-ready **`.svg`** diagrams (matching Light/Dark theme) or structured **`.md`** research outlines grouped by frames with a full Semantic Connections table.

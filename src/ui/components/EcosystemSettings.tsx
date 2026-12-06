@@ -25,11 +25,15 @@ import {
   type ExternalMcpPreset,
   type InboundMcpClientId,
 } from "../../core/mcpPresets";
+import { DEFAULT_FIELD_PULSE_CONFIG } from "../../core/fieldPulse";
 import { DEFAULT_WEB_AI_HANDOFF_CONFIG } from "../../core/webAiHandoff";
 import type {
   EcosystemStateSnapshot,
   ExternalMcpSaveInput,
   ExternalMcpServerSummary,
+  FieldPulseAutoCheckIntervalDays,
+  FieldPulseConfig,
+  FieldPulseLookbackDays,
   FreeSearchEngineId,
   InboundMcpMode,
   McpAuthMode,
@@ -52,6 +56,7 @@ import {
   DownloadIcon,
   EditIcon,
   ExternalWindowIcon,
+  FieldPulseIcon,
   GlobeIcon,
   NoteIcon,
   PlusIcon,
@@ -81,6 +86,8 @@ interface EcosystemSettingsProps {
   onSignOutMcpOAuth?: (serverId: string) => void;
   onSaveWebSearchConfig: (input: WebSearchSaveInput) => void;
   onSaveWebAiHandoffConfig?: (config: WebAiHandoffConfig) => void;
+  onSaveFieldPulseConfig?: (config: FieldPulseConfig) => void;
+  onOpenFieldPulse?: () => void;
   onSaveSkill: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => void;
@@ -226,6 +233,8 @@ export function EcosystemSettings({
   onSignOutMcpOAuth,
   onSaveWebSearchConfig,
   onSaveWebAiHandoffConfig,
+  onSaveFieldPulseConfig,
+  onOpenFieldPulse,
   onSaveSkill,
   onDeleteSkill,
   onToggleSkill,
@@ -1163,6 +1172,111 @@ export function EcosystemSettings({
             )}
           </div>
         </div>
+
+        {/* 5. Weekly Field Pulse — Personalized New-Paper Radar (Epic 29 — Opt-In) */}
+        {(() => {
+          const fpStatus = state?.fieldPulse;
+          const fpConfig = fpStatus?.config ?? DEFAULT_FIELD_PULSE_CONFIG;
+          const watchedLabels = fpStatus?.watchedCollectionLabels ?? [];
+          const hasWatched = watchedLabels.length > 0;
+          return (
+            <div class="prism-settings-section" data-setting-id="mcp-field-pulse">
+              <div class="prism-section-label">{t("fieldPulse.settingsSection")}</div>
+              <div class="prism-appearance-card">
+                <div class="prism-index-status-head">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-appearance-label">{t("fieldPulse.title")}</span>
+                    <span class="prism-field-hint">{t("fieldPulse.settingsDesc")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="prism-btn-primary prism-btn-compact"
+                    onClick={() => onOpenFieldPulse?.()}
+                  >
+                    <FieldPulseIcon size={13} />
+                    <span>{t("fieldPulse.openStudioBtn")}</span>
+                  </button>
+                </div>
+
+                <div class="prism-settings-pulse-meta">
+                  {hasWatched ? (
+                    watchedLabels.map((col) => (
+                      <span key={col.key} class="prism-settings-pulse-chip">
+                        {col.name}
+                      </span>
+                    ))
+                  ) : (
+                    <span class="prism-field-hint">{t("fieldPulse.settingsNoCollections")}</span>
+                  )}
+                </div>
+
+                <div class="prism-webai-setting-row">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">{t("fieldPulse.settingsAutoCheckToggle")}</span>
+                    <span class="prism-field-hint">{t("fieldPulse.settingsPrivacyNote")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={fpConfig.autoCheckEnabled}
+                        disabled={!hasWatched}
+                        onChange={(e) =>
+                          onSaveFieldPulseConfig?.({
+                            ...fpConfig,
+                            autoCheckEnabled: (e.currentTarget as HTMLInputElement).checked,
+                          })
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                    <span>
+                      {fpConfig.autoCheckEnabled ? t("common.enabled") : t("common.disabled")}
+                    </span>
+                  </label>
+                </div>
+
+                <div class="prism-eco-grid">
+                  <div class="prism-field">
+                    <span class="prism-field-label">{t("fieldPulse.cadenceLabel")}</span>
+                    <PrismSelect
+                      value={String(fpConfig.autoCheckIntervalDays)}
+                      disabled={!fpConfig.autoCheckEnabled}
+                      options={[
+                        { value: "3", label: t("fieldPulse.cadence3d") },
+                        { value: "7", label: t("fieldPulse.cadence7d") },
+                        { value: "14", label: t("fieldPulse.cadence14d") },
+                      ]}
+                      onChange={(val) =>
+                        onSaveFieldPulseConfig?.({
+                          ...fpConfig,
+                          autoCheckIntervalDays: Number(val) as FieldPulseAutoCheckIntervalDays,
+                        })
+                      }
+                    />
+                  </div>
+                  <div class="prism-field">
+                    <span class="prism-field-label">{t("fieldPulse.lookbackLabel")}</span>
+                    <PrismSelect
+                      value={String(fpConfig.lookbackDays)}
+                      options={[
+                        { value: "7", label: t("fieldPulse.daysShort", { days: 7 }) },
+                        { value: "14", label: t("fieldPulse.daysShort", { days: 14 }) },
+                        { value: "30", label: t("fieldPulse.daysShort", { days: 30 }) },
+                      ]}
+                      onChange={(val) =>
+                        onSaveFieldPulseConfig?.({
+                          ...fpConfig,
+                          lookbackDays: Number(val) as FieldPulseLookbackDays,
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {mcpDraft && (
           <div

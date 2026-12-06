@@ -47,6 +47,7 @@ import {
 } from "./components/CitationGraphCanvas";
 import {
   BookIcon,
+  CanvasIcon,
   CheckIcon,
   CloseIcon,
   DownloadIcon,
@@ -1412,6 +1413,52 @@ export function GraphApp(): JSX.Element {
                     <span>{tr("graph.addToMatrix")}</span>
                   </button>
                 )}
+                {selectedInLibKeys.length >= 1 && (
+                  <button
+                    type="button"
+                    class="prism-btn-mini"
+                    onClick={() => {
+                      const keyByNodeId = new Map<string, string>();
+                      for (const n of selectedNodes) {
+                        if (n.inLibrary && n.itemKey) keyByNodeId.set(n.id, n.itemKey);
+                      }
+                      const graphEdges = (graph?.edges ?? [])
+                        .map((e) => {
+                          const fromKey = keyByNodeId.get(e.source);
+                          const toKey = keyByNodeId.get(e.target);
+                          if (!fromKey || !toKey || fromKey === toKey) return null;
+                          return {
+                            fromItemKey: fromKey,
+                            toItemKey: toKey,
+                            relation:
+                              e.kind === "cites" || e.kind === "cited_by"
+                                ? ("extends" as const)
+                                : ("inspired_by" as const),
+                            label:
+                              e.kind === "cites"
+                                ? "cites"
+                                : e.kind === "cited_by"
+                                  ? "cited by"
+                                  : "related",
+                          };
+                        })
+                        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+                      postToHost({
+                        channel: BRIDGE_CHANNEL,
+                        type: "ui:openCanvasWindow",
+                        seed: {
+                          source: "citation_graph",
+                          itemKeys: selectedInLibKeys,
+                          libraryID: activeLibraryIdRef.current,
+                          graphEdges,
+                        },
+                      });
+                    }}
+                  >
+                    <CanvasIcon size={12} />
+                    <span>{tr("canvas.sendToCanvas")}</span>
+                  </button>
+                )}
                 {selectedMissingNodes.length >= 1 && (
                   <button
                     type="button"
@@ -1572,6 +1619,24 @@ export function GraphApp(): JSX.Element {
                       >
                         <TableIcon size={12} />
                         <span>{tr("graph.actionAddMatrix")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="prism-btn-mini"
+                        onClick={() =>
+                          postToHost({
+                            channel: BRIDGE_CHANNEL,
+                            type: "ui:openCanvasWindow",
+                            seed: {
+                              source: "citation_graph",
+                              itemKeys: [activeNode.itemKey!],
+                              libraryID: activeNode.libraryID ?? activeLibraryIdRef.current,
+                            },
+                          })
+                        }
+                      >
+                        <CanvasIcon size={12} />
+                        <span>{tr("canvas.sendToCanvas")}</span>
                       </button>
                     </>
                   ) : (
