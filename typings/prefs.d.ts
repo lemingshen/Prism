@@ -16,6 +16,7 @@ declare namespace _ZoteroTypes {
       "maxToolSteps": number;
       "showCostEstimates": boolean;
       "autoCompactEnabled": boolean;
+      "autoCompactThresholdPct": number;
       "enableProviderNativeTools": boolean;
       "enablePromptCaching": boolean;
       "autoTaskRouting": boolean;

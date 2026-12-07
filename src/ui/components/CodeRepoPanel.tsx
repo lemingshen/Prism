@@ -1,5 +1,5 @@
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type {
   CitationAnchor,
   CodeBridgeExportFormat,
@@ -88,6 +88,10 @@ export function CodeRepoPanel({
   const [repoUrlInput, setRepoUrlInput] = useState("");
   const [localCodeDraft, setLocalCodeDraft] = useState("");
 
+  useEffect(() => {
+    setRepoUrlInput("");
+  }, [context.itemKey]);
+
   const activeRepoUrl = report?.repo?.url || detectedRepo?.url || "";
   const activeRepoLabel = report?.repo?.canonicalId || detectedRepo?.label || t("codeBridge.detectedPill");
   const activePhase = progress?.phase ?? "resolving";
@@ -156,21 +160,23 @@ export function CodeRepoPanel({
                 <ExternalWindowIcon size={12} />
               </button>
             )}
-            <button
-              type="button"
-              class={`prism-icon-btn prism-br-tool-btn ${loading ? "is-spinning" : ""}`}
-              disabled={loading || (!context.itemKey && !activeRepoUrl)}
-              title={t("codeBridge.panelReanalyzeTooltip")}
-              aria-label={t("codeBridge.panelReanalyzeTooltip")}
-              onClick={() =>
-                onAnalyze({
-                  repoUrl: activeRepoUrl || undefined,
-                  forceRefresh: true,
-                })
-              }
-            >
-              <RefreshIcon size={13} />
-            </button>
+            {report && (
+              <button
+                type="button"
+                class={`prism-icon-btn prism-br-tool-btn ${loading ? "is-spinning" : ""}`}
+                disabled={loading || (!context.itemKey && !activeRepoUrl)}
+                title={t("codeBridge.panelReanalyzeTooltip")}
+                aria-label={t("codeBridge.panelReanalyzeTooltip")}
+                onClick={() =>
+                  onAnalyze({
+                    repoUrl: activeRepoUrl || undefined,
+                    forceRefresh: true,
+                  })
+                }
+              >
+                <RefreshIcon size={13} />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -323,22 +329,50 @@ export function CodeRepoPanel({
               </span>
               <strong>{t("codeBridge.panelEmptyTitle")}</strong>
               <p>{t("codeBridge.panelEmptyDesc")}</p>
+              {detectedRepo && (
+                <div class="prism-cr-detected-card">
+                  <div class="prism-cr-detected-meta">
+                    <span class="prism-cr-detected-badge">
+                      {t("codeBridge.panelDetectedBadge")}
+                    </span>
+                    <span class="prism-cr-detected-label" title={detectedRepo.url}>
+                      {detectedRepo.label}
+                    </span>
+                    <span class="prism-cr-detected-url" title={detectedRepo.url}>
+                      {detectedRepo.url}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="prism-icon-btn prism-br-tool-btn"
+                    title={t("codeBridge.openRemote")}
+                    aria-label={t("codeBridge.openRemote")}
+                    onClick={() => onOpenExternalUrl(detectedRepo.url)}
+                  >
+                    <ExternalWindowIcon size={12} />
+                  </button>
+                </div>
+              )}
               <form class="prism-cr-url-form" onSubmit={handleSubmitCustomUrl}>
-                <input
-                  type="text"
-                  class="prism-input prism-input-mono"
-                  placeholder={t("codeBridge.panelRepoUrlPlaceholder")}
-                  value={repoUrlInput}
-                  onInput={(e) => setRepoUrlInput((e.currentTarget as HTMLInputElement).value)}
-                />
                 <button
                   type="submit"
-                  class="prism-br-btn-primary prism-btn-inline-icon"
+                  class="prism-br-btn-primary prism-btn-inline-icon prism-cr-start-btn"
                   disabled={!context.itemKey && !repoUrlInput.trim() && !activeRepoUrl}
                 >
                   <GitBranchIcon size={12} />
                   <span>{t("codeBridge.panelAnalyzeBtn")}</span>
                 </button>
+                <input
+                  type="text"
+                  class="prism-input prism-input-mono"
+                  placeholder={
+                    detectedRepo
+                      ? t("codeBridge.panelOverrideUrlPlaceholder")
+                      : t("codeBridge.panelRepoUrlPlaceholder")
+                  }
+                  value={repoUrlInput}
+                  onInput={(e) => setRepoUrlInput((e.currentTarget as HTMLInputElement).value)}
+                />
               </form>
             </div>
           </div>

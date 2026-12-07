@@ -1,24 +1,137 @@
 [
-  { "type": "section-header", "label": "はじめに" },
-  { "type": "file", "name": "getting-started", "label": "クイックスタート & 画面案内" },
-  { "type": "file", "name": "providers-and-models", "label": "プロバイダー・ルーティング・費用" },
-  { "type": "section-header", "label": "精読と深い理解" },
-  { "type": "file", "name": "reading-and-chat", "label": "サイドバー読解・引用・ツリー会話" },
-  { "type": "file", "name": "bilingual-read", "label": "バイリンガル PDF 閲覧 (/bilingual-read)" },
-  { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray レンズ・Vision OCR・ブリーフ" },
-  { "type": "file", "name": "math-audit-and-toy-lab", "label": "数式・表監査 & トイ再現ラボ (.ipynb)" },
-  { "type": "file", "name": "code-bridge", "label": "論文 ↔ コードリポジトリ連携 (/code-bridge)" },
-  { "type": "section-header", "label": "研究スタジオと執筆" },
-  { "type": "file", "name": "deep-research", "label": "自律ディープリサーチ (/deep-research)" },
-  { "type": "file", "name": "slides-studio", "label": "論文スライドスタジオ" },
-  { "type": "file", "name": "benchmark-explorer", "label": "SOTA・パレートベンチマーク探索" },
-  { "type": "file", "name": "field-pulse", "label": "ウィークリー分野パルス（新着論文レーダー）" },
-  { "type": "file", "name": "research-canvas", "label": "空間リサーチキャンバス（Research Canvas）" },
-  { "type": "file", "name": "synthesis-and-writing", "label": "引用グラフ・矛盾レーダー・マトリクス・執筆" },
-  { "type": "section-header", "label": "自動化・MCP・プライバシー" },
-  { "type": "file", "name": "skills-and-mcp", "label": "スキル・ツール・MCP・Web AI 連携" },
-  { "type": "file", "name": "privacy-and-sync", "label": "プライバシーガード・同期・バックアップ" },
-  { "type": "section-header", "label": "ヘルプ & コミュニティ" },
-  { "type": "file", "name": "faq", "label": "FAQ とトラブルシューティング" },
-  { "type": "file", "name": "feedback", "label": "フィードバック & 要望" }
+  {
+    "type": "section-header",
+    "label": "はじめに"
+  },
+  {
+    "type": "file",
+    "name": "getting-started",
+    "label": "クイックスタート & 画面案内"
+  },
+  {
+    "type": "file",
+    "name": "providers-and-models",
+    "label": "プロバイダー・ルーティング・費用"
+  },
+  {
+    "type": "section-header",
+    "label": "精読と深い理解"
+  },
+  {
+    "type": "file",
+    "name": "reading-and-chat",
+    "label": "サイドバー読解・引用・ツリー会話"
+  },
+  {
+    "type": "file",
+    "name": "guided-read",
+    "label": "ガイド付き論文スキム (/guide-read)"
+  },
+  {
+    "type": "file",
+    "name": "reading-path",
+    "label": "前提知識リーディングパス (/reading-path)"
+  },
+  {
+    "type": "file",
+    "name": "bilingual-read",
+    "label": "バイリンガル PDF 閲覧 (/bilingual-read)"
+  },
+  {
+    "type": "file",
+    "name": "xray-ocr-and-briefs",
+    "label": "X-Ray レンズ・Vision OCR・ブリーフ"
+  },
+  {
+    "type": "file",
+    "name": "math-audit-and-toy-lab",
+    "label": "数式・表監査 & トイ再現ラボ (.ipynb)"
+  },
+  {
+    "type": "file",
+    "name": "code-bridge",
+    "label": "論文 ↔ コードリポジトリ連携 (/code-bridge)"
+  },
+  {
+    "type": "file",
+    "name": "paper-diff",
+    "label": "論文ビジュアル差分比較 (/diff)"
+  },
+  {
+    "type": "section-header",
+    "label": "研究スタジオと執筆"
+  },
+  {
+    "type": "file",
+    "name": "deep-research",
+    "label": "自律ディープリサーチ (/deep-research)"
+  },
+  {
+    "type": "file",
+    "name": "research-gaps",
+    "label": "研究ギャップ＆新規性探索 (/research-gaps)"
+  },
+  {
+    "type": "file",
+    "name": "library-hygiene",
+    "label": "プレプリント出版先検出＆読書キュー"
+  },
+  {
+    "type": "file",
+    "name": "slides-studio",
+    "label": "論文スライドスタジオ"
+  },
+  {
+    "type": "file",
+    "name": "benchmark-explorer",
+    "label": "SOTA・パレートベンチマーク探索"
+  },
+  {
+    "type": "file",
+    "name": "field-pulse",
+    "label": "ウィークリー分野パルス（新着論文レーダー）"
+  },
+  {
+    "type": "file",
+    "name": "research-canvas",
+    "label": "空間リサーチキャンバス（Research Canvas）"
+  },
+  {
+    "type": "file",
+    "name": "synthesis-and-writing",
+    "label": "引用グラフ・矛盾レーダー・マトリクス・執筆"
+  },
+  {
+    "type": "file",
+    "name": "collection-memory",
+    "label": "コレクション知識ハブ（プロジェクト記憶）"
+  },
+  {
+    "type": "section-header",
+    "label": "自動化・MCP・プライバシー"
+  },
+  {
+    "type": "file",
+    "name": "skills-and-mcp",
+    "label": "スキル・ツール・MCP・Web AI 連携"
+  },
+  {
+    "type": "file",
+    "name": "privacy-and-sync",
+    "label": "プライバシーガード・同期・バックアップ"
+  },
+  {
+    "type": "section-header",
+    "label": "ヘルプ & コミュニティ"
+  },
+  {
+    "type": "file",
+    "name": "faq",
+    "label": "FAQ とトラブルシューティング"
+  },
+  {
+    "type": "file",
+    "name": "feedback",
+    "label": "フィードバック & 要望"
+  }
 ]

@@ -1,6 +1,8 @@
 import type {
   ContradictionRadarReport,
   PrismPaperBrief,
+  ReadingPathLevel,
+  ReadingPathPayload,
   ResearchCanvasBoard,
   ResearchCanvasClusterPlan,
   ResearchCanvasColorToken,
@@ -2226,6 +2228,218 @@ export function buildContradictionRadarCanvasSeed(
     nodes,
     edges,
     boardTitle: report.title || `Contradiction Canvas · ${report.scopeLabel}`,
+  };
+}
+
+/**
+ * Builds a left-to-right 3-column Prerequisite Reading Path timeline on Research Canvas
+ * (Epic 42: `FR-42.3`), placing Level 1 (Core Foundations) -> Level 2 (Direct Precursors)
+ * -> Level 3 (Current Target Paper) inside labeled frames connected by directional
+ * `inspired_by` and `extends` arrows.
+ */
+export function buildReadingPathCanvasSeed(
+  payload: ReadingPathPayload,
+  originX = 80,
+  originY = 96,
+  now = Date.now(),
+): { nodes: ResearchCanvasNode[]; edges: ResearchCanvasEdge[]; boardTitle: string } {
+  const cardNodes: ResearchCanvasNode[] = [];
+  const frameNodes: ResearchCanvasNode[] = [];
+  const edges: ResearchCanvasEdge[] = [];
+  const nodeByStepId = new Map<string, ResearchCanvasNode>();
+
+  const levelMeta: Record<
+    ReadingPathLevel,
+    { label: string; subtitle: string; color: ResearchCanvasColorToken }
+  > = {
+    1: {
+      label: "Level 1 · Core Foundations",
+      subtitle: "Learn these foundational concepts & landmark papers first",
+      color: "teal",
+    },
+    2: {
+      label: "Level 2 · Direct Precursors",
+      subtitle: "Immediate methods & baselines extended by the target paper",
+      color: "purple",
+    },
+    3: {
+      label: "Level 3 · Target Paper",
+      subtitle: payload.overview.slice(0, 140),
+      color: "blue",
+    },
+  };
+
+  const groups: Record<ReadingPathLevel, typeof payload.steps> = {
+    1: payload.steps.filter((s) => s.level === 1),
+    2: payload.steps.filter((s) => s.level === 2),
+    3: payload.steps.filter((s) => s.level === 3),
+  };
+
+  const activeLevels = ([1, 2, 3] as const).filter((lvl) => groups[lvl].length > 0);
+  const cardWidth = 320;
+  const paperHeight = 208;
+  const noteHeight = 232;
+  const rowGap = 36;
+  const colStride = 440;
+
+  const colHeights = new Map<ReadingPathLevel, number>();
+  let maxColHeight = 0;
+  for (const lvl of activeLevels) {
+    const items = groups[lvl];
+    const h = items.reduce((sum, s, i) => {
+      const ch = s.ownership === "in_library" && s.itemKey ? paperHeight : noteHeight;
+      return sum + ch + (i > 0 ? rowGap : 0);
+    }, 0);
+    colHeights.set(lvl, h);
+    if (h > maxColHeight) maxColHeight = h;
+  }
+
+  activeLevels.forEach((lvl, colIdx) => {
+    const items = groups[lvl];
+    const meta = levelMeta[lvl];
+    const colX = originX + colIdx * colStride;
+    const colH = colHeights.get(lvl) ?? 0;
+    let cursorY = originY + Math.max(0, Math.round((maxColHeight - colH) / 2));
+    const colNodes: ResearchCanvasNode[] = [];
+
+    for (const step of items) {
+      let node: ResearchCanvasNode;
+      if (step.ownership === "in_library" && step.itemKey) {
+        node = createPaperNode({
+          x: colX,
+          y: cursorY,
+          width: cardWidth,
+          height: paperHeight,
+          itemKey: step.itemKey,
+          attachmentKey: step.attachmentKey,
+          libraryID: step.libraryID ?? payload.targetLibraryID,
+          title: step.paperTitle,
+          authors:
+            step.authors && step.authors.length > 0
+              ? step.authors
+              : step.authorsYear
+                ? [step.authorsYear]
+                : [],
+          year: step.year,
+          venue: step.venue,
+          doi: step.doi,
+          abstractSnippet: step.whatToLearn || undefined,
+          color: meta.color,
+          now,
+        });
+        node.tags = [
+          `Step ${step.stepNumber}`,
+          lvl === 1 ? "Foundation" : lvl === 2 ? "Precursor" : "Target",
+        ];
+        cursorY += paperHeight + rowGap;
+      } else {
+        const mdLines: string[] = [];
+        const metaRow = [
+          step.authorsYear,
+          step.venue,
+          step.estimatedMinutes ? `~${step.estimatedMinutes} min` : "",
+          step.ownership === "concept_only"
+            ? "Concept"
+            : step.openAccessPdfUrl
+              ? "Missing (OA PDF)"
+              : "Missing",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (metaRow) mdLines.push(`*${metaRow}*`);
+        if (
+          step.conceptTitle &&
+          step.conceptTitle.toLowerCase() !== step.paperTitle.toLowerCase()
+        ) {
+          mdLines.push(`**Paper:** ${step.paperTitle}`);
+        }
+        if (step.whatToLearn) {
+          mdLines.push("", `**What to learn:** ${step.whatToLearn}`);
+        }
+        if (step.doi) {
+          mdLines.push("", `DOI: \`${step.doi}\``);
+        } else if (step.arxivId) {
+          mdLines.push("", `arXiv: \`${step.arxivId}\``);
+        }
+        if (step.openAccessPdfUrl) {
+          mdLines.push(`[Open Access PDF](${step.openAccessPdfUrl})`);
+        }
+        node = createNoteNode({
+          x: colX,
+          y: cursorY,
+          width: cardWidth,
+          height: noteHeight,
+          title: `Step ${step.stepNumber} · ${step.conceptTitle || step.paperTitle}`.slice(0, 96),
+          markdown: mdLines.join("\n"),
+          color: step.ownership === "missing" ? "amber" : meta.color,
+          now,
+        });
+        cursorY += noteHeight + rowGap;
+      }
+
+      colNodes.push(node);
+      cardNodes.push(node);
+      nodeByStepId.set(step.id, node);
+    }
+
+    if (colNodes.length > 0) {
+      const bounds = computeFrameBoundsForNodes(colNodes, 28, 68, 28);
+      frameNodes.push(
+        createFrameNode({
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+          frameLabel: meta.label,
+          frameSubtitle: meta.subtitle,
+          frameKind: "group",
+          color: meta.color,
+          now,
+        }),
+      );
+    }
+  });
+
+  // Directional prerequisite arrows following the topological DAG (left -> right)
+  const seenEdgePairs = new Set<string>();
+  for (const step of payload.steps) {
+    const toNode = nodeByStepId.get(step.id);
+    if (!toNode) continue;
+    for (const prereqId of step.prerequisiteIds) {
+      const fromNode = nodeByStepId.get(prereqId);
+      const prereqStep = payload.steps.find((s) => s.id === prereqId);
+      if (!fromNode || !prereqStep || fromNode.id === toNode.id) continue;
+      const pairKey = `${fromNode.id}->${toNode.id}`;
+      if (seenEdgePairs.has(pairKey)) continue;
+      seenEdgePairs.add(pairKey);
+
+      const relation: ResearchCanvasEdgeRelation =
+        step.isTargetPaper || prereqStep.relationToNext === "extends"
+          ? "extends"
+          : "inspired_by";
+      const sameColumn = prereqStep.level === step.level;
+
+      edges.push(
+        createCanvasEdge({
+          fromNode: fromNode.id,
+          toNode: toNode.id,
+          fromSide: sameColumn ? "bottom" : "right",
+          toSide: sameColumn ? "top" : "left",
+          relation,
+          label: relation === "extends" ? "extends" : "inspired by",
+          color: relation === "extends" ? "blue" : "purple",
+          dashed: relation === "inspired_by",
+          now,
+        }),
+      );
+    }
+  }
+
+  return {
+    // Frames first so they render behind cards
+    nodes: [...frameNodes, ...cardNodes],
+    edges,
+    boardTitle: `Reading Path: ${payload.targetTitle}`.slice(0, 72),
   };
 }
 

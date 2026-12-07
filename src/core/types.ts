@@ -211,7 +211,13 @@ export type LibraryActionKind =
   | "audit_numbers"
   | "toy_repro"
   | "code_bridge"
-  | "deep_research";
+  | "deep_research"
+  | "paper_diff"
+  | "research_gaps"
+  | "upgrade_preprints"
+  | "reading_queue"
+  | "guided_read"
+  | "reading_path";
 
 export type PinnedModelBadge = "local" | "fast" | "reasoning" | "vision";
 
@@ -1951,6 +1957,30 @@ export type ContentPart =
   | {
       type: "xray_card";
       payload: XRayAnalysisPayload;
+    }
+  | {
+      type: "paper_diff_card";
+      payload: PaperDiffPayload;
+    }
+  | {
+      type: "research_gaps_card";
+      payload: ResearchGapsPayload;
+    }
+  | {
+      type: "preprint_upgrade_card";
+      payload: PreprintUpgradePayload;
+    }
+  | {
+      type: "reading_queue_card";
+      payload: ReadingQueuePayload;
+    }
+  | {
+      type: "guided_read_card";
+      payload: GuidedReadPayload;
+    }
+  | {
+      type: "reading_path_card";
+      payload: ReadingPathPayload;
     };
 
 /**
@@ -2325,6 +2355,7 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      autoCompactThresholdPct?: number;
       enableItemPaneBrief?: boolean;
       autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
@@ -2332,6 +2363,7 @@ export type HostToUiMessage =
       enablePromptCaching?: boolean;
       autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
+      collectionMemory?: CollectionMemoryStore;
       libraryCollections?: LibraryCollectionOption[];
       uiLocale?: UiLocalePreference;
       zoteroLocale?: string;
@@ -2368,6 +2400,7 @@ export type HostToUiMessage =
       maxToolSteps: number;
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
+      autoCompactThresholdPct?: number;
       enableItemPaneBrief?: boolean;
       autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
@@ -2375,6 +2408,7 @@ export type HostToUiMessage =
       enablePromptCaching?: boolean;
       autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
+      collectionMemory?: CollectionMemoryStore;
       libraryCollections?: LibraryCollectionOption[];
       uiLocale?: UiLocalePreference;
       zoteroLocale?: string;
@@ -3345,6 +3379,320 @@ export type HostToUiMessage =
       libraryID?: number;
       repoUrl?: string;
       focusHint?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runPaperDiffPreset";
+      baseItemKey: string;
+      targetItemKey: string;
+      baseLibraryID?: number;
+      targetLibraryID?: number;
+      focusHint?: string;
+      targetStoreKey: string;
+      mentions: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:paperDiffProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: PaperDiffProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:paperDiffResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: PaperDiffPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: PaperDiffPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runResearchGapsPreset";
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: ContradictionRadarMatrixHint[];
+      targetStoreKey: string;
+      mentions: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:researchGapsProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: ResearchGapsProgressPhase;
+      completed?: number;
+      total?: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:researchGapsResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: ResearchGapsPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: ResearchGapsPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:researchGapsDraftResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      draft?: ResearchGapsProposalDraft;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:researchGapsExportResult";
+      requestId: string;
+      ok: boolean;
+      format: ResearchGapsExportFormat;
+      cancelled?: boolean;
+      message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runPreprintUpgradePreset";
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+      targetStoreKey: string;
+      mentions: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:preprintUpgradeProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: PreprintUpgradeProgressPhase;
+      completed?: number;
+      total?: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:preprintUpgradeResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: PreprintUpgradePayload;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:preprintUpgradeProposed";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runReadingQueuePreset";
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+      targetStoreKey: string;
+      mentions: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingQueueProgress";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      phase: ReadingQueueProgressPhase;
+      completed?: number;
+      total?: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingQueueResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: ReadingQueuePayload;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingQueueBriefResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey: string;
+      ok: boolean;
+      briefOneLiner?: string;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runGuidedReadPreset";
+      itemKey: string;
+      libraryID?: number;
+      paperTitle?: string;
+      focusHint?: string;
+      targetStoreKey: string;
+      mentions?: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:guidedReadProgress";
+      requestId: string;
+      nodeId: string;
+      phase: GuidedReadProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:guidedReadResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: GuidedReadPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: GuidedReadPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:guidedReadHighlightsProposed";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:launchReadingPath";
+      itemKey: string;
+      libraryID?: number;
+      paperTitle?: string;
+      focusHint?: string;
+      targetStoreKey: string;
+      mentions?: AttachedMentionContext[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingPathProgress";
+      requestId: string;
+      nodeId: string;
+      phase: ReadingPathProgressPhase;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingPathResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      payload?: ReadingPathPayload;
+      markdownSummary?: string;
+      citations?: CitationAnchor[];
+      modelLabel?: string;
+      usage?: TokenUsage;
+      error?: string;
+      privacyBlocked?: ReadingPathPrivacyBlocked;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingPathImportProposed";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:readingPathBriefResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey: string;
+      ok: boolean;
+      briefOneLiner?: string;
+      briefCoreQuestion?: string;
+      briefKeyMethod?: string;
+      briefMainFindings?: string[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:collectionMemoryUpdated";
+      store: CollectionMemoryStore;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:openCollectionMemory";
+      collectionKey?: string;
+      collectionName?: string;
+      draft?: CollectionMemoryDraftInput;
+      drafts?: CollectionMemoryDraftInput[];
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:collectionMemoryActionResult";
+      ok: boolean;
+      action: "save" | "delete" | "export" | "toggle";
+      collectionKey?: string;
+      collectionName?: string;
+      savedCount?: number;
+      message?: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -5438,15 +5786,581 @@ export interface ResearchCanvasPrivacyBlock {
   }>;
 }
 
+// ── Epic 38 — Visual Paper-to-Paper "Diff" & Delta Reader (/diff) ─────────
+
+export type PaperDiffProgressPhase = "resolving" | "extracting" | "diffing" | "verifying";
+
+export type PaperDiffRelationship =
+  | "extends"
+  | "outperforms"
+  | "refutes"
+  | "replaces"
+  | "complements";
+
+export type PaperDiffMethodChangeKind = "replaced" | "added" | "removed" | "refined";
+
+export type PaperDiffFairRerunVerdict =
+  | "identical_rerun"
+  | "reported_numbers"
+  | "partial_rerun"
+  | "different_setup"
+  | "unclear";
+
+export interface PaperDiffAnchor {
+  paper: "A" | "B";
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  pageNumber: number;
+  quote: string;
+  verified: boolean;
+}
+
+export interface PaperDiffPaperRef {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  title: string;
+  authorsYear: string;
+  shortLabel: string;
+  year?: string;
+  venue?: string;
+  pageCount?: number;
+}
+
+export interface PaperDiffMethodChange {
+  id: string;
+  aspect: string;
+  kind: PaperDiffMethodChangeKind;
+  baseApproach: string;
+  targetApproach: string;
+  whyItMatters: string;
+  baseAnchor?: PaperDiffAnchor;
+  targetAnchor?: PaperDiffAnchor;
+}
+
+export interface PaperDiffEquationDelta {
+  id: string;
+  label: string;
+  baseLatex: string;
+  targetLatex: string;
+  changedPart: string;
+  explanation: string;
+  baseAnchor?: PaperDiffAnchor;
+  targetAnchor?: PaperDiffAnchor;
+}
+
+export interface PaperDiffExperimentOverlap {
+  sharedDatasets: string[];
+  newDatasetsInTarget: string[];
+  droppedDatasetsFromBase: string[];
+  metricChanges: string[];
+  fairRerunVerdict: PaperDiffFairRerunVerdict;
+  fairRerunDetail: string;
+  baseAnchor?: PaperDiffAnchor;
+  targetAnchor?: PaperDiffAnchor;
+}
+
+export interface PaperDiffQuantDelta {
+  id: string;
+  metric: string;
+  benchmark: string;
+  baseValue: string;
+  targetValue: string;
+  deltaText: string;
+  direction: "improved" | "regressed" | "mixed" | "neutral";
+  tradeoffOrCaveat?: string;
+  baseAnchor?: PaperDiffAnchor;
+  targetAnchor?: PaperDiffAnchor;
+}
+
+export interface PaperDiffCaveat {
+  id: string;
+  kind: "compute" | "memory" | "assumption" | "data" | "scope" | "other";
+  summary: string;
+  detail: string;
+  baseAnchor?: PaperDiffAnchor;
+  targetAnchor?: PaperDiffAnchor;
+}
+
+export interface PaperDiffPayload {
+  id: string;
+  basePaper: PaperDiffPaperRef;
+  targetPaper: PaperDiffPaperRef;
+  focusHint?: string;
+  coreDelta: string;
+  unchangedFoundation?: string;
+  relationship: PaperDiffRelationship;
+  methodChanges: PaperDiffMethodChange[];
+  equationDeltas: PaperDiffEquationDelta[];
+  experimentOverlap: PaperDiffExperimentOverlap;
+  quantitativeDeltas: PaperDiffQuantDelta[];
+  caveats: PaperDiffCaveat[];
+  verifiedAnchorCount: number;
+  totalAnchorCount: number;
+  privacyLocalOnly?: boolean;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PaperDiffPrivacyBlocked {
+  providerName: string;
+  model: string;
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+// ── Epic 39: Verified Research Gap & Novelty Finder (/research-gaps) ────────
+
+export type ResearchGapStatus = "still_open" | "partially_addressed" | "already_solved";
+
+export type ResearchGapNoveltyLevel = "high" | "medium" | "low";
+
+export type ResearchGapsProgressPhase =
+  | "resolving"
+  | "extracting"
+  | "mining"
+  | "cross_checking"
+  | "verifying";
+
+export type ResearchGapsExportFormat = "markdown" | "docx" | "zotero_note";
+
+export interface ResearchGapPaperRef {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  title: string;
+  authorsYear: string;
+  shortLabel: string;
+  year?: string;
+  venue?: string;
+  pageCount?: number;
+  /** True when surfaced via Tier 1 Semantic Index outside the user's explicit selection */
+  isLibraryNeighbor?: boolean;
+}
+
+export interface ResearchGapEvidenceAnchor {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperShortLabel: string;
+  year?: string;
+  pageNumber: number;
+  quote: string;
+  verified: boolean;
+  /** Brief context of the stated limitation or failure mode */
+  note?: string;
+}
+
+export interface ResearchGapResolutionClaim {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperShortLabel: string;
+  year?: string;
+  pageNumber: number;
+  quote: string;
+  verified: boolean;
+  /** How this newer paper addressed (fully or partially) the earlier limitation */
+  howAddressed: string;
+  isLibraryNeighbor?: boolean;
+}
+
+export interface ResearchGapTheme {
+  id: string;
+  title: string;
+  status: ResearchGapStatus;
+  novelty: ResearchGapNoveltyLevel;
+  summary: string;
+  /** Specific sub-gap left unresolved when status is "partially_addressed" */
+  remainingSubGap?: string;
+  limitationEvidence: ResearchGapEvidenceAnchor[];
+  resolutions: ResearchGapResolutionClaim[];
+  candidateHypotheses: string[];
+  validationChecklist: string[];
+}
+
+export interface ResearchGapsProposalDraft {
+  markdown: string;
+  citations: CitationAnchor[];
+  generatedAt: number;
+  model?: string;
+}
+
+export interface ResearchGapsPayload {
+  id: string;
+  title: string;
+  scopeLabel: string;
+  libraryID?: number;
+  focusQuery?: string;
+  yearSpan?: string;
+  papers: ResearchGapPaperRef[];
+  libraryNeighborCount: number;
+  themes: ResearchGapTheme[];
+  stillOpenCount: number;
+  partiallyAddressedCount: number;
+  alreadySolvedCount: number;
+  verifiedAnchorCount: number;
+  totalAnchorCount: number;
+  proposalDraft?: ResearchGapsProposalDraft;
+  privacyLocalOnly?: boolean;
+  model?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ResearchGapsPrivacyBlocked {
+  providerName: string;
+  model: string;
+  blockedItems: Array<{ itemKey: string; title: string; reasons: string[] }>;
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+// ── Epic 40: Preprint -> Published Venue Upgrade Detector & Smart Reading Queue ──
+
+export type PreprintServerKind =
+  | "arxiv"
+  | "biorxiv"
+  | "medrxiv"
+  | "ssrn"
+  | "chemrxiv"
+  | "research_square"
+  | "osf"
+  | "openreview"
+  | "generic_preprint";
+
+export type PreprintUpgradeMatchStatus =
+  | "upgrade_found"
+  | "duplicate_published"
+  | "still_preprint"
+  | "already_published"
+  | "excluded_protected"
+  | "excluded_unpublished_draft";
+
+export type PreprintUpgradeProgressPhase =
+  | "resolving"
+  | "privacy_filter"
+  | "querying"
+  | "verifying";
+
+export interface PreprintFieldDiff {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface PreprintDuplicateLibraryMatch {
+  itemKey: string;
+  libraryID?: number;
+  title: string;
+  venue?: string;
+  year?: string;
+  attachmentCount: number;
+  annotationCount: number;
+}
+
+export interface PreprintUpgradeItemResult {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  title: string;
+  authorsYear: string;
+  currentItemType: string;
+  preprintServer?: PreprintServerKind;
+  preprintBadge?: string;
+  preprintYear?: string;
+  arxivId?: string;
+  currentDoi?: string;
+  status: PreprintUpgradeMatchStatus;
+  /** Published match metadata when status is upgrade_found or duplicate_published */
+  matchedTitle?: string;
+  matchedVenue?: string;
+  matchedItemType?: "conferencePaper" | "journalArticle";
+  matchedYear?: string;
+  matchedDoi?: string;
+  matchedPages?: string;
+  matchedVolume?: string;
+  matchedIssue?: string;
+  matchedPublisher?: string;
+  matchedUrl?: string;
+  oaPdfUrl?: string;
+  matchSource?: "crossref" | "openalex" | "semantic_scholar" | "arxiv";
+  titleSimilarity?: number;
+  authorOverlap?: number;
+  fieldDiffs: PreprintFieldDiff[];
+  /** Proposed raw field map ready for libraryMutationManager.proposeUpdateMetadata */
+  proposedFields?: Record<string, string>;
+  duplicatePublishedItem?: PreprintDuplicateLibraryMatch;
+  exclusionReason?: string;
+}
+
+export interface PreprintUpgradePayload {
+  id: string;
+  title: string;
+  scopeLabel: string;
+  libraryID?: number;
+  scannedCount: number;
+  preprintCount: number;
+  upgradeFoundCount: number;
+  duplicateCount: number;
+  stillPreprintCount: number;
+  alreadyPublishedCount: number;
+  excludedProtectedCount: number;
+  excludedDraftCount: number;
+  items: PreprintUpgradeItemResult[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ReadingQueueProgressPhase =
+  | "resolving"
+  | "scoring_local"
+  | "reading_times"
+  | "enriching";
+
+export type ReadingEffortTier = "quick" | "moderate" | "deep";
+
+export interface ReadingQueueSignalBreakdown {
+  semantic: number;
+  unread: number;
+  citation: number;
+  recency: number;
+}
+
+export interface ReadingQueueItem {
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  title: string;
+  authorsYear: string;
+  year?: string;
+  venue?: string;
+  rank: number;
+  score: number;
+  signals: ReadingQueueSignalBreakdown;
+  semanticSimilarity?: number;
+  isUnread: boolean;
+  annotationCount: number;
+  hasPdf: boolean;
+  pageCount?: number;
+  estimatedWords?: number;
+  skimMinutes: number;
+  deepReadMinutes: number;
+  effortTier: ReadingEffortTier;
+  citationCount?: number;
+  citationsPerYear?: number;
+  inCollectionCentrality?: number;
+  hasBrief: boolean;
+  briefOneLiner?: string;
+  isPrivacyProtected?: boolean;
+  reasons: string[];
+}
+
+export interface ReadingQueuePayload {
+  id: string;
+  title: string;
+  scopeLabel: string;
+  libraryID?: number;
+  totalPapers: number;
+  unreadCount: number;
+  quickSkimCount: number;
+  usedTier1Centroid: boolean;
+  usedCitationVelocity: boolean;
+  protectedLocalOnlyCount: number;
+  items: ReadingQueueItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ── Epic 41: Guided Paper Skim & Auto-Highlight Roadmap (/guide-read) ───────
+
+export type GuidedReadPriority = "must_read" | "skim" | "skip";
+
+export type GuidedReadPassageRole =
+  | "core_claim"
+  | "key_method"
+  | "headline_result"
+  | "main_limitation"
+  | "experimental_setup";
+
+export type GuidedReadProgressPhase =
+  | "resolving"
+  | "extracting"
+  | "planning"
+  | "verifying";
+
+export interface GuidedReadPrivacyBlocked {
+  paperTitle: string;
+  matchedLabels: string[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface GuidedReadSectionItem {
+  id: string;
+  heading: string;
+  priority: GuidedReadPriority;
+  pageNumber: number;
+  endPageNumber?: number;
+  estimatedMinutes: number;
+  takeaway: string;
+  whyPriority?: string;
+  anchorQuote?: string;
+  verified: boolean;
+}
+
+export interface GuidedReadKeyPassage {
+  id: string;
+  role: GuidedReadPassageRole;
+  colorHex: string;
+  label: string;
+  pageNumber: number;
+  quote: string;
+  comment: string;
+  matchConfidence: number;
+  verified: boolean;
+  pageCorrected?: boolean;
+}
+
+export interface GuidedReadPayload {
+  id: string;
+  itemKey: string;
+  attachmentKey?: string;
+  libraryID?: number;
+  paperTitle: string;
+  authorsYear?: string;
+  venue?: string;
+  totalPages: number;
+  estimatedSkimMinutes: number;
+  estimatedDeepReadMinutes: number;
+  mustReadMinutes: number;
+  personaActive: boolean;
+  personaSummary?: string;
+  focusAngle?: string;
+  tldr: string;
+  sections: GuidedReadSectionItem[];
+  keyPassages: GuidedReadKeyPassage[];
+  verifiedPassagesCount: number;
+  totalPassagesCount: number;
+  verifiedSectionsCount: number;
+  totalSectionsCount: number;
+  hasPdf: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ── Epic 42: Prerequisite Reading Path Builder (/reading-path) ──────────────
+
+export type ReadingPathLevel = 1 | 2 | 3;
+
+export type ReadingPathRelation = "inspired_by" | "extends";
+
+export type ReadingPathOwnershipStatus = "in_library" | "missing" | "concept_only";
+
+export type ReadingPathProgressPhase =
+  | "resolving"
+  | "extracting"
+  | "enriching"
+  | "building";
+
+export interface ReadingPathPrivacyBlocked {
+  paperTitle: string;
+  matchedLabels: string[];
+  localProviders: Array<{ id: string; name: string; model: string }>;
+}
+
+export interface ReadingPathStep {
+  id: string;
+  stepNumber: number;
+  level: ReadingPathLevel;
+  conceptTitle: string;
+  paperTitle: string;
+  authors?: string[];
+  authorsYear?: string;
+  year?: number;
+  venue?: string;
+  citationCount?: number;
+  doi?: string;
+  arxivId?: string;
+  url?: string;
+  openAccessPdfUrl?: string;
+  whatToLearn: string;
+  whyNeeded?: string;
+  citedOnPage?: number;
+  citedQuote?: string;
+  citedPageVerified?: boolean;
+  prerequisiteIds: string[];
+  relationToNext: ReadingPathRelation;
+  isTargetPaper?: boolean;
+  ownership: ReadingPathOwnershipStatus;
+  itemKey?: string;
+  libraryID?: number;
+  attachmentKey?: string;
+  hasPdf?: boolean;
+  hasBrief?: boolean;
+  briefOneLiner?: string;
+  briefCoreQuestion?: string;
+  briefKeyMethod?: string;
+  briefMainFindings?: string[];
+  estimatedMinutes?: number;
+}
+
+export interface ReadingPathPayload {
+  id: string;
+  targetItemKey: string;
+  targetAttachmentKey?: string;
+  targetLibraryID?: number;
+  targetTitle: string;
+  targetAuthorsYear?: string;
+  targetVenue?: string;
+  focusAngle?: string;
+  overview: string;
+  steps: ReadingPathStep[];
+  inLibraryCount: number;
+  missingCount: number;
+  missingOaCount: number;
+  conceptOnlyCount: number;
+  totalEstimatedMinutes: number;
+  offlineMode: boolean;
+  privacyProtected: boolean;
+  openAlexEnrichedCount: number;
+  pdfReferencesCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ResearchCanvasSeedPayload {
-  source?: "collection" | "items" | "citation_graph" | "contradiction_radar" | "annotation" | "xray";
+  source?:
+    | "collection"
+    | "items"
+    | "citation_graph"
+    | "contradiction_radar"
+    | "annotation"
+    | "xray"
+    | "paper_diff"
+    | "research_gaps"
+    | "reading_path";
   boardTitle?: string;
   collectionKey?: string;
   itemKeys?: string[];
   libraryID?: number;
-  /** Pre-built quote/figure/frame nodes or semantic edges (e.g. from Contradiction Radar, Citation Graph, or X-Ray Lens) */
+  /** Pre-built quote/figure/frame nodes or semantic edges (e.g. from Contradiction Radar, Citation Graph, X-Ray Lens, Paper Diff, Research Gaps, or Prerequisite Reading Path) */
   annotations?: AnnotationSearchResult[];
   contradictionReport?: ContradictionRadarReport;
+  readingPath?: ReadingPathPayload;
+  paperDiffNote?: {
+    title: string;
+    markdown: string;
+  };
+  researchGapNotes?: Array<{
+    id: string;
+    title: string;
+    markdown: string;
+    color?: ResearchCanvasColorToken;
+    linkedItemKeys: string[];
+    resolutionItemKeys?: string[];
+  }>;
   xrayFigure?: {
     caption: string;
     imageDataUrl?: string;
@@ -5526,6 +6440,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setMaxToolSteps"; maxToolSteps: number }
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
+    | { type: "ui:setAutoCompactThresholdPct"; thresholdPct: number }
     | { type: "ui:setEnableItemPaneBrief"; enabled: boolean }
     | { type: "ui:setAutoGenerateBriefOnSelect"; enabled: boolean }
     | { type: "ui:setSendWhileStreamingMode"; mode: SendWhileStreamingMode }
@@ -6488,4 +7403,333 @@ export type UiToHostMessage = UiBridgeEnvelope &
         type: "ui:canvasImportJsonCanvas";
         requestId: string;
       }
+    | {
+        type: "ui:runPaperDiff";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        baseItemKey: string;
+        targetItemKey: string;
+        baseLibraryID?: number;
+        targetLibraryID?: number;
+        focusHint?: string;
+        autoOrderByYear?: boolean;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelPaperDiff";
+        requestId: string;
+      }
+    | {
+        type: "ui:launchPaperDiffFromWindow";
+        baseItemKey: string;
+        targetItemKey: string;
+        baseLibraryID?: number;
+        targetLibraryID?: number;
+        focusHint?: string;
+      }
+    | {
+        type: "ui:runResearchGaps";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        focusQuery?: string;
+        sourceLabel?: string;
+        matrixHints?: ContradictionRadarMatrixHint[];
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelResearchGaps";
+        requestId: string;
+      }
+    | {
+        type: "ui:draftResearchGapsProposal";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        payload: ResearchGapsPayload;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:exportResearchGaps";
+        requestId: string;
+        payload: ResearchGapsPayload;
+        format: ResearchGapsExportFormat;
+      }
+    | {
+        type: "ui:launchResearchGapsFromWindow";
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        focusQuery?: string;
+        sourceLabel?: string;
+        matrixHints?: ContradictionRadarMatrixHint[];
+      }
+    | {
+        type: "ui:runPreprintUpgrade";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        sourceLabel?: string;
+      }
+    | {
+        type: "ui:cancelPreprintUpgrade";
+        requestId: string;
+      }
+    | {
+        type: "ui:proposePreprintUpgrades";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        libraryID?: number;
+        selectedItems: Array<{
+          itemKey: string;
+          itemType?: string;
+          fields: Record<string, string>;
+        }>;
+      }
+    | {
+        type: "ui:runReadingQueue";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        sourceLabel?: string;
+      }
+    | {
+        type: "ui:cancelReadingQueue";
+        requestId: string;
+      }
+    | {
+        type: "ui:generateReadingQueueBrief";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:runGuidedRead";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelGuidedRead";
+        requestId: string;
+      }
+    | {
+        type: "ui:proposeGuidedReadHighlights";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey: string;
+        libraryID?: number;
+        passages: Array<{
+          pageNumber: number;
+          quoteText: string;
+          color: string;
+          comment: string;
+          tags?: string[];
+        }>;
+      }
+    | {
+        type: "ui:runReadingPath";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelReadingPath";
+        requestId: string;
+      }
+    | {
+        type: "ui:proposeReadingPathImport";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        libraryID?: number;
+        papers: Array<{
+          stepId: string;
+          title: string;
+          authors?: string[];
+          year?: number;
+          venue?: string;
+          doi?: string;
+          arxivId?: string;
+          url?: string;
+          openAccessPdfUrl?: string;
+          reason?: string;
+        }>;
+      }
+    | {
+        type: "ui:openReadingPathBrief";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKey: string;
+        libraryID?: number;
+      }
+    | {
+        type: "ui:launchReadingPathFromWindow";
+        itemKey: string;
+        libraryID?: number;
+        focusHint?: string;
+      }
+    | {
+        type: "ui:loadCollectionMemory";
+        forceSync?: boolean;
+      }
+    | {
+        type: "ui:upsertCollectionMemoryItems";
+        collectionKey: string;
+        collectionName?: string;
+        libraryID?: number;
+        items: CollectionMemoryDraftInput[];
+      }
+    | {
+        type: "ui:deleteCollectionMemoryItem";
+        collectionKey: string;
+        itemId: string;
+      }
+    | {
+        type: "ui:toggleCollectionMemoryHubEnabled";
+        collectionKey: string;
+        collectionName?: string;
+        enabled: boolean;
+      }
+    | {
+        type: "ui:toggleCollectionMemoryGlobalEnabled";
+        enabled: boolean;
+      }
+    | {
+        type: "ui:updateCollectionMemoryHubSettings";
+        collectionKey: string;
+        collectionName?: string;
+        maxPromptChars?: number;
+      }
+    | {
+        type: "ui:exportCollectionMemory";
+        collectionKey: string;
+        format: CollectionMemoryExportFormat;
+      }
   );
+
+// ============================================================================
+// Epic 44 — Living Collection Knowledge Hub (Cross-Chat Project Memory)
+// ============================================================================
+
+export type CollectionMemorySection = "finding" | "conflict" | "glossary" | "hypothesis";
+
+export type CollectionMemorySourceKind =
+  | "manual"
+  | "chat_pin"
+  | "contradiction_radar"
+  | "research_gaps"
+  | "math_audit"
+  | "extraction_matrix"
+  | "canvas_note";
+
+export type CollectionMemoryExportFormat = "markdown" | "obsidian" | "zotero_note";
+
+export interface CollectionMemoryItem {
+  /** Immutable UUID for conflict-free LWW + tombstone cross-device sync */
+  id: string;
+  section: CollectionMemorySection;
+  title: string;
+  content: string;
+  sourceKind: CollectionMemorySourceKind;
+  /** Optional Zotero paper item key provenance (clickable jump + FR-44.3 privacy check) */
+  sourceItemKey?: string;
+  sourceLibraryId?: number;
+  sourceItemTitle?: string;
+  sourceAuthorYear?: string;
+  /** 1-based page number provenance */
+  pageNumber?: number;
+  /** Collection keys belonging to the source item at capture time (FR-44.3 defense in depth) */
+  sourceCollectionKeys?: string[];
+  /** True when captured from a Privacy-Guardrail-protected item or collection */
+  capturedFromProtectedSource?: boolean;
+  /** Optional short status badge e.g. "Consensus", "Direct Conflict", "Discrepancy" */
+  badge?: string;
+  /** Pinned items are prioritized first within the bounded <collection_memory> prompt prefix */
+  pinned?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CollectionMemoryDraftInput {
+  id?: string;
+  section: CollectionMemorySection;
+  title: string;
+  content: string;
+  sourceKind?: CollectionMemorySourceKind;
+  sourceItemKey?: string;
+  sourceLibraryId?: number;
+  sourceItemTitle?: string;
+  sourceAuthorYear?: string;
+  pageNumber?: number;
+  sourceCollectionKeys?: string[];
+  capturedFromProtectedSource?: boolean;
+  badge?: string;
+  pinned?: boolean;
+}
+
+export interface CollectionMemoryTombstone {
+  id: string;
+  deletedAt: number;
+}
+
+export interface CollectionMemoryHub {
+  collectionKey: string;
+  collectionName: string;
+  libraryID?: number;
+  /** Per-collection toggle for injecting `<collection_memory>` into chats touching this collection */
+  enabled: boolean;
+  /** Bounded prompt character cap (600..4000, default 2500) */
+  maxPromptChars?: number;
+  items: CollectionMemoryItem[];
+  tombstones: CollectionMemoryTombstone[];
+  updatedAt: number;
+}
+
+export interface CollectionMemoryStore {
+  schemaVersion: 1;
+  /** Global quick-pause toggle mirroring Research Persona 1-click pause */
+  globalEnabled: boolean;
+  hubs: Record<string, CollectionMemoryHub>;
+  updatedAt: number;
+}

@@ -33,6 +33,22 @@ import type {
   MathTableAuditReport,
   McpOAuthReconnectInfo,
   MentionCandidate,
+  PaperDiffPayload,
+  PaperDiffPrivacyBlocked,
+  PaperDiffProgressPhase,
+  PreprintUpgradeProgressPhase,
+  GuidedReadPrivacyBlocked,
+  GuidedReadProgressPhase,
+  ReadingPathPayload,
+  ReadingPathPrivacyBlocked,
+  ReadingPathProgressPhase,
+  ReadingPathStep,
+  ReadingQueueItem,
+  ReadingQueueProgressPhase,
+  ResearchGapsExportFormat,
+  ResearchGapsPayload,
+  ResearchGapsPrivacyBlocked,
+  ResearchGapsProgressPhase,
   SlashCommandCandidate,
   StreamStatusPhase,
   ToolActivityRecord,
@@ -51,6 +67,7 @@ import { CodeBridgeCard } from "./CodeBridgeCard";
 import { ContradictionRadarCard } from "./ContradictionRadarCard";
 import { DeepResearchCard } from "./DeepResearchCard";
 import {
+  ArrowUpCircleIcon,
   BookIcon,
   CalculatorAuditIcon,
   CheckIcon,
@@ -58,9 +75,11 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CodeIcon,
+  CompassGapIcon,
   CopyIcon,
   DeepResearchIcon,
   DownloadIcon,
+  BookmarkIcon,
   EditIcon,
   ExternalWindowIcon,
   EyeIcon,
@@ -68,13 +87,16 @@ import {
   FlaskNotebookIcon,
   FolderIcon,
   GitBranchIcon,
+  GitCompareIcon,
   GlobeIcon,
+  ListOrderedIcon,
   MoreHorizontalIcon,
   NoteIcon,
   PrismIcon,
   QuoteIcon,
   RadarIcon,
   RefreshIcon,
+  RouteIcon,
   ShieldCheckIcon,
   SparklesIcon,
   StarIcon,
@@ -82,7 +104,13 @@ import {
   TagIcon,
   XRayLensIcon,
 } from "./Icons";
+import { GuidedReadCard } from "./GuidedReadCard";
+import { ReadingPathCard } from "./ReadingPathCard";
 import { MathAuditCard } from "./MathAuditCard";
+import { PaperDiffCard } from "./PaperDiffCard";
+import { PreprintUpgradeCard } from "./PreprintUpgradeCard";
+import { ReadingQueueCard } from "./ReadingQueueCard";
+import { ResearchGapsCard } from "./ResearchGapsCard";
 import { ToyReproLabCard } from "./ToyReproLabCard";
 import { XRayLensCard } from "./XRayLensCard";
 import {
@@ -215,6 +243,10 @@ interface MessageBubbleProps {
   onReconnectMcpOAuth?: (serverId: string, nodeId: string) => void;
   onCancelMcpOAuth?: (serverId: string) => void;
   onTogglePinNode?: (nodeId: string) => void;
+  onSaveNodeToMemory?: (node: ChatNode) => void;
+  onSaveRadarToMemory?: (report: ContradictionRadarReport, themeId?: string) => void;
+  onSaveResearchGapsToMemory?: (payload: ResearchGapsPayload, themeId?: string) => void;
+  onSaveMathAuditToMemory?: (report: MathTableAuditReport) => void;
   onJumpToNode?: (nodeId: string) => void;
   xrayProgress?: {
     requestId: string;
@@ -229,6 +261,7 @@ interface MessageBubbleProps {
   onSimulateXRayInPython?: (prompt: string) => void;
   onLaunchToyReproFromXRay?: (payload: XRayAnalysisPayload) => void;
   onLaunchCodeBridgeFromXRay?: (payload: XRayAnalysisPayload) => void;
+  onLaunchReadingPathFromXRay?: (payload: XRayAnalysisPayload) => void;
   mathAuditProgress?: {
     requestId: string;
     phase: MathAuditProgressPhase;
@@ -306,6 +339,106 @@ interface MessageBubbleProps {
     format: DeepResearchExportFormat,
   ) => void;
   onDeepResearchSendToCanvas?: (itemKeys: string[], title: string, libraryID?: number) => void;
+  paperDiffProgress?: {
+    requestId: string;
+    phase: PaperDiffProgressPhase;
+    detail?: string;
+  } | null;
+  paperDiffPrivacyBlocked?: PaperDiffPrivacyBlocked | null;
+  onCancelPaperDiff?: (requestId: string, nodeId: string) => void;
+  onRetryPaperDiffWithLocal?: (nodeId: string, providerId: string, model?: string) => void;
+  onSwapPaperDiff?: (payload: PaperDiffPayload) => void;
+  onSendPaperDiffToCanvas?: (payload: PaperDiffPayload) => void;
+  onAskPaperDiffFollowUp?: (prompt: string) => void;
+  researchGapsProgress?: {
+    requestId: string;
+    phase: ResearchGapsProgressPhase;
+    completed?: number;
+    total?: number;
+    detail?: string;
+  } | null;
+  researchGapsPrivacyBlocked?: ResearchGapsPrivacyBlocked | null;
+  researchGapsDrafting?: boolean;
+  researchGapsDraftError?: string | null;
+  onCancelResearchGaps?: (requestId: string, nodeId: string) => void;
+  onRetryResearchGapsWithLocal?: (nodeId: string, providerId: string, model?: string) => void;
+  onDraftResearchGapsProposal?: (nodeId: string, payload: ResearchGapsPayload) => void;
+  onExportResearchGaps?: (payload: ResearchGapsPayload, format: ResearchGapsExportFormat) => void;
+  onSendResearchGapsToCanvas?: (payload: ResearchGapsPayload) => void;
+  onAskResearchGapsFollowUp?: (prompt: string) => void;
+  onLaunchResearchGapsFromRadar?: (report: ContradictionRadarReport) => void;
+  preprintUpgradeProgress?: {
+    requestId: string;
+    phase: PreprintUpgradeProgressPhase;
+    completed?: number;
+    total?: number;
+    detail?: string;
+  } | null;
+  preprintUpgradeProposing?: boolean;
+  preprintUpgradeProposeError?: string | null;
+  onCancelPreprintUpgrade?: (requestId: string, nodeId: string) => void;
+  onProposePreprintUpgrades?: (
+    nodeId: string,
+    libraryID: number | undefined,
+    selectedItems: Array<{
+      itemKey: string;
+      itemType?: string;
+      fields: Record<string, string>;
+    }>,
+  ) => void;
+  readingQueueProgress?: {
+    requestId: string;
+    phase: ReadingQueueProgressPhase;
+    completed?: number;
+    total?: number;
+    detail?: string;
+  } | null;
+  readingQueueBriefGeneratingByKey?: Record<string, boolean>;
+  readingQueueBriefErrorByKey?: Record<string, string>;
+  onCancelReadingQueue?: (requestId: string, nodeId: string) => void;
+  onGenerateReadingQueueBrief?: (nodeId: string, item: ReadingQueueItem) => void;
+  onStartGuidedSkimFromQueue?: (item: ReadingQueueItem) => void;
+  guidedReadProgress?: {
+    requestId: string;
+    phase: GuidedReadProgressPhase;
+    detail?: string;
+  } | null;
+  guidedReadPrivacyBlocked?: GuidedReadPrivacyBlocked | null;
+  guidedReadProposingHighlights?: boolean;
+  guidedReadProposeError?: string | null;
+  onCancelGuidedRead?: (requestId: string, nodeId: string) => void;
+  onRetryGuidedReadWithLocal?: (nodeId: string, providerId: string, model?: string) => void;
+  onProposeGuidedReadHighlights?: (
+    nodeId: string,
+    itemKey: string,
+    libraryID: number | undefined,
+    passages: Array<{
+      pageNumber: number;
+      quoteText: string;
+      color: string;
+      comment: string;
+      tags?: string[];
+    }>,
+  ) => void;
+  readingPathProgress?: {
+    requestId: string;
+    phase: ReadingPathProgressPhase;
+    detail?: string;
+  } | null;
+  readingPathPrivacyBlocked?: ReadingPathPrivacyBlocked | null;
+  readingPathProposingImport?: boolean;
+  readingPathProposeImportError?: string | null;
+  readingPathBriefLoadingByKey?: Record<string, boolean>;
+  readingPathBriefErrorByKey?: Record<string, string>;
+  onCancelReadingPath?: (requestId: string, nodeId: string) => void;
+  onRetryReadingPathWithLocal?: (nodeId: string, providerId: string, model?: string) => void;
+  onProposeReadingPathImport?: (
+    nodeId: string,
+    libraryID: number | undefined,
+    steps: ReadingPathStep[],
+  ) => void;
+  onOpenReadingPathBrief?: (nodeId: string, itemKey: string, libraryID?: number) => void;
+  onSendReadingPathToCanvas?: (payload: ReadingPathPayload) => void;
 }
 
 function deriveReplyTitle(content: string, fallback: string): string {
@@ -335,7 +468,16 @@ export function LabProgressCard({
   activeIndex,
   onCancel,
 }: {
-  kind: "audit" | "toy" | "code";
+  kind:
+    | "audit"
+    | "toy"
+    | "code"
+    | "diff"
+    | "gaps"
+    | "preprint"
+    | "queue"
+    | "guided"
+    | "readingpath";
   title: string;
   detail?: string;
   steps: ReadonlyArray<{ key: string; label: string }>;
@@ -369,6 +511,18 @@ export function LabProgressCard({
               <CalculatorAuditIcon size={14} />
             ) : kind === "code" ? (
               <GitBranchIcon size={14} />
+            ) : kind === "diff" ? (
+              <GitCompareIcon size={14} />
+            ) : kind === "gaps" ? (
+              <CompassGapIcon size={14} />
+            ) : kind === "preprint" ? (
+              <ArrowUpCircleIcon size={14} />
+            ) : kind === "queue" ? (
+              <ListOrderedIcon size={14} />
+            ) : kind === "guided" ? (
+              <CompassGapIcon size={14} />
+            ) : kind === "readingpath" ? (
+              <RouteIcon size={14} />
             ) : (
               <FlaskNotebookIcon size={14} />
             )}
@@ -1349,6 +1503,10 @@ function MessageBubbleImpl({
   onReconnectMcpOAuth,
   onCancelMcpOAuth,
   onTogglePinNode,
+  onSaveNodeToMemory,
+  onSaveRadarToMemory,
+  onSaveResearchGapsToMemory,
+  onSaveMathAuditToMemory,
   onJumpToNode,
   xrayProgress = null,
   xrayPrivacyBlocked = null,
@@ -1359,6 +1517,7 @@ function MessageBubbleImpl({
   onSimulateXRayInPython,
   onLaunchToyReproFromXRay,
   onLaunchCodeBridgeFromXRay,
+  onLaunchReadingPathFromXRay,
   mathAuditProgress = null,
   mathAuditPrivacyBlocked = null,
   onCancelMathAudit,
@@ -1389,6 +1548,53 @@ function MessageBubbleImpl({
   onDeepResearchProposeImport,
   onDeepResearchExport,
   onDeepResearchSendToCanvas,
+  paperDiffProgress = null,
+  paperDiffPrivacyBlocked = null,
+  onCancelPaperDiff,
+  onRetryPaperDiffWithLocal,
+  onSwapPaperDiff,
+  onSendPaperDiffToCanvas,
+  onAskPaperDiffFollowUp,
+  researchGapsProgress = null,
+  researchGapsPrivacyBlocked = null,
+  researchGapsDrafting = false,
+  researchGapsDraftError = null,
+  onCancelResearchGaps,
+  onRetryResearchGapsWithLocal,
+  onDraftResearchGapsProposal,
+  onExportResearchGaps,
+  onSendResearchGapsToCanvas,
+  onAskResearchGapsFollowUp,
+  onLaunchResearchGapsFromRadar,
+  preprintUpgradeProgress = null,
+  preprintUpgradeProposing = false,
+  preprintUpgradeProposeError = null,
+  onCancelPreprintUpgrade,
+  onProposePreprintUpgrades,
+  readingQueueProgress = null,
+  readingQueueBriefGeneratingByKey,
+  readingQueueBriefErrorByKey,
+  onCancelReadingQueue,
+  onGenerateReadingQueueBrief,
+  onStartGuidedSkimFromQueue,
+  guidedReadProgress = null,
+  guidedReadPrivacyBlocked = null,
+  guidedReadProposingHighlights = false,
+  guidedReadProposeError = null,
+  onCancelGuidedRead,
+  onRetryGuidedReadWithLocal,
+  onProposeGuidedReadHighlights,
+  readingPathProgress = null,
+  readingPathPrivacyBlocked = null,
+  readingPathProposingImport = false,
+  readingPathProposeImportError = null,
+  readingPathBriefLoadingByKey,
+  readingPathBriefErrorByKey,
+  onCancelReadingPath,
+  onRetryReadingPathWithLocal,
+  onProposeReadingPathImport,
+  onOpenReadingPathBrief,
+  onSendReadingPathToCanvas,
 }: MessageBubbleProps): JSX.Element {
   const { t, locale } = useI18n();
   const content = getNodeMarkdownText(node);
@@ -2179,7 +2385,562 @@ function MessageBubbleImpl({
           </div>
         )}
 
-        {node.parts.some((p) => p.type === "xray_card") ? (
+        {node.parts.some((p) => p.type === "preprint_upgrade_card") ? (
+          <div class="prism-lh-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "preprint_upgrade_card" }> =>
+                  p.type === "preprint_upgrade_card",
+              )
+              .map((part) => (
+                <PreprintUpgradeCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  proposing={preprintUpgradeProposing}
+                  proposeError={preprintUpgradeProposeError}
+                  hasStagedProposal={Boolean(
+                    node.proposals?.some(
+                      (p) => p.kind === "update_metadata" && p.status === "pending",
+                    ),
+                  )}
+                  onProposeUpgrades={
+                    onProposePreprintUpgrades
+                      ? (libId, selected) => onProposePreprintUpgrades(node.id, libId, selected)
+                      : undefined
+                  }
+                  onOpenPaper={onOpenImportedPaper}
+                  onJumpToCitation={onJumpToCitation}
+                  onOpenUrl={onOpenUrl}
+                  onCopyText={onCopy}
+                />
+              ))}
+          </div>
+        ) : preprintUpgradeProgress ? (
+          <LabProgressCard
+            kind="preprint"
+            title={
+              preprintUpgradeProgress.phase === "resolving"
+                ? t("hygiene.preprintProgressResolving")
+                : preprintUpgradeProgress.phase === "privacy_filter"
+                  ? t("hygiene.preprintProgressPrivacy")
+                  : preprintUpgradeProgress.phase === "querying"
+                    ? t("hygiene.preprintProgressQuerying", {
+                        done: preprintUpgradeProgress.completed ?? 0,
+                        total: preprintUpgradeProgress.total ?? 0,
+                      })
+                    : t("hygiene.preprintProgressVerifying")
+            }
+            detail={preprintUpgradeProgress.detail}
+            steps={[
+              { key: "resolving", label: t("hygiene.stepResolve") },
+              { key: "privacy_filter", label: t("hygiene.stepPrivacy") },
+              { key: "querying", label: t("hygiene.stepRegistries") },
+              { key: "verifying", label: t("hygiene.stepVerifyDup") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "privacy_filter", "querying", "verifying"].indexOf(
+                preprintUpgradeProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelPreprintUpgrade
+                ? () => onCancelPreprintUpgrade(preprintUpgradeProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : node.parts.some((p) => p.type === "reading_queue_card") ? (
+          <div class="prism-lh-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "reading_queue_card" }> =>
+                  p.type === "reading_queue_card",
+              )
+              .map((part) => (
+                <ReadingQueueCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  generatingBriefKeys={readingQueueBriefGeneratingByKey}
+                  briefErrorsByKey={readingQueueBriefErrorByKey}
+                  onOpenPaper={onOpenImportedPaper}
+                  onOpenInReader={onJumpToCitation}
+                  onGenerateBrief={
+                    onGenerateReadingQueueBrief
+                      ? (item) => onGenerateReadingQueueBrief(node.id, item)
+                      : undefined
+                  }
+                  onStartGuidedSkim={onStartGuidedSkimFromQueue}
+                  onCopyText={onCopy}
+                />
+              ))}
+          </div>
+        ) : readingQueueProgress ? (
+          <LabProgressCard
+            kind="queue"
+            title={
+              readingQueueProgress.phase === "resolving"
+                ? t("hygiene.queueProgressResolving")
+                : readingQueueProgress.phase === "scoring_local"
+                  ? t("hygiene.queueProgressCentroid")
+                  : readingQueueProgress.phase === "reading_times"
+                    ? t("hygiene.queueProgressReadingTime", {
+                        done: readingQueueProgress.completed ?? 0,
+                        total: readingQueueProgress.total ?? 0,
+                      })
+                    : t("hygiene.queueProgressVelocity")
+            }
+            detail={readingQueueProgress.detail}
+            steps={[
+              { key: "resolving", label: t("hygiene.stepResolve") },
+              { key: "scoring_local", label: t("hygiene.stepCentroid") },
+              { key: "reading_times", label: t("hygiene.stepReadTime") },
+              { key: "enriching", label: t("hygiene.stepVelocity") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "scoring_local", "reading_times", "enriching"].indexOf(
+                readingQueueProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelReadingQueue
+                ? () => onCancelReadingQueue(readingQueueProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : node.parts.some((p) => p.type === "reading_path_card") ? (
+          <div class="prism-rp-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "reading_path_card" }> =>
+                  p.type === "reading_path_card",
+              )
+              .map((part) => (
+                <ReadingPathCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  proposals={node.proposals}
+                  proposingImport={readingPathProposingImport}
+                  proposeImportError={readingPathProposeImportError}
+                  loadingBriefItemKeys={readingPathBriefLoadingByKey}
+                  briefErrorsByItemKey={readingPathBriefErrorByKey}
+                  onOpenPaper={onOpenImportedPaper}
+                  onJumpToCitation={onJumpToCitation}
+                  onOpenPrismBrief={
+                    onOpenReadingPathBrief
+                      ? (itemKey, libId) => onOpenReadingPathBrief(node.id, itemKey, libId)
+                      : undefined
+                  }
+                  onProposeImport={
+                    onProposeReadingPathImport
+                      ? (steps) =>
+                          onProposeReadingPathImport(node.id, part.payload.targetLibraryID, steps)
+                      : undefined
+                  }
+                  onSendToCanvas={onSendReadingPathToCanvas}
+                  onOpenUrl={onOpenUrl}
+                />
+              ))}
+          </div>
+        ) : readingPathProgress ? (
+          <LabProgressCard
+            kind="readingpath"
+            title={
+              readingPathProgress.phase === "resolving"
+                ? t("readingPath.progressResolving")
+                : readingPathProgress.phase === "extracting"
+                  ? t("readingPath.progressExtracting")
+                  : readingPathProgress.phase === "enriching"
+                    ? t("readingPath.progressEnriching")
+                    : t("readingPath.progressBuilding")
+            }
+            detail={readingPathProgress.detail}
+            steps={[
+              { key: "resolving", label: t("readingPath.stepPrivacy") },
+              { key: "extracting", label: t("readingPath.stepExtractRefs") },
+              { key: "enriching", label: t("readingPath.stepMatchLibrary") },
+              { key: "building", label: t("readingPath.stepOrderLadder") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "enriching", "building"].indexOf(
+                readingPathProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelReadingPath
+                ? () => onCancelReadingPath(readingPathProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : readingPathPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("readingPath.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("readingPath.privacyBlockedDesc", {
+                paper: readingPathPrivacyBlocked.paperTitle,
+                labels: readingPathPrivacyBlocked.matchedLabels.join(", ") || "Local-Only",
+              })}
+            </p>
+            {readingPathPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {readingPathPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryReadingPathWithLocal?.(node.id, lp.id, lp.model)}
+                  >
+                    <RouteIcon size={11} />
+                    <span>
+                      {t("readingPath.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.parts.some((p) => p.type === "guided_read_card") ? (
+          <div class="prism-gr-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "guided_read_card" }> =>
+                  p.type === "guided_read_card",
+              )
+              .map((part) => (
+                <GuidedReadCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  proposingHighlights={guidedReadProposingHighlights}
+                  proposeError={guidedReadProposeError}
+                  hasPendingHighlightProposal={Boolean(
+                    node.proposals?.some(
+                      (p) => p.kind === "create_annotations" && p.status === "pending",
+                    ),
+                  )}
+                  hasCommittedHighlightProposal={Boolean(
+                    node.proposals?.some(
+                      (p) => p.kind === "create_annotations" && p.status === "committed",
+                    ),
+                  )}
+                  onOpenPaper={onOpenImportedPaper}
+                  onProposeHighlights={
+                    onProposeGuidedReadHighlights
+                      ? (itemKey, libId, passages) =>
+                          onProposeGuidedReadHighlights(node.id, itemKey, libId, passages)
+                      : undefined
+                  }
+                  onJumpToCitation={onJumpToCitation}
+                  onCopyText={onCopy}
+                />
+              ))}
+          </div>
+        ) : guidedReadProgress ? (
+          <LabProgressCard
+            kind="guided"
+            title={
+              guidedReadProgress.phase === "resolving"
+                ? t("guidedRead.progressResolving")
+                : guidedReadProgress.phase === "extracting"
+                  ? t("guidedRead.progressExtracting")
+                  : guidedReadProgress.phase === "planning"
+                    ? t("guidedRead.progressPlanning")
+                    : t("guidedRead.progressVerifying")
+            }
+            detail={guidedReadProgress.detail}
+            steps={[
+              { key: "resolving", label: t("guidedRead.stepPrivacy") },
+              { key: "extracting", label: t("guidedRead.stepOutline") },
+              { key: "planning", label: t("guidedRead.stepRoadmap") },
+              { key: "verifying", label: t("guidedRead.stepVerify4Pass") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "planning", "verifying"].indexOf(
+                guidedReadProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelGuidedRead
+                ? () => onCancelGuidedRead(guidedReadProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : guidedReadPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("guidedRead.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("guidedRead.privacyBlockedDesc", {
+                paper: guidedReadPrivacyBlocked.paperTitle,
+                labels: guidedReadPrivacyBlocked.matchedLabels.join(", ") || "Local-Only",
+              })}
+            </p>
+            {guidedReadPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {guidedReadPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryGuidedReadWithLocal?.(node.id, lp.id, lp.model)}
+                  >
+                    <CompassGapIcon size={11} />
+                    <span>
+                      {t("guidedRead.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.parts.some((p) => p.type === "research_gaps_card") ? (
+          <div class="prism-rg-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "research_gaps_card" }> =>
+                  p.type === "research_gaps_card",
+              )
+              .map((part) => (
+                <ResearchGapsCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  draftingProposal={researchGapsDrafting}
+                  draftError={researchGapsDraftError}
+                  onJumpToCitation={onJumpToCitation}
+                  onOpenUrl={onOpenUrl}
+                  onCopyText={onCopy}
+                  onCopyAcademicFormat={
+                    onCopyAcademicFormat
+                      ? (format, markdown, citations, fallbackItemKeys) =>
+                          onCopyAcademicFormat({ format, markdown, citations, fallbackItemKeys })
+                      : undefined
+                  }
+                  onDraftProposal={
+                    onDraftResearchGapsProposal
+                      ? (pl) => onDraftResearchGapsProposal(node.id, pl)
+                      : undefined
+                  }
+                  onExportReport={onExportResearchGaps}
+                  onSendToCanvas={onSendResearchGapsToCanvas}
+                  onSaveToMemory={onSaveResearchGapsToMemory}
+                  onAskFollowUp={onAskResearchGapsFollowUp}
+                />
+              ))}
+          </div>
+        ) : researchGapsProgress ? (
+          <LabProgressCard
+            kind="gaps"
+            title={
+              researchGapsProgress.phase === "resolving"
+                ? t("researchGaps.progressResolving")
+                : researchGapsProgress.phase === "extracting"
+                  ? t("researchGaps.progressExtracting", {
+                      done: researchGapsProgress.completed ?? 0,
+                      total: researchGapsProgress.total ?? 0,
+                    })
+                  : researchGapsProgress.phase === "mining"
+                    ? t("researchGaps.progressMining")
+                    : researchGapsProgress.phase === "verifying"
+                      ? t("researchGaps.progressVerifying")
+                      : t("researchGaps.progressCrossChecking")
+            }
+            detail={researchGapsProgress.detail}
+            steps={[
+              { key: "resolving", label: t("researchGaps.stepPrivacy") },
+              { key: "extracting", label: t("researchGaps.stepExtract") },
+              { key: "mining", label: t("researchGaps.stepMine") },
+              { key: "cross_checking", label: t("researchGaps.stepCrossCheck") },
+              { key: "verifying", label: t("researchGaps.stepVerify") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "mining", "cross_checking", "verifying"].indexOf(
+                researchGapsProgress.phase,
+              ),
+            )}
+            onCancel={
+              onCancelResearchGaps
+                ? () => onCancelResearchGaps(researchGapsProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : researchGapsPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("researchGaps.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("researchGaps.privacyBlockedDesc", {
+                provider: `${researchGapsPrivacyBlocked.providerName} · ${researchGapsPrivacyBlocked.model}`,
+              })}
+            </p>
+            {researchGapsPrivacyBlocked.blockedItems.length > 0 && (
+              <div class="prism-pd-blocked-list">
+                {researchGapsPrivacyBlocked.blockedItems.slice(0, 6).map((bi) => (
+                  <div key={bi.itemKey} class="prism-pd-blocked-item">
+                    <strong>{bi.title}</strong>
+                    {bi.reasons.length > 0 && (
+                      <span class="prism-pd-blocked-reason">{bi.reasons.join(" · ")}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {researchGapsPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {researchGapsPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryResearchGapsWithLocal?.(node.id, lp.id, lp.model)}
+                  >
+                    <CompassGapIcon size={11} />
+                    <span>
+                      {t("researchGaps.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.parts.some((p) => p.type === "paper_diff_card") ? (
+          <div class="prism-pd-parts-stack">
+            {node.parts
+              .filter(
+                (p): p is Extract<ChatNode["parts"][number], { type: "paper_diff_card" }> =>
+                  p.type === "paper_diff_card",
+              )
+              .map((part) => (
+                <PaperDiffCard
+                  key={part.payload.id}
+                  payload={part.payload}
+                  onJumpToCitation={onJumpToCitation}
+                  onSwapBaseTarget={onSwapPaperDiff}
+                  onSendToCanvas={onSendPaperDiffToCanvas}
+                  onAskFollowUp={onAskPaperDiffFollowUp}
+                  onCopyText={onCopy}
+                />
+              ))}
+          </div>
+        ) : paperDiffProgress ? (
+          <LabProgressCard
+            kind="diff"
+            title={
+              paperDiffProgress.phase === "resolving"
+                ? t("paperDiff.progressResolving")
+                : paperDiffProgress.phase === "extracting"
+                  ? t("paperDiff.progressExtracting")
+                  : paperDiffProgress.phase === "verifying"
+                    ? t("paperDiff.progressVerifying")
+                    : t("paperDiff.progressDiffing")
+            }
+            detail={paperDiffProgress.detail}
+            steps={[
+              { key: "resolving", label: t("paperDiff.stepPrivacy") },
+              { key: "extracting", label: t("paperDiff.stepExtract") },
+              { key: "diffing", label: t("paperDiff.stepDiff") },
+              { key: "verifying", label: t("paperDiff.stepVerify") },
+            ]}
+            activeIndex={Math.max(
+              0,
+              ["resolving", "extracting", "diffing", "verifying"].indexOf(paperDiffProgress.phase),
+            )}
+            onCancel={
+              onCancelPaperDiff
+                ? () => onCancelPaperDiff(paperDiffProgress.requestId, node.id)
+                : undefined
+            }
+          />
+        ) : paperDiffPrivacyBlocked ? (
+          <div class="prism-lab-privacy-card" role="alert">
+            <div class="prism-lab-privacy-head">
+              <ShieldCheckIcon size={14} />
+              <strong>{t("paperDiff.privacyBlockedTitle")}</strong>
+            </div>
+            <p class="prism-lab-privacy-desc">
+              {t("paperDiff.privacyBlockedDesc", {
+                provider: `${paperDiffPrivacyBlocked.providerName} · ${paperDiffPrivacyBlocked.model}`,
+              })}
+            </p>
+            {paperDiffPrivacyBlocked.blockedItems.length > 0 && (
+              <div class="prism-pd-blocked-list">
+                {paperDiffPrivacyBlocked.blockedItems.map((bi) => (
+                  <div key={bi.itemKey} class="prism-pd-blocked-item">
+                    <strong>{bi.title}</strong>
+                    {bi.reasons.length > 0 && (
+                      <span class="prism-pd-blocked-reason">{bi.reasons.join(" · ")}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {paperDiffPrivacyBlocked.localProviders.length > 0 ? (
+              <div class="prism-lab-privacy-actions">
+                {paperDiffPrivacyBlocked.localProviders.map((lp) => (
+                  <button
+                    key={lp.id}
+                    type="button"
+                    class="prism-btn-mini prism-btn-inline-icon is-primary"
+                    onClick={() => onRetryPaperDiffWithLocal?.(node.id, lp.id, lp.model)}
+                  >
+                    <GitCompareIcon size={11} />
+                    <span>
+                      {t("paperDiff.retryLocalBtn", {
+                        provider: `${lp.name} · ${lp.model}`,
+                      })}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div class="prism-lab-privacy-actions">
+                {onOpenSettings && (
+                  <button type="button" class="prism-btn-mini" onClick={onOpenSettings}>
+                    {t("xray.openSettingsForLocal")}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : node.parts.some((p) => p.type === "xray_card") ? (
           <div class="prism-xray-parts-stack">
             {node.parts
               .filter((p): p is Extract<ChatNode["parts"][number], { type: "xray_card" }> => p.type === "xray_card")
@@ -2199,6 +2960,7 @@ function MessageBubbleImpl({
                     onSimulateInPython={onSimulateXRayInPython}
                     onLaunchToyRepro={onLaunchToyReproFromXRay}
                     onLaunchCodeBridge={onLaunchCodeBridgeFromXRay}
+                    onLaunchReadingPath={onLaunchReadingPathFromXRay}
                   />
                 );
               })}
@@ -2298,6 +3060,7 @@ function MessageBubbleImpl({
             onExportReport={onExportMathAudit}
             onLaunchToyRepro={onLaunchToyReproFromAudit}
             onLaunchCodeBridge={onLaunchCodeBridgeFromAudit}
+            onSaveToMemory={onSaveMathAuditToMemory}
           />
         ) : mathAuditProgress ? (
           <LabProgressCard
@@ -2789,6 +3552,8 @@ function MessageBubbleImpl({
             onExportReport={onExportContradictionRadar}
             onCreateSlides={onCreateSlidesFromRadar}
             onSendToCanvas={onSendRadarToCanvas}
+            onFindResearchGaps={onLaunchResearchGapsFromRadar}
+            onSaveToMemory={onSaveRadarToMemory}
           />
         ) : radarProgress ? (
           <div class="prism-radar-progress-card">
@@ -3072,7 +3837,7 @@ function MessageBubbleImpl({
         )}
       </div>
 
-      {!isStreaming && !mathAuditProgress && !toyReproProgress && !xrayProgress && !radarProgress && (
+      {!isStreaming && !mathAuditProgress && !toyReproProgress && !xrayProgress && !radarProgress && !paperDiffProgress && !researchGapsProgress && !preprintUpgradeProgress && !readingQueueProgress && (
         <div class="prism-msg-actions">
           <div class="prism-msg-actions-left">
             <BranchSwitcher
@@ -3116,8 +3881,21 @@ function MessageBubbleImpl({
                 <StarIcon size={13} filled={Boolean(node.pinned)} />
               </button>
             )}
+            {node.pinned && onSaveNodeToMemory && (
+              <button
+                type="button"
+                class="prism-pin-memory-chip"
+                disabled={disabledActions}
+                title={t("memory.saveToMemoryTooltip")}
+                onClick={() => onSaveNodeToMemory(node)}
+              >
+                <BookmarkIcon size={10} />
+                <span>{t("memory.saveToMemoryShort")}</span>
+              </button>
+            )}
             {content &&
-              (onSaveReplyAsNote ||
+              (onSaveNodeToMemory ||
+                onSaveReplyAsNote ||
                 onExportReplyDocx ||
                 onExportReplyMarkdown ||
                 onCopyAcademicFormat) && (
@@ -3289,8 +4067,29 @@ function MessageBubbleImpl({
                       </div>
                     )}
 
-                    {(onSaveReplyAsNote || onExportReplyDocx || onExportReplyMarkdown) && (
+                    {(onSaveNodeToMemory ||
+                      onSaveReplyAsNote ||
+                      onExportReplyDocx ||
+                      onExportReplyMarkdown) && (
                       <div class="prism-more-sep" role="separator" />
+                    )}
+
+                    {onSaveNodeToMemory && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="prism-more-item"
+                        onMouseEnter={() => {
+                          if (moreMenuCoords.submenuSide !== "inline") setActiveSubmenu(null);
+                        }}
+                        onClick={() => {
+                          closeMoreMenu();
+                          onSaveNodeToMemory(node);
+                        }}
+                      >
+                        <BookmarkIcon size={13} class="prism-more-item-icon" />
+                        <span class="prism-more-item-label">{t("memory.saveToMemoryBtn")}</span>
+                      </button>
                     )}
 
                     {onSaveReplyAsNote && (
@@ -3593,6 +4392,10 @@ function areMessageBubblePropsEqual(
     prev.onReconnectMcpOAuth !== next.onReconnectMcpOAuth ||
     prev.onCancelMcpOAuth !== next.onCancelMcpOAuth ||
     prev.onTogglePinNode !== next.onTogglePinNode ||
+    prev.onSaveNodeToMemory !== next.onSaveNodeToMemory ||
+    prev.onSaveRadarToMemory !== next.onSaveRadarToMemory ||
+    prev.onSaveResearchGapsToMemory !== next.onSaveResearchGapsToMemory ||
+    prev.onSaveMathAuditToMemory !== next.onSaveMathAuditToMemory ||
     prev.onJumpToNode !== next.onJumpToNode ||
     prev.xrayProgress !== next.xrayProgress ||
     prev.xrayPrivacyBlocked !== next.xrayPrivacyBlocked ||
@@ -3603,6 +4406,7 @@ function areMessageBubblePropsEqual(
     prev.onSimulateXRayInPython !== next.onSimulateXRayInPython ||
     prev.onLaunchToyReproFromXRay !== next.onLaunchToyReproFromXRay ||
     prev.onLaunchCodeBridgeFromXRay !== next.onLaunchCodeBridgeFromXRay ||
+    prev.onLaunchReadingPathFromXRay !== next.onLaunchReadingPathFromXRay ||
     prev.mathAuditProgress !== next.mathAuditProgress ||
     prev.mathAuditPrivacyBlocked !== next.mathAuditPrivacyBlocked ||
     prev.onCancelMathAudit !== next.onCancelMathAudit ||
@@ -3632,7 +4436,54 @@ function areMessageBubblePropsEqual(
     prev.onRetryDeepResearchWithLocal !== next.onRetryDeepResearchWithLocal ||
     prev.onDeepResearchProposeImport !== next.onDeepResearchProposeImport ||
     prev.onDeepResearchExport !== next.onDeepResearchExport ||
-    prev.onDeepResearchSendToCanvas !== next.onDeepResearchSendToCanvas
+    prev.onDeepResearchSendToCanvas !== next.onDeepResearchSendToCanvas ||
+    prev.paperDiffProgress !== next.paperDiffProgress ||
+    prev.paperDiffPrivacyBlocked !== next.paperDiffPrivacyBlocked ||
+    prev.onCancelPaperDiff !== next.onCancelPaperDiff ||
+    prev.onRetryPaperDiffWithLocal !== next.onRetryPaperDiffWithLocal ||
+    prev.onSwapPaperDiff !== next.onSwapPaperDiff ||
+    prev.onSendPaperDiffToCanvas !== next.onSendPaperDiffToCanvas ||
+    prev.onAskPaperDiffFollowUp !== next.onAskPaperDiffFollowUp ||
+    prev.researchGapsProgress !== next.researchGapsProgress ||
+    prev.researchGapsPrivacyBlocked !== next.researchGapsPrivacyBlocked ||
+    prev.researchGapsDrafting !== next.researchGapsDrafting ||
+    prev.researchGapsDraftError !== next.researchGapsDraftError ||
+    prev.onCancelResearchGaps !== next.onCancelResearchGaps ||
+    prev.onRetryResearchGapsWithLocal !== next.onRetryResearchGapsWithLocal ||
+    prev.onDraftResearchGapsProposal !== next.onDraftResearchGapsProposal ||
+    prev.onExportResearchGaps !== next.onExportResearchGaps ||
+    prev.onSendResearchGapsToCanvas !== next.onSendResearchGapsToCanvas ||
+    prev.onAskResearchGapsFollowUp !== next.onAskResearchGapsFollowUp ||
+    prev.onLaunchResearchGapsFromRadar !== next.onLaunchResearchGapsFromRadar ||
+    prev.preprintUpgradeProgress !== next.preprintUpgradeProgress ||
+    prev.preprintUpgradeProposing !== next.preprintUpgradeProposing ||
+    prev.preprintUpgradeProposeError !== next.preprintUpgradeProposeError ||
+    prev.onCancelPreprintUpgrade !== next.onCancelPreprintUpgrade ||
+    prev.onProposePreprintUpgrades !== next.onProposePreprintUpgrades ||
+    prev.readingQueueProgress !== next.readingQueueProgress ||
+    prev.readingQueueBriefGeneratingByKey !== next.readingQueueBriefGeneratingByKey ||
+    prev.readingQueueBriefErrorByKey !== next.readingQueueBriefErrorByKey ||
+    prev.onCancelReadingQueue !== next.onCancelReadingQueue ||
+    prev.onGenerateReadingQueueBrief !== next.onGenerateReadingQueueBrief ||
+    prev.onStartGuidedSkimFromQueue !== next.onStartGuidedSkimFromQueue ||
+    prev.guidedReadProgress !== next.guidedReadProgress ||
+    prev.guidedReadPrivacyBlocked !== next.guidedReadPrivacyBlocked ||
+    prev.guidedReadProposingHighlights !== next.guidedReadProposingHighlights ||
+    prev.guidedReadProposeError !== next.guidedReadProposeError ||
+    prev.onCancelGuidedRead !== next.onCancelGuidedRead ||
+    prev.onRetryGuidedReadWithLocal !== next.onRetryGuidedReadWithLocal ||
+    prev.onProposeGuidedReadHighlights !== next.onProposeGuidedReadHighlights ||
+    prev.readingPathProgress !== next.readingPathProgress ||
+    prev.readingPathPrivacyBlocked !== next.readingPathPrivacyBlocked ||
+    prev.readingPathProposingImport !== next.readingPathProposingImport ||
+    prev.readingPathProposeImportError !== next.readingPathProposeImportError ||
+    prev.readingPathBriefLoadingByKey !== next.readingPathBriefLoadingByKey ||
+    prev.readingPathBriefErrorByKey !== next.readingPathBriefErrorByKey ||
+    prev.onCancelReadingPath !== next.onCancelReadingPath ||
+    prev.onRetryReadingPathWithLocal !== next.onRetryReadingPathWithLocal ||
+    prev.onProposeReadingPathImport !== next.onProposeReadingPathImport ||
+    prev.onOpenReadingPathBrief !== next.onOpenReadingPathBrief ||
+    prev.onSendReadingPathToCanvas !== next.onSendReadingPathToCanvas
   ) {
     return false;
   }

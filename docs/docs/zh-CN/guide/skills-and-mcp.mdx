@@ -52,7 +52,7 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/sort-collections` | Sort Papers into Collections（智能归入分类文件夹） | 结合理由推荐最匹配的现有 Zotero 分类，并生成分类调整审批卡片 |
 | `/tidy-up` | Audit & Clean Metadata/Tags（元数据与标签体检清理） | 核查缺失的 DOI、期刊/会议、摘要、杂乱标签与未归档条目（严格保留 `Extra` 中的 Better BibTeX `Citation Key:` 与 `tex.*` 字段） |
 
-### 科研发现与极速通道（2 项技能 + 11 项内置工具指令）
+### 科研发现与极速通道（2 项技能 + 17 项内置工具指令）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online（在线发现相关研究） | 检索开放学术数据库中的相关/奠基性文献，与 Zotero 现有库自动去重并提供一键开放获取导入 |
@@ -68,9 +68,15 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/canvas` | 空间研究白板（Research Canvas）*（内置工具指令）* | 打开 60fps 无限二维白板，编排文献、PDF 实时引文、图表截图、KaTeX 便签、语义箭头、AI 自动聚类与 Obsidian `.canvas` 白板（[研究白板指南](./research-canvas)） |
 | `/deep-research` | 混合自主深度调研 *（内置工具指令）* | 启动透明的「规划 → 检索 → 综合」流程，融合 Zotero 文献库、OpenAlex 与 arXiv 生成结构化文献综述、方法对比或基金简报（[深度调研指南](./deep-research)） |
 | `/bilingual-read` | 页同步双语 PDF 阅读伴侣 *（内置工具指令）* | 打开默认零 AI Token 消耗的页同步双语 PDF 翻译工作区，支持几何感知分段、KaTeX 公式保护与点击段落回跳 PDF（[双语阅读指南](./bilingual-read)） |
+| `/diff` | 可视化论文差异对比与增量精读 *（内置工具指令）* | 对比 2 篇论文（基准 A 与目标 B）的方法架构、KaTeX 公式演变、公平复现基线、量化收益与局限，附带双 `[A · p. N]` / `[B · p. M]` PDF 跳转锚点（[论文差异对比指南](./paper-diff)） |
+| `/research-gaps` | 研究空白与新颖性发现 *（内置工具指令）* | 跨 2–30 篇论文挖掘逐字局限，对照较新论文与本地库近邻区分 `仍未解决`、`部分解决` 与 `已被解决`，并起草候选假设与基金/论文研究动机（[研究空白发现指南](./research-gaps)） |
+| `/upgrade-preprints` | 预印本 → 正式发表版本升级检测 *（内置工具指令）* | 零 LLM 调用核查 1–50 篇 arXiv/bioRxiv/medRxiv/SSRN 预印本，通过 Crossref、OpenAlex 与 Semantic Scholar 匹配正式发表版本，附带重复条目预警及原子化 `预览 → 审批 → 执行` + 撤销升级（[预印本升级与阅读队列指南](./library-hygiene)） |
+| `/reading-queue` | 智能阅读队列 *（内置工具指令）* | 零 LLM 调用多信号排序器，结合本地 Tier 1 语义质心契合度、引用增速、发表时效与本地 PDF 阅读时长估算为未读论文智能排序（[预印本升级与阅读队列指南](./library-hygiene)） |
+| `/guide-read` | 论文引导式速读与自动高亮 *（内置工具指令）* | 结合科研人设生成「必读 / 略读 / 跳过」章节路线图，附带经核验的 `[p. N]` 跳转，并通过审批卡片与原子撤销写入 5 色 PDF 高亮（[论文引导速读指南](./guided-read)） |
+| `/reading-path` | 前置知识阅读路径 *（内置工具指令）* | 构建经拓扑排序的 `阶段 1 → 阶段 2 → 阶段 3` 前置知识学习阶梯并匹配 Zotero 文献库，支持行内展开 Prism 速览卡片、一键导入 OA PDF 与研究白板时间线导出（[前置知识阅读路径指南](./reading-path)） |
 
 :::tip 聚焦的 `/` 命令面板
-在聊天输入框或消息编辑框中输入 **`/`** 时，弹窗**仅展示已启用的科研技能（Skills）与外部 MCP 服务器**，保持菜单清爽专注。内置工作台与特色工具（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`）仍可通过顶部 **`工作台 ▾`**、上下文栏胶囊、**`⌘K` / `Ctrl+K`** 命令面板、文献库右键 **`Prism Actions ▸`** 或手动输入指令直接调用。
+在聊天输入框或消息编辑框中输入 **`/`** 时，弹窗**仅展示已启用的科研技能（Skills）与外部 MCP 服务器**，保持菜单清爽专注。内置工作台与特色工具（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`、`/diff`、`/research-gaps`、`/upgrade-preprints`、`/reading-queue`、`/guide-read`、`/reading-path`）仍可通过顶部 **`工作台 ▾`**、上下文栏胶囊、**`⌘K` / `Ctrl+K`** 命令面板、文献库右键 **`Prism Actions ▸`** 或手动输入指令直接调用。
 :::
 
 ## 2. 编写、编辑与备份自定义 `SKILL.md` 技能文件

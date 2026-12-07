@@ -1,0 +1,91 @@
+---
+title: Preprint Venue Upgrades & Smart Reading Queue
+description: Upgrade arXiv/bioRxiv/medRxiv/SSRN preprints to verified peer-reviewed venues with zero LLM calls and atomic Undo (/upgrade-preprints), and prioritize unread collections locally with Tier 1 Semantic Centroids, citation velocity, and PDF reading-time estimates (/reading-queue).
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Preprint Venue Upgrades (`/upgrade-preprints`) & Smart Reading Queue (`/reading-queue`)
+
+Academic Zotero libraries naturally accumulate two persistent hygiene challenges:
+
+1. **Outdated Preprints & Duplicate Versions:** Dozens of arXiv, bioRxiv, medRxiv, or SSRN preprints have since been published at top conferences or journals—leaving stale citations, missing DOIs/venues, or duplicate preprint + published entries with split PDF highlights.
+2. **Bloated "To Read" Collections:** Dozens of unread PDFs accumulate with no clear signal on which paper matches your current research focus, carries high citation velocity, or fits into a 6-minute skim window.
+
+Prism solves both **with zero LLM calls required** while enforcing fail-closed **Local-Only Privacy Guardrails** and atomic **Preview → Approve → Commit + Undo** Zotero transactions.
+
+---
+
+## 1. Preprint → Published Venue Upgrade Detector (`/upgrade-preprints`)
+
+<DocScreenshot
+  name="upgrade-preprints"
+  title="Prism — Preprint → Published Venue Upgrade Detector (/upgrade-preprints)"
+  caption="Preprint Venue Upgrades card scanning 14 papers in a Federated Learning collection with zero LLM calls, showing 3 verified arXiv-to-IEEE venue upgrades with DOIs, 100% OpenAlex match pills, expandable Field diff tables, and a single Review & Apply (3) via Approval Card button."
+/>
+
+### Four Ways to Launch (Zero LLM Required)
+
+1. **Zotero Collection Right-Click:** Right-click any Zotero collection (including nested subcollections) → **`Check Published Venues for Preprints in Prism`**.
+2. **Zotero Library Right-Click (`1–50` items):** Select `1–50` items in Zotero → right-click → **`Prism Actions ▸ Check Published Venues for Preprints`**.
+3. **Chat Slash Command:** Type **`/upgrade-preprints`** with `@collection` or `@Paper` mentions (or run directly on your current Library selection / active collection / open paper).
+4. **Command Palette (`⌘K` / `Ctrl+K`):** Search **Preprint → Published Venue Upgrade Detector**.
+
+### Strict Deterministic Verification (Zero False Positives)
+
+For every eligible preprint (`arXiv`, `bioRxiv`, `medRxiv`, `SSRN`, `ChemRxiv`, `Research Square`, `OSF Preprints`, `OpenReview`, or `preprint` item types), Prism queries four zero-key public scholarly registries—**Crossref** (including `relation["is-preprint-of"]` links), **OpenAlex** (scanning all published `locations[]`, including DOI-less ML conferences such as **ICLR, NeurIPS, ICML & OpenReview-hosted proceedings**), **Semantic Scholar**, and the official **arXiv Atom API** (`<arxiv:doi>` & `<arxiv:journal_ref>`)—in parallel and enforces strict deterministic checks before proposing any upgrade:
+
+- **Title Similarity `>= 0.90`:** Combines normalized character trigram Dice and token Jaccard similarity, ignoring minor punctuation/colon/hyphen differences while rejecting loosely related titles.
+- **Author Surname Overlap:** Verifies normalized author surnames (requiring first-author match or `>= 50%` surname overlap on multi-author papers) so same-title coincidences by different authors are rejected.
+- **Year Sanity & Non-Preprint Check:** Rejects preprint-to-preprint self-matches (`CoRR`, `arXiv`, `bioRxiv`, `SSRN`) and anachronistic years predating the preprint.
+- **Non-Destructive Field Diffs:** Upgrades `itemType` (`preprint` → `conferencePaper` / `journalArticle`), fills `proceedingsTitle` or `publicationTitle`, `DOI`, `date`, `url` (upgrading preprint links to canonical proceedings/publisher pages), `pages`, `volume`, `issue`, and `publisher`, and preserves original `arXiv: ...` provenance inside Zotero's **`Extra`** field so Better BibTeX history remains intact.
+
+### Duplicate Published Item Warnings & Atomic Undo
+
+- **Duplicate Detection:** Before upgrading, Prism scans your local Zotero library for any existing non-preprint item matching the published DOI or title (`>= 0.92`). When a duplicate is found, Prism leaves that row **unchecked by default** and surfaces an amber warning showing the existing item's attachment and annotation counts plus a 1-click **`Inspect Existing Published Item`** button so you can consolidate without losing PDF highlights.
+- **One Atomic Approval Card (+ Undo):** Click **`Review & Apply (N) via Approval Card`** to attach a single unified **`Preview → Approve → Commit`** card below the report. All updates commit inside `Zotero.DB.executeTransaction`, preserve every child PDF attachment, highlight, note, and tag, and revert completely on 1-click **`Undo`**.
+- **OA Camera-Ready PDF Link:** Whenever OpenAlex or Semantic Scholar reports an open-access camera-ready PDF, Prism surfaces an **`OA PDF`** link pill directly on the upgrade row.
+
+---
+
+## 2. Smart Reading Queue ("What Should I Read Next?" — `/reading-queue`)
+
+<DocScreenshot
+  name="reading-queue"
+  title="Prism — Smart Reading Queue (/reading-queue)"
+  caption="Smart Reading Queue triggered via /reading-queue on a Federated Learning collection, displaying Tier 1 Centroid, Zero LLM, and Citation Velocity badges, clickable KPI cards, the 4-dot Signal Legend (Semantic · Unread · Citation · Recency), highlighted #1 top pick with in-collection citation links and citations/yr chips, estimated reading times, and one-click row actions."
+/>
+
+### Four Ways to Launch (Zero LLM Required by Default)
+
+1. **Zotero Collection Right-Click:** Right-click any Zotero collection → **`Prioritize Reading Queue in Prism`**.
+2. **Zotero Library Right-Click:** Select `2–60` papers → right-click → **`Prism Actions ▸ Prioritize Reading Queue (/reading-queue)`**.
+3. **Chat Slash Command:** Type **`/reading-queue`** with `@collection` or `@Paper` mentions (or run directly on your active collection / Library selection).
+4. **Command Palette (`⌘K` / `Ctrl+K`):** Search **Smart Reading Queue**.
+
+### Transparent Multi-Signal Scoring (`0–100`)
+
+Every paper in the collection is ranked transparently using four additive signals visible as a color-coded bar and hover breakdown on every card:
+
+| Signal | Max Points | How It Works |
+| :--- | :---: | :--- |
+| **Collection Semantic Centroid Fit** | **38** | Computes an L2-normalized **Tier 1 Semantic Centroid** over your collection (giving `1.5×` weight to already-annotated papers so unread papers matching your reading focus float up). Automatically falls back to a 100% local TF-IDF lexical centroid when Tier 1 embeddings are not built yet. |
+| **Unread & Un-Annotated Priority** | **22** | Strongly prioritizes papers with `0` PDF annotations/highlights and no `read`/`done` tag (`22 pts`), with moderate boost for lightly skimmed papers (`1–2` annotations). |
+| **Citation Centrality & Velocity** | **24** | Combines **in-collection citation links** (computed from OpenAlex `referenced_works` within your folder, e.g. `9 citation links in collection`) with zero-key **OpenAlex citation velocity** (`citations / year` for public DOIs and arXiv IDs, strictly skipped for protected items). |
+| **Recency & Quick-Win Readability** | **16** | Rewards recent publication years and concise skim-friendly papers derived from **local PDF page & word counts** (`~6m skim / ~24m deep · 9p`). |
+
+### Interactive Queue Controls & Row Actions
+
+- **Clickable KPI Scoreboard, Signal Legend & Filter Bar:** Toggle **`Unread`**, **`Quick (≤8m)`**, **`High Impact`**, or **`All`**, read the 4-dot **Signal Legend** (`Semantic · Unread · Citation · Recency`) beside the bar, and switch sorting between **`Priority`**, **`Fastest`**, and **`Newest`**.
+- **Explainable Reason Chips:** Every row explains *why* it ranked there (e.g., `Unread · 0 highlights`, `Strong semantic centroid fit (0.61)`, `9 citation links in collection`, `145 cites/yr`, `Quick skim (~4m)`).
+- **Three One-Click Row Actions:**
+  - **`Open in Reader` / `Open in Library`:** Opens PDFs directly in Zotero Reader, or cleanly selects metadata-only entries in Zotero's Library Pane.
+  - **`Generate Prism Brief`:** Generates (or displays cached) structured **Prism Brief** takeaway inline on the queue card (honoring Privacy Guardrails and your `fast` routed model).
+  - **`Guided Skim (/guide-read)`:** Launches the [Guided Paper Skim & Auto-Highlight Roadmap](./guided-read) directly on that paper, sized to its estimated skim time, with 5 color-coded PDF-verified highlights ready to apply via Approval Card + Undo.
+
+---
+
+## 3. Fail-Closed Privacy Guardrail & Cross-Device Sync
+
+- **Never Leaks Protected Items or Unpublished Drafts:** Before any external Crossref, OpenAlex, or Semantic Scholar HTTP call, Prism evaluates every item fail-closed against your [Local-Only Privacy Guardrail](./privacy-and-sync) rules (protected tags and collections, including nested subcollections) and strictly excludes **unpublished drafts without public identifiers** (no DOI, no arXiv ID, no public preprint URL). Excluded counts are shown transparently on the card.
+- **Persistent & Sync-Safe:** Both `PreprintUpgradeCard` and `ReadingQueueCard` reports persist in `PaperChatStore`, sync conflict-free across devices via Zotero Sync, appear in the Chat Outline, support Markdown export, and can be regenerated cleanly into sibling branches even without an AI provider configured.

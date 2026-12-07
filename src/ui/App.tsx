@@ -116,8 +116,10 @@ import {
 } from "../core/starterPrompts";
 import { formatSpendUsd } from "../core/spendTracker";
 import {
+  clampAutoCompactThresholdPct,
   clampFontSize,
   clampUiFontSize,
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
   formatCompactModelName,
   isLocalEndpointUrl,
   resolveEffectiveContextTokens,
@@ -182,6 +184,22 @@ import {
   type MathTableAuditReport,
   type MentionCandidate,
   type PaperChatStore,
+  type PaperDiffPayload,
+  type PaperDiffPrivacyBlocked,
+  type PaperDiffProgressPhase,
+  type PreprintUpgradeProgressPhase,
+  type ReadingQueueItem,
+  type GuidedReadPrivacyBlocked,
+  type GuidedReadProgressPhase,
+  type ReadingPathPayload,
+  type ReadingPathPrivacyBlocked,
+  type ReadingPathProgressPhase,
+  type ReadingPathStep,
+  type ReadingQueueProgressPhase,
+  type ResearchGapsExportFormat,
+  type ResearchGapsPayload,
+  type ResearchGapsPrivacyBlocked,
+  type ResearchGapsProgressPhase,
   type PaperTriageOptions,
   type PaperTriagePreflightPayload,
   type PaperTriageProgress,
@@ -193,6 +211,9 @@ import {
   type ReadingContextSnapshot,
   type ReasoningEffort,
   type ResearchCanvasSeedPayload,
+  type CollectionMemoryDraftInput,
+  type CollectionMemoryExportFormat,
+  type CollectionMemoryStore,
   type ResearchPersonaConfig,
   type SendWhileStreamingMode,
   type SettingsTabId,
@@ -233,6 +254,16 @@ import {
 } from "../core/uiHelpers";
 import { BILINGUAL_TARGET_LANGUAGES } from "../core/bilingualReader";
 import {
+  buildMemoryDraftFromChatNode,
+  buildMemoryDraftsFromContradictionRadar,
+  buildMemoryDraftsFromMathAudit,
+  buildMemoryDraftsFromResearchGaps,
+  createEmptyCollectionMemoryStore,
+  resolveActiveCollectionMemoryIndicator,
+} from "../core/collectionMemory";
+import { buildPaperDiffCanvasSeed } from "../core/paperDiff";
+import { buildResearchGapsCanvasSeed } from "../core/researchGaps";
+import {
   buildCodeRepoPanelNodeId,
   CODE_REPO_PANEL_SESSION_ID,
   findLatestCodeBridgeReportInStore,
@@ -241,6 +272,7 @@ import {
   parseCodeRepoPanelPaperKey,
   pruneEmptyAssistantNode,
   saveCachedCodeRepoReport,
+  shouldAutoStartCodeRepoAnalysis,
   toggleSidebarWorkspaceMode,
   type SidebarWorkspaceMode,
 } from "../core/sidebarWorkspace";
@@ -249,6 +281,7 @@ import { BilingualReaderPanel } from "./components/BilingualReaderPanel";
 import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { CodeRepoPanel } from "./components/CodeRepoPanel";
+import { CollectionMemoryDrawer } from "./components/CollectionMemoryDrawer";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import {
   DeepResearchModal,
@@ -267,6 +300,7 @@ import { exportSvgElementToDataUrl } from "./components/DiagramRenderer";
 import {
   ArrowDownIcon,
   BenchmarkIcon,
+  BookmarkIcon,
   CanvasIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -291,6 +325,7 @@ import {
   PresentationIcon,
   PrismIcon,
   QueueIcon,
+  RouteIcon,
   SearchIcon,
   SendIcon,
   SettingsIcon,
@@ -300,6 +335,7 @@ import {
   StopIcon,
   StudiosGridIcon,
   TableIcon,
+  CompassGapIcon,
   TrashIcon,
   ZapIcon,
 } from "./components/Icons";
@@ -428,12 +464,22 @@ export function App(): JSX.Element {
   const [maxContextTokens, setMaxContextTokens] = useState<number>(0);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [autoCompactThresholdPct, setAutoCompactThresholdPct] = useState<number>(
+    DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  );
   const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
     DEFAULT_SEND_WHILE_STREAMING_MODE,
   );
   const [researchPersona, setResearchPersona] = useState<ResearchPersonaConfig>(
     DEFAULT_RESEARCH_PERSONA,
   );
+  const [collectionMemory, setCollectionMemory] = useState<CollectionMemoryStore>(() =>
+    createEmptyCollectionMemoryStore(0),
+  );
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState<boolean>(false);
+  const [memoryDrawerInitialColKey, setMemoryDrawerInitialColKey] = useState<string | null>(null);
+  const [memoryDrawerInitialDrafts, setMemoryDrawerInitialDrafts] =
+    useState<CollectionMemoryDraftInput[] | null>(null);
   const [libraryCollections, setLibraryCollections] = useState<LibraryCollectionOption[]>([]);
   const [uiLocale, setUiLocale] = useState<UiLocalePreference>("auto");
   const [zoteroLocale, setZoteroLocale] = useState<string>("en-US");
@@ -607,6 +653,188 @@ export function App(): JSX.Element {
     repoUrl?: string;
     focusHint?: string;
   } | null>(null);
+  const [paperDiffProgressByNode, setPaperDiffProgressByNode] = useState<
+    Record<string, { requestId: string; phase: PaperDiffProgressPhase; detail?: string }>
+  >({});
+  const [paperDiffPrivacyByNode, setPaperDiffPrivacyByNode] = useState<
+    Record<string, PaperDiffPrivacyBlocked>
+  >({});
+  const [pendingPaperDiffLaunch, setPendingPaperDiffLaunch] = useState<{
+    baseItemKey: string;
+    targetItemKey: string;
+    baseLibraryID?: number;
+    targetLibraryID?: number;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null>(null);
+  const [researchGapsProgressByNode, setResearchGapsProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: ResearchGapsProgressPhase;
+        completed?: number;
+        total?: number;
+        detail?: string;
+      }
+    >
+  >({});
+  const [researchGapsPrivacyByNode, setResearchGapsPrivacyByNode] = useState<
+    Record<string, ResearchGapsPrivacyBlocked>
+  >({});
+  const [researchGapsDraftingByNode, setResearchGapsDraftingByNode] = useState<
+    Record<string, boolean>
+  >({});
+  const [researchGapsDraftErrorByNode, setResearchGapsDraftErrorByNode] = useState<
+    Record<string, string | null>
+  >({});
+  const [pendingResearchGapsLaunch, setPendingResearchGapsLaunch] = useState<{
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: ContradictionRadarMatrixHint[];
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null>(null);
+  const [preprintUpgradeProgressByNode, setPreprintUpgradeProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: PreprintUpgradeProgressPhase;
+        completed?: number;
+        total?: number;
+        detail?: string;
+      }
+    >
+  >({});
+  const [preprintUpgradeProposingByNode, setPreprintUpgradeProposingByNode] = useState<
+    Record<string, boolean>
+  >({});
+  const [preprintUpgradeProposeErrorByNode, setPreprintUpgradeProposeErrorByNode] = useState<
+    Record<string, string | null>
+  >({});
+  const [pendingPreprintUpgradeLaunch, setPendingPreprintUpgradeLaunch] = useState<{
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null>(null);
+  const [readingQueueProgressByNode, setReadingQueueProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: ReadingQueueProgressPhase;
+        completed?: number;
+        total?: number;
+        detail?: string;
+      }
+    >
+  >({});
+  const [readingQueueBriefGenByNodeItem, setReadingQueueBriefGenByNodeItem] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
+  const [readingQueueBriefErrByNodeItem, setReadingQueueBriefErrByNodeItem] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [pendingReadingQueueLaunch, setPendingReadingQueueLaunch] = useState<{
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null>(null);
+  const [guidedReadProgressByNode, setGuidedReadProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: GuidedReadProgressPhase;
+        detail?: string;
+      }
+    >
+  >({});
+  const [guidedReadPrivacyByNode, setGuidedReadPrivacyByNode] = useState<
+    Record<string, GuidedReadPrivacyBlocked>
+  >({});
+  const [guidedReadProposingByNode, setGuidedReadProposingByNode] = useState<
+    Record<string, boolean>
+  >({});
+  const [guidedReadProposeErrorByNode, setGuidedReadProposeErrorByNode] = useState<
+    Record<string, string>
+  >({});
+  const guidedReadRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+      }
+    >
+  >({});
+  const [pendingGuidedReadLaunch, setPendingGuidedReadLaunch] = useState<{
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions?: AttachedMentionContext[];
+  } | null>(null);
+  const [readingPathProgressByNode, setReadingPathProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: ReadingPathProgressPhase;
+        detail?: string;
+      }
+    >
+  >({});
+  const [readingPathPrivacyByNode, setReadingPathPrivacyByNode] = useState<
+    Record<string, ReadingPathPrivacyBlocked>
+  >({});
+  const [readingPathProposingByNode, setReadingPathProposingByNode] = useState<
+    Record<string, boolean>
+  >({});
+  const [readingPathProposeErrorByNode, setReadingPathProposeErrorByNode] = useState<
+    Record<string, string>
+  >({});
+  const [readingPathBriefLoadingByNodeItem, setReadingPathBriefLoadingByNodeItem] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
+  const [readingPathBriefErrorByNodeItem, setReadingPathBriefErrorByNodeItem] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const readingPathRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKey?: string;
+        libraryID?: number;
+        focusHint?: string;
+      }
+    >
+  >({});
+  const [pendingReadingPathLaunch, setPendingReadingPathLaunch] = useState<{
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions?: AttachedMentionContext[];
+  } | null>(null);
   const [deepResearchModalOpen, setDeepResearchModalOpen] = useState(false);
   const [deepResearchPreset, setDeepResearchPreset] = useState<DeepResearchLauncherPreset | null>(
     null,
@@ -672,6 +900,38 @@ export function App(): JSX.Element {
         itemKey?: string;
         libraryID?: number;
         focusHint?: string;
+      }
+    >
+  >({});
+  const paperDiffRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        baseItemKey: string;
+        targetItemKey: string;
+        baseLibraryID?: number;
+        targetLibraryID?: number;
+        focusHint?: string;
+        autoOrderByYear?: boolean;
+      }
+    >
+  >({});
+  const researchGapsRetryMetaRef = useRef<
+    Record<
+      string,
+      {
+        storeKey: string;
+        sessionId: string;
+        itemKeys?: string[];
+        collectionKey?: string;
+        libraryID?: number;
+        focusQuery?: string;
+        sourceLabel?: string;
+        matrixHints?: ContradictionRadarMatrixHint[];
+        overrideProviderId?: string;
+        overrideModel?: string;
       }
     >
   >({});
@@ -1447,11 +1707,17 @@ export function App(): JSX.Element {
           setMaxContextTokens(data.maxContextTokens);
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          if (typeof data.autoCompactThresholdPct === "number") {
+            setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
+          }
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
           }
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
+          }
+          if (data.collectionMemory) {
+            setCollectionMemory(data.collectionMemory);
           }
           if (data.libraryCollections) {
             setLibraryCollections(data.libraryCollections);
@@ -1510,6 +1776,9 @@ export function App(): JSX.Element {
           setShowCostEstimates(Boolean(data.showCostEstimates));
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
+          }
+          if (typeof data.autoCompactThresholdPct === "number") {
+            setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
           }
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
@@ -2520,6 +2789,957 @@ export function App(): JSX.Element {
             repoUrl: data.repoUrl,
             focusHint: data.focusHint,
           });
+          break;
+        }
+        case "host:runPaperDiffPreset": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingPaperDiffLaunch({
+            baseItemKey: data.baseItemKey,
+            targetItemKey: data.targetItemKey,
+            baseLibraryID: data.baseLibraryID,
+            targetLibraryID: data.targetLibraryID,
+            focusHint: data.focusHint,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+          });
+          break;
+        }
+        case "host:runResearchGapsPreset": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingResearchGapsLaunch({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            focusQuery: data.focusQuery,
+            sourceLabel: data.sourceLabel,
+            matrixHints: data.matrixHints,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+          });
+          break;
+        }
+        case "host:researchGapsProgress": {
+          setResearchGapsProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              completed: data.completed,
+              total: data.total,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:researchGapsResult": {
+          setResearchGapsProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setResearchGapsPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setResearchGapsPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const isCancelled = !data.ok && !data.privacyBlocked && data.error === "Cancelled.";
+              let patchedSess: ChatSession;
+              if (isCancelled) {
+                const prunedRes = pruneEmptyAssistantNode(sess, data.nodeId);
+                patchedSess = prunedRes.session;
+              } else {
+                patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    ...(data.ok && data.payload
+                      ? {
+                          parts: [{ type: "research_gaps_card", payload: data.payload }],
+                          citations: data.citations ?? n.citations,
+                          model: data.modelLabel ?? n.model,
+                          usage: data.usage ?? n.usage,
+                          error: undefined,
+                        }
+                      : data.privacyBlocked
+                        ? { error: undefined }
+                        : {
+                            error: data.error || trRef.current("researchGaps.failedGeneric"),
+                          }),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+              }
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          } else if (data.ok && data.payload) {
+            showTransientNotice(
+              "info",
+              trRef.current("researchGaps.completedBackgroundNotice", {
+                title: data.payload.title,
+              }),
+            );
+          }
+          break;
+        }
+        case "host:researchGapsDraftResult": {
+          setResearchGapsDraftingByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.draft) {
+            setResearchGapsDraftErrorByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.error || trRef.current("researchGaps.draftFailedGeneric"),
+            }));
+          } else {
+            setResearchGapsDraftErrorByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              if (sess?.nodes[data.nodeId]) {
+                const now = Date.now();
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    parts: n.parts.map((part) =>
+                      part.type === "research_gaps_card"
+                        ? {
+                            type: "research_gaps_card" as const,
+                            payload: {
+                              ...part.payload,
+                              proposalDraft: data.draft,
+                              updatedAt: now,
+                            },
+                          }
+                        : part,
+                    ),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:researchGapsExportResult": {
+          if (!data.cancelled) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:runPreprintUpgradePreset": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingPreprintUpgradeLaunch({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            sourceLabel: data.sourceLabel,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+          });
+          break;
+        }
+        case "host:preprintUpgradeProgress": {
+          setPreprintUpgradeProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              completed: data.completed,
+              total: data.total,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:preprintUpgradeResult": {
+          setPreprintUpgradeProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const isCancelled = !data.ok && data.error === "Cancelled.";
+              const patchedSess = isCancelled
+                ? pruneEmptyAssistantNode(sess, data.nodeId).session
+                : updateNode(
+                    sess,
+                    data.nodeId,
+                    (n) => ({
+                      ...n,
+                      ...(data.ok && data.payload
+                        ? {
+                            parts: [{ type: "preprint_upgrade_card", payload: data.payload }],
+                            error: undefined,
+                          }
+                        : {
+                            error: data.error || trRef.current("hygiene.preprintFailedGeneric"),
+                          }),
+                      updatedAt: now,
+                    }),
+                    true,
+                  );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          } else if (data.ok && data.payload) {
+            showTransientNotice(
+              "info",
+              trRef.current("hygiene.completedBackgroundNotice", {
+                title: data.payload.title,
+              }),
+            );
+          }
+          break;
+        }
+        case "host:preprintUpgradeProposed": {
+          setPreprintUpgradeProposingByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.proposal) {
+            setPreprintUpgradeProposeErrorByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.error || trRef.current("hygiene.proposeFailedGeneric"),
+            }));
+          } else {
+            setPreprintUpgradeProposeErrorByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              const existingNode = sess?.nodes[data.nodeId];
+              if (sess && existingNode) {
+                const now = Date.now();
+                const existingIds = new Set((existingNode.proposals ?? []).map((p) => p.id));
+                const nextProposals = existingIds.has(data.proposal.id)
+                  ? existingNode.proposals ?? []
+                  : [...(existingNode.proposals ?? []), data.proposal];
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({ ...n, proposals: nextProposals, updatedAt: now }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:runReadingQueuePreset": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingReadingQueueLaunch({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            sourceLabel: data.sourceLabel,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions ?? [],
+          });
+          break;
+        }
+        case "host:readingQueueProgress": {
+          setReadingQueueProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              completed: data.completed,
+              total: data.total,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:readingQueueResult": {
+          setReadingQueueProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const isCancelled = !data.ok && data.error === "Cancelled.";
+              const patchedSess = isCancelled
+                ? pruneEmptyAssistantNode(sess, data.nodeId).session
+                : updateNode(
+                    sess,
+                    data.nodeId,
+                    (n) => ({
+                      ...n,
+                      ...(data.ok && data.payload
+                        ? {
+                            parts: [{ type: "reading_queue_card", payload: data.payload }],
+                            error: undefined,
+                          }
+                        : {
+                            error: data.error || trRef.current("hygiene.queueFailedGeneric"),
+                          }),
+                      updatedAt: now,
+                    }),
+                    true,
+                  );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          } else if (data.ok && data.payload) {
+            showTransientNotice(
+              "info",
+              trRef.current("hygiene.completedBackgroundNotice", {
+                title: data.payload.title,
+              }),
+            );
+          }
+          break;
+        }
+        case "host:readingQueueBriefResult": {
+          setReadingQueueBriefGenByNodeItem((prev) => {
+            const nodeMap = prev[data.nodeId];
+            if (!nodeMap?.[data.itemKey]) return prev;
+            const nextNodeMap = { ...nodeMap };
+            delete nextNodeMap[data.itemKey];
+            return { ...prev, [data.nodeId]: nextNodeMap };
+          });
+          if (!data.ok || !data.briefOneLiner) {
+            setReadingQueueBriefErrByNodeItem((prev) => ({
+              ...prev,
+              [data.nodeId]: {
+                ...(prev[data.nodeId] ?? {}),
+                [data.itemKey]: data.error || trRef.current("hygiene.briefFailedGeneric"),
+              },
+            }));
+          } else {
+            setReadingQueueBriefErrByNodeItem((prev) => {
+              const nodeMap = prev[data.nodeId];
+              if (!nodeMap?.[data.itemKey]) return prev;
+              const nextNodeMap = { ...nodeMap };
+              delete nextNodeMap[data.itemKey];
+              return { ...prev, [data.nodeId]: nextNodeMap };
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              if (sess?.nodes[data.nodeId]) {
+                const now = Date.now();
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    parts: n.parts.map((part) =>
+                      part.type === "reading_queue_card"
+                        ? {
+                            type: "reading_queue_card" as const,
+                            payload: {
+                              ...part.payload,
+                              items: part.payload.items.map((it) =>
+                                it.itemKey === data.itemKey
+                                  ? { ...it, hasBrief: true, briefOneLiner: data.briefOneLiner }
+                                  : it,
+                              ),
+                              updatedAt: now,
+                            },
+                          }
+                        : part,
+                    ),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:runGuidedReadPreset": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingGuidedReadLaunch({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            paperTitle: data.paperTitle,
+            focusHint: data.focusHint,
+            targetStoreKey: data.targetStoreKey,
+            mentions: data.mentions,
+          });
+          break;
+        }
+        case "host:guidedReadProgress": {
+          setGuidedReadProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:guidedReadResult": {
+          setGuidedReadProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setGuidedReadPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setGuidedReadPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            if (sess?.nodes[data.nodeId]) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) => ({
+                  ...n,
+                  ...(data.ok && data.payload
+                    ? {
+                        parts: [{ type: "guided_read_card" as const, payload: data.payload }],
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                      }
+                    : data.privacyBlocked
+                      ? { error: undefined }
+                      : {
+                          error: data.error || trRef.current("guidedRead.failedGeneric"),
+                        }),
+                  updatedAt: now,
+                }),
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          } else if (data.ok && data.payload) {
+            showTransientNotice(
+              "info",
+              trRef.current("guidedRead.completedBackgroundNotice", {
+                title: data.payload.paperTitle,
+              }),
+            );
+          }
+          break;
+        }
+        case "host:guidedReadHighlightsProposed": {
+          setGuidedReadProposingByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.proposal) {
+            setGuidedReadProposeErrorByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.error || trRef.current("guidedRead.proposeFailedGeneric"),
+            }));
+          } else {
+            setGuidedReadProposeErrorByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              if (sess?.nodes[data.nodeId]) {
+                const now = Date.now();
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    proposals: [...(n.proposals ?? []), data.proposal!],
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:launchReadingPath": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPinnedStoreKey(data.targetStoreKey || WORKSPACE_STORE_KEY);
+          setPendingReadingPathLaunch({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            paperTitle: data.paperTitle,
+            focusHint: data.focusHint,
+            targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
+            mentions: data.mentions,
+          });
+          break;
+        }
+        case "host:readingPathProgress": {
+          setReadingPathProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:readingPathResult": {
+          setReadingPathProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setReadingPathPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setReadingPathPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            if (sess?.nodes[data.nodeId]) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) =>
+                  data.ok && data.payload
+                    ? {
+                        ...n,
+                        parts: [{ type: "reading_path_card" as const, payload: data.payload }],
+                        citations: data.citations ?? n.citations,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                        updatedAt: now,
+                      }
+                    : {
+                        ...n,
+                        error: data.privacyBlocked
+                          ? undefined
+                          : data.error || trRef.current("readingPath.failedGeneric"),
+                        updatedAt: now,
+                      },
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          } else if (data.ok && data.payload) {
+            showTransientNotice(
+              "info",
+              trRef.current("readingPath.completedBackgroundNotice", {
+                title: data.payload.targetTitle,
+              }),
+            );
+          }
+          break;
+        }
+        case "host:readingPathImportProposed": {
+          setReadingPathProposingByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (!data.ok || !data.proposal) {
+            setReadingPathProposeErrorByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.error || trRef.current("readingPath.proposeImportFailedGeneric"),
+            }));
+          } else {
+            setReadingPathProposeErrorByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              if (sess?.nodes[data.nodeId]) {
+                const now = Date.now();
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    proposals: [...(n.proposals ?? []), data.proposal!],
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:collectionMemoryUpdated": {
+          setCollectionMemory(data.store);
+          break;
+        }
+        case "host:openCollectionMemory": {
+          setMemoryDrawerInitialColKey(data.collectionKey ?? null);
+          const incomingDrafts =
+            data.drafts && data.drafts.length > 0
+              ? data.drafts
+              : data.draft
+                ? [data.draft]
+                : null;
+          setMemoryDrawerInitialDrafts(incomingDrafts);
+          setMemoryDrawerOpen(true);
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:loadCollectionMemory" });
+          break;
+        }
+        case "host:collectionMemoryActionResult": {
+          if (data.action === "save") {
+            if (data.ok) {
+              showTransientNotice(
+                "info",
+                tr("memory.savedToCollectionToast", {
+                  count: data.savedCount ?? 1,
+                  name: data.collectionName ?? "",
+                }),
+              );
+            } else if (data.message) {
+              showTransientNotice("info", data.message);
+            }
+          } else if (data.action === "export" && data.message) {
+            showTransientNotice(data.ok ? "info" : "err", data.message);
+          }
+          break;
+        }
+        case "host:readingPathBriefResult": {
+          setReadingPathBriefLoadingByNodeItem((prev) => {
+            const nodeMap = prev[data.nodeId];
+            if (!nodeMap || !nodeMap[data.itemKey]) return prev;
+            const nextNode = { ...nodeMap };
+            delete nextNode[data.itemKey];
+            return { ...prev, [data.nodeId]: nextNode };
+          });
+          if (!data.ok) {
+            setReadingPathBriefErrorByNodeItem((prev) => ({
+              ...prev,
+              [data.nodeId]: {
+                ...(prev[data.nodeId] ?? {}),
+                [data.itemKey]: data.error || trRef.current("readingPath.briefFailedGeneric"),
+              },
+            }));
+          } else {
+            setReadingPathBriefErrorByNodeItem((prev) => {
+              const nodeMap = prev[data.nodeId];
+              if (!nodeMap || !nodeMap[data.itemKey]) return prev;
+              const nextNode = { ...nodeMap };
+              delete nextNode[data.itemKey];
+              return { ...prev, [data.nodeId]: nextNode };
+            });
+            if (storeRef.current.paperItemKey === data.storeKey) {
+              const curStore = storeRef.current;
+              const sess = curStore.sessions[data.sessionId];
+              if (sess?.nodes[data.nodeId]) {
+                const now = Date.now();
+                const patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    parts: n.parts.map((part) =>
+                      part.type === "reading_path_card"
+                        ? {
+                            type: "reading_path_card" as const,
+                            payload: {
+                              ...part.payload,
+                              steps: part.payload.steps.map((st) =>
+                                st.itemKey === data.itemKey
+                                  ? {
+                                      ...st,
+                                      hasBrief: true,
+                                      briefOneLiner: data.briefOneLiner ?? st.briefOneLiner,
+                                      briefCoreQuestion:
+                                        data.briefCoreQuestion ?? st.briefCoreQuestion,
+                                      briefKeyMethod: data.briefKeyMethod ?? st.briefKeyMethod,
+                                      briefMainFindings:
+                                        data.briefMainFindings ?? st.briefMainFindings,
+                                    }
+                                  : st,
+                              ),
+                              updatedAt: now,
+                            },
+                          }
+                        : part,
+                    ),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+                const nextStore: PaperChatStore = {
+                  ...curStore,
+                  updatedAt: now,
+                  sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+                };
+                storeRef.current = nextStore;
+                setChatStore(nextStore);
+                persistStore(nextStore, true);
+              }
+            }
+          }
+          break;
+        }
+        case "host:paperDiffProgress": {
+          setPaperDiffProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:paperDiffResult": {
+          setPaperDiffProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setPaperDiffPrivacyByNode((prev) => ({
+              ...prev,
+              [data.nodeId]: data.privacyBlocked!,
+            }));
+          } else {
+            setPaperDiffPrivacyByNode((prev) => {
+              if (!prev[data.nodeId]) return prev;
+              const next = { ...prev };
+              delete next[data.nodeId];
+              return next;
+            });
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            const existingNode = sess?.nodes[data.nodeId];
+            if (sess && existingNode) {
+              const now = Date.now();
+              const isCancelled = !data.ok && !data.privacyBlocked && data.error === "Cancelled.";
+              let patchedSess: ChatSession;
+              if (isCancelled) {
+                const prunedRes = pruneEmptyAssistantNode(sess, data.nodeId);
+                patchedSess = prunedRes.session;
+              } else {
+                patchedSess = updateNode(
+                  sess,
+                  data.nodeId,
+                  (n) => ({
+                    ...n,
+                    ...(data.ok && data.payload
+                      ? {
+                          parts: [{ type: "paper_diff_card", payload: data.payload }],
+                          citations: data.citations ?? n.citations,
+                          model: data.modelLabel ?? n.model,
+                          usage: data.usage ?? n.usage,
+                          error: undefined,
+                        }
+                      : data.privacyBlocked
+                        ? { error: undefined }
+                        : {
+                            error: data.error || trRef.current("paperDiff.failedGeneric"),
+                          }),
+                    updatedAt: now,
+                  }),
+                  true,
+                );
+              }
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: {
+                  ...curStore.sessions,
+                  [data.sessionId]: patchedSess,
+                },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
           break;
         }
         case "host:mathAuditProgress": {
@@ -4821,6 +6041,7 @@ export function App(): JSX.Element {
       overrideProviderId?: string;
       overrideModel?: string;
       localCodeSnippet?: string;
+      autoStart?: boolean;
     }) => {
       setShowStudiosMenu(false);
       setShowProviderMenu(false);
@@ -4845,22 +6066,20 @@ export function App(): JSX.Element {
             )
           : null);
 
-      const normRequested = (opts?.repoUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
-      const normExisting = (existingReport?.repo?.url ?? "").trim().toLowerCase().replace(/\/+$/, "");
-      const needsDifferentRepo = Boolean(
-        normRequested && normExisting && normRequested !== normExisting,
-      );
-
-      const shouldRun = Boolean(
-        opts?.forceRefresh ||
-          opts?.focusHint ||
-          opts?.localCodeSnippet ||
-          opts?.overrideProviderId ||
-          needsDifferentRepo ||
-          (!existingReport &&
-            !entry?.loading &&
-            (opts?.repoUrl || context.detectedCodeRepo?.url || opts?.itemKey || context.itemKey)),
-      );
+      const shouldRun = shouldAutoStartCodeRepoAnalysis({
+        autoStart: opts?.autoStart,
+        forceRefresh: opts?.forceRefresh,
+        focusHint: opts?.focusHint,
+        localCodeSnippet: opts?.localCodeSnippet,
+        overrideProviderId: opts?.overrideProviderId,
+        requestedRepoUrl: opts?.repoUrl,
+        existingReportUrl: existingReport?.repo?.url,
+        hasExistingReport: Boolean(existingReport),
+        isLoading: Boolean(entry?.loading),
+        hasTargetContext: Boolean(
+          opts?.repoUrl || context.detectedCodeRepo?.url || opts?.itemKey || context.itemKey,
+        ),
+      });
       if (shouldRun) {
         runCodeRepoPanelAnalysis(opts);
       }
@@ -4880,10 +6099,13 @@ export function App(): JSX.Element {
         setSidebarMode("chat");
         return;
       }
+      // Top bar / pill click opens the dedicated Code Repo workspace without spending tokens
+      // automatically; the user can inspect the detected link or click "Analyze Repository".
       openCodeRepoPanel({
         itemKey: context.itemKey ?? undefined,
         libraryID: context.libraryID ?? undefined,
         repoUrl,
+        autoStart: false,
       });
     },
     [context.itemKey, context.libraryID, openCodeRepoPanel, sidebarMode],
@@ -6074,6 +7296,180 @@ export function App(): JSX.Element {
       return;
     }
 
+    // Intercept `/upgrade-preprints` slash command (Epic 40, Zero LLM!)
+    const hasUpgradePreprintsSlashChip = activeCmdsForIntercept.some(
+      (c) =>
+        c.trigger.toLowerCase() === "/upgrade-preprints" || c.toolName === "upgrade_preprints",
+    );
+    if (hasUpgradePreprintsSlashChip || /^\/upgrade-preprints(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      startPreprintUpgradeTurn({
+        itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/reading-queue` slash command (Epic 40, Zero LLM!)
+    const hasReadingQueueSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/reading-queue" || c.toolName === "reading_queue",
+    );
+    if (hasReadingQueueSlashChip || /^\/reading-queue(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      startReadingQueueTurn({
+        itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/guide-read` slash command to run Guided Paper Skim & Auto-Highlight Roadmap (Epic 41)
+    const hasGuidedReadSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/guide-read" || c.toolName === "guided_read",
+    );
+    if (hasGuidedReadSlashChip || /^\/guide-read(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItem = mentionList.find((m) => m.kind === "item" && m.key);
+      const focusQuery = rawSubmitText.replace(/^\/guide-read\b\s*/i, "").trim() || undefined;
+      startGuidedReadTurn({
+        itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        paperTitle: mentionedItem?.label ?? context.title ?? undefined,
+        focusHint: focusQuery,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/reading-path` slash command to run Prerequisite Reading Path Builder (Epic 42)
+    const hasReadingPathSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/reading-path" || c.toolName === "reading_path",
+    );
+    if (hasReadingPathSlashChip || /^\/reading-path(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItem = mentionList.find((m) => m.kind === "item" && m.key);
+      const focusQuery = rawSubmitText.replace(/^\/reading-path\b\s*/i, "").trim() || undefined;
+      startReadingPathTurn({
+        itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        paperTitle: mentionedItem?.label ?? context.title ?? undefined,
+        focusHint: focusQuery,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/research-gaps` slash command to run Verified Research Gap & Novelty Finder (Epic 39)
+    const hasResearchGapsSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/research-gaps" || c.toolName === "research_gaps",
+    );
+    if (hasResearchGapsSlashChip || /^\/research-gaps(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const resolvedItemKeys =
+        mentionedItemKeys.length === 1 &&
+        context.itemKey &&
+        !mentionedItemKeys.includes(context.itemKey)
+          ? [context.itemKey, ...mentionedItemKeys]
+          : mentionedItemKeys;
+      const mentionedCol = mentionList.find((m) => m.kind === "collection" && m.key);
+      const focusQuery = rawSubmitText.replace(/^\/research-gaps\b\s*/i, "").trim() || undefined;
+      startResearchGapsTurn({
+        itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        focusQuery,
+        sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/diff` slash command to run Visual Paper-to-Paper Diff & Delta Reader (Epic 38)
+    const hasPaperDiffSlashChip = activeCmdsForIntercept.some(
+      (c) => c.trigger.toLowerCase() === "/diff" || c.toolName === "paper_diff",
+    );
+    if (hasPaperDiffSlashChip || /^\/diff(?:\s|$)/i.test(rawSubmitText)) {
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItems = mentionList.filter((m) => m.kind === "item" && m.key);
+      let baseItemKey = "";
+      let targetItemKey = "";
+      let baseLibraryID: number | undefined;
+      let targetLibraryID: number | undefined;
+      let autoOrderByYear = false;
+      if (mentionedItems.length >= 2) {
+        baseItemKey = mentionedItems[0]!.key;
+        baseLibraryID = mentionedItems[0]!.libraryID;
+        targetItemKey = mentionedItems[1]!.key;
+        targetLibraryID = mentionedItems[1]!.libraryID;
+      } else if (
+        mentionedItems.length === 1 &&
+        context.itemKey &&
+        mentionedItems[0]!.key !== context.itemKey
+      ) {
+        baseItemKey = context.itemKey;
+        baseLibraryID = context.libraryID ?? undefined;
+        targetItemKey = mentionedItems[0]!.key;
+        targetLibraryID = mentionedItems[0]!.libraryID ?? context.libraryID ?? undefined;
+        autoOrderByYear = true;
+      }
+      if (!baseItemKey || !targetItemKey || baseItemKey === targetItemKey) {
+        showTransientNotice("info", tr("paperDiff.needTwoPapersHint"));
+        return;
+      }
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const focusHint = rawSubmitText.replace(/^\/diff\b\s*/i, "").trim() || undefined;
+      startPaperDiffTurn({
+        baseItemKey,
+        targetItemKey,
+        baseLibraryID,
+        targetLibraryID,
+        focusHint,
+        autoOrderByYear,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
     // Intercept `/audit-numbers` slash command to run Math & Table Audit (Epic 27: FR-27.1)
     const hasMathAuditSlashChip = activeCmdsForIntercept.some(
       (c) => c.trigger.toLowerCase() === "/audit-numbers" || c.toolName === "math_audit",
@@ -6526,6 +7922,195 @@ export function App(): JSX.Element {
       nextPersona.enabled ? tr("sidebar.noticePersonaEnabled") : tr("sidebar.noticePersonaPaused"),
     );
   }, [researchPersona, showTransientNotice, tr]);
+
+  const activeMemoryIndicator = useMemo(
+    () =>
+      resolveActiveCollectionMemoryIndicator(
+        collectionMemory,
+        context.itemCollectionKeys ?? [],
+        context.collectionKey,
+        collectionNameByKey,
+      ),
+    [collectionMemory, context.itemCollectionKeys, context.collectionKey, collectionNameByKey],
+  );
+
+  const handleOpenCollectionMemory = useCallback(
+    (opts?: {
+      collectionKey?: string | null;
+      drafts?: CollectionMemoryDraftInput[] | null;
+    }) => {
+      setMemoryDrawerInitialColKey(
+        opts?.collectionKey ?? activeMemoryIndicator.primaryCollectionKey ?? null,
+      );
+      setMemoryDrawerInitialDrafts(opts?.drafts && opts.drafts.length > 0 ? opts.drafts : null);
+      setMemoryDrawerOpen(true);
+      postToHost({ channel: BRIDGE_CHANNEL, type: "ui:loadCollectionMemory" });
+    },
+    [activeMemoryIndicator.primaryCollectionKey],
+  );
+
+  const handleToggleMemoryGlobalEnabled = useCallback(() => {
+    const next = !collectionMemory.globalEnabled;
+    setCollectionMemory((prev) => ({ ...prev, globalEnabled: next }));
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:toggleCollectionMemoryGlobalEnabled",
+      enabled: next,
+    });
+    showTransientNotice(
+      "info",
+      next ? tr("memory.noticeGlobalEnabled") : tr("memory.noticeGlobalPaused"),
+    );
+  }, [collectionMemory.globalEnabled, showTransientNotice, tr]);
+
+  const handleUpsertCollectionMemoryItems = useCallback(
+    (collectionKey: string, collectionName: string | undefined, items: CollectionMemoryDraftInput[]) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:upsertCollectionMemoryItems",
+        collectionKey,
+        collectionName,
+        libraryID: context.libraryID,
+        items,
+      });
+    },
+    [context.libraryID],
+  );
+
+  const handleDeleteCollectionMemoryItem = useCallback((collectionKey: string, itemId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:deleteCollectionMemoryItem",
+      collectionKey,
+      itemId,
+    });
+  }, []);
+
+  const handleToggleCollectionMemoryHubEnabled = useCallback(
+    (collectionKey: string, enabled: boolean, collectionName?: string) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:toggleCollectionMemoryHubEnabled",
+        collectionKey,
+        collectionName,
+        enabled,
+      });
+    },
+    [],
+  );
+
+  const handleUpdateCollectionMemoryHubSettings = useCallback(
+    (collectionKey: string, updates: { maxPromptChars?: number; collectionName?: string }) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:updateCollectionMemoryHubSettings",
+        collectionKey,
+        collectionName: updates.collectionName,
+        maxPromptChars: updates.maxPromptChars,
+      });
+    },
+    [],
+  );
+
+  const handleExportCollectionMemory = useCallback(
+    (collectionKey: string, format: CollectionMemoryExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportCollectionMemory",
+        collectionKey,
+        format,
+      });
+    },
+    [],
+  );
+
+  const handleSaveDraftsToProjectMemory = useCallback(
+    (drafts: CollectionMemoryDraftInput[], explicitCollectionKey?: string | null) => {
+      if (drafts.length === 0) return;
+      const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+      const itemCols = context.itemCollectionKeys ?? [];
+      const unambiguousKey =
+        (explicitCollectionKey && explicitCollectionKey.trim()) ||
+        (context.collectionKey && context.collectionKey.trim()) ||
+        (mentionedCol?.key && mentionedCol.key.trim()) ||
+        (itemCols.length === 1 ? itemCols[0]! : "") ||
+        "";
+
+      if (unambiguousKey) {
+        const colName = collectionNameByKey[unambiguousKey] || context.collectionName || undefined;
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:upsertCollectionMemoryItems",
+          collectionKey: unambiguousKey,
+          collectionName: colName,
+          libraryID: context.libraryID,
+          items: drafts,
+        });
+      } else {
+        handleOpenCollectionMemory({
+          collectionKey: itemCols[0] ?? activeMemoryIndicator.primaryCollectionKey,
+          drafts,
+        });
+      }
+    },
+    [
+      attachedMentions,
+      context.itemCollectionKeys,
+      context.collectionKey,
+      context.collectionName,
+      context.libraryID,
+      collectionNameByKey,
+      handleOpenCollectionMemory,
+      activeMemoryIndicator.primaryCollectionKey,
+    ],
+  );
+
+  const handleSaveNodeToMemory = useCallback(
+    (node: ChatNode) => {
+      const draft = buildMemoryDraftFromChatNode(node, {
+        itemKey: context.itemKey,
+        libraryID: context.libraryID,
+        title: context.title,
+        authorsSummary: context.authorsSummary,
+        year: context.year,
+        collectionKeys: context.itemCollectionKeys,
+      });
+      handleSaveDraftsToProjectMemory([draft]);
+    },
+    [
+      context.itemKey,
+      context.libraryID,
+      context.title,
+      context.authorsSummary,
+      context.year,
+      context.itemCollectionKeys,
+      handleSaveDraftsToProjectMemory,
+    ],
+  );
+
+  const handleSaveRadarToMemory = useCallback(
+    (report: ContradictionRadarReport, themeId?: string) => {
+      const drafts = buildMemoryDraftsFromContradictionRadar(report, themeId);
+      handleSaveDraftsToProjectMemory(drafts);
+    },
+    [handleSaveDraftsToProjectMemory],
+  );
+
+  const handleSaveResearchGapsToMemory = useCallback(
+    (payload: ResearchGapsPayload, themeId?: string) => {
+      const drafts = buildMemoryDraftsFromResearchGaps(payload, themeId);
+      handleSaveDraftsToProjectMemory(drafts);
+    },
+    [handleSaveDraftsToProjectMemory],
+  );
+
+  const handleSaveMathAuditToMemory = useCallback(
+    (report: MathTableAuditReport) => {
+      const drafts = buildMemoryDraftsFromMathAudit(report);
+      handleSaveDraftsToProjectMemory(drafts);
+    },
+    [handleSaveDraftsToProjectMemory],
+  );
 
   // Execute queued "Compare Selected Papers in Prism" once Workspace store finishes loading (FR-12.1)
   useEffect(() => {
@@ -7152,6 +8737,1173 @@ export function App(): JSX.Element {
       });
     },
     [activeProvider, context.libraryID, engageAutoFollow, openSettingsWindow, persistStore, showTransientNotice, tr],
+  );
+
+  const startPaperDiffTurn = useCallback(
+    (opts: {
+      baseItemKey: string;
+      targetItemKey: string;
+      baseLibraryID?: number;
+      targetLibraryID?: number;
+      focusHint?: string;
+      autoOrderByYear?: boolean;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+      setSidebarMode("chat");
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const promptLabel = opts.focusHint || tr("paperDiff.defaultUserPrompt");
+      const diffCmd: AttachedSlashCommand = {
+        id: "tool:paper_diff",
+        kind: "tool",
+        trigger: "/diff",
+        label: tr("paperDiff.commandLabel"),
+        badge: "Diff",
+        toolName: "paper_diff",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [diffCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      paperDiffRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        baseItemKey: opts.baseItemKey,
+        targetItemKey: opts.targetItemKey,
+        baseLibraryID: opts.baseLibraryID,
+        targetLibraryID: opts.targetLibraryID,
+        focusHint: opts.focusHint,
+        autoOrderByYear: opts.autoOrderByYear,
+      };
+      setPaperDiffProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runPaperDiff",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        baseItemKey: opts.baseItemKey,
+        targetItemKey: opts.targetItemKey,
+        baseLibraryID: opts.baseLibraryID,
+        targetLibraryID: opts.targetLibraryID,
+        focusHint: opts.focusHint,
+        autoOrderByYear: opts.autoOrderByYear,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [activeProvider, engageAutoFollow, openSettingsWindow, persistStore, showTransientNotice, tr],
+  );
+
+  const handleCancelPaperDiff = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelPaperDiff",
+      requestId,
+    });
+    setPaperDiffProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryPaperDiffWithLocal = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = paperDiffRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      const reqId = createUuid();
+      setPaperDiffPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setPaperDiffProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runPaperDiff",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        baseItemKey: meta.baseItemKey,
+        targetItemKey: meta.targetItemKey,
+        baseLibraryID: meta.baseLibraryID,
+        targetLibraryID: meta.targetLibraryID,
+        focusHint: meta.focusHint,
+        autoOrderByYear: meta.autoOrderByYear,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleSwapPaperDiff = useCallback(
+    (payload: PaperDiffPayload) => {
+      const swappedMentions: AttachedMentionContext[] = [
+        {
+          id: `item:${payload.targetPaper.itemKey}`,
+          kind: "item",
+          key: payload.targetPaper.itemKey,
+          libraryID: payload.targetPaper.libraryID,
+          label: payload.targetPaper.shortLabel || payload.targetPaper.title,
+          subtitle: payload.targetPaper.authorsYear || undefined,
+          estimatedTokens: 0,
+        },
+        {
+          id: `item:${payload.basePaper.itemKey}`,
+          kind: "item",
+          key: payload.basePaper.itemKey,
+          libraryID: payload.basePaper.libraryID,
+          label: payload.basePaper.shortLabel || payload.basePaper.title,
+          subtitle: payload.basePaper.authorsYear || undefined,
+          estimatedTokens: 0,
+        },
+      ];
+      startPaperDiffTurn({
+        baseItemKey: payload.targetPaper.itemKey,
+        targetItemKey: payload.basePaper.itemKey,
+        baseLibraryID: payload.targetPaper.libraryID,
+        targetLibraryID: payload.basePaper.libraryID,
+        focusHint: payload.focusHint,
+        autoOrderByYear: false,
+        attachedMentionsOverride: swappedMentions,
+      });
+    },
+    [startPaperDiffTurn],
+  );
+
+  const handleSendPaperDiffToCanvas = useCallback(
+    (payload: PaperDiffPayload) => {
+      openCanvasWindow(buildPaperDiffCanvasSeed(payload));
+    },
+    [openCanvasWindow],
+  );
+
+  const handleAskPaperDiffFollowUp = useCallback((prompt: string) => {
+    setSidebarMode("chat");
+    composerFocusRef.current?.setMarkdown(prompt, { focusEnd: true });
+  }, []);
+
+  const startResearchGapsTurn = useCallback(
+    (opts: {
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: ContradictionRadarMatrixHint[];
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+      setSidebarMode("chat");
+
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const promptLabel = opts.focusQuery || tr("researchGaps.defaultUserPrompt");
+      const gapsCmd: AttachedSlashCommand = {
+        id: "tool:research_gaps",
+        kind: "tool",
+        trigger: "/research-gaps",
+        label: tr("researchGaps.commandLabel"),
+        badge: "Gaps",
+        toolName: "research_gaps",
+      };
+
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: promptLabel }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [gapsCmd],
+        now,
+      });
+
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [targetSess.id]: sessWithAssistant,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      researchGapsRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        itemKeys: opts.itemKeys,
+        collectionKey: opts.collectionKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusQuery: opts.focusQuery,
+        sourceLabel: opts.sourceLabel,
+        matrixHints: opts.matrixHints,
+      };
+      setResearchGapsProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runResearchGaps",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKeys: opts.itemKeys,
+        collectionKey: opts.collectionKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusQuery: opts.focusQuery,
+        sourceLabel: opts.sourceLabel,
+        matrixHints: opts.matrixHints,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+    },
+    [
+      activeProvider,
+      context.libraryID,
+      engageAutoFollow,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  const handleCancelResearchGaps = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelResearchGaps",
+      requestId,
+    });
+    setResearchGapsProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryResearchGapsWithLocal = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = researchGapsRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      researchGapsRetryMetaRef.current[nodeId] = {
+        ...meta,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      };
+      const reqId = createUuid();
+      setResearchGapsPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      setResearchGapsProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runResearchGaps",
+        requestId: reqId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKeys: meta.itemKeys,
+        collectionKey: meta.collectionKey,
+        libraryID: meta.libraryID,
+        focusQuery: meta.focusQuery,
+        sourceLabel: meta.sourceLabel,
+        matrixHints: meta.matrixHints,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleDraftResearchGapsProposal = useCallback(
+    (nodeId: string, payload: ResearchGapsPayload) => {
+      if (!activeSession || !activeProvider) return;
+      const nodeMeta = researchGapsRetryMetaRef.current[nodeId];
+      const useLocalOverride = Boolean(payload.privacyLocalOnly && nodeMeta?.overrideProviderId);
+      setResearchGapsDraftingByNode((prev) => ({ ...prev, [nodeId]: true }));
+      setResearchGapsDraftErrorByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:draftResearchGapsProposal",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        payload,
+        overrideProviderId: useLocalOverride ? nodeMeta!.overrideProviderId! : activeProvider.id,
+        overrideModel: useLocalOverride ? nodeMeta?.overrideModel : activeProvider.model,
+      });
+    },
+    [activeProvider, activeSession],
+  );
+
+  const handleExportResearchGaps = useCallback(
+    (payload: ResearchGapsPayload, format: ResearchGapsExportFormat) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:exportResearchGaps",
+        requestId: createUuid(),
+        payload,
+        format,
+      });
+    },
+    [],
+  );
+
+  const handleSendResearchGapsToCanvas = useCallback(
+    (payload: ResearchGapsPayload) => {
+      openCanvasWindow(buildResearchGapsCanvasSeed(payload));
+    },
+    [openCanvasWindow],
+  );
+
+  const handleLaunchResearchGapsFromRadar = useCallback(
+    (report: ContradictionRadarReport) => {
+      const itemKeys = report.papers.map((p) => p.itemKey).filter(Boolean).slice(0, 30);
+      if (itemKeys.length < 2) {
+        showTransientNotice("info", tr("researchGaps.needAtLeastTwoPapers"));
+        return;
+      }
+      const openQuestions = report.themes
+        .flatMap((th) => th.openQuestions ?? [])
+        .filter(Boolean)
+        .slice(0, 5);
+      const focusQuery =
+        openQuestions.length > 0
+          ? `Prioritize open tensions & questions from Contradiction Radar: ${openQuestions.join(" ; ")}`
+          : undefined;
+      startResearchGapsTurn({
+        itemKeys,
+        libraryID: report.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: report.scopeLabel || report.title,
+        focusQuery,
+      });
+    },
+    [context.libraryID, showTransientNotice, startResearchGapsTurn, tr],
+  );
+
+  // ── Epic 40: Preprint -> Published Venue Upgrade Detector & Smart Reading Queue (Zero LLM!) ──
+
+  const startPreprintUpgradeTurn = useCallback(
+    (opts: {
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      setSidebarMode("chat");
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const cmd: AttachedSlashCommand = {
+        id: "tool:upgrade_preprints",
+        kind: "tool",
+        trigger: "/upgrade-preprints",
+        label: tr("hygiene.preprintCommandLabel"),
+        badge: "Hygiene",
+        toolName: "upgrade_preprints",
+      };
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: tr("hygiene.preprintDefaultPrompt") }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [cmd],
+        now,
+      });
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: { ...curStore.sessions, [targetSess.id]: sessWithAssistant },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      setPreprintUpgradeProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runPreprintUpgrade",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKeys: opts.itemKeys,
+        collectionKey: opts.collectionKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: opts.sourceLabel,
+      });
+    },
+    [context.libraryID, engageAutoFollow, persistStore, tr],
+  );
+
+  const handleCancelPreprintUpgrade = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelPreprintUpgrade",
+      requestId,
+    });
+    setPreprintUpgradeProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleProposePreprintUpgrades = useCallback(
+    (
+      nodeId: string,
+      libraryID: number | undefined,
+      selectedItems: Array<{
+        itemKey: string;
+        itemType?: string;
+        fields: Record<string, string>;
+      }>,
+    ) => {
+      if (!activeSession) return;
+      setPreprintUpgradeProposingByNode((prev) => ({ ...prev, [nodeId]: true }));
+      setPreprintUpgradeProposeErrorByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:proposePreprintUpgrades",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+        selectedItems,
+      });
+    },
+    [activeSession, context.libraryID],
+  );
+
+  const startReadingQueueTurn = useCallback(
+    (opts: {
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      setSidebarMode("chat");
+      const sessionPath = getActivePath(targetSess);
+      const parentId = sessionPath[sessionPath.length - 1]?.id ?? null;
+      const now = Date.now();
+      const cmd: AttachedSlashCommand = {
+        id: "tool:reading_queue",
+        kind: "tool",
+        trigger: "/reading-queue",
+        label: tr("hygiene.queueCommandLabel"),
+        badge: "Queue",
+        toolName: "reading_queue",
+      };
+      const { session: sessWithUser, node: userNode } = appendNode(targetSess, {
+        parentId,
+        role: "user",
+        parts: [{ type: "markdown", text: tr("hygiene.queueDefaultPrompt") }],
+        attachedMentions:
+          opts.attachedMentionsOverride && opts.attachedMentionsOverride.length > 0
+            ? opts.attachedMentionsOverride
+            : undefined,
+        attachedCommands: [cmd],
+        now,
+      });
+      const { session: sessWithAssistant, node: assistantNode } = appendNode(sessWithUser, {
+        parentId: userNode.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        now: now + 1,
+      });
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: now + 1,
+        activeSessionId: targetSess.id,
+        sessions: { ...curStore.sessions, [targetSess.id]: sessWithAssistant },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      engageAutoFollow(false);
+
+      const reqId = createUuid();
+      setReadingQueueProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingQueue",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: targetSess.id,
+        nodeId: assistantNode.id,
+        itemKeys: opts.itemKeys,
+        collectionKey: opts.collectionKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: opts.sourceLabel,
+      });
+    },
+    [context.libraryID, engageAutoFollow, persistStore, tr],
+  );
+
+  const handleCancelReadingQueue = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelReadingQueue",
+      requestId,
+    });
+    setReadingQueueProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleGenerateReadingQueueBrief = useCallback(
+    (nodeId: string, item: ReadingQueueItem) => {
+      if (!activeSession) return;
+      setReadingQueueBriefGenByNodeItem((prev) => ({
+        ...prev,
+        [nodeId]: { ...(prev[nodeId] ?? {}), [item.itemKey]: true },
+      }));
+      setReadingQueueBriefErrByNodeItem((prev) => {
+        const nodeMap = prev[nodeId];
+        if (!nodeMap?.[item.itemKey]) return prev;
+        const nextNodeMap = { ...nodeMap };
+        delete nextNodeMap[item.itemKey];
+        return { ...prev, [nodeId]: nextNodeMap };
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:generateReadingQueueBrief",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        itemKey: item.itemKey,
+        libraryID: item.libraryID ?? context.libraryID ?? undefined,
+      });
+    },
+    [activeSession, context.libraryID],
+  );
+
+  const startGuidedReadTurn = useCallback(
+    (opts: {
+      itemKey?: string;
+      libraryID?: number;
+      paperTitle?: string;
+      focusHint?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const targetItemKey = opts.itemKey ?? context.itemKey ?? undefined;
+      if (!targetItemKey) {
+        showTransientNotice("err", tr("guidedRead.noPaperError"));
+        return;
+      }
+
+      setSidebarMode("chat");
+      const now = Date.now();
+      const userPromptText = opts.focusHint?.trim() || tr("guidedRead.defaultUserPrompt");
+      const slashCmd: AttachedSlashCommand = {
+        id: "tool:guided_read",
+        kind: "tool",
+        trigger: "/guide-read",
+        label: tr("guidedRead.commandLabel"),
+        badge: "Skim",
+        toolName: "guided_read",
+      };
+      const baseMentions = opts.attachedMentionsOverride ?? attachedMentions;
+      const userAdded = appendNode(targetSess, {
+        parentId: targetSess.activeLeafId,
+        role: "user",
+        parts: [{ type: "markdown", text: userPromptText }],
+        ...(baseMentions.length > 0 ? { attachedMentions: [...baseMentions] } : {}),
+        attachedCommands: [slashCmd],
+        now,
+      });
+      const assistantAdded = appendNode(userAdded.session, {
+        parentId: userAdded.node.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        model: `${activeProvider.name} · ${activeProvider.model}`,
+        now: now + 1,
+      });
+      const finalSess =
+        !targetSess.title || targetSess.title === "New Chat" || Object.keys(targetSess.nodes).length === 0
+          ? {
+              ...assistantAdded.session,
+              title: tr("guidedRead.sessionTitle", {
+                paper: (opts.paperTitle || context.title || "Paper").slice(0, 40),
+              }),
+            }
+          : assistantAdded.session;
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        activeSessionId: finalSess.id,
+        updatedAt: now + 1,
+        sessions: { ...curStore.sessions, [finalSess.id]: finalSess },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+
+      const requestId = createUuid();
+      guidedReadRetryMetaRef.current[assistantAdded.node.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        itemKey: targetItemKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+      };
+      setGuidedReadProgressByNode((prev) => ({
+        ...prev,
+        [assistantAdded.node.id]: { requestId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runGuidedRead",
+        requestId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        nodeId: assistantAdded.node.id,
+        itemKey: targetItemKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+      });
+    },
+    [
+      activeProvider,
+      attachedMentions,
+      context.itemKey,
+      context.libraryID,
+      context.title,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pendingGuidedReadLaunch || !storeReady) return;
+    if (chatStore.paperItemKey !== pendingGuidedReadLaunch.targetStoreKey) return;
+    const preset = pendingGuidedReadLaunch;
+    setPendingGuidedReadLaunch(null);
+    startGuidedReadTurn({
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      paperTitle: preset.paperTitle,
+      focusHint: preset.focusHint,
+      attachedMentionsOverride: preset.mentions,
+    });
+  }, [chatStore.paperItemKey, pendingGuidedReadLaunch, startGuidedReadTurn, storeReady]);
+
+  const handleCancelGuidedRead = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelGuidedRead",
+      requestId,
+    });
+    setGuidedReadProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryGuidedReadWithLocal = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = guidedReadRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      setGuidedReadPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      const requestId = createUuid();
+      setGuidedReadProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runGuidedRead",
+        requestId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKey: meta.itemKey,
+        libraryID: meta.libraryID,
+        focusHint: meta.focusHint,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleProposeGuidedReadHighlights = useCallback(
+    (
+      nodeId: string,
+      itemKey: string,
+      libraryID: number | undefined,
+      passages: Array<{
+        pageNumber: number;
+        quoteText: string;
+        color: string;
+        comment: string;
+        tags?: string[];
+      }>,
+    ) => {
+      if (!activeSession || passages.length === 0) return;
+      setGuidedReadProposingByNode((prev) => ({ ...prev, [nodeId]: true }));
+      setGuidedReadProposeErrorByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:proposeGuidedReadHighlights",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        itemKey,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+        passages,
+      });
+    },
+    [activeSession, context.libraryID],
+  );
+
+  const handleStartGuidedSkimFromQueue = useCallback(
+    (item: ReadingQueueItem) => {
+      const mention: AttachedMentionContext = {
+        id: `item:${item.itemKey}`,
+        kind: "item",
+        key: item.itemKey,
+        libraryID: item.libraryID,
+        label: item.title,
+        subtitle: item.authorsYear || item.year,
+        estimatedTokens: Math.max(500, Math.round((item.estimatedWords ?? 4500) * 1.35)),
+      };
+      startGuidedReadTurn({
+        itemKey: item.itemKey,
+        libraryID: item.libraryID,
+        paperTitle: item.title,
+        focusHint: tr("guidedRead.queueFocusHint", { minutes: item.skimMinutes }),
+        attachedMentionsOverride: [mention],
+      });
+    },
+    [startGuidedReadTurn, tr],
+  );
+
+  const startReadingPathTurn = useCallback(
+    (opts: {
+      itemKey?: string;
+      libraryID?: number;
+      paperTitle?: string;
+      focusHint?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      const targetItemKey = opts.itemKey ?? context.itemKey ?? undefined;
+      if (!targetItemKey) {
+        showTransientNotice("err", tr("readingPath.noPaperError"));
+        return;
+      }
+
+      setSidebarMode("chat");
+      const now = Date.now();
+      const userPromptText = opts.focusHint?.trim() || tr("readingPath.defaultUserPrompt");
+      const slashCmd: AttachedSlashCommand = {
+        id: "tool:reading_path",
+        kind: "tool",
+        trigger: "/reading-path",
+        label: tr("readingPath.commandLabel"),
+        badge: "Path",
+        toolName: "reading_path",
+      };
+      const baseMentions = opts.attachedMentionsOverride ?? attachedMentions;
+      const userAdded = appendNode(targetSess, {
+        parentId: targetSess.activeLeafId,
+        role: "user",
+        parts: [{ type: "markdown", text: userPromptText }],
+        ...(baseMentions.length > 0 ? { attachedMentions: [...baseMentions] } : {}),
+        attachedCommands: [slashCmd],
+        now,
+      });
+      const assistantAdded = appendNode(userAdded.session, {
+        parentId: userAdded.node.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        model: `${activeProvider.name} · ${activeProvider.model}`,
+        now: now + 1,
+      });
+      const finalSess =
+        !targetSess.title || targetSess.title === "New Chat" || Object.keys(targetSess.nodes).length === 0
+          ? {
+              ...assistantAdded.session,
+              title: tr("readingPath.sessionTitle", {
+                paper: (opts.paperTitle || context.title || "Paper").slice(0, 40),
+              }),
+            }
+          : assistantAdded.session;
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        activeSessionId: finalSess.id,
+        updatedAt: now + 1,
+        sessions: { ...curStore.sessions, [finalSess.id]: finalSess },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+
+      const requestId = createUuid();
+      readingPathRetryMetaRef.current[assistantAdded.node.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        itemKey: targetItemKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+      };
+      setReadingPathProgressByNode((prev) => ({
+        ...prev,
+        [assistantAdded.node.id]: { requestId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingPath",
+        requestId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        nodeId: assistantAdded.node.id,
+        itemKey: targetItemKey,
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        focusHint: opts.focusHint,
+      });
+    },
+    [
+      activeProvider,
+      attachedMentions,
+      context.itemKey,
+      context.libraryID,
+      context.title,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pendingReadingPathLaunch || !storeReady) return;
+    if (chatStore.paperItemKey !== pendingReadingPathLaunch.targetStoreKey) return;
+    const preset = pendingReadingPathLaunch;
+    setPendingReadingPathLaunch(null);
+    startReadingPathTurn({
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      paperTitle: preset.paperTitle,
+      focusHint: preset.focusHint,
+      attachedMentionsOverride: preset.mentions,
+    });
+  }, [chatStore.paperItemKey, pendingReadingPathLaunch, startReadingPathTurn, storeReady]);
+
+  const handleCancelReadingPath = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelReadingPath",
+      requestId,
+    });
+    setReadingPathProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
+  const handleRetryReadingPathWithLocal = useCallback(
+    (nodeId: string, providerId: string, model?: string) => {
+      const meta = readingPathRetryMetaRef.current[nodeId];
+      if (!meta) return;
+      setReadingPathPrivacyByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      const requestId = createUuid();
+      setReadingPathProgressByNode((prev) => ({
+        ...prev,
+        [nodeId]: { requestId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingPath",
+        requestId,
+        storeKey: meta.storeKey,
+        sessionId: meta.sessionId,
+        nodeId,
+        itemKey: meta.itemKey,
+        libraryID: meta.libraryID,
+        focusHint: meta.focusHint,
+        overrideProviderId: providerId,
+        overrideModel: model,
+      });
+    },
+    [],
+  );
+
+  const handleProposeReadingPathImport = useCallback(
+    (nodeId: string, libraryID: number | undefined, steps: ReadingPathStep[]) => {
+      if (!activeSession || steps.length === 0) return;
+      setReadingPathProposingByNode((prev) => ({ ...prev, [nodeId]: true }));
+      setReadingPathProposeErrorByNode((prev) => {
+        if (!prev[nodeId]) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        return next;
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:proposeReadingPathImport",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+        papers: steps.map((s) => ({
+          stepId: s.id,
+          title: s.paperTitle,
+          authors: s.authors,
+          year: s.year,
+          venue: s.venue,
+          doi: s.doi,
+          arxivId: s.arxivId,
+          url: s.url,
+          openAccessPdfUrl: s.openAccessPdfUrl,
+          reason: s.whyNeeded || s.conceptTitle,
+        })),
+      });
+    },
+    [activeSession, context.libraryID],
+  );
+
+  const handleOpenReadingPathBrief = useCallback(
+    (nodeId: string, itemKey: string, libraryID?: number) => {
+      if (!activeSession || !itemKey) return;
+      setReadingPathBriefLoadingByNodeItem((prev) => ({
+        ...prev,
+        [nodeId]: { ...(prev[nodeId] ?? {}), [itemKey]: true },
+      }));
+      setReadingPathBriefErrorByNodeItem((prev) => {
+        const nodeMap = prev[nodeId];
+        if (!nodeMap || !nodeMap[itemKey]) return prev;
+        const nextNode = { ...nodeMap };
+        delete nextNode[itemKey];
+        return { ...prev, [nodeId]: nextNode };
+      });
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openReadingPathBrief",
+        requestId: createUuid(),
+        storeKey: storeRef.current.paperItemKey,
+        sessionId: activeSession.id,
+        nodeId,
+        itemKey,
+        libraryID: libraryID ?? context.libraryID ?? undefined,
+      });
+    },
+    [activeSession, context.libraryID],
+  );
+
+  const handleSendReadingPathToCanvas = useCallback(
+    (payload: ReadingPathPayload) => {
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:openCanvasWindow",
+        seed: {
+          source: "reading_path",
+          boardTitle: `Reading Path: ${payload.targetTitle}`.slice(0, 72),
+          libraryID: payload.targetLibraryID ?? context.libraryID ?? undefined,
+          readingPath: payload,
+        },
+      });
+    },
+    [context.libraryID],
   );
 
   const startMathAuditTurn = useCallback(
@@ -7976,6 +10728,26 @@ export function App(): JSX.Element {
     [context.itemKey, context.libraryID, openCodeRepoPanel],
   );
 
+  const handleLaunchReadingPathFromXRay = useCallback(
+    (payload: XRayAnalysisPayload) => {
+      const symbolHint = payload.symbols
+        .slice(0, 4)
+        .map((s) => s.name)
+        .filter(Boolean)
+        .join(", ");
+      const focus = symbolHint
+        ? `${payload.title} (${symbolHint})`.slice(0, 180)
+        : payload.title;
+      startReadingPathTurn({
+        itemKey: payload.itemKey ?? context.itemKey ?? undefined,
+        libraryID: context.libraryID ?? undefined,
+        paperTitle: context.title ?? undefined,
+        focusHint: tr("readingPath.xrayFocusHint", { topic: focus }),
+      });
+    },
+    [context.itemKey, context.libraryID, context.title, startReadingPathTurn, tr],
+  );
+
   // Execute queued Math & Table Audit launch (Library Actions)
   useEffect(() => {
     if (!pendingMathAuditLaunch || !storeReady || !activeSession) return;
@@ -8052,6 +10824,215 @@ export function App(): JSX.Element {
     openCodeRepoPanel,
     pendingCodeBridgeLaunch,
     storeReady,
+  ]);
+
+  // Execute queued Preprint -> Published Venue Upgrade launch (Collection & Library right-click)
+  useEffect(() => {
+    if (
+      !pendingPreprintUpgradeLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingPreprintUpgradeLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingPreprintUpgradeLaunch;
+    setPendingPreprintUpgradeLaunch(null);
+
+    const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+    const now = Date.now();
+    const sessionTitle = launch.sourceLabel
+      ? `${tr("hygiene.preprintCommandLabel")} — ${launch.sourceLabel}`
+      : tr("hygiene.preprintCommandLabel");
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", sessionTitle, now)
+      : { ...activeSession, title: sessionTitle, updatedAt: now };
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: { ...chatStore.sessions, [nextSess.id]: nextSess },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+
+    startPreprintUpgradeTurn({
+      itemKeys: launch.itemKeys,
+      collectionKey: launch.collectionKey,
+      libraryID: launch.libraryID,
+      sourceLabel: launch.sourceLabel,
+      attachedMentionsOverride: launch.mentions,
+      overrideSessionId: nextSess.id,
+    });
+  }, [
+    activeSession,
+    chatStore,
+    pendingPreprintUpgradeLaunch,
+    persistStore,
+    startPreprintUpgradeTurn,
+    storeReady,
+    tr,
+  ]);
+
+  // Execute queued Smart Reading Queue launch (Collection & Library right-click)
+  useEffect(() => {
+    if (
+      !pendingReadingQueueLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingReadingQueueLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingReadingQueueLaunch;
+    setPendingReadingQueueLaunch(null);
+
+    const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+    const now = Date.now();
+    const sessionTitle = launch.sourceLabel
+      ? `${tr("hygiene.queueCommandLabel")} — ${launch.sourceLabel}`
+      : tr("hygiene.queueCommandLabel");
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", sessionTitle, now)
+      : { ...activeSession, title: sessionTitle, updatedAt: now };
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: { ...chatStore.sessions, [nextSess.id]: nextSess },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+
+    startReadingQueueTurn({
+      itemKeys: launch.itemKeys,
+      collectionKey: launch.collectionKey,
+      libraryID: launch.libraryID,
+      sourceLabel: launch.sourceLabel,
+      attachedMentionsOverride: launch.mentions,
+      overrideSessionId: nextSess.id,
+    });
+  }, [
+    activeSession,
+    chatStore,
+    pendingReadingQueueLaunch,
+    persistStore,
+    startReadingQueueTurn,
+    storeReady,
+    tr,
+  ]);
+
+  // Execute queued Verified Research Gap Finder launch (Collection menu, Library Actions, Canvas, Matrix)
+  useEffect(() => {
+    if (
+      !pendingResearchGapsLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingResearchGapsLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingResearchGapsLaunch;
+    setPendingResearchGapsLaunch(null);
+
+    const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+    const now = Date.now();
+    const sessionTitle = launch.sourceLabel
+      ? `${tr("researchGaps.commandLabel")} — ${launch.sourceLabel}`
+      : tr("researchGaps.commandLabel");
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", sessionTitle, now)
+      : { ...activeSession, title: sessionTitle, updatedAt: now };
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: {
+        ...chatStore.sessions,
+        [nextSess.id]: nextSess,
+      },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+
+    startResearchGapsTurn({
+      itemKeys: launch.itemKeys,
+      collectionKey: launch.collectionKey,
+      libraryID: launch.libraryID,
+      focusQuery: launch.focusQuery,
+      sourceLabel: launch.sourceLabel,
+      matrixHints: launch.matrixHints,
+      attachedMentionsOverride: launch.mentions,
+      overrideSessionId: nextSess.id,
+    });
+  }, [
+    activeSession,
+    chatStore,
+    pendingResearchGapsLaunch,
+    persistStore,
+    startResearchGapsTurn,
+    storeReady,
+    tr,
+  ]);
+
+  // Execute queued Visual Paper-to-Paper Diff launch (Library Actions, Citation Graph, Research Canvas)
+  useEffect(() => {
+    if (
+      !pendingPaperDiffLaunch ||
+      !storeReady ||
+      chatStore.paperItemKey !== pendingPaperDiffLaunch.targetStoreKey ||
+      !activeSession
+    ) {
+      return;
+    }
+    const launch = pendingPaperDiffLaunch;
+    setPendingPaperDiffLaunch(null);
+
+    const shouldCreateFresh = Object.keys(activeSession.nodes).length > 0;
+    const now = Date.now();
+    const pairLabel =
+      launch.mentions.length >= 2
+        ? `${launch.mentions[0]!.label.slice(0, 32)} → ${launch.mentions[1]!.label.slice(0, 32)}`
+        : "";
+    const sessionTitle = pairLabel
+      ? `${tr("paperDiff.commandLabel")} — ${pairLabel}`
+      : tr("paperDiff.commandLabel");
+    const nextSess = shouldCreateFresh
+      ? createEmptySession("library", sessionTitle, now)
+      : { ...activeSession, title: sessionTitle, updatedAt: now };
+    const nextStore: PaperChatStore = {
+      ...chatStore,
+      updatedAt: now,
+      activeSessionId: nextSess.id,
+      sessions: {
+        ...chatStore.sessions,
+        [nextSess.id]: nextSess,
+      },
+    };
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+
+    startPaperDiffTurn({
+      baseItemKey: launch.baseItemKey,
+      targetItemKey: launch.targetItemKey,
+      baseLibraryID: launch.baseLibraryID,
+      targetLibraryID: launch.targetLibraryID,
+      focusHint: launch.focusHint,
+      attachedMentionsOverride: launch.mentions,
+      overrideSessionId: nextSess.id,
+    });
+  }, [
+    activeSession,
+    chatStore,
+    pendingPaperDiffLaunch,
+    persistStore,
+    startPaperDiffTurn,
+    storeReady,
+    tr,
   ]);
 
   // Execute queued Contradiction Radar launch (Library Actions, Collection menu, or Extraction Matrix)
@@ -8320,7 +11301,15 @@ export function App(): JSX.Element {
     if (!activeSession || isStreaming || isCompacting) {
       return;
     }
-    if (!activeProvider) {
+    const isZeroLlmHygieneEdit =
+      (editOptions?.attachedCommands ?? []).some(
+        (c) =>
+          c.toolName === "upgrade_preprints" ||
+          c.toolName === "reading_queue" ||
+          c.trigger.toLowerCase() === "/upgrade-preprints" ||
+          c.trigger.toLowerCase() === "/reading-queue",
+      ) || /^\/(?:upgrade-preprints|reading-queue)(?:\s|$)/i.test(newText.trim());
+    if (!activeProvider && !isZeroLlmHygieneEdit) {
       openSettingsWindow();
       return;
     }
@@ -8404,7 +11393,7 @@ export function App(): JSX.Element {
       parentId: edited.newUserNode.id,
       role: "assistant",
       text: "",
-      model: activeProvider.model,
+      model: activeProvider?.model,
       reasoningEffort: activeReasoningEffort,
       now: now + 1,
     });
@@ -8423,6 +11412,211 @@ export function App(): JSX.Element {
     }
     storeRef.current = nextStore;
     setChatStore(nextStore);
+
+    const editedCmds = edited.newUserNode.attachedCommands ?? [];
+    const isEditedPreprintUpgrade =
+      editedCmds.some(
+        (c) =>
+          c.toolName === "upgrade_preprints" || c.trigger.toLowerCase() === "/upgrade-preprints",
+      ) || /^\/upgrade-preprints(?:\s|$)/i.test(finalText);
+    if (isEditedPreprintUpgrade) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedItemKeys = editedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = editedMentions.find((m) => m.kind === "collection" && m.key);
+      const reqId = createUuid();
+      setPreprintUpgradeProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runPreprintUpgrade",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: mentionedCol?.label,
+      });
+      return;
+    }
+
+    const isEditedReadingQueue =
+      editedCmds.some(
+        (c) => c.toolName === "reading_queue" || c.trigger.toLowerCase() === "/reading-queue",
+      ) || /^\/reading-queue(?:\s|$)/i.test(finalText);
+    if (isEditedReadingQueue) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedItemKeys = editedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = editedMentions.find((m) => m.kind === "collection" && m.key);
+      const reqId = createUuid();
+      setReadingQueueProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingQueue",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+        sourceLabel: mentionedCol?.label,
+      });
+      return;
+    }
+
+    if (!activeProvider) {
+      openSettingsWindow();
+      return;
+    }
+
+    const isEditedGuidedRead =
+      editedCmds.some(
+        (c) => c.toolName === "guided_read" || c.trigger.toLowerCase() === "/guide-read",
+      ) || /^\/guide-read(?:\s|$)/i.test(finalText);
+    if (isEditedGuidedRead) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedItem = editedMentions.find((m) => m.kind === "item" && m.key);
+      const cleanedFocus = finalText.replace(/^\/guide-read\b\s*/i, "").trim();
+      const focusHint =
+        cleanedFocus && cleanedFocus !== tr("guidedRead.defaultUserPrompt")
+          ? cleanedFocus
+          : undefined;
+      const reqId = createUuid();
+      const targetItemKey = mentionedItem?.key ?? context.itemKey ?? undefined;
+      guidedReadRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        itemKey: targetItemKey,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+      };
+      setGuidedReadProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runGuidedRead",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        itemKey: targetItemKey,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+      });
+      return;
+    }
+
+    const isEditedReadingPath =
+      editedCmds.some(
+        (c) => c.toolName === "reading_path" || c.trigger.toLowerCase() === "/reading-path",
+      ) || /^\/reading-path(?:\s|$)/i.test(finalText);
+    if (isEditedReadingPath) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedItem = editedMentions.find((m) => m.kind === "item" && m.key);
+      const cleanedFocus = finalText.replace(/^\/reading-path\b\s*/i, "").trim();
+      const focusHint =
+        cleanedFocus && cleanedFocus !== tr("readingPath.defaultUserPrompt")
+          ? cleanedFocus
+          : undefined;
+      const reqId = createUuid();
+      const targetItemKey = mentionedItem?.key ?? context.itemKey ?? undefined;
+      readingPathRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        itemKey: targetItemKey,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+      };
+      setReadingPathProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingPath",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        itemKey: targetItemKey,
+        libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+        focusHint,
+      });
+      return;
+    }
+
+    const isEditedResearchGaps =
+      editedCmds.some(
+        (c) => c.toolName === "research_gaps" || c.trigger.toLowerCase() === "/research-gaps",
+      ) || /^\/research-gaps(?:\s|$)/i.test(finalText);
+    if (isEditedResearchGaps) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedItemKeys = editedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const resolvedItemKeys =
+        mentionedItemKeys.length === 1 &&
+        context.itemKey &&
+        !mentionedItemKeys.includes(context.itemKey)
+          ? [context.itemKey, ...mentionedItemKeys]
+          : mentionedItemKeys;
+      const mentionedCol = editedMentions.find((m) => m.kind === "collection" && m.key);
+      const cleanedFocus = finalText.replace(/^\/research-gaps\b\s*/i, "").trim();
+      const focusQuery =
+        cleanedFocus && cleanedFocus !== tr("researchGaps.defaultUserPrompt")
+          ? cleanedFocus
+          : undefined;
+      const reqId = createUuid();
+      const libId = mentionedCol?.libraryID ?? context.libraryID ?? undefined;
+      researchGapsRetryMetaRef.current[assistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: libId,
+        focusQuery,
+        sourceLabel: mentionedCol?.label,
+      };
+      setResearchGapsProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runResearchGaps",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+        collectionKey: mentionedCol?.key,
+        libraryID: libId,
+        focusQuery,
+        sourceLabel: mentionedCol?.label,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
     dispatchStreamForAssistantNode(
       nextStore,
       sessWithAssistant.id,
@@ -8444,14 +11638,23 @@ export function App(): JSX.Element {
     if (!activeSession || isStreaming || isCompacting) {
       return;
     }
-    if (!activeProvider) {
+    const originalTargetNode = activeSession.nodes[targetAssistantNodeId];
+    const originalPreprintPart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "preprint_upgrade_card" }> =>
+        p.type === "preprint_upgrade_card",
+    );
+    const originalQueuePart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "reading_queue_card" }> =>
+        p.type === "reading_queue_card",
+    );
+    const isZeroLlmHygiene = Boolean(originalPreprintPart || originalQueuePart);
+    if (!activeProvider && !isZeroLlmHygiene) {
       openSettingsWindow();
       return;
     }
 
-    const originalTargetNode = activeSession.nodes[targetAssistantNodeId];
     const regen = createRegenerateBranch(activeSession, targetAssistantNodeId, {
-      model: activeProvider.model,
+      model: activeProvider?.model,
       reasoningEffort: activeReasoningEffort,
     });
     if (!regen) {
@@ -8471,6 +11674,349 @@ export function App(): JSX.Element {
 
     const parentCmds = regen.parentUserNode.attachedCommands ?? [];
     const parentUserText = getNodeMarkdownText(regen.parentUserNode).trim();
+    const isPreprintTurn =
+      Boolean(originalPreprintPart) ||
+      parentCmds.some(
+        (c) =>
+          c.toolName === "upgrade_preprints" || c.trigger.toLowerCase() === "/upgrade-preprints",
+      );
+    if (isPreprintTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const mentionedItems = (regen.parentUserNode.attachedMentions ?? [])
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = (regen.parentUserNode.attachedMentions ?? []).find(
+        (m) => m.kind === "collection" && m.key,
+      );
+      const itemKeys = originalPreprintPart
+        ? originalPreprintPart.payload.items.map((i) => i.itemKey)
+        : mentionedItems.length > 0
+          ? mentionedItems
+          : undefined;
+      setPreprintUpgradeProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runPreprintUpgrade",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKeys,
+        collectionKey: mentionedCol?.key,
+        libraryID:
+          originalPreprintPart?.payload.libraryID ??
+          mentionedCol?.libraryID ??
+          context.libraryID ??
+          undefined,
+        sourceLabel: originalPreprintPart?.payload.scopeLabel ?? mentionedCol?.label,
+      });
+      return;
+    }
+
+    const isQueueTurn =
+      Boolean(originalQueuePart) ||
+      parentCmds.some(
+        (c) => c.toolName === "reading_queue" || c.trigger.toLowerCase() === "/reading-queue",
+      );
+    if (isQueueTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const mentionedItems = (regen.parentUserNode.attachedMentions ?? [])
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = (regen.parentUserNode.attachedMentions ?? []).find(
+        (m) => m.kind === "collection" && m.key,
+      );
+      const itemKeys = originalQueuePart
+        ? originalQueuePart.payload.items.map((i) => i.itemKey)
+        : mentionedItems.length > 0
+          ? mentionedItems
+          : undefined;
+      setReadingQueueProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingQueue",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKeys,
+        collectionKey: mentionedCol?.key,
+        libraryID:
+          originalQueuePart?.payload.libraryID ??
+          mentionedCol?.libraryID ??
+          context.libraryID ??
+          undefined,
+        sourceLabel: originalQueuePart?.payload.scopeLabel ?? mentionedCol?.label,
+      });
+      return;
+    }
+
+    if (!activeProvider) {
+      openSettingsWindow();
+      return;
+    }
+    const originalGuidedReadPart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "guided_read_card" }> =>
+        p.type === "guided_read_card",
+    );
+    const isGuidedReadTurn =
+      Boolean(originalGuidedReadPart) ||
+      parentCmds.some(
+        (c) => c.toolName === "guided_read" || c.trigger.toLowerCase() === "/guide-read",
+      );
+    if (isGuidedReadTurn) {
+      persistStore(nextStore, false);
+      const mentionedItem = (regen.parentUserNode.attachedMentions ?? []).find(
+        (m) => m.kind === "item" && m.key,
+      );
+      const targetItemKey =
+        originalGuidedReadPart?.payload.itemKey ??
+        mentionedItem?.key ??
+        context.itemKey ??
+        undefined;
+      const targetLibId =
+        originalGuidedReadPart?.payload.libraryID ??
+        mentionedItem?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const focusHint =
+        originalGuidedReadPart?.payload.focusAngle ??
+        (parentUserText && parentUserText !== tr("guidedRead.defaultUserPrompt")
+          ? parentUserText.replace(/^\/guide-read\b\s*/i, "").trim() || undefined
+          : undefined);
+      const reqId = createUuid();
+      guidedReadRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKey: targetItemKey,
+        libraryID: targetLibId,
+        focusHint,
+      };
+      setGuidedReadProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runGuidedRead",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKey: targetItemKey,
+        libraryID: targetLibId,
+        focusHint,
+      });
+      return;
+    }
+
+    const originalReadingPathPart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "reading_path_card" }> =>
+        p.type === "reading_path_card",
+    );
+    const isReadingPathTurn =
+      Boolean(originalReadingPathPart) ||
+      parentCmds.some(
+        (c) => c.toolName === "reading_path" || c.trigger.toLowerCase() === "/reading-path",
+      );
+    if (isReadingPathTurn) {
+      persistStore(nextStore, false);
+      const mentionedItem = (regen.parentUserNode.attachedMentions ?? []).find(
+        (m) => m.kind === "item" && m.key,
+      );
+      const targetItemKey =
+        originalReadingPathPart?.payload.targetItemKey ??
+        mentionedItem?.key ??
+        context.itemKey ??
+        undefined;
+      const targetLibId =
+        originalReadingPathPart?.payload.targetLibraryID ??
+        mentionedItem?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const focusHint =
+        originalReadingPathPart?.payload.focusAngle ??
+        (parentUserText && parentUserText !== tr("readingPath.defaultUserPrompt")
+          ? parentUserText.replace(/^\/reading-path\b\s*/i, "").trim() || undefined
+          : undefined);
+      const reqId = createUuid();
+      readingPathRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKey: targetItemKey,
+        libraryID: targetLibId,
+        focusHint,
+      };
+      setReadingPathProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runReadingPath",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKey: targetItemKey,
+        libraryID: targetLibId,
+        focusHint,
+      });
+      return;
+    }
+
+    const originalResearchGapsPart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "research_gaps_card" }> =>
+        p.type === "research_gaps_card",
+    );
+    const isResearchGapsTurn =
+      Boolean(originalResearchGapsPart) ||
+      parentCmds.some(
+        (c) => c.toolName === "research_gaps" || c.trigger.toLowerCase() === "/research-gaps",
+      );
+    if (isResearchGapsTurn) {
+      persistStore(nextStore, false);
+      const reqId = createUuid();
+      const prevMeta = researchGapsRetryMetaRef.current[targetAssistantNodeId];
+      const mentionedItems = (regen.parentUserNode.attachedMentions ?? [])
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const mentionedCol = (regen.parentUserNode.attachedMentions ?? []).find(
+        (m) => m.kind === "collection" && m.key,
+      );
+      const itemKeys =
+        prevMeta?.itemKeys ??
+        (originalResearchGapsPart
+          ? originalResearchGapsPart.payload.papers
+              .filter((p) => !p.isLibraryNeighbor)
+              .map((p) => p.itemKey)
+          : mentionedItems.length > 0
+            ? mentionedItems
+            : undefined);
+      const collectionKey = prevMeta?.collectionKey ?? mentionedCol?.key;
+      const libraryID =
+        prevMeta?.libraryID ??
+        originalResearchGapsPart?.payload.libraryID ??
+        mentionedCol?.libraryID ??
+        context.libraryID ??
+        undefined;
+      const focusQuery =
+        originalResearchGapsPart?.payload.focusQuery ??
+        (parentUserText && parentUserText !== tr("researchGaps.defaultUserPrompt")
+          ? parentUserText.replace(/^\/research-gaps\b\s*/i, "").trim() || undefined
+          : undefined);
+      const sourceLabel = prevMeta?.sourceLabel ?? originalResearchGapsPart?.payload.scopeLabel;
+      researchGapsRetryMetaRef.current[regen.newAssistantNode.id] = {
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        itemKeys,
+        collectionKey,
+        libraryID,
+        focusQuery,
+        sourceLabel,
+        matrixHints: prevMeta?.matrixHints,
+      };
+      setResearchGapsProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runResearchGaps",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        itemKeys,
+        collectionKey,
+        libraryID,
+        focusQuery,
+        sourceLabel,
+        matrixHints: prevMeta?.matrixHints,
+        overrideProviderId: activeProvider.id,
+        overrideModel: activeProvider.model,
+      });
+      return;
+    }
+
+    const originalPaperDiffPart = originalTargetNode?.parts.find(
+      (p): p is Extract<ContentPart, { type: "paper_diff_card" }> => p.type === "paper_diff_card",
+    );
+    const isPaperDiffTurn =
+      Boolean(originalPaperDiffPart) ||
+      parentCmds.some((c) => c.toolName === "paper_diff" || c.trigger.toLowerCase() === "/diff");
+    if (isPaperDiffTurn) {
+      const mentionedItems = (regen.parentUserNode.attachedMentions ?? []).filter(
+        (m) => m.kind === "item" && m.key,
+      );
+      const baseItemKey =
+        originalPaperDiffPart?.payload.basePaper.itemKey ??
+        mentionedItems[0]?.key ??
+        context.itemKey ??
+        "";
+      const targetItemKey =
+        originalPaperDiffPart?.payload.targetPaper.itemKey ??
+        (mentionedItems.length >= 2 ? mentionedItems[1]?.key : mentionedItems[0]?.key) ??
+        "";
+      if (baseItemKey && targetItemKey && baseItemKey !== targetItemKey) {
+        persistStore(nextStore, false);
+        const reqId = createUuid();
+        const baseLibraryID =
+          originalPaperDiffPart?.payload.basePaper.libraryID ??
+          mentionedItems[0]?.libraryID ??
+          context.libraryID ??
+          undefined;
+        const targetLibraryID =
+          originalPaperDiffPart?.payload.targetPaper.libraryID ??
+          mentionedItems[1]?.libraryID ??
+          mentionedItems[0]?.libraryID ??
+          context.libraryID ??
+          undefined;
+        const focusHint =
+          originalPaperDiffPart?.payload.focusHint ??
+          (parentUserText && parentUserText !== tr("paperDiff.defaultUserPrompt")
+            ? parentUserText.replace(/^\/diff\b\s*/i, "").trim() || undefined
+            : undefined);
+        paperDiffRetryMetaRef.current[regen.newAssistantNode.id] = {
+          storeKey: nextStore.paperItemKey,
+          sessionId: regen.session.id,
+          baseItemKey,
+          targetItemKey,
+          baseLibraryID,
+          targetLibraryID,
+          focusHint,
+        };
+        setPaperDiffProgressByNode((prev) => ({
+          ...prev,
+          [regen.newAssistantNode.id]: { requestId: reqId, phase: "resolving" },
+        }));
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:runPaperDiff",
+          requestId: reqId,
+          storeKey: nextStore.paperItemKey,
+          sessionId: regen.session.id,
+          nodeId: regen.newAssistantNode.id,
+          baseItemKey,
+          targetItemKey,
+          baseLibraryID,
+          targetLibraryID,
+          focusHint,
+          overrideProviderId: activeProvider.id,
+          overrideModel: activeProvider.model,
+        });
+        return;
+      }
+    }
+
     const isMathAuditTurn =
       Boolean(originalTargetNode?.mathAudit) ||
       parentCmds.some((c) => c.toolName === "math_audit" || c.trigger.toLowerCase() === "/audit-numbers");
@@ -8924,7 +12470,15 @@ export function App(): JSX.Element {
     if (lastAutoCompactLeafRef.current === lastNode.id) {
       return;
     }
-    if (!shouldAutoCompactBranch(activePath, autoCompactContextTokens, effectiveMaxContext)) {
+    const autoCompactThresholdRatio = clampAutoCompactThresholdPct(autoCompactThresholdPct) / 100;
+    if (
+      !shouldAutoCompactBranch(
+        activePath,
+        autoCompactContextTokens,
+        effectiveMaxContext,
+        autoCompactThresholdRatio,
+      )
+    ) {
       return;
     }
     lastAutoCompactLeafRef.current = lastNode.id;
@@ -8935,6 +12489,7 @@ export function App(): JSX.Element {
     activeSession,
     autoCompactContextTokens,
     autoCompactEnabled,
+    autoCompactThresholdPct,
     canCompact,
     effectiveMaxContext,
     handleCompactContext,
@@ -8956,7 +12511,12 @@ export function App(): JSX.Element {
         lastNode.role === "assistant" &&
         !lastNode.error &&
         lastAutoCompactLeafRef.current !== lastNode.id &&
-        shouldAutoCompactBranch(activePath, autoCompactContextTokens, effectiveMaxContext),
+        shouldAutoCompactBranch(
+          activePath,
+          autoCompactContextTokens,
+          effectiveMaxContext,
+          clampAutoCompactThresholdPct(autoCompactThresholdPct) / 100,
+        ),
     );
     if (
       !canAutoDrainSessionQueue({
@@ -8995,6 +12555,7 @@ export function App(): JSX.Element {
     activeSessionQueue,
     autoCompactContextTokens,
     autoCompactEnabled,
+    autoCompactThresholdPct,
     canCompact,
     chatStore.paperItemKey,
     commitAndDispatchQueuedMessage,
@@ -10065,6 +13626,68 @@ export function App(): JSX.Element {
         payload: { kind: "open_research_canvas" },
       },
       {
+        id: "act:paper-diff",
+        category: "actions",
+        title: tr("paperDiff.commandLabel"),
+        subtitle: tr("paperDiff.cmdPaletteSub"),
+        badge: "/diff",
+        keywords: ["diff", "compare", "delta", "versus", "vs", "what's new", "changes", "baseline", "equation", "ablation"],
+        payload: { kind: "run_paper_diff" },
+      },
+      {
+        id: "act:research-gaps",
+        category: "actions",
+        title: tr("researchGaps.commandLabel"),
+        subtitle: tr("researchGaps.cmdPaletteSub"),
+        badge: "/research-gaps",
+        keywords: ["gap", "gaps", "novelty", "limitations", "future work", "open problem", "hypothesis", "grant", "proposal", "solved"],
+        payload: { kind: "run_research_gaps" },
+      },
+      {
+        id: "act:upgrade-preprints",
+        category: "actions",
+        title: tr("hygiene.preprintCommandLabel"),
+        subtitle: tr("hygiene.preprintCmdPaletteSub"),
+        badge: "/upgrade-preprints",
+        keywords: ["preprint", "arxiv", "biorxiv", "medrxiv", "ssrn", "venue", "upgrade", "doi", "published", "duplicate", "hygiene"],
+        payload: { kind: "run_upgrade_preprints" },
+      },
+      {
+        id: "act:reading-queue",
+        category: "actions",
+        title: tr("hygiene.queueCommandLabel"),
+        subtitle: tr("hygiene.queueCmdPaletteSub"),
+        badge: "/reading-queue",
+        keywords: ["reading", "queue", "unread", "next", "prioritize", "skim", "centroid", "rank", "to read"],
+        payload: { kind: "run_reading_queue" },
+      },
+      {
+        id: "act:guided-read",
+        category: "actions",
+        title: tr("guidedRead.commandLabel"),
+        subtitle: tr("guidedRead.cmdPaletteSub"),
+        badge: "/guide-read",
+        keywords: ["guide", "guided", "skim", "roadmap", "highlight", "sections", "must read", "persona", "tldr"],
+        payload: { kind: "run_guided_read" },
+      },
+      {
+        id: "act:reading-path",
+        category: "actions",
+        title: tr("readingPath.commandLabel"),
+        subtitle: tr("readingPath.cmdPaletteSub"),
+        badge: "/reading-path",
+        keywords: ["reading", "path", "prerequisite", "foundation", "precursor", "ladder", "learn", "order", "curriculum"],
+        payload: { kind: "run_reading_path" },
+      },
+      {
+        id: "act:collection-memory",
+        category: "actions",
+        title: tr("memory.hubTitle"),
+        subtitle: tr("memory.hubSubtitle"),
+        keywords: ["memory", "knowledge", "hub", "project", "collection", "findings", "glossary", "hypotheses", "记忆", "知识库", "記憶", "知識庫", "メモリ", "메모리"],
+        payload: { kind: "open_collection_memory" },
+      },
+      {
         id: "act:math-audit",
         category: "actions",
         title: tr("mathAudit.commandLabel"),
@@ -10321,6 +13944,109 @@ export function App(): JSX.Element {
         case "open_research_canvas":
           openCanvasWindow();
           return;
+        case "run_research_gaps": {
+          setSidebarMode("chat");
+          const mentionedItemKeys = attachedMentions
+            .filter((m) => m.kind === "item" && m.key)
+            .map((m) => m.key);
+          const resolvedItemKeys =
+            mentionedItemKeys.length === 1 &&
+            context.itemKey &&
+            !mentionedItemKeys.includes(context.itemKey)
+              ? [context.itemKey, ...mentionedItemKeys]
+              : mentionedItemKeys;
+          const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+          startResearchGapsTurn({
+            itemKeys: resolvedItemKeys.length > 0 ? resolvedItemKeys : undefined,
+            collectionKey: mentionedCol?.key,
+            libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+            sourceLabel: mentionedCol?.label,
+            attachedMentionsOverride: attachedMentions,
+          });
+          return;
+        }
+        case "run_upgrade_preprints": {
+          setSidebarMode("chat");
+          const mentionedItemKeys = attachedMentions
+            .filter((m) => m.kind === "item" && m.key)
+            .map((m) => m.key);
+          const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+          startPreprintUpgradeTurn({
+            itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+            collectionKey: mentionedCol?.key,
+            libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+            sourceLabel: mentionedCol?.label,
+            attachedMentionsOverride: attachedMentions,
+          });
+          return;
+        }
+        case "run_reading_queue": {
+          setSidebarMode("chat");
+          const mentionedItemKeys = attachedMentions
+            .filter((m) => m.kind === "item" && m.key)
+            .map((m) => m.key);
+          const mentionedCol = attachedMentions.find((m) => m.kind === "collection" && m.key);
+          startReadingQueueTurn({
+            itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+            collectionKey: mentionedCol?.key,
+            libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
+            sourceLabel: mentionedCol?.label,
+            attachedMentionsOverride: attachedMentions,
+          });
+          return;
+        }
+        case "run_guided_read": {
+          const mentionedItem = attachedMentions.find((m) => m.kind === "item" && m.key);
+          startGuidedReadTurn({
+            itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+            libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+            paperTitle: mentionedItem?.label ?? context.title ?? undefined,
+          });
+          return;
+        }
+        case "run_reading_path": {
+          const mentionedItem = attachedMentions.find((m) => m.kind === "item" && m.key);
+          startReadingPathTurn({
+            itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+            libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+            paperTitle: mentionedItem?.label ?? context.title ?? undefined,
+          });
+          return;
+        }
+        case "open_collection_memory": {
+          handleOpenCollectionMemory();
+          return;
+        }
+        case "run_paper_diff": {
+          setSidebarMode("chat");
+          const mentionedItems = attachedMentions.filter((m) => m.kind === "item" && m.key);
+          if (mentionedItems.length >= 2) {
+            startPaperDiffTurn({
+              baseItemKey: mentionedItems[0]!.key,
+              targetItemKey: mentionedItems[1]!.key,
+              baseLibraryID: mentionedItems[0]!.libraryID,
+              targetLibraryID: mentionedItems[1]!.libraryID,
+              attachedMentionsOverride: attachedMentions,
+            });
+          } else if (
+            mentionedItems.length === 1 &&
+            context.itemKey &&
+            mentionedItems[0]!.key !== context.itemKey
+          ) {
+            startPaperDiffTurn({
+              baseItemKey: context.itemKey,
+              targetItemKey: mentionedItems[0]!.key,
+              baseLibraryID: context.libraryID ?? undefined,
+              targetLibraryID: mentionedItems[0]!.libraryID ?? context.libraryID ?? undefined,
+              autoOrderByYear: true,
+              attachedMentionsOverride: attachedMentions,
+            });
+          } else {
+            composerFocusRef.current?.setMarkdown("/diff ", { focusEnd: true });
+            showTransientNotice("info", tr("paperDiff.needTwoPapersHint"));
+          }
+          return;
+        }
         case "run_math_audit":
           startMathAuditTurn({
             itemKey: context.itemKey ?? undefined,
@@ -10437,6 +14163,7 @@ export function App(): JSX.Element {
     },
     [
       activeProvider,
+      handleOpenCollectionMemory,
       context.collectionKey,
       context.collectionName,
       context.itemKey,
@@ -10453,6 +14180,11 @@ export function App(): JSX.Element {
       openBenchmarkExplorerWindow,
       openFieldPulseWindow,
       openCanvasWindow,
+      startPaperDiffTurn,
+      startResearchGapsTurn,
+      attachedMentions,
+      showTransientNotice,
+      tr,
       startMathAuditTurn,
       startToyReproTurn,
       pinnedOutlineItems.length,
@@ -10551,14 +14283,12 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("fieldPulse.title")}</span>
-                      {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 ? (
+                      {(ecosystemState?.fieldPulse?.unreadCount ?? 0) > 0 && (
                         <span class="prism-studio-menu-badge is-new">
                           {tr("fieldPulse.newBadge", {
                             count: ecosystemState!.fieldPulse!.unreadCount,
                           })}
                         </span>
-                      ) : (
-                        <span class="prism-studio-menu-slash">/pulse</span>
                       )}
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioPulseDesc")}</span>
@@ -10579,7 +14309,6 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("sidebar.citationGraph")}</span>
-                      <span class="prism-studio-menu-slash">/graph</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioGraphDesc")}</span>
                   </span>
@@ -10596,7 +14325,6 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("deepResearch.commandLabel")}</span>
-                      <span class="prism-studio-menu-slash">/deep-research</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioDeepResearchDesc")}</span>
                   </span>
@@ -10613,9 +14341,36 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("bilingual.commandLabel")}</span>
-                      <span class="prism-studio-menu-slash">/bilingual-read</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioBilingualDesc")}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-studio-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    const mentionedItem = attachedMentions.find(
+                      (m) => m.kind === "item" && m.key,
+                    );
+                    startReadingPathTurn({
+                      itemKey: mentionedItem?.key ?? context.itemKey ?? undefined,
+                      libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
+                      paperTitle: mentionedItem?.label ?? context.title ?? undefined,
+                    });
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-reading-path">
+                    <RouteIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("readingPath.cardTitle")}</span>
+                    </span>
+                    <span class="prism-studio-menu-desc">
+                      {tr("sidebar.studioReadingPathDesc")}
+                    </span>
                   </span>
                 </button>
                 <button
@@ -10633,7 +14388,6 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("canvas.title")}</span>
-                      <span class="prism-studio-menu-slash">/canvas</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioCanvasDesc")}</span>
                   </span>
@@ -10672,7 +14426,6 @@ export function App(): JSX.Element {
                   <span class="prism-studio-menu-copy">
                     <span class="prism-studio-menu-title-row">
                       <span class="prism-studio-menu-title">{tr("benchmark.commandLabel")}</span>
-                      <span class="prism-studio-menu-slash">/benchmark</span>
                     </span>
                     <span class="prism-studio-menu-desc">{tr("sidebar.studioBenchmarkDesc")}</span>
                   </span>
@@ -10699,6 +14452,33 @@ export function App(): JSX.Element {
 
                 <div class="prism-popover-sep" />
                 <div class="prism-menu-section-head">{tr("sidebar.quickToolsSection")}</div>
+                <button
+                  type="button"
+                  class={`prism-studio-menu-item ${memoryDrawerOpen ? "is-active" : ""}`}
+                  role="menuitem"
+                  onClick={() => {
+                    setShowStudiosMenu(false);
+                    setShowExportMenu(false);
+                    setShowHistory(false);
+                    setShowChatSearch(false);
+                    handleOpenCollectionMemory();
+                  }}
+                >
+                  <span class="prism-studio-menu-icon is-tool">
+                    <BookmarkIcon size={14} />
+                  </span>
+                  <span class="prism-studio-menu-copy">
+                    <span class="prism-studio-menu-title-row">
+                      <span class="prism-studio-menu-title">{tr("memory.hubTitle")}</span>
+                      {activeMemoryIndicator.totalItemCount > 0 && (
+                        <span class="prism-studio-menu-slash">
+                          {activeMemoryIndicator.totalItemCount}
+                        </span>
+                      )}
+                    </span>
+                    <span class="prism-studio-menu-desc">{tr("memory.studioMenuDesc")}</span>
+                  </span>
+                </button>
                 <button
                   ref={annotationsBtnRef}
                   type="button"
@@ -11353,8 +15133,11 @@ export function App(): JSX.Element {
         locale={resolvedLocale}
         isSynthesisMode={isSynthesisMode}
         personaIndicator={activePersonaIndicator}
+        memoryIndicator={activeMemoryIndicator}
         ocrStatus={ocrStatus && ocrStatus.itemKey === context.itemKey ? ocrStatus : null}
         onTogglePersonaEnabled={handleTogglePersonaEnabled}
+        onOpenCollectionMemory={() => handleOpenCollectionMemory()}
+        onToggleMemoryGlobalEnabled={handleToggleMemoryGlobalEnabled}
         onOpenSettings={() => openSettingsWindow({ initialTab: "general" })}
         onRunOcr={(opts) => {
           if (!context.itemKey) return;
@@ -11507,7 +15290,7 @@ export function App(): JSX.Element {
             initialTargetLang={bilingualInitialTargetLang}
             initialPageNumber={bilingualInitialPage}
             activeRequestSig={bilingualActiveSig}
-            chatStreamingInBackground={Boolean(streamingRequestId)}
+            chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0}
             onClose={() => setSidebarMode("chat")}
             onRequestTranslatePage={handleRequestBilingualPage}
             onUpdateConfig={handleUpdateBilingualConfig}
@@ -11553,7 +15336,7 @@ export function App(): JSX.Element {
           progress={activeCodeRepoEntry?.progress ?? null}
           error={activeCodeRepoEntry?.error ?? null}
           privacyBlocked={activeCodeRepoEntry?.privacyBlocked ?? null}
-          chatStreamingInBackground={Boolean(streamingRequestId)}
+          chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0}
           onClose={() => setSidebarMode("chat")}
           onAnalyze={(opts) =>
             runCodeRepoPanelAnalysis({
@@ -11686,6 +15469,26 @@ export function App(): JSX.Element {
                       ? tr("welcome.paperDesc")
                       : tr("welcome.defaultDesc")}
                 </p>
+
+                {context.itemKey && !isSynthesisMode && (
+                  <div class="prism-welcome-guided-row">
+                    <button
+                      type="button"
+                      class="prism-welcome-guided-btn"
+                      onClick={() =>
+                        startGuidedReadTurn({
+                          itemKey: context.itemKey ?? undefined,
+                          libraryID: context.libraryID ?? undefined,
+                          paperTitle: context.title ?? undefined,
+                        })
+                      }
+                    >
+                      <CompassGapIcon size={13} />
+                      <span>{tr("guidedRead.welcomeQuickBtn")}</span>
+                      <code>/guide-read</code>
+                    </button>
+                  </div>
+                )}
 
                 <div class="prism-starter-grid">
                   {activeStarters.map((item) => (
@@ -11981,6 +15784,14 @@ export function App(): JSX.Element {
                       node.role === "assistant" ? handleCancelContradictionRadar : undefined
                     }
                     onTogglePinNode={node.role === "assistant" ? handleTogglePinNode : undefined}
+                    onSaveNodeToMemory={node.role === "assistant" ? handleSaveNodeToMemory : undefined}
+                    onSaveRadarToMemory={node.role === "assistant" ? handleSaveRadarToMemory : undefined}
+                    onSaveResearchGapsToMemory={
+                      node.role === "assistant" ? handleSaveResearchGapsToMemory : undefined
+                    }
+                    onSaveMathAuditToMemory={
+                      node.role === "assistant" ? handleSaveMathAuditToMemory : undefined
+                    }
                     onJumpToNode={handleJumpToTurn}
                     xrayProgress={xrayProgressByNode[node.id] ?? null}
                     xrayPrivacyBlocked={xrayPrivacyBlockedByNode[node.id] ?? null}
@@ -12021,6 +15832,9 @@ export function App(): JSX.Element {
                     }
                     onLaunchCodeBridgeFromXRay={
                       node.role === "assistant" ? handleLaunchCodeBridgeFromXRay : undefined
+                    }
+                    onLaunchReadingPathFromXRay={
+                      node.role === "assistant" ? handleLaunchReadingPathFromXRay : undefined
                     }
                     mathAuditProgress={mathAuditProgressByNode[node.id] ?? null}
                     mathAuditPrivacyBlocked={mathAuditPrivacyByNode[node.id] ?? null}
@@ -12084,6 +15898,101 @@ export function App(): JSX.Element {
                     }
                     onDeepResearchExport={
                       node.role === "assistant" ? handleDeepResearchExport : undefined
+                    }
+                    paperDiffProgress={paperDiffProgressByNode[node.id] ?? null}
+                    paperDiffPrivacyBlocked={paperDiffPrivacyByNode[node.id] ?? null}
+                    onCancelPaperDiff={
+                      node.role === "assistant" ? handleCancelPaperDiff : undefined
+                    }
+                    onRetryPaperDiffWithLocal={
+                      node.role === "assistant" ? handleRetryPaperDiffWithLocal : undefined
+                    }
+                    onSwapPaperDiff={node.role === "assistant" ? handleSwapPaperDiff : undefined}
+                    onSendPaperDiffToCanvas={
+                      node.role === "assistant" ? handleSendPaperDiffToCanvas : undefined
+                    }
+                    onAskPaperDiffFollowUp={
+                      node.role === "assistant" ? handleAskPaperDiffFollowUp : undefined
+                    }
+                    researchGapsProgress={researchGapsProgressByNode[node.id] ?? null}
+                    researchGapsPrivacyBlocked={researchGapsPrivacyByNode[node.id] ?? null}
+                    researchGapsDrafting={Boolean(researchGapsDraftingByNode[node.id])}
+                    researchGapsDraftError={researchGapsDraftErrorByNode[node.id] ?? null}
+                    onCancelResearchGaps={
+                      node.role === "assistant" ? handleCancelResearchGaps : undefined
+                    }
+                    onRetryResearchGapsWithLocal={
+                      node.role === "assistant" ? handleRetryResearchGapsWithLocal : undefined
+                    }
+                    onDraftResearchGapsProposal={
+                      node.role === "assistant" ? handleDraftResearchGapsProposal : undefined
+                    }
+                    onExportResearchGaps={
+                      node.role === "assistant" ? handleExportResearchGaps : undefined
+                    }
+                    onSendResearchGapsToCanvas={
+                      node.role === "assistant" ? handleSendResearchGapsToCanvas : undefined
+                    }
+                    onAskResearchGapsFollowUp={
+                      node.role === "assistant" ? handleAskPaperDiffFollowUp : undefined
+                    }
+                    onLaunchResearchGapsFromRadar={
+                      node.role === "assistant" ? handleLaunchResearchGapsFromRadar : undefined
+                    }
+                    preprintUpgradeProgress={preprintUpgradeProgressByNode[node.id] ?? null}
+                    preprintUpgradeProposing={Boolean(preprintUpgradeProposingByNode[node.id])}
+                    preprintUpgradeProposeError={preprintUpgradeProposeErrorByNode[node.id] ?? null}
+                    onCancelPreprintUpgrade={
+                      node.role === "assistant" ? handleCancelPreprintUpgrade : undefined
+                    }
+                    onProposePreprintUpgrades={
+                      node.role === "assistant" ? handleProposePreprintUpgrades : undefined
+                    }
+                    readingQueueProgress={readingQueueProgressByNode[node.id] ?? null}
+                    readingQueueBriefGeneratingByKey={readingQueueBriefGenByNodeItem[node.id]}
+                    readingQueueBriefErrorByKey={readingQueueBriefErrByNodeItem[node.id]}
+                    onCancelReadingQueue={
+                      node.role === "assistant" ? handleCancelReadingQueue : undefined
+                    }
+                    onGenerateReadingQueueBrief={
+                      node.role === "assistant" ? handleGenerateReadingQueueBrief : undefined
+                    }
+                    onStartGuidedSkimFromQueue={
+                      node.role === "assistant" ? handleStartGuidedSkimFromQueue : undefined
+                    }
+                    guidedReadProgress={guidedReadProgressByNode[node.id] ?? null}
+                    guidedReadPrivacyBlocked={guidedReadPrivacyByNode[node.id] ?? null}
+                    guidedReadProposingHighlights={Boolean(guidedReadProposingByNode[node.id])}
+                    guidedReadProposeError={guidedReadProposeErrorByNode[node.id] ?? null}
+                    onCancelGuidedRead={
+                      node.role === "assistant" ? handleCancelGuidedRead : undefined
+                    }
+                    onRetryGuidedReadWithLocal={
+                      node.role === "assistant" ? handleRetryGuidedReadWithLocal : undefined
+                    }
+                    onProposeGuidedReadHighlights={
+                      node.role === "assistant" ? handleProposeGuidedReadHighlights : undefined
+                    }
+                    readingPathProgress={readingPathProgressByNode[node.id] ?? null}
+                    readingPathPrivacyBlocked={readingPathPrivacyByNode[node.id] ?? null}
+                    readingPathProposingImport={Boolean(readingPathProposingByNode[node.id])}
+                    readingPathProposeImportError={readingPathProposeErrorByNode[node.id] ?? null}
+                    readingPathBriefLoadingByKey={readingPathBriefLoadingByNodeItem[node.id]}
+                    readingPathBriefErrorByKey={readingPathBriefErrorByNodeItem[node.id]}
+                    onCancelReadingPath={
+                      node.role === "assistant" ? handleCancelReadingPath : undefined
+                    }
+                    onRetryReadingPathWithLocal={
+                      node.role === "assistant" ? handleRetryReadingPathWithLocal : undefined
+                    }
+                    onProposeReadingPathImport={
+                      node.role === "assistant" ? handleProposeReadingPathImport : undefined
+                    }
+                    onOpenReadingPathBrief={
+                      node.role === "assistant" ? handleOpenReadingPathBrief : undefined
+                    }
+                    onSendReadingPathToCanvas={
+                      node.role === "assistant" ? handleSendReadingPathToCanvas : undefined
                     }
                     onDeepResearchSendToCanvas={
                       node.role === "assistant" ? handleDeepResearchSendToCanvas : undefined
@@ -12217,6 +16126,7 @@ export function App(): JSX.Element {
           implicitTokens={implicitPaperTokens}
           conversationTokens={conversationTokens}
           maxContextTokens={effectiveMaxContext}
+          autoCompactThresholdPct={autoCompactEnabled ? autoCompactThresholdPct : undefined}
           sessionTokens={sessionTotals.tokens}
           sessionCostUsd={sessionTotals.costUsd}
           showCostEstimates={showCostEstimates}
@@ -13023,6 +16933,50 @@ export function App(): JSX.Element {
         isMac={platform === "mac"}
         onClose={() => setShowCommandPalette(false)}
         onSelect={handleSelectCommandPaletteItem}
+      />
+
+      <CollectionMemoryDrawer
+        open={memoryDrawerOpen}
+        store={collectionMemory}
+        libraryCollections={libraryCollections}
+        initialCollectionKey={memoryDrawerInitialColKey}
+        initialDrafts={memoryDrawerInitialDrafts}
+        activePaperCollectionKeys={context.itemCollectionKeys ?? []}
+        onClose={() => {
+          setMemoryDrawerOpen(false);
+          setMemoryDrawerInitialDrafts(null);
+        }}
+        onUpdateHubSettings={handleUpdateCollectionMemoryHubSettings}
+        onSync={() => {
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:loadCollectionMemory", forceSync: true });
+        }}
+        onUpsertItems={handleUpsertCollectionMemoryItems}
+        onDeleteItem={handleDeleteCollectionMemoryItem}
+        onToggleHubEnabled={handleToggleCollectionMemoryHubEnabled}
+        onToggleGlobalEnabled={(enabled) => {
+          setCollectionMemory((prev) => ({ ...prev, globalEnabled: enabled }));
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:toggleCollectionMemoryGlobalEnabled",
+            enabled,
+          });
+        }}
+        onExportHub={handleExportCollectionMemory}
+        onJumpToSource={(target) => {
+          postToHost({
+            channel: BRIDGE_CHANNEL,
+            type: "ui:jumpToCitation",
+            citation: {
+              id: `mem-${target.itemKey}-${target.pageNumber ?? 1}`,
+              itemKey: target.itemKey,
+              libraryID: target.libraryID,
+              pageNumber: target.pageNumber ?? 1,
+              pageIndex: Math.max(0, (target.pageNumber ?? 1) - 1),
+              quoteSnippet: "",
+              label: target.pageNumber ? `p. ${target.pageNumber}` : target.itemKey,
+            },
+          });
+        }}
       />
 
       <DeepResearchModal

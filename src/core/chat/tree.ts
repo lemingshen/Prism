@@ -1,3 +1,8 @@
+import {
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  MAX_AUTO_COMPACT_THRESHOLD_PCT,
+  MIN_AUTO_COMPACT_THRESHOLD_PCT,
+} from "../providers/catalog";
 import { sanitizeCodeBridgeReport } from "../codeBridge";
 import { sanitizeContradictionRadarReport } from "../contradictionRadar";
 import { sanitizeDeepResearchReport } from "../deepResearch";
@@ -5,6 +10,16 @@ import {
   sanitizeMathTableAuditReport,
   sanitizeToyReproPayload,
 } from "../mathTableAudit";
+import { exportPaperDiffToMarkdown, sanitizePaperDiffPayload } from "../paperDiff";
+import { exportResearchGapsToMarkdown, sanitizeResearchGapsPayload } from "../researchGaps";
+import {
+  exportPreprintUpgradesToMarkdown,
+  exportReadingQueueToMarkdown,
+  sanitizePreprintUpgradePayload,
+  sanitizeReadingQueuePayload,
+} from "../libraryHygiene";
+import { exportGuidedReadToMarkdown, sanitizeGuidedReadPayload } from "../guidedRead";
+import { exportReadingPathToMarkdown, sanitizeReadingPathPayload } from "../readingPath";
 import { exportXRayPayloadToMarkdown, sanitizeXRayPayload } from "../xrayLens";
 import type {
   ApprovalProposal,
@@ -733,9 +748,16 @@ export function shouldAutoCompactBranch(
   activePath: ChatNode[],
   contextTokens: number,
   maxContextTokens: number,
-  thresholdRatio = 0.82,
+  thresholdRatio = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT / 100,
 ): boolean {
-  if (maxContextTokens <= 0 || contextTokens < maxContextTokens * thresholdRatio) {
+  const safeThresholdRatio =
+    Number.isFinite(thresholdRatio) && thresholdRatio > 0
+      ? Math.min(
+          MAX_AUTO_COMPACT_THRESHOLD_PCT / 100,
+          Math.max(MIN_AUTO_COMPACT_THRESHOLD_PCT / 100, thresholdRatio),
+        )
+      : DEFAULT_AUTO_COMPACT_THRESHOLD_PCT / 100;
+  if (maxContextTokens <= 0 || contextTokens < maxContextTokens * safeThresholdRatio) {
     return false;
   }
   let lastCompactionIdx = -1;
@@ -754,7 +776,7 @@ export function shouldAutoCompactBranch(
   // If a single exchange (2 messages) already fills the budget with conversation text alone,
   // allow compaction immediately without waiting for a second turn.
   if (turnsSinceCompaction.length >= 2) {
-    return estimateActivePathTokens(activePath) >= maxContextTokens * thresholdRatio;
+    return estimateActivePathTokens(activePath) >= maxContextTokens * safeThresholdRatio;
   }
   return false;
 }
@@ -1108,6 +1130,36 @@ export function buildLlmHistoryFromPath(
         if (xrayMd && (!text || !text.includes(part.payload.title))) {
           parts.push({ type: "text", text: xrayMd });
         }
+      } else if (part.type === "paper_diff_card") {
+        const diffMd = exportPaperDiffToMarkdown(part.payload);
+        if (diffMd && (!text || !text.includes(part.payload.coreDelta))) {
+          parts.push({ type: "text", text: diffMd });
+        }
+      } else if (part.type === "research_gaps_card") {
+        const gapMd = exportResearchGapsToMarkdown(part.payload).markdown;
+        if (gapMd && (!text || !text.includes(part.payload.title))) {
+          parts.push({ type: "text", text: gapMd });
+        }
+      } else if (part.type === "preprint_upgrade_card") {
+        const upMd = exportPreprintUpgradesToMarkdown(part.payload);
+        if (upMd && (!text || !text.includes(part.payload.title))) {
+          parts.push({ type: "text", text: upMd });
+        }
+      } else if (part.type === "reading_queue_card") {
+        const rqMd = exportReadingQueueToMarkdown(part.payload);
+        if (rqMd && (!text || !text.includes(part.payload.title))) {
+          parts.push({ type: "text", text: rqMd });
+        }
+      } else if (part.type === "guided_read_card") {
+        const grMd = exportGuidedReadToMarkdown(part.payload);
+        if (grMd && (!text || !text.includes(part.payload.paperTitle))) {
+          parts.push({ type: "text", text: grMd });
+        }
+      } else if (part.type === "reading_path_card") {
+        const rpMd = exportReadingPathToMarkdown(part.payload);
+        if (rpMd && (!text || !text.includes(part.payload.targetTitle))) {
+          parts.push({ type: "text", text: rpMd });
+        }
       } else if (part.type === "file_ref") {
         handledAssetIds.add(part.assetId);
         const isAssistantFile = part.source === "assistant" || node.role === "assistant";
@@ -1339,6 +1391,12 @@ function mergeNodePartsPreservingMedia(
   const seenMediaIds = new Set<string>();
   const seenCropKeys = new Set<string>();
   const seenXRayIds = new Set<string>();
+  const seenDiffIds = new Set<string>();
+  const gapIdxById = new Map<string, number>();
+  const seenPreprintIds = new Set<string>();
+  const seenQueueIds = new Set<string>();
+  const seenGuidedReadIds = new Set<string>();
+  const seenReadingPathIds = new Set<string>();
   const cropKey = (p: Extract<ContentPart, { type: "pdf_crop_ref" }>): string =>
     `${p.attachmentKey}:${p.pageIndex}:${p.rect.join(",")}`;
   const out: ContentPart[] = [];
@@ -1353,6 +1411,24 @@ function mergeNodePartsPreservingMedia(
     } else if (part.type === "xray_card") {
       if (seenXRayIds.has(part.payload.id)) continue;
       seenXRayIds.add(part.payload.id);
+    } else if (part.type === "paper_diff_card") {
+      if (seenDiffIds.has(part.payload.id)) continue;
+      seenDiffIds.add(part.payload.id);
+    } else if (part.type === "research_gaps_card") {
+      if (gapIdxById.has(part.payload.id)) continue;
+      gapIdxById.set(part.payload.id, out.length);
+    } else if (part.type === "preprint_upgrade_card") {
+      if (seenPreprintIds.has(part.payload.id)) continue;
+      seenPreprintIds.add(part.payload.id);
+    } else if (part.type === "reading_queue_card") {
+      if (seenQueueIds.has(part.payload.id)) continue;
+      seenQueueIds.add(part.payload.id);
+    } else if (part.type === "guided_read_card") {
+      if (seenGuidedReadIds.has(part.payload.id)) continue;
+      seenGuidedReadIds.add(part.payload.id);
+    } else if (part.type === "reading_path_card") {
+      if (seenReadingPathIds.has(part.payload.id)) continue;
+      seenReadingPathIds.add(part.payload.id);
     }
     out.push(part);
   }
@@ -1368,6 +1444,45 @@ function mergeNodePartsPreservingMedia(
       }
     } else if (part.type === "xray_card" && !seenXRayIds.has(part.payload.id)) {
       seenXRayIds.add(part.payload.id);
+      out.push(part);
+    } else if (part.type === "paper_diff_card" && !seenDiffIds.has(part.payload.id)) {
+      seenDiffIds.add(part.payload.id);
+      out.push(part);
+    } else if (part.type === "research_gaps_card") {
+      const existingIdx = gapIdxById.get(part.payload.id);
+      if (existingIdx === undefined) {
+        gapIdxById.set(part.payload.id, out.length);
+        out.push(part);
+      } else {
+        const existing = out[existingIdx];
+        if (
+          existing &&
+          existing.type === "research_gaps_card" &&
+          part.payload.proposalDraft &&
+          (!existing.payload.proposalDraft ||
+            part.payload.proposalDraft.generatedAt > existing.payload.proposalDraft.generatedAt)
+        ) {
+          out[existingIdx] = {
+            type: "research_gaps_card",
+            payload: {
+              ...existing.payload,
+              proposalDraft: part.payload.proposalDraft,
+              updatedAt: Math.max(existing.payload.updatedAt, part.payload.updatedAt),
+            },
+          };
+        }
+      }
+    } else if (part.type === "preprint_upgrade_card" && !seenPreprintIds.has(part.payload.id)) {
+      seenPreprintIds.add(part.payload.id);
+      out.push(part);
+    } else if (part.type === "reading_queue_card" && !seenQueueIds.has(part.payload.id)) {
+      seenQueueIds.add(part.payload.id);
+      out.push(part);
+    } else if (part.type === "guided_read_card" && !seenGuidedReadIds.has(part.payload.id)) {
+      seenGuidedReadIds.add(part.payload.id);
+      out.push(part);
+    } else if (part.type === "reading_path_card" && !seenReadingPathIds.has(part.payload.id)) {
+      seenReadingPathIds.add(part.payload.id);
       out.push(part);
     }
   }
@@ -2412,6 +2527,48 @@ export function sanitizeStoreForPersistence(
           }
           return { type: "markdown" as const, text: "" };
         }
+        if (part.type === "paper_diff_card") {
+          const cleanPayload = sanitizePaperDiffPayload(part.payload);
+          if (cleanPayload) {
+            return { type: "paper_diff_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
+        if (part.type === "research_gaps_card") {
+          const cleanPayload = sanitizeResearchGapsPayload(part.payload);
+          if (cleanPayload) {
+            return { type: "research_gaps_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
+        if (part.type === "preprint_upgrade_card") {
+          const cleanPayload = sanitizePreprintUpgradePayload(part.payload);
+          if (cleanPayload) {
+            return { type: "preprint_upgrade_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
+        if (part.type === "reading_queue_card") {
+          const cleanPayload = sanitizeReadingQueuePayload(part.payload);
+          if (cleanPayload) {
+            return { type: "reading_queue_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
+        if (part.type === "guided_read_card") {
+          const cleanPayload = sanitizeGuidedReadPayload(part.payload);
+          if (cleanPayload) {
+            return { type: "guided_read_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
+        if (part.type === "reading_path_card") {
+          const cleanPayload = sanitizeReadingPathPayload(part.payload);
+          if (cleanPayload) {
+            return { type: "reading_path_card" as const, payload: cleanPayload };
+          }
+          return { type: "markdown" as const, text: "" };
+        }
         return part;
       });
 
@@ -2592,6 +2749,54 @@ export function parsePaperChatStore(
                   (rawPart as { payload?: unknown }).payload,
                 );
                 return cleanPayload ? ({ type: "xray_card" as const, payload: cleanPayload } as ContentPart) : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "paper_diff_card") {
+                const cleanPayload = sanitizePaperDiffPayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "paper_diff_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "research_gaps_card") {
+                const cleanPayload = sanitizeResearchGapsPayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "research_gaps_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "preprint_upgrade_card") {
+                const cleanPayload = sanitizePreprintUpgradePayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "preprint_upgrade_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "reading_queue_card") {
+                const cleanPayload = sanitizeReadingQueuePayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "reading_queue_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "guided_read_card") {
+                const cleanPayload = sanitizeGuidedReadPayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "guided_read_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
+              }
+              if (rawPart && typeof rawPart === "object" && rawPart.type === "reading_path_card") {
+                const cleanPayload = sanitizeReadingPathPayload(
+                  (rawPart as { payload?: unknown }).payload,
+                );
+                return cleanPayload
+                  ? ({ type: "reading_path_card" as const, payload: cleanPayload } as ContentPart)
+                  : null;
               }
               return rawPart;
             })
@@ -2905,6 +3110,30 @@ function summarizeTurnForOutline(node: ChatNode, maxChars = 96): string {
     const xrayPart = node.parts.find((p) => p.type === "xray_card");
     if (xrayPart && xrayPart.type === "xray_card") {
       return xrayPart.payload.title || "X-Ray Lens";
+    }
+    const diffPart = node.parts.find((p) => p.type === "paper_diff_card");
+    if (diffPart && diffPart.type === "paper_diff_card") {
+      return `Diff: ${diffPart.payload.basePaper.shortLabel} → ${diffPart.payload.targetPaper.shortLabel}`;
+    }
+    const gapsPart = node.parts.find((p) => p.type === "research_gaps_card");
+    if (gapsPart && gapsPart.type === "research_gaps_card") {
+      return gapsPart.payload.title || `Research Gaps: ${gapsPart.payload.scopeLabel}`;
+    }
+    const preprintPart = node.parts.find((p) => p.type === "preprint_upgrade_card");
+    if (preprintPart && preprintPart.type === "preprint_upgrade_card") {
+      return preprintPart.payload.title || `Preprint Upgrades: ${preprintPart.payload.scopeLabel}`;
+    }
+    const queuePart = node.parts.find((p) => p.type === "reading_queue_card");
+    if (queuePart && queuePart.type === "reading_queue_card") {
+      return queuePart.payload.title || `Reading Queue: ${queuePart.payload.scopeLabel}`;
+    }
+    const guidedPart = node.parts.find((p) => p.type === "guided_read_card");
+    if (guidedPart && guidedPart.type === "guided_read_card") {
+      return `Guided Skim: ${guidedPart.payload.paperTitle}`;
+    }
+    const readingPathPart = node.parts.find((p) => p.type === "reading_path_card");
+    if (readingPathPart && readingPathPart.type === "reading_path_card") {
+      return `Reading Path: ${readingPathPart.payload.targetTitle}`;
     }
     if (node.contradictionRadar) {
       return node.contradictionRadar.scopeLabel || node.contradictionRadar.title || "Consensus & Contradiction Radar";

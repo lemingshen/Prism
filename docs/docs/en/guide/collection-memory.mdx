@@ -1,0 +1,69 @@
+---
+title: Collection Knowledge Hub (Cross-Chat Project Memory)
+description: Aggregate verified findings, conflicts, canonical terminology, and active hypotheses per Zotero collection with prompt-cache-stable injection, fail-closed Privacy Guardrails, conflict-free Zotero Sync, and Markdown/Obsidian/Zotero Note exports.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Collection Knowledge Hub (Cross-Chat Project Memory)
+
+During a multi-week literature review or manuscript project inside a Zotero collection, crucial insights accumulate across dozens of isolated paper chats, **Contradiction Radar** runs, **Research Gaps** audits, **Math & Table Audits**, **Research Extraction Matrices**, and **Research Canvas** synthesis notes.
+
+Prism's **Collection Knowledge Hub** aggregates those verified takeaways per Zotero collection and injects a compact, prompt-cache-stable **`<collection_memory>`** prefix into every chat touching that collection — so every new paper conversation starts aware of your project's established consensus, open conflicts, canonical terminology, and active hypotheses.
+
+## How to Open
+
+- **Context Bar Pill:** Whenever you view a Zotero collection — or read a paper belonging to a collection that has active project memory — click the **`Memory`** (or **`Memory · N`**) pill right next to the **`Persona`** badge. Click the inline dot on the pill to pause or resume injection globally in one click.
+- **Collection Right-Click:** Right-click any Zotero collection in the left pane → **`Open Collection Knowledge Hub`**.
+- **Studios Menu & Command Palette:** Open **`Studios ▾ → Collection Knowledge Hub`** or press `⌘K` / `Ctrl+K` and search **`Collection Knowledge Hub`**.
+
+## 4 Structured Project Memory Sections
+
+Each collection's Knowledge Hub organizes entries into four editable sections with instant search, section filter tabs, inline editing, and clickable paper/page provenance links (`Author et al., 2024 · p. 5`):
+
+1. **Established Findings & Consensus:** Core verified facts, replicated claims, and cross-paper consensus.
+2. **Open Questions & Conflicts:** Direct contradictions, unresolved literature gaps, and numerical audit discrepancies.
+3. **Canonical Terminology, Datasets & Metrics:** Shared notation, benchmark definitions, and tracked extraction matrix dimensions.
+4. **Active Hypotheses & Notes:** Researcher scratchpad, candidate research hypotheses, and working experimental plans.
+
+<DocScreenshot
+  name="knowledge-hub"
+  title="Collection Knowledge Hub Drawer"
+  caption="Structured per-collection Knowledge Hub showing the active collection switcher, live Injecting into chats toggle, deterministic prompt character budget meter (with clickable cap & preview inspector), 4 color-coded section tabs, inline search/edit/pin actions, and Markdown / Obsidian / Zotero Note exports."
+/>
+
+## One-Click "Save to Project Memory" Across Studios
+
+Promote insights directly into your collection's Knowledge Hub from anywhere in Prism:
+
+- **Pinned Chat Findings (`★`) & Message Menu:** Pin any assistant reply to reveal an inline **`Memory`** quick-save chip, or click **`⋯ → Save to Project Memory`** on any assistant turn.
+- **Contradiction & Consensus Radar:** Click **`Save to Project Memory`** to save consensus themes under *Established Findings* and contradictions/divergences under *Open Questions & Conflicts* with source provenance.
+- **Verified Research Gaps:** Click **`Save to Project Memory`** to save verified open/partial gaps alongside candidate hypotheses.
+- **Math & Table Audit:** Click **`Save to Project Memory`** to capture flagged discrepancies (`Reported → Computed`) with verified `[p. N]` anchors.
+- **Research Extraction Matrix:** Click **`Memory`** in the results footer to save tracked comparison dimensions (Glossary) and per-paper row takeaways (Findings).
+- **Research Canvas:** Click **`Memory`** in any Canvas Note / Synthesis Note card header to save your spatial synthesis back into cross-chat project memory.
+
+## Prompt-Cache Stability & Character Budget
+
+- Every enabled collection hub serializes into a strictly bounded **`<collection_memory>`** block (default **`<= 2,500` characters**) inside the static system prompt prefix — right alongside your Research Persona.
+- Hubs and entries are sorted **byte-for-byte deterministically** (pinned `★` entries first, then chronological creation order with UUID tie-breaking), keeping Anthropic `cache_control`, OpenAI `prompt_cache_key`, and Gemini context caches warm across turns.
+- Toggle injection **per collection** inside the Knowledge Hub drawer, or pause/resume **globally** in one click from the Context Bar pill.
+
+<DocScreenshot
+  name="project-memory"
+  title="Cross-Chat Project Memory Context Bar Pill & Live Recall"
+  caption="When reading any paper inside a collection with active project memory, Prism displays the emerald Memory split pill in the Context Bar (click to open the hub; click the dot to pause/resume globally) and seamlessly injects the collection's verified <collection_memory> prefix into fresh paper chats."
+/>
+
+## Fail-Closed Privacy Guardrail Isolation
+
+Project Memory strictly obeys Prism's **Local-Only Privacy Guardrails**:
+
+- Entries sourced from a protected paper or protected collection are automatically stamped **`Local-only`** and re-verified live before every cloud chat request.
+- If you chat on an **unprotected** paper using a cloud provider (OpenAI, Claude, Gemini, DeepSeek, OpenRouter), any memory entries originating from a protected paper or protected collection — or whose provenance metadata cannot be verified — are **stripped fail-closed** before anything leaves Zotero.
+- When chatting with a **local model** (Ollama, LM Studio, vLLM), all entries remain available offline.
+
+## Cross-Device Sync & Export
+
+- **Conflict-Free Zotero Sync:** Stored inside Prism's hidden Zotero Workspace attachment (`prism-collection-memory.v1.json`) using per-entry UUID Last-Write-Wins merging plus tombstones so concurrent edits across devices merge cleanly without resurrecting deleted items.
+- **Export Anytime:** Export any collection hub from the Knowledge Hub footer to **Markdown (`.md`)**, **Obsidian Markdown** (with YAML frontmatter and `zotero://select/` deep links), or a native **Zotero Note** saved directly inside that collection.

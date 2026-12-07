@@ -31,4 +31,5 @@ export const EN_GB: Record<I18nKey, string> = {
   "skills.cat.organize": "Organise",
   "host.prefsIntro":
     "Configure your local or cloud LLM providers (BYOK), storage sync mode, and reading assistant defaults.",
+  "memory.pinPriority": "Prioritise in prompt budget",
 };

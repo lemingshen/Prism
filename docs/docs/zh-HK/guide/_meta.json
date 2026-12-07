@@ -1,24 +1,137 @@
 [
-  { "type": "section-header", "label": "快速開始" },
-  { "type": "file", "name": "getting-started", "label": "快速入門與介面總覽" },
-  { "type": "file", "name": "providers-and-models", "label": "模型服務商、任務路由與費用" },
-  { "type": "section-header", "label": "深度精讀與理解" },
-  { "type": "file", "name": "reading-and-chat", "label": "側邊欄精讀、溯源引用與樹狀對話" },
-  { "type": "file", "name": "bilingual-read", "label": "頁同步雙語 PDF 閱讀 (/bilingual-read)" },
-  { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray 透視鏡、視覺 OCR 與速覽卡片" },
-  { "type": "file", "name": "math-audit-and-toy-lab", "label": "數學與表格核查 & 複現實驗 (.ipynb)" },
-  { "type": "file", "name": "code-bridge", "label": "論文 ↔ 程式碼倉庫伴侶 (/code-bridge)" },
-  { "type": "section-header", "label": "科研工作室與綜合寫作" },
-  { "type": "file", "name": "deep-research", "label": "自主深度研究 (/deep-research)" },
-  { "type": "file", "name": "slides-studio", "label": "論文轉簡報工作室" },
-  { "type": "file", "name": "benchmark-explorer", "label": "SOTA 與帕累托基準探索器" },
-  { "type": "file", "name": "field-pulse", "label": "每週前沿動態（新論文雷達）" },
-  { "type": "file", "name": "research-canvas", "label": "空間研究白板（Research Canvas）" },
-  { "type": "file", "name": "synthesis-and-writing", "label": "引文圖譜、矛盾雷達、抽取矩陣與寫作" },
-  { "type": "section-header", "label": "自動化、MCP 與私隱" },
-  { "type": "file", "name": "skills-and-mcp", "label": "技能、Agent 工具、MCP 與網頁 AI" },
-  { "type": "file", "name": "privacy-and-sync", "label": "私隱護欄、多端同步與備份" },
-  { "type": "section-header", "label": "說明與社群" },
-  { "type": "file", "name": "faq", "label": "常見問題與疑難排解" },
-  { "type": "file", "name": "feedback", "label": "意見回饋與功能建議" }
+  {
+    "type": "section-header",
+    "label": "快速開始"
+  },
+  {
+    "type": "file",
+    "name": "getting-started",
+    "label": "快速入門與介面總覽"
+  },
+  {
+    "type": "file",
+    "name": "providers-and-models",
+    "label": "模型服務商、任務路由與費用"
+  },
+  {
+    "type": "section-header",
+    "label": "深度精讀與理解"
+  },
+  {
+    "type": "file",
+    "name": "reading-and-chat",
+    "label": "側邊欄精讀、溯源引用與樹狀對話"
+  },
+  {
+    "type": "file",
+    "name": "guided-read",
+    "label": "論文引導速讀 (/guide-read)"
+  },
+  {
+    "type": "file",
+    "name": "reading-path",
+    "label": "前置知識閱讀路徑 (/reading-path)"
+  },
+  {
+    "type": "file",
+    "name": "bilingual-read",
+    "label": "頁同步雙語 PDF 閱讀 (/bilingual-read)"
+  },
+  {
+    "type": "file",
+    "name": "xray-ocr-and-briefs",
+    "label": "X-Ray 透視鏡、視覺 OCR 與速覽卡片"
+  },
+  {
+    "type": "file",
+    "name": "math-audit-and-toy-lab",
+    "label": "數學與表格核查 & 複現實驗 (.ipynb)"
+  },
+  {
+    "type": "file",
+    "name": "code-bridge",
+    "label": "論文 ↔ 程式碼倉庫伴侶 (/code-bridge)"
+  },
+  {
+    "type": "file",
+    "name": "paper-diff",
+    "label": "論文差異對比 (/diff)"
+  },
+  {
+    "type": "section-header",
+    "label": "科研工作室與綜合寫作"
+  },
+  {
+    "type": "file",
+    "name": "deep-research",
+    "label": "自主深度研究 (/deep-research)"
+  },
+  {
+    "type": "file",
+    "name": "research-gaps",
+    "label": "研究空白與新穎性發現 (/research-gaps)"
+  },
+  {
+    "type": "file",
+    "name": "library-hygiene",
+    "label": "預印本升級與智能閱讀佇列"
+  },
+  {
+    "type": "file",
+    "name": "slides-studio",
+    "label": "論文轉簡報工作室"
+  },
+  {
+    "type": "file",
+    "name": "benchmark-explorer",
+    "label": "SOTA 與帕累托基準探索器"
+  },
+  {
+    "type": "file",
+    "name": "field-pulse",
+    "label": "每週前沿動態（新論文雷達）"
+  },
+  {
+    "type": "file",
+    "name": "research-canvas",
+    "label": "空間研究白板（Research Canvas）"
+  },
+  {
+    "type": "file",
+    "name": "synthesis-and-writing",
+    "label": "引文圖譜、矛盾雷達、抽取矩陣與寫作"
+  },
+  {
+    "type": "file",
+    "name": "collection-memory",
+    "label": "分類知識庫（跨對話專案記憶）"
+  },
+  {
+    "type": "section-header",
+    "label": "自動化、MCP 與私隱"
+  },
+  {
+    "type": "file",
+    "name": "skills-and-mcp",
+    "label": "技能、Agent 工具、MCP 與網頁 AI"
+  },
+  {
+    "type": "file",
+    "name": "privacy-and-sync",
+    "label": "私隱護欄、多端同步與備份"
+  },
+  {
+    "type": "section-header",
+    "label": "說明與社群"
+  },
+  {
+    "type": "file",
+    "name": "faq",
+    "label": "常見問題與疑難排解"
+  },
+  {
+    "type": "file",
+    "name": "feedback",
+    "label": "意見回饋與功能建議"
+  }
 ]

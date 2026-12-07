@@ -22,6 +22,7 @@ import {
   buildCanvasClusterLlmPrompt,
   buildCanvasSynthesisPrompt,
   buildContradictionRadarCanvasSeed,
+  buildReadingPathCanvasSeed,
   clusterCanvasPapersLocal,
   createCanvasEdge,
   createEmptyCanvasStore,
@@ -58,6 +59,7 @@ import { getPref } from "../utils/prefs";
 import {
   PRISM_BRIEF_TAG,
   PRISM_CANVAS_STORE_TAG,
+  PRISM_COLLECTION_MEMORY_TAG,
   PRISM_CHAT_MEDIA_TAG,
   PRISM_CHAT_STORE_TAG,
   PRISM_WORKSPACE_TAG,
@@ -123,7 +125,8 @@ function isInternalPrismItem(item: Zotero.Item | null | undefined): boolean {
         item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
         item.hasTag?.(PRISM_WORKSPACE_TAG) ||
         item.hasTag?.(PRISM_BRIEF_TAG) ||
-        item.hasTag?.(PRISM_CANVAS_STORE_TAG),
+        item.hasTag?.(PRISM_CANVAS_STORE_TAG) ||
+      item.hasTag?.(PRISM_COLLECTION_MEMORY_TAG),
     );
   } catch {
     return false;
@@ -991,6 +994,34 @@ class ResearchCanvasManager {
       };
     }
 
+    // 1b. Prerequisite Reading Path -> Ordered Left-to-Right Learning Ladder Canvas (FR-42.3)
+    if (seed.source === "reading_path" && seed.readingPath) {
+      const built = buildReadingPathCanvasSeed(seed.readingPath);
+      for (const n of built.nodes) {
+        if (n.kind === "paper" && n.itemKey) {
+          const zItem = await this.resolveItemAcrossLibraries(n.itemKey, n.libraryID);
+          if (zItem) {
+            const pdfAtt = findPrimaryPdfAttachment(zItem);
+            if (pdfAtt && !n.attachmentKey) n.attachmentKey = pdfAtt.key;
+            const brief = paperBriefManager.readCachedBriefSync(zItem);
+            if (brief) n.brief = brief;
+            const venue = extractItemVenue(zItem);
+            if (venue && !n.venue) n.venue = venue;
+            const existingTags = n.tags ?? [];
+            const zTags = extractItemTags(zItem);
+            if (zTags.length > 0) {
+              n.tags = Array.from(new Set([...existingTags, ...zTags])).slice(0, 6);
+            }
+          }
+        }
+      }
+      return {
+        nodes: built.nodes,
+        edges: built.edges,
+        boardTitle: seed.boardTitle || built.boardTitle,
+      };
+    }
+
     // 2. X-Ray Lens -> Figure / Equation Crop Card (plus LaTeX formula note if text-only)
     if (seed.source === "xray" && seed.xrayFigure) {
       const xf = seed.xrayFigure;
@@ -1067,7 +1098,7 @@ class ResearchCanvasManager {
       };
     }
 
-    // 3. Collection / Library Items / Citation Graph papers + semantic edges
+    // 3. Collection / Library Items / Citation Graph / Paper Diff papers + semantic edges
     const hydrated = await this.hydrateItemsToNodes({
       itemKeys: seed.itemKeys,
       collectionKey: seed.collectionKey,
@@ -1075,10 +1106,90 @@ class ResearchCanvasManager {
       dropX: 96,
       dropY: 96,
     });
+    const finalNodes: ResearchCanvasNode[] = [...hydrated.nodes];
+    if (seed.source === "paper_diff" && finalNodes.length >= 2) {
+      // Arrange Base Paper (A) left, Target Paper (B) right, and Delta Summary Note centered below
+      finalNodes[0] = { ...finalNodes[0]!, x: 96, y: 96 };
+      finalNodes[1] = { ...finalNodes[1]!, x: 476, y: 96 };
+    }
+    if (seed.paperDiffNote?.markdown) {
+      finalNodes.push(
+        createNoteNode({
+          x: 196,
+          y: 396,
+          width: 420,
+          height: 256,
+          title: seed.paperDiffNote.title || "Paper Delta Summary",
+          markdown: seed.paperDiffNote.markdown,
+          color: "purple",
+        }),
+      );
+    }
     const edges: ResearchCanvasEdge[] = [];
+    if (seed.source === "research_gaps" && seed.researchGapNotes && seed.researchGapNotes.length > 0) {
+      // Arrange cited Paper cards in a tidy top grid and place Open Gap & Hypothesis Note cards below
+      const paperCols = Math.max(1, Math.min(4, finalNodes.length));
+      const paperRowCount = finalNodes.length > 0 ? Math.ceil(finalNodes.length / paperCols) : 0;
+      for (let i = 0; i < finalNodes.length; i++) {
+        finalNodes[i] = {
+          ...finalNodes[i]!,
+          x: 96 + (i % paperCols) * 330,
+          y: 96 + Math.floor(i / paperCols) * 260,
+        };
+      }
+      const nodeIdByKey = new Map<string, string>();
+      for (const n of finalNodes) {
+        if (n.itemKey) nodeIdByKey.set(n.itemKey, n.id);
+      }
+      const gapStartY = paperRowCount > 0 ? 140 + paperRowCount * 270 : 96;
+      const gapCols = Math.max(1, Math.min(3, seed.researchGapNotes.length));
+      seed.researchGapNotes.forEach((gn, idx) => {
+        const noteNode = createNoteNode({
+          x: 96 + (idx % gapCols) * 410,
+          y: gapStartY + Math.floor(idx / gapCols) * 310,
+          width: 380,
+          height: 276,
+          title: gn.title,
+          markdown: gn.markdown,
+          color: gn.color ?? "green",
+        });
+        finalNodes.push(noteNode);
+        const seenPair = new Set<string>();
+        for (const itemKey of gn.linkedItemKeys) {
+          const fromId = nodeIdByKey.get(itemKey);
+          if (!fromId) continue;
+          const pairKey = `${fromId}->${noteNode.id}`;
+          if (seenPair.has(pairKey)) continue;
+          seenPair.add(pairKey);
+          edges.push(
+            createCanvasEdge({
+              fromNode: fromId,
+              toNode: noteNode.id,
+              relation: "inspired_by",
+              label: "cites limitation",
+            }),
+          );
+        }
+        for (const itemKey of gn.resolutionItemKeys ?? []) {
+          const fromId = nodeIdByKey.get(itemKey);
+          if (!fromId) continue;
+          const pairKey = `${fromId}->${noteNode.id}`;
+          if (seenPair.has(pairKey)) continue;
+          seenPair.add(pairKey);
+          edges.push(
+            createCanvasEdge({
+              fromNode: fromId,
+              toNode: noteNode.id,
+              relation: "extends",
+              label: "partially addresses",
+            }),
+          );
+        }
+      });
+    }
     if (seed.graphEdges && seed.graphEdges.length > 0) {
       const nodeIdByItemKey = new Map<string, string>();
-      for (const n of hydrated.nodes) {
+      for (const n of finalNodes) {
         if (n.itemKey) nodeIdByItemKey.set(n.itemKey, n.id);
       }
       const seenEdgeKeys = new Set<string>();
@@ -1101,7 +1212,7 @@ class ResearchCanvasManager {
     }
 
     return {
-      nodes: hydrated.nodes,
+      nodes: finalNodes,
       edges,
       boardTitle: seed.boardTitle || hydrated.boardTitle,
     };

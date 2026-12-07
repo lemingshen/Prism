@@ -1,6 +1,6 @@
 {
   "name": "zotero-prism",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "type": "module",
   "description": "Local-first, BYOK AI research assistant for Zotero 7–10",
   "author": {

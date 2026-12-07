@@ -1,0 +1,57 @@
+---
+title: Verified Research Gap & Novelty Finder (/research-gaps)
+description: Mine verbatim limitations and future work across 2–30 papers, cross-check chronologically against newer papers and local Tier 1 Semantic Index library neighbors, and turn verified open gaps into candidate hypotheses, validation checklists, Research Canvas boards, and grant motivation drafts.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Verified Research Gap & Novelty Finder (`/research-gaps`)
+
+Identifying a defensible, publication-worthy research direction requires synthesizing **Limitations**, **Discussion**, and **Future Work** across 10–30 papers while ensuring an open problem cited in a 2022–2023 paper was *not already solved* by a 2025–2026 paper sitting elsewhere in your collection or library.
+
+Prism's **Verified Research Gap & Novelty Finder (`/research-gaps`)** executes a grounded two-phase pipeline across **2–30 papers** plus newer local library neighbors, separating genuinely **Verified Still Open** gaps from **Partially Addressed** and **Already Solved** ones—with every claim linked to a verbatim-verified `[p. N]` PDF jump.
+
+<DocScreenshot
+  name="research-gaps"
+  title="Prism — Verified Research Gap & Novelty Finder (/research-gaps)"
+  caption="Verified Research Gaps card triggered via /research-gaps with attached @Paper chips, clickable paper corpus pill, 13/13 verbatim PDF grounding badge, 3-column Still Open / Partially Addressed / Already Solved KPI scoreboard, segmented filter bar, and expanded Verified Still Open theme with scholarly pull-quotes and emerald p. N PDF jump chips."
+/>
+
+## 1. Six Ways to Launch `/research-gaps`
+
+1. **Zotero Collection Right-Click (Recommended):** Right-click any Zotero collection (including collections with nested subcollections) → **`Find Open Research Gaps in Prism`**.
+2. **Zotero Library Multi-Selection:** Select **2–30 papers** in your Zotero Library → right-click → **`Prism Actions ▸ Find Open Research Gaps (/research-gaps)`**.
+3. **Chat Slash Command or Command Palette:** Type **`/research-gaps`** with `@collection` or `@Paper` mentions (plus an optional focus angle such as `focus on edge memory overhead and adversarial robustness`), or press **`⌘K` / `Ctrl+K`** → **Research Gap & Novelty Finder**.
+4. **Spatial Research Canvas:** Select **2+ paper cards** on your [Research Canvas](./research-canvas) and click **`Find Research Gaps`** in the floating selection bar.
+5. **Contradiction & Consensus Radar:** Click **`Find Open Gaps`** in the footer of any [Contradiction Radar](./synthesis-and-writing) card—automatically carrying over the Radar's papers and open research questions as focus hints.
+6. **Research Extraction Matrix:** Click **`Research Gaps`** in the footer of the [Extraction Matrix](./synthesis-and-writing) right beside `Detect Contradictions`—passing your extracted paper rows and column notes as structured hints.
+
+## 2. Two-Phase Temporal Verification Pipeline
+
+1. **Phase 1 — Verbatim Limitation Mining:** Prism orders your target papers chronologically (oldest → newest), extracts PDF pages with bounded concurrency while prioritizing *Limitations*, *Future Work*, *Discussion*, *Conclusion*, and *Threats to Validity* pages, and mines stated limitations and failure modes anchored with exact `[p. N]` verbatim quotes.
+2. **Phase 2 — Temporal Resolution Cross-Check (Collection + Local Library Neighbors):** Prism clusters semantically related limitations into concrete gap themes and cross-checks each earlier limitation against **newer papers in the selection** *and* up to **6 newer neighbor papers** surfaced from your local **Tier 1 Semantic Index** (strictly honoring Privacy Guardrails). Each theme is classified into:
+   - **`Verified Still Open`** — Cited as unsolved across one or more papers, with no newer paper in the collection or library neighbors resolving it.
+   - **`Partially Addressed`** — A newer paper solves one dimension (linked via `[p. M]`), leaving an explicit **`Remaining Open Sub-Gap`**.
+   - **`Already Solved`** — Links directly to the newer paper + `[p. M]` verbatim quote showing how the earlier limitation was addressed (tagged **`Library Neighbor`** when discovered via your local Semantic Index outside the selected folder).
+
+Prism deterministically verifies every limitation and resolution quote against its source PDF (auto-correcting misstated page numbers if the quote lives on another page) and downgrades any claimed resolution that lacks a valid library paper anchor.
+
+## 3. Interactive Research Gaps Card & Hypothesis Planner
+
+- **Clickable 3-Column KPI Scoreboard & Filter Tabs:** Instantly view counts for **Still Open**, **Partially Addressed**, and **Already Solved** (click any KPI card or filter tab to isolate that category) alongside the year span, `+N library checked` neighbor pill, and `verified / total` verbatim grounding badge.
+- **Expandable Gap Theme Cards:** Inspect the gap summary, novelty tier (`High Novelty` / `Medium Novelty` / `Incremental`), verbatim limitation quotes with clickable **`p. N`** PDF jumps (solid dot for verbatim-verified vs. dashed outline for page hint), and temporal cross-check resolutions with **`p. M`** jumps.
+- **Hypothesis & Minimal Validation Planner:** For every open or partially addressed gap, Prism provides numbered **Candidate Research Hypotheses** and an interactive **Minimal Validation & Ablation Checklist** you can check off directly inside the card while designing experiments.
+
+## 4. Proposal Drafting, Canvas Handoff, Exports & Sync
+
+- **`Draft Proposal Motivation`:** Generates a publication-grade 2–3 paragraph **Grant / Introduction Motivation** draft strictly grounded in the verified citation catalog (`[1]`, `[2]`, …), with clickable inline PDF jumps and 1-click **LaTeX**, **Obsidian**, **BibTeX**, and **Copy** buttons.
+- **`Send Open Gaps to Canvas`:** Launches [Research Canvas](./research-canvas) pre-seeded with the cited Paper cards in a top grid, colored **Open Gap & Hypothesis Note cards** below (`green` for Still Open, `amber` for Partially Addressed), and directional `open gap` arrows connecting citing papers to each gap note.
+- **`Ask Follow-Up`:** Pre-fills and focuses the chat composer with the full structured gap analysis preserved in conversation history.
+- **Offline Multi-Format Exports:** Copy clean Markdown (**`Copy .md`**) or export to **Markdown (`.md`)**, citation-aware **Word (`.docx`)**, or a standalone **Zotero Note** (tagged `Prism`, `Research Gaps`).
+- **Background-Safe Progress, Sync & Branching:** Switch freely to **Bilingual** or **Code Repo** mode while the 5-stage analysis (`Privacy → PDFs → Mine → Cross-Check → Verify`) runs in the background. Completed cards persist as synced `research_gaps_card` parts in `PaperChatStore`, merge conflict-free across devices, appear in the **Chat Outline**, and support inline **Regenerate** branching.
+
+## 5. Fail-Closed Privacy Guardrail
+
+Before extracting full text or calling any cloud LLM (both during gap analysis and proposal motivation drafting), Prism evaluates your [Local-Only Privacy Guardrail](./privacy-and-sync) fail-closed across **all target papers, the target collection, and any Semantic Index neighbor candidates**:
+- Protected neighbor papers are excluded automatically from cloud cross-checking.
+- If any target paper or collection is protected, cloud providers are blocked fail-closed and Prism displays an inline **Privacy Blocked** card listing the blocked paper(s) and rule(s) alongside 1-click local LLM retry buttons (**Ollama**, **LM Studio**, **vLLM**).

@@ -55,11 +55,13 @@ import {
   FileTextIcon,
   FitViewIcon,
   FolderIcon,
+  GitCompareIcon,
   GlobeIcon,
   LassoIcon,
   NetworkIcon,
   PlusIcon,
   RefreshIcon,
+  RouteIcon,
   SearchIcon,
   ShieldCheckIcon,
   SparklesIcon,
@@ -776,13 +778,17 @@ export function GraphApp(): JSX.Element {
         .filter((n): n is CitationGraphNode => Boolean(n)),
     [selectedNodeIds, nodeById],
   );
-  const selectedInLibKeys = useMemo(
-    () =>
-      selectedNodes
-        .filter((n) => n.inLibrary && n.itemKey)
-        .map((n) => n.itemKey!)
-        .slice(0, 15),
+  const primarySeedNode = useMemo(
+    () => graph?.nodes.find((n) => n.isSeed && n.inLibrary && n.itemKey) ?? null,
+    [graph],
+  );
+  const selectedInLibNodes = useMemo(
+    () => selectedNodes.filter((n) => n.inLibrary && n.itemKey),
     [selectedNodes],
+  );
+  const selectedInLibKeys = useMemo(
+    () => selectedInLibNodes.map((n) => n.itemKey!).slice(0, 15),
+    [selectedInLibNodes],
   );
   const selectedMissingNodes = useMemo(
     () => selectedNodes.filter((n) => !n.inLibrary).slice(0, 10),
@@ -1396,6 +1402,28 @@ export function GraphApp(): JSX.Element {
                     </span>
                   </button>
                 )}
+                {selectedInLibNodes.length === 2 &&
+                  selectedInLibNodes[0]!.itemKey !== selectedInLibNodes[1]!.itemKey && (
+                    <button
+                      type="button"
+                      class="prism-btn-mini"
+                      onClick={() => {
+                        postToHost({
+                          channel: BRIDGE_CHANNEL,
+                          type: "ui:launchPaperDiffFromWindow",
+                          baseItemKey: selectedInLibNodes[0]!.itemKey!,
+                          targetItemKey: selectedInLibNodes[1]!.itemKey!,
+                          baseLibraryID:
+                            selectedInLibNodes[0]!.libraryID ?? activeLibraryIdRef.current,
+                          targetLibraryID:
+                            selectedInLibNodes[1]!.libraryID ?? activeLibraryIdRef.current,
+                        });
+                      }}
+                    >
+                      <GitCompareIcon size={12} />
+                      <span>{tr("graph.actionDiffTwoPapers")}</span>
+                    </button>
+                  )}
                 {selectedInLibKeys.length >= 1 && (
                   <button
                     type="button"
@@ -1619,6 +1647,44 @@ export function GraphApp(): JSX.Element {
                       >
                         <TableIcon size={12} />
                         <span>{tr("graph.actionAddMatrix")}</span>
+                      </button>
+                      {primarySeedNode &&
+                        primarySeedNode.itemKey &&
+                        primarySeedNode.itemKey !== activeNode.itemKey && (
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            onClick={() =>
+                              postToHost({
+                                channel: BRIDGE_CHANNEL,
+                                type: "ui:launchPaperDiffFromWindow",
+                                baseItemKey: primarySeedNode.itemKey!,
+                                targetItemKey: activeNode.itemKey!,
+                                baseLibraryID:
+                                  primarySeedNode.libraryID ?? activeLibraryIdRef.current,
+                                targetLibraryID:
+                                  activeNode.libraryID ?? activeLibraryIdRef.current,
+                              })
+                            }
+                          >
+                            <GitCompareIcon size={12} />
+                            <span>{tr("graph.actionDiffWithSeed")}</span>
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        class="prism-btn-mini"
+                        onClick={() =>
+                          postToHost({
+                            channel: BRIDGE_CHANNEL,
+                            type: "ui:launchReadingPathFromWindow",
+                            itemKey: activeNode.itemKey!,
+                            libraryID: activeNode.libraryID ?? activeLibraryIdRef.current,
+                          })
+                        }
+                      >
+                        <RouteIcon size={12} />
+                        <span>{tr("readingPath.fromGraphBtn")}</span>
                       </button>
                       <button
                         type="button"

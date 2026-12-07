@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-07
+
+### Added
+- **Living Collection Knowledge Hub — Cross-Chat Project Memory (Epic 44):**
+  - Persistent, collection-scoped research memory (`_ai_collection_memory` workspace attachment synced via Zotero File Sync with conflict-free UUID LWW + tombstone merging) organized into four structured sections: **Key Findings**, **Known Contradictions**, **Terminology & Notation Glossary**, and **Active Hypotheses**.
+  - Launch from the Context Bar **`Memory · N`** split pill (with a 1-click green pause/resume indicator dot), Sidebar **`Studios ▾` → Collection Knowledge Hub**, Collection right-click (**`Open Collection Knowledge Hub`**), or `⌘K` Command Palette.
+  - **Prompt-Cache-Friendly `<collection_memory>` Injection & Inspector:** Injects a byte-deterministic `<collection_memory>` block inside Prism's static cached system prefix so every new chat in the collection automatically inherits prior insights without breaking prompt caching. Includes clickable budget presets (`1500` / `2500` / `3500` chars), live `<collection_memory>` prefix preview, inline edit/pin/delete, clickable **`[p. N]` PDF provenance jumps**, and one-click exports to **Markdown (`.md`)**, **Obsidian YAML Note**, and **Zotero Note**.
+  - **Cross-Studio One-Click Capture:** Save verified insights directly into Project Memory from any Assistant message (`Save to Memory`), **Contradiction Radar** (card & per-theme), **Research Gaps** (card & per-theme), **Math Audit**, **Extraction Matrix**, and **Research Canvas**—complete with a multi-item Batch Review queue and automatic duplicate deduplication.
+  - **Fail-Closed Privacy Guardrails:** Stamps protected provenance live and strips protected-paper memory entries automatically before any cloud LLM request (retaining them locally for Ollama / LM Studio / vLLM).
+- **Prerequisite Reading Path Builder (Epic 42):**
+  - Build an ordered **Level 1 (Foundational Concepts) → Level 2 (Core Predecessors) → Level 3 (Bridge & Target)** learning ladder for any dense paper or concept—launchable from Sidebar **`Studios ▾` → Prerequisite Reading Path**, Library right-click (**`Prism Actions ▸ Build Prerequisite Reading Path`**), Citation Graph, X-Ray Lens, or `⌘K`.
+  - Resolves foundational references locally and via zero-key open metadata, highlights papers already in your Zotero library, offers **1-click OA PDF Import** via atomic Approval Cards, shows estimated reading times, and exports the full prerequisite DAG directly into **Research Canvas** as a left-to-right timeline with dependency arrows.
+- **Guided Paper Skim & Auto-Highlight Roadmap (`/guide-read`, Epic 41):**
+  - Generates a persona-tailored (**First-Time Skim**, **Deep Method Audit**, **Peer Review**, **Reproducibility / Implementation**) **Must-Read vs. Skim** section roadmap with clickable `[p. N]` PDF jumps, estimated read-time budget, and **5 color-coded PDF-verified key highlights** applied atomically via Approval Card + Undo.
+- **Library Hygiene & Reading Queue (`/upgrade-preprints` & `/reading-queue`, Epic 40):**
+  - **Preprint → Published Venue Upgrade Detector (`/upgrade-preprints`):** Zero-LLM batch scanner across 1–50 arXiv, bioRxiv, medRxiv, and SSRN preprints via Crossref, OpenAlex, and Semantic Scholar, surfacing matched journal/conference metadata upgrades and potential library duplicates with atomic `Preview → Approve → Commit` + Undo.
+  - **Smart Reading Queue (`/reading-queue`):** Zero-LLM multi-signal ranker prioritizing unread papers by local **Tier 1 Semantic Centroid** relevance, citation velocity, recency, and local PDF page/reading-time estimates.
+- **Verified Research Gap & Novelty Finder (`/research-gaps`, Epic 39):**
+  - Mines verbatim limitation and future-work passages across 2–30 papers, cross-checks claims against newer papers in your local library and open academic metadata, and classifies each theme (`Verified Open Gap`, `Partially Addressed`, `Already Solved`) with candidate hypotheses, validation checklists, **`Send to Research Canvas`**, and **`Save to Project Memory`**.
+- **Visual Paper-to-Paper "Diff" & Delta Reader (`/diff`, Epic 38):**
+  - Isolates the exact technical delta between any two papers (from Library 2-item right-click, Citation Graph, `Studios ▾`, or `/diff`) across **Method & Architecture**, **KaTeX Equation Delta**, **Dataset & Metric Overlap**, **Quantitative Gains**, and **Caveats**, with dual synchronized **`[A · p. N]` / `[B · p. M]`** PDF jumps and Markdown / LaTeX exports.
+- **Adjustable Auto-Compact Threshold with Live Per-Model Price Hints:**
+  - Added a configurable **Auto-Compact Threshold (`10%–95%`, default `82%`)** slider and quick presets in **Settings → General → Guardrails** backed by live per-model dollar/token estimates (covering uncached input, cached prompt-cache pricing, optional Fast/Cheap routed compaction models, `$0` local models, a `< 16k` low-headroom warning, and a 1-click `> 200k` long-context tier cap suggestion).
+  - Rendered a subtle vertical threshold tick marker directly on the Context Bar token usage meter with a live hover tooltip showing the exact trigger token threshold.
+
+### Changed
+- **Streamlined `Studios ▾` Dropdown Menu:** Removed redundant `/slash` command badges from `Studios ▾` menu items and relocated **Prerequisite Reading Path** and **Collection Knowledge Hub** cleanly into `Studios ▾` so typing `/` in the chat input stays focused exclusively on enabled Skills (`SKILL.md`) and External MCP servers.
+- **Code Repo Empty-State UX (`CodeRepoPanel`):** Displays any auto-detected repository card clearly before analysis starts alongside an explicit Analyze trigger and optional override URL field.
+- **Complete 6-Locale UI & 5-Locale Docs Sync:** Added full 6-locale UI + Fluent `.ftl` translations, 6 new 5-locale guide pages (`collection-memory`, `reading-path`, `guided-read`, `library-hygiene`, `research-gaps`, `paper-diff`), and 10 real Zotero screenshots across `README.md`, `HomeShowcase.tsx`, and all 5 documentation locales (`en`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`).
+
 ## [2.1.1] - 2026-12-06
 
 ### Added

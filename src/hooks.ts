@@ -684,6 +684,36 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         },
         {
           menuType: "menuitem",
+          l10nID: "prism-menu-collection-memory",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-collection-memory",
+              "host.menuCollectionMemory",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.openCollectionMemoryHub({
+              collectionKey: col.key,
+              collectionName: col.name,
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
           l10nID: "prism-menu-open-graph-collection",
           onShowing: (_event, context) => {
             applyLocalizedMenuElem(
@@ -737,6 +767,102 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               win?.ZoteroPane?.getSelectedCollection?.();
             if (!host || !col || typeof col !== "object") return;
             host.launchContradictionRadar({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: `Collection: ${col.name}`,
+              mentions: [buildMentionCandidateFromCollection(col)],
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-research-gaps-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-research-gaps-collection",
+              "host.menuResearchGapsCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.launchResearchGaps({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: `Collection: ${col.name}`,
+              mentions: [buildMentionCandidateFromCollection(col)],
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-upgrade-preprints-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-upgrade-preprints-collection",
+              "host.menuUpgradePreprintsCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.launchPreprintUpgrade({
+              collectionKey: col.key,
+              libraryID: col.libraryID,
+              sourceLabel: `Collection: ${col.name}`,
+              mentions: [buildMentionCandidateFromCollection(col)],
+            });
+          },
+        },
+        {
+          menuType: "menuitem",
+          l10nID: "prism-menu-reading-queue-collection",
+          onShowing: (_event, context) => {
+            applyLocalizedMenuElem(
+              context.menuElem,
+              "prism-menu-reading-queue-collection",
+              "host.menuReadingQueueCollection",
+            );
+          },
+          onCommand: () => {
+            const win = getActiveMainWindow() as
+              | (Window & {
+                  ZoteroPane?: {
+                    getSelectedCollections?: () => Zotero.Collection[];
+                    getSelectedCollection?: () => Zotero.Collection | false | null;
+                  };
+                })
+              | undefined;
+            const host = getActiveSidebarHost();
+            const col =
+              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
+              win?.ZoteroPane?.getSelectedCollection?.();
+            if (!host || !col || typeof col !== "object") return;
+            host.launchReadingQueue({
               collectionKey: col.key,
               libraryID: col.libraryID,
               sourceLabel: `Collection: ${col.name}`,

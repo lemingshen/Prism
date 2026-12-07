@@ -22,7 +22,13 @@ import {
 } from "../core/libraryActions";
 import { DEFAULT_RESEARCH_PERSONA, resolveTargetResponseLanguage } from "../core/persona";
 import { DEFAULT_PRIVACY_GUARD_CONFIG, isPrivacyGuardActive } from "../core/privacyGuard";
-import { clampFontSize, clampMaxToolSteps, clampUiFontSize } from "../core/providers/catalog";
+import {
+  clampAutoCompactThresholdPct,
+  clampFontSize,
+  clampMaxToolSteps,
+  clampUiFontSize,
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+} from "../core/providers/catalog";
 import {
   buildSettingsSearchCatalog,
   groupSettingsSearchResultsByTab,
@@ -162,9 +168,13 @@ export function SettingsApp(): JSX.Element {
   const [uiFontSize, setUiFontSize] = useState<number>(13);
   const [toggleShortcut, setToggleShortcut] = useState<string>(DEFAULT_TOGGLE_SHORTCUT);
   const [platform, setPlatform] = useState<"mac" | "win" | "linux">("mac");
+  const [maxContextTokens, setMaxContextTokens] = useState<number>(0);
   const [maxToolSteps, setMaxToolSteps] = useState<number>(6);
   const [showCostEstimates, setShowCostEstimates] = useState<boolean>(true);
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean>(true);
+  const [autoCompactThresholdPct, setAutoCompactThresholdPct] = useState<number>(
+    DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  );
   const [enableItemPaneBrief, setEnableItemPaneBrief] = useState<boolean>(true);
   const [autoGenerateBriefOnSelect, setAutoGenerateBriefOnSelect] = useState<boolean>(false);
   const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
@@ -262,9 +272,15 @@ export function SettingsApp(): JSX.Element {
             setUiFontSize(clampUiFontSize(data.uiFontSize));
           }
           setToggleShortcut(normalizeShortcutSpec(data.toggleShortcut));
+          if (typeof data.maxContextTokens === "number") {
+            setMaxContextTokens(data.maxContextTokens);
+          }
           setMaxToolSteps(clampMaxToolSteps(data.maxToolSteps));
           setShowCostEstimates(Boolean(data.showCostEstimates));
           setAutoCompactEnabled(data.autoCompactEnabled !== false);
+          if (typeof data.autoCompactThresholdPct === "number") {
+            setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
+          }
           setEnableItemPaneBrief(data.enableItemPaneBrief !== false);
           setAutoGenerateBriefOnSelect(data.autoGenerateBriefOnSelect === true);
           if (data.sendWhileStreamingMode !== undefined) {
@@ -380,6 +396,9 @@ export function SettingsApp(): JSX.Element {
           setShowCostEstimates(Boolean(data.showCostEstimates));
           if (typeof data.autoCompactEnabled === "boolean") {
             setAutoCompactEnabled(data.autoCompactEnabled);
+          }
+          if (typeof data.autoCompactThresholdPct === "number") {
+            setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
           }
           if (typeof data.enableItemPaneBrief === "boolean") {
             setEnableItemPaneBrief(data.enableItemPaneBrief);
@@ -661,6 +680,16 @@ export function SettingsApp(): JSX.Element {
       channel: BRIDGE_CHANNEL,
       type: "ui:setAutoCompactEnabled",
       enabled,
+    });
+  };
+
+  const handleChangeAutoCompactThresholdPct = (thresholdPct: number) => {
+    const clamped = clampAutoCompactThresholdPct(thresholdPct);
+    setAutoCompactThresholdPct(clamped);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setAutoCompactThresholdPct",
+      thresholdPct: clamped,
     });
   };
 
@@ -1558,9 +1587,11 @@ export function SettingsApp(): JSX.Element {
             uiFontSize={uiFontSize}
             toggleShortcut={toggleShortcut}
             platform={platform}
+            maxContextTokens={maxContextTokens}
             maxToolSteps={maxToolSteps}
             showCostEstimates={showCostEstimates}
             autoCompactEnabled={autoCompactEnabled}
+            autoCompactThresholdPct={autoCompactThresholdPct}
             enableItemPaneBrief={enableItemPaneBrief}
             autoGenerateBriefOnSelect={autoGenerateBriefOnSelect}
             sendWhileStreamingMode={sendWhileStreamingMode}
@@ -1617,6 +1648,7 @@ export function SettingsApp(): JSX.Element {
             onChangeMaxToolSteps={handleChangeMaxToolSteps}
             onChangeShowCostEstimates={handleChangeShowCostEstimates}
             onChangeAutoCompactEnabled={handleChangeAutoCompactEnabled}
+            onChangeAutoCompactThresholdPct={handleChangeAutoCompactThresholdPct}
             onChangeEnableItemPaneBrief={handleChangeEnableItemPaneBrief}
             onChangeAutoGenerateBriefOnSelect={handleChangeAutoGenerateBriefOnSelect}
             onChangeSendWhileStreamingMode={handleChangeSendWhileStreamingMode}

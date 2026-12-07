@@ -42,6 +42,7 @@ import { getPref, setPref } from "../utils/prefs";
 import {
   PRISM_BRIEF_TAG,
   PRISM_CANVAS_STORE_TAG,
+  PRISM_COLLECTION_MEMORY_TAG,
   PRISM_CHAT_MEDIA_TAG,
   PRISM_CHAT_STORE_TAG,
   PRISM_WORKSPACE_TAG,
@@ -100,7 +101,8 @@ function isInternalItem(item: Zotero.Item): boolean {
       item.hasTag?.(PRISM_CHAT_MEDIA_TAG) ||
       item.hasTag?.(PRISM_WORKSPACE_TAG) ||
       item.hasTag?.(PRISM_BRIEF_TAG) ||
-      item.hasTag?.(PRISM_CANVAS_STORE_TAG)
+      item.hasTag?.(PRISM_CANVAS_STORE_TAG) ||
+      item.hasTag?.(PRISM_COLLECTION_MEMORY_TAG)
     ) {
       return true;
     }

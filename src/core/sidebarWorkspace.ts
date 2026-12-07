@@ -30,6 +30,41 @@ export function toggleSidebarWorkspaceMode(
   return current === target ? "chat" : target;
 }
 
+/**
+ * Determines whether opening the dedicated Code Repo workspace panel should
+ * immediately dispatch an LLM/repo analysis (`true`) or simply display the
+ * panel so the user can inspect the detected link / cached report and click
+ * "Analyze Repository" manually (`false`).
+ */
+export function shouldAutoStartCodeRepoAnalysis(params: {
+  autoStart?: boolean;
+  forceRefresh?: boolean;
+  focusHint?: string;
+  localCodeSnippet?: string;
+  overrideProviderId?: string;
+  requestedRepoUrl?: string;
+  existingReportUrl?: string;
+  hasExistingReport: boolean;
+  isLoading: boolean;
+  hasTargetContext: boolean;
+}): boolean {
+  if (params.autoStart === false) return false;
+  if (
+    params.forceRefresh ||
+    params.focusHint ||
+    params.localCodeSnippet ||
+    params.overrideProviderId
+  ) {
+    return true;
+  }
+  const normReq = (params.requestedRepoUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
+  const normExisting = (params.existingReportUrl ?? "").trim().toLowerCase().replace(/\/+$/, "");
+  if (normReq && normExisting && normReq !== normExisting) {
+    return true;
+  }
+  return !params.hasExistingReport && !params.isLoading && params.hasTargetContext;
+}
+
 export function buildCodeRepoPanelNodeId(paperKey: string): string {
   return `${CODE_REPO_PANEL_NODE_PREFIX}${paperKey || "__workspace__"}`;
 }

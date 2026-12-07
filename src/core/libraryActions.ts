@@ -14,7 +14,7 @@ import type {
   LibraryContextActionsConfig,
 } from "./types";
 
-export const MAX_LIBRARY_ACTIONS = 24;
+export const MAX_LIBRARY_ACTIONS = 30;
 export const MAX_LIBRARY_ACTION_LABEL_CHARS = 72;
 export const MAX_LIBRARY_ACTION_PROMPT_CHARS = 1200;
 
@@ -35,6 +35,12 @@ const VALID_KINDS = new Set<LibraryActionKind>([
   "toy_repro",
   "code_bridge",
   "deep_research",
+  "paper_diff",
+  "research_gaps",
+  "upgrade_preprints",
+  "reading_queue",
+  "guided_read",
+  "reading_path",
 ]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
@@ -530,6 +536,138 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
       "ko-KR": "",
     },
   },
+  {
+    id: "builtin-action-paper-diff",
+    kind: "paper_diff",
+    selectionScope: "multi",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Diff Papers (What's New?)",
+      "en-GB": "Diff Papers (What's New?)",
+      "zh-CN": "论文差异对比：新在哪里？(/diff)",
+      "zh-HK": "論文差異對比：新在哪裡？(/diff)",
+      "ja-JP": "論文差分を比較：何が新しい？(/diff)",
+      "ko-KR": "논문 차이점 비교: 무엇이 새로운가? (/diff)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-research-gaps",
+    kind: "research_gaps",
+    selectionScope: "multi",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Find Open Research Gaps (/research-gaps)",
+      "en-GB": "Find Open Research Gaps (/research-gaps)",
+      "zh-CN": "挖掘开放研究空白 (/research-gaps)",
+      "zh-HK": "發掘開放研究空白 (/research-gaps)",
+      "ja-JP": "未解決の研究ギャップを探索 (/research-gaps)",
+      "ko-KR": "열린 연구 격차 탐색 (/research-gaps)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-upgrade-preprints",
+    kind: "upgrade_preprints",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Check Published Venues for Preprints",
+      "en-GB": "Check Published Venues for Preprints",
+      "zh-CN": "检测预印本已发表版本 (/upgrade-preprints)",
+      "zh-HK": "檢測預印本已發表版本 (/upgrade-preprints)",
+      "ja-JP": "プレプリントの出版先を検出 (/upgrade-preprints)",
+      "ko-KR": "프리프린트 정식 출판 버전 확인 (/upgrade-preprints)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-reading-queue",
+    kind: "reading_queue",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Prioritize Reading Queue (/reading-queue)",
+      "en-GB": "Prioritize Reading Queue (/reading-queue)",
+      "zh-CN": "智能阅读队列排序 (/reading-queue)",
+      "zh-HK": "智能閱讀佇列排序 (/reading-queue)",
+      "ja-JP": "スマート読書キューを作成 (/reading-queue)",
+      "ko-KR": "스마트 읽기 대기열 우선순위 (/reading-queue)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-guided-read",
+    kind: "guided_read",
+    selectionScope: "single",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Guided Paper Skim (/guide-read)",
+      "en-GB": "Guided Paper Skim (/guide-read)",
+      "zh-CN": "论文引导式速读与高亮 (/guide-read)",
+      "zh-HK": "論文引導式速讀與高亮 (/guide-read)",
+      "ja-JP": "ガイド付き論文スキム (/guide-read)",
+      "ko-KR": "가이드 논문 스킴 및 하이라이트 (/guide-read)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
+  {
+    id: "builtin-action-reading-path",
+    kind: "reading_path",
+    selectionScope: "single",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Prerequisite Reading Path (/reading-path)",
+      "en-GB": "Prerequisite Reading Path (/reading-path)",
+      "zh-CN": "前置知识阅读路径 (/reading-path)",
+      "zh-HK": "前置知識閱讀路徑 (/reading-path)",
+      "ja-JP": "前提知識リーディングパス (/reading-path)",
+      "ko-KR": "선수 지식 읽기 경로 (/reading-path)",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
+    },
+  },
 ];
 
 export function getDefaultLibraryActions(locale: ResolvedUiLocale = "en-US"): LibraryContextAction[] {
@@ -571,7 +709,13 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     kind === "audit_numbers" ||
     kind === "toy_repro" ||
     kind === "code_bridge" ||
-    kind === "deep_research"
+    kind === "deep_research" ||
+    kind === "paper_diff" ||
+    kind === "research_gaps" ||
+    kind === "upgrade_preprints" ||
+    kind === "reading_queue" ||
+    kind === "guided_read" ||
+    kind === "reading_path"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

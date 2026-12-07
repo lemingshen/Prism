@@ -256,4 +256,57 @@ describe("Secret-Free Settings Backup & Restore (FR-13.3, NFR-6 & NFR-9)", () =>
     expect(resolveEffectivePaperStarters([], "en-US")).toEqual(getDefaultPaperStarters("en-US"));
     expect(resolveEffectivePaperStarters([], "zh-CN")[0]!.title).toContain("总结");
   });
+
+  it("preserves and clamps autoCompactThresholdPct across backup export/import and defaults legacy backups to 82", () => {
+    const exported = buildSecretFreeSettingsBackup({
+      version: "2.1.1",
+      providers: [],
+      activeProviderId: null,
+      taskRouting: {},
+      effortByProvider: {},
+      preferences: {
+        storageMode: "attachment",
+        fontSize: 13,
+        uiFontSize: 13,
+        toggleShortcut: "Accel+J",
+        maxToolSteps: 6,
+        showCostEstimates: true,
+        autoCompactEnabled: true,
+        autoCompactThresholdPct: 35,
+        enableProviderNativeTools: true,
+        enablePromptCaching: true,
+        uiLocale: "auto",
+      },
+      researchPersona: DEFAULT_RESEARCH_PERSONA,
+      starterPrompts: [],
+      inboundMcpMode: "disabled",
+      externalMcpServers: [],
+      allSkills: [],
+    });
+
+    expect(exported.preferences.autoCompactThresholdPct).toBe(35);
+
+    const parsed = parseSettingsBackup(JSON.stringify(exported));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.backup.preferences.autoCompactThresholdPct).toBe(35);
+    }
+
+    // Legacy backup omitting autoCompactThresholdPct defaults safely to 82
+    const legacyObj = JSON.parse(JSON.stringify(exported)) as Record<string, unknown>;
+    delete (legacyObj.preferences as Record<string, unknown>).autoCompactThresholdPct;
+    const legacyParsed = parseSettingsBackup(JSON.stringify(legacyObj));
+    expect(legacyParsed.ok).toBe(true);
+    if (legacyParsed.ok) {
+      expect(legacyParsed.backup.preferences.autoCompactThresholdPct).toBe(82);
+    }
+
+    // Out-of-range values clamp cleanly to [10, 95]
+    (legacyObj.preferences as Record<string, unknown>).autoCompactThresholdPct = 4;
+    const lowParsed = parseSettingsBackup(JSON.stringify(legacyObj));
+    expect(lowParsed.ok).toBe(true);
+    if (lowParsed.ok) {
+      expect(lowParsed.backup.preferences.autoCompactThresholdPct).toBe(10);
+    }
+  });
 });

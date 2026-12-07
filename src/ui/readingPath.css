@@ -1,0 +1,929 @@
+/* ============================================================================
+ * Epic 42 — Prerequisite Reading Path Builder (/reading-path)
+ * Zero-CDN offline Light & Dark styles powered by --prism-* tokens & scale.
+ * ========================================================================== */
+
+/* Progress Card Variant */
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-progress-beam {
+  background: rgba(99, 102, 241, 0.14);
+}
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-progress-beam::after {
+  background: linear-gradient(90deg, transparent 0%, #6366f1 50%, transparent 100%);
+}
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-orbit-badge {
+  background: rgba(99, 102, 241, 0.14);
+  border-color: rgba(99, 102, 241, 0.38);
+  color: #4f46e5;
+}
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-orbit-ring {
+  border-top-color: #6366f1;
+  border-right-color: rgba(99, 102, 241, 0.42);
+}
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-live-dot {
+  background: #6366f1;
+}
+.prism-lab-progress-card.is-kind-readingpath .prism-lab-step.is-active {
+  border-color: rgba(99, 102, 241, 0.44);
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+}
+
+.prism-rp-parts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Card Shell */
+.prism-rp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px;
+  margin: 4px 0;
+  border-radius: 11px;
+  border: 1px solid var(--prism-border-strong);
+  border-top: 2.5px solid #6366f1;
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+  font-size: calc(12px * var(--prism-ui-scale, 1));
+  line-height: 1.46;
+  box-shadow: var(--prism-card-shadow);
+  animation: prism-lab-card-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Header */
+.prism-rp-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-rp-title-group {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.prism-rp-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  background: rgba(99, 102, 241, 0.13);
+  border: 1px solid rgba(99, 102, 241, 0.36);
+  color: #4f46e5;
+}
+
+.prism-rp-title-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.prism-rp-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.prism-rp-title,
+.prism-rp-title-link {
+  font-size: calc(13px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  line-height: 1.32;
+  color: var(--prism-text);
+  word-break: break-word;
+}
+
+.prism-rp-title-link {
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+
+.prism-rp-title-link:hover {
+  color: #4f46e5;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prism-rp-subline {
+  font-size: calc(10.6px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-rp-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.prism-rp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7.5px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 650;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+  color: var(--prism-muted);
+  max-width: 100%;
+}
+
+.prism-rp-pill.is-time {
+  border-color: rgba(99, 102, 241, 0.36);
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+}
+
+.prism-rp-pill.is-progress {
+  border-color: rgba(59, 130, 246, 0.36);
+  background: rgba(59, 130, 246, 0.1);
+  color: #1d4ed8;
+}
+
+.prism-rp-pill.is-done-all {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.prism-rp-pill.is-privacy {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.11);
+  color: #047857;
+}
+
+.prism-rp-pill.is-offline {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.11);
+  color: #b45309;
+}
+
+.prism-rp-pill.is-enriched {
+  border-color: rgba(20, 184, 166, 0.36);
+  background: rgba(20, 184, 166, 0.1);
+  color: #0f766e;
+}
+
+.prism-rp-pill.is-focus {
+  border-color: rgba(139, 92, 246, 0.36);
+  background: rgba(139, 92, 246, 0.1);
+  color: #6d28d9;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Overview Callout */
+.prism-rp-overview {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  border-left: 3px solid #6366f1;
+  background: var(--prism-toolbar-bg);
+  font-size: calc(11.4px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+  line-height: 1.48;
+}
+
+/* 3-Column KPI Filter Scoreboard */
+.prism-rp-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.prism-rp-kpi-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7.5px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s ease;
+}
+
+.prism-rp-kpi-tile:hover:not(:disabled) {
+  border-color: rgba(99, 102, 241, 0.45);
+  background: var(--prism-hover);
+}
+
+.prism-rp-kpi-tile:disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+
+.prism-rp-kpi-num {
+  font-size: calc(16px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.prism-rp-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: calc(9.9px * var(--prism-ui-scale, 1));
+  font-weight: 650;
+  color: var(--prism-muted);
+  text-align: center;
+}
+
+.prism-rp-kpi-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.prism-rp-kpi-dot.is-all {
+  background: #6366f1;
+}
+.prism-rp-kpi-dot.is-inlib {
+  background: #10b981;
+}
+.prism-rp-kpi-dot.is-missing {
+  background: #f59e0b;
+}
+
+.prism-rp-kpi-tile.is-all .prism-rp-kpi-num {
+  color: #4f46e5;
+}
+.prism-rp-kpi-tile.is-all.is-active {
+  border-color: rgba(99, 102, 241, 0.55);
+  background: rgba(99, 102, 241, 0.11);
+}
+
+.prism-rp-kpi-tile.is-inlib .prism-rp-kpi-num {
+  color: #059669;
+}
+.prism-rp-kpi-tile.is-inlib.is-active {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.prism-rp-kpi-tile.is-missing .prism-rp-kpi-num {
+  color: #d97706;
+}
+.prism-rp-kpi-tile.is-missing.is-active {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+/* Ladder Tiers & Progression Rail */
+.prism-rp-ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prism-rp-tier {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.prism-rp-tier-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+
+.prism-rp-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-size: calc(9.6px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.prism-rp-tier-badge.is-level-1 {
+  background: rgba(20, 184, 166, 0.14);
+  color: #0f766e;
+  border: 1px solid rgba(20, 184, 166, 0.36);
+}
+
+.prism-rp-tier-badge.is-level-2 {
+  background: rgba(139, 92, 246, 0.14);
+  color: #6d28d9;
+  border: 1px solid rgba(139, 92, 246, 0.36);
+}
+
+.prism-rp-tier-badge.is-level-3 {
+  background: rgba(59, 130, 246, 0.14);
+  color: #1d4ed8;
+  border: 1px solid rgba(59, 130, 246, 0.36);
+}
+
+.prism-rp-tier-title {
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  color: var(--prism-text);
+}
+
+.prism-rp-tier-sub {
+  font-size: calc(10.2px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+.prism-rp-tier-connector {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 12px;
+  color: var(--prism-muted);
+}
+
+.prism-rp-tier-connector-line {
+  flex: 1;
+  height: 1px;
+  background: var(--prism-border);
+}
+
+.prism-rp-tier-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  line-height: 1;
+  color: var(--prism-muted);
+}
+
+/* Step Cards */
+.prism-rp-step-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-left: 8px;
+  border-left: 2px solid var(--prism-border);
+}
+
+.prism-rp-step-list.is-level-1 {
+  border-left-color: rgba(20, 184, 166, 0.38);
+}
+
+.prism-rp-step-list.is-level-2 {
+  border-left-color: rgba(139, 92, 246, 0.38);
+}
+
+.prism-rp-step-list.is-level-3 {
+  border-left-color: rgba(59, 130, 246, 0.42);
+}
+
+.prism-rp-step {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  border-left: 3px solid var(--prism-border-strong);
+  background: var(--prism-surface);
+  transition: opacity 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.prism-rp-step:hover {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+}
+
+.prism-rp-step.is-level-1 {
+  border-left-color: #14b8a6;
+}
+.prism-rp-step.is-level-2 {
+  border-left-color: #8b5cf6;
+}
+.prism-rp-step.is-level-3,
+.prism-rp-step.is-target {
+  border-left-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.05);
+}
+
+.prism-rp-step.is-done {
+  opacity: 0.72;
+}
+
+.prism-rp-step-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.prism-rp-step-check,
+.prism-rp-step-num-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+}
+
+.prism-rp-step-check {
+  border: 1.5px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+  color: var(--prism-text);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.prism-rp-step-check:hover {
+  border-color: #10b981;
+  color: #059669;
+}
+
+.prism-rp-step-check.is-checked {
+  border-color: #10b981;
+  background: #10b981;
+  color: #ffffff;
+}
+
+.prism-rp-step-num-target {
+  border: 1.5px solid rgba(59, 130, 246, 0.5);
+  background: rgba(59, 130, 246, 0.14);
+  color: #1d4ed8;
+}
+
+.prism-rp-step-heading-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.prism-rp-step-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.prism-rp-step-concept {
+  font-size: calc(11.9px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  color: var(--prism-text);
+  line-height: 1.32;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+
+.prism-rp-step.is-done .prism-rp-step-concept {
+  text-decoration: line-through;
+  text-decoration-color: var(--prism-muted);
+}
+
+.prism-rp-own-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: calc(9.6px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.prism-rp-own-badge.is-inlib {
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: #047857;
+}
+
+.prism-rp-own-badge.is-missing {
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #b45309;
+}
+
+.prism-rp-own-badge.is-pending {
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(99, 102, 241, 0.36);
+  color: #4f46e5;
+}
+
+.prism-rp-own-badge.is-concept {
+  background: var(--prism-toolbar-bg);
+  border: 1px solid var(--prism-border-strong);
+  color: var(--prism-muted);
+}
+
+.prism-rp-own-badge.is-target {
+  background: rgba(59, 130, 246, 0.13);
+  border: 1px solid rgba(59, 130, 246, 0.36);
+  color: #1d4ed8;
+}
+
+.prism-rp-step-paper-title {
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-style: italic;
+  color: var(--prism-text);
+  opacity: 0.88;
+  line-height: 1.34;
+}
+
+.prism-rp-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: calc(10.2px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+.prism-rp-min-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--prism-toolbar-bg);
+  border: 1px solid var(--prism-border-strong);
+  font-weight: 600;
+}
+
+.prism-rp-deps-tag {
+  color: #4f46e5;
+  font-weight: 650;
+  cursor: help;
+}
+
+/* What to learn callout */
+.prism-rp-learn-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7.5px 9.5px;
+  border-radius: 7.5px;
+  background: var(--prism-toolbar-bg);
+  border: 1px solid var(--prism-border);
+}
+
+.prism-rp-learn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.prism-rp-learn-label {
+  font-size: calc(9.6px * var(--prism-ui-scale, 1));
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--prism-muted);
+}
+
+.prism-rp-learn-text {
+  margin: 0;
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+  line-height: 1.46;
+  color: var(--prism-text);
+}
+
+.prism-rp-why-text {
+  margin: 1px 0 0;
+  padding-top: 4px;
+  border-top: 1px dashed var(--prism-border);
+  font-size: calc(10.4px * var(--prism-ui-scale, 1));
+  line-height: 1.4;
+  color: var(--prism-muted);
+}
+
+.prism-rp-why-prefix {
+  font-weight: 700;
+  color: var(--prism-text-secondary);
+}
+
+.prism-rp-page-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6.5px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-cite-border);
+  background: var(--prism-cite-bg);
+  color: var(--prism-cite-text);
+  font: inherit;
+  font-size: calc(9.9px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.prism-rp-page-chip:hover {
+  background: var(--prism-cite-hover-bg);
+  border-color: var(--prism-cite-hover-border);
+  color: var(--prism-cite-hover-text);
+}
+
+/* Inline Prism Brief Drawer */
+.prism-rp-brief-drawer {
+  padding: 8px 10px;
+  border-radius: 7.5px;
+  border: 1px solid rgba(99, 102, 241, 0.3);
+  background: rgba(99, 102, 241, 0.06);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+}
+
+.prism-rp-brief-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--prism-muted);
+}
+
+.prism-rp-brief-error {
+  color: #dc2626;
+  font-weight: 600;
+}
+
+.prism-rp-brief-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-rp-brief-row {
+  line-height: 1.44;
+  color: var(--prism-text);
+}
+
+.prism-rp-brief-findings {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--prism-text);
+}
+
+/* Step Action Buttons */
+.prism-rp-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-rp-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: calc(10.7px * var(--prism-ui-scale, 1));
+  font-weight: 650;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-button-bg);
+  color: var(--prism-text);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.prism-rp-action-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.prism-rp-action-btn.is-open-pdf {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.11);
+  color: #047857;
+}
+
+.prism-rp-action-btn.is-open-pdf:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.21);
+}
+
+.prism-rp-action-btn.is-brief {
+  border-color: rgba(99, 102, 241, 0.36);
+  background: rgba(99, 102, 241, 0.08);
+  color: #4f46e5;
+}
+
+.prism-rp-action-btn.is-brief:hover:not(:disabled),
+.prism-rp-action-btn.is-brief.is-active {
+  background: rgba(99, 102, 241, 0.18);
+}
+
+.prism-rp-action-btn.is-import-oa {
+  border-color: rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.13);
+  color: #b45309;
+}
+
+.prism-rp-action-btn.is-import-oa:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.23);
+}
+
+.prism-rp-action-btn.is-link:hover:not(:disabled) {
+  border-color: var(--prism-border-strong);
+  background: var(--prism-hover);
+}
+
+/* Error Banner & Footer */
+.prism-rp-error-banner {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+  font-size: calc(11.1px * var(--prism-ui-scale, 1));
+}
+
+.prism-rp-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--prism-border);
+}
+
+.prism-rp-footer-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* High-Contrast Dark Mode Refinements (explicit attribute + OS dark fallback) */
+:root[data-color-scheme="dark"] .prism-lab-progress-card.is-kind-readingpath .prism-lab-orbit-badge,
+:root[data-color-scheme="dark"] .prism-lab-progress-card.is-kind-readingpath .prism-lab-step.is-active,
+:root[data-color-scheme="dark"] .prism-rp-icon-badge,
+:root[data-color-scheme="dark"] .prism-rp-pill.is-time,
+:root[data-color-scheme="dark"] .prism-rp-kpi-tile.is-all .prism-rp-kpi-num,
+:root[data-color-scheme="dark"] .prism-rp-deps-tag,
+:root[data-color-scheme="dark"] .prism-rp-own-badge.is-pending,
+:root[data-color-scheme="dark"] .prism-rp-action-btn.is-brief,
+:root[data-color-scheme="dark"] .prism-rp-title-link:hover {
+  color: #a5b4fc;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-pill.is-done-all,
+:root[data-color-scheme="dark"] .prism-rp-pill.is-privacy,
+:root[data-color-scheme="dark"] .prism-rp-kpi-tile.is-inlib .prism-rp-kpi-num,
+:root[data-color-scheme="dark"] .prism-rp-own-badge.is-inlib,
+:root[data-color-scheme="dark"] .prism-rp-action-btn.is-open-pdf {
+  color: #6ee7b7;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-pill.is-offline,
+:root[data-color-scheme="dark"] .prism-rp-kpi-tile.is-missing .prism-rp-kpi-num,
+:root[data-color-scheme="dark"] .prism-rp-own-badge.is-missing,
+:root[data-color-scheme="dark"] .prism-rp-action-btn.is-import-oa {
+  color: #fcd34d;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-pill.is-enriched,
+:root[data-color-scheme="dark"] .prism-rp-tier-badge.is-level-1 {
+  color: #5eead4;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-pill.is-focus,
+:root[data-color-scheme="dark"] .prism-rp-tier-badge.is-level-2 {
+  color: #c4b5fd;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-pill.is-progress,
+:root[data-color-scheme="dark"] .prism-rp-tier-badge.is-level-3,
+:root[data-color-scheme="dark"] .prism-rp-step-num-target,
+:root[data-color-scheme="dark"] .prism-rp-own-badge.is-target {
+  color: #93c5fd;
+}
+
+:root[data-color-scheme="dark"] .prism-rp-step.is-level-3,
+:root[data-color-scheme="dark"] .prism-rp-step.is-target {
+  background: rgba(59, 130, 246, 0.09);
+}
+
+:root[data-color-scheme="dark"] .prism-rp-brief-drawer {
+  background: rgba(99, 102, 241, 0.11);
+}
+
+:root[data-color-scheme="dark"] .prism-rp-error-banner,
+:root[data-color-scheme="dark"] .prism-rp-brief-error {
+  color: #fca5a5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-lab-progress-card.is-kind-readingpath .prism-lab-orbit-badge,
+  :root:not([data-color-scheme="light"]) .prism-lab-progress-card.is-kind-readingpath .prism-lab-step.is-active,
+  :root:not([data-color-scheme="light"]) .prism-rp-icon-badge,
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-time,
+  :root:not([data-color-scheme="light"]) .prism-rp-kpi-tile.is-all .prism-rp-kpi-num,
+  :root:not([data-color-scheme="light"]) .prism-rp-deps-tag,
+  :root:not([data-color-scheme="light"]) .prism-rp-own-badge.is-pending,
+  :root:not([data-color-scheme="light"]) .prism-rp-action-btn.is-brief,
+  :root:not([data-color-scheme="light"]) .prism-rp-title-link:hover {
+    color: #a5b4fc;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-done-all,
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-privacy,
+  :root:not([data-color-scheme="light"]) .prism-rp-kpi-tile.is-inlib .prism-rp-kpi-num,
+  :root:not([data-color-scheme="light"]) .prism-rp-own-badge.is-inlib,
+  :root:not([data-color-scheme="light"]) .prism-rp-action-btn.is-open-pdf {
+    color: #6ee7b7;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-offline,
+  :root:not([data-color-scheme="light"]) .prism-rp-kpi-tile.is-missing .prism-rp-kpi-num,
+  :root:not([data-color-scheme="light"]) .prism-rp-own-badge.is-missing,
+  :root:not([data-color-scheme="light"]) .prism-rp-action-btn.is-import-oa {
+    color: #fcd34d;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-enriched,
+  :root:not([data-color-scheme="light"]) .prism-rp-tier-badge.is-level-1 {
+    color: #5eead4;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-focus,
+  :root:not([data-color-scheme="light"]) .prism-rp-tier-badge.is-level-2 {
+    color: #c4b5fd;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-pill.is-progress,
+  :root:not([data-color-scheme="light"]) .prism-rp-tier-badge.is-level-3,
+  :root:not([data-color-scheme="light"]) .prism-rp-step-num-target,
+  :root:not([data-color-scheme="light"]) .prism-rp-own-badge.is-target {
+    color: #93c5fd;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-step.is-level-3,
+  :root:not([data-color-scheme="light"]) .prism-rp-step.is-target {
+    background: rgba(59, 130, 246, 0.09);
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-brief-drawer {
+    background: rgba(99, 102, 241, 0.11);
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-rp-error-banner,
+  :root:not([data-color-scheme="light"]) .prism-rp-brief-error {
+    color: #fca5a5;
+  }
+}
+
+/* Narrow sidebar safety */
+@media (max-width: 340px) {
+  .prism-rp-kpi-grid {
+    gap: 5px;
+  }
+  .prism-rp-step-list {
+    padding-left: 6px;
+  }
+  .prism-rp-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .prism-rp-footer-left {
+    width: 100%;
+  }
+}

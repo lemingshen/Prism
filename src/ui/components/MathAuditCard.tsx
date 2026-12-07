@@ -19,6 +19,7 @@ import type {
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import {
+  BookmarkIcon,
   CalculatorAuditIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -39,6 +40,7 @@ export interface MathAuditCardProps {
   onExportReport?: (report: MathTableAuditReport, format: MathTableAuditExportFormat) => void;
   onLaunchToyRepro?: (report: MathTableAuditReport) => void;
   onLaunchCodeBridge?: (report: MathTableAuditReport) => void;
+  onSaveToMemory?: (report: MathTableAuditReport) => void;
 }
 
 type AuditFilter = "all" | MathAuditCheckStatus;
@@ -50,6 +52,7 @@ export function MathAuditCard({
   onExportReport,
   onLaunchToyRepro,
   onLaunchCodeBridge,
+  onSaveToMemory,
 }: MathAuditCardProps): JSX.Element {
   const { t } = useI18n();
   const [filter, setFilter] = useState<AuditFilter>("all");
@@ -447,6 +450,16 @@ export function MathAuditCard({
         </div>
 
         <div class="prism-audit-footer-actions">
+          {onSaveToMemory && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon"
+              onClick={() => onSaveToMemory(report)}
+            >
+              <BookmarkIcon size={11} />
+              <span>{t("memory.saveToMemoryBtn")}</span>
+            </button>
+          )}
           {onLaunchCodeBridge && (
             <button
               type="button"

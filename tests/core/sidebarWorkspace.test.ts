@@ -7,6 +7,7 @@ import {
   isEmptyAssistantPlaceholder,
   parseCodeRepoPanelPaperKey,
   pruneEmptyAssistantNode,
+  shouldAutoStartCodeRepoAnalysis,
   toggleSidebarWorkspaceMode,
 } from "../../src/core/sidebarWorkspace";
 import type { ChatNode, CodeBridgeReport } from "../../src/core/types";
@@ -59,6 +60,62 @@ describe("sidebarWorkspace", () => {
       expect(toggleSidebarWorkspaceMode("code_repo", "bilingual")).toBe("bilingual");
       expect(toggleSidebarWorkspaceMode("code_repo", "code_repo")).toBe("chat");
       expect(toggleSidebarWorkspaceMode("chat", "code_repo")).toBe("code_repo");
+    });
+  });
+
+  describe("shouldAutoStartCodeRepoAnalysis", () => {
+    it("never auto-starts when opened from the top Context Bar pill (autoStart: false)", () => {
+      expect(
+        shouldAutoStartCodeRepoAnalysis({
+          autoStart: false,
+          requestedRepoUrl: "https://github.com/lemingshen/FedConv",
+          hasExistingReport: false,
+          isLoading: false,
+          hasTargetContext: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("starts on explicit launch when unanalyzed or focusHint/forceRefresh/new repo is given, and reuses cache otherwise", () => {
+      // Explicit command (/code-bridge) on unanalyzed paper -> start
+      expect(
+        shouldAutoStartCodeRepoAnalysis({
+          requestedRepoUrl: "https://github.com/lemingshen/FedConv",
+          hasExistingReport: false,
+          isLoading: false,
+          hasTargetContext: true,
+        }),
+      ).toBe(true);
+
+      // Cached report already exists for the same repo -> reuse without re-running
+      expect(
+        shouldAutoStartCodeRepoAnalysis({
+          requestedRepoUrl: "https://github.com/lemingshen/FedConv/",
+          existingReportUrl: "https://github.com/lemingshen/fedconv",
+          hasExistingReport: true,
+          isLoading: false,
+          hasTargetContext: true,
+        }),
+      ).toBe(false);
+
+      // Explicit handoff with focusHint -> run
+      expect(
+        shouldAutoStartCodeRepoAnalysis({
+          focusHint: "Eq. (5)",
+          hasExistingReport: true,
+          isLoading: false,
+          hasTargetContext: true,
+        }),
+      ).toBe(true);
+
+      // Already loading -> never duplicate
+      expect(
+        shouldAutoStartCodeRepoAnalysis({
+          hasExistingReport: false,
+          isLoading: true,
+          hasTargetContext: true,
+        }),
+      ).toBe(false);
     });
   });
 

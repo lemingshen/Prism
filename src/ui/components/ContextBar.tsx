@@ -1,6 +1,8 @@
 import type { JSX } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { ActiveCollectionMemoryIndicator } from "../../core/collectionMemory";
 import { createTranslator, type ResolvedUiLocale } from "../../core/i18n";
+import { clampAutoCompactThresholdPct } from "../../core/providers/catalog";
 import type {
   AttachedContextItem,
   PdfOcrStatusSnapshot,
@@ -9,6 +11,7 @@ import type {
 import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import {
+  BookmarkIcon,
   CloseIcon,
   FileTextIcon,
   FolderIcon,
@@ -47,6 +50,9 @@ interface ScopeHeaderProps {
   bilingualOpen?: boolean;
   bilingualLoading?: boolean;
   onToggleBilingualReader?: () => void;
+  memoryIndicator?: ActiveCollectionMemoryIndicator;
+  onOpenCollectionMemory?: () => void;
+  onToggleMemoryGlobalEnabled?: () => void;
 }
 
 export function ScopeHeader({
@@ -68,6 +74,9 @@ export function ScopeHeader({
   bilingualOpen = false,
   bilingualLoading = false,
   onToggleBilingualReader,
+  memoryIndicator,
+  onOpenCollectionMemory,
+  onToggleMemoryGlobalEnabled,
 }: ScopeHeaderProps): JSX.Element {
   const tr = createTranslator(locale);
   const [ocrMenuOpen, setOcrMenuOpen] = useState(false);
@@ -108,6 +117,7 @@ export function ScopeHeader({
       context.readerType !== "snapshot" &&
       (context.source === "reader" || Boolean(context.attachmentKey)),
   );
+  const showMemoryPill = Boolean(memoryIndicator?.showPill && onOpenCollectionMemory);
 
   const renderPersonaBadges = () => {
     if (
@@ -115,7 +125,8 @@ export function ScopeHeader({
       !showLangPill &&
       !showOcrBadge &&
       !showCodeRepoPill &&
-      !showBilingualPill
+      !showBilingualPill &&
+      !showMemoryPill
     ) {
       return null;
     }
@@ -273,6 +284,62 @@ export function ScopeHeader({
             )}
           </span>
         )}
+        {showMemoryPill && memoryIndicator && onOpenCollectionMemory && (
+          <span
+            class={`prism-memory-pill-group ${
+              !memoryIndicator.globalEnabled ||
+              (memoryIndicator.totalItemCount > 0 && !memoryIndicator.anyHubEnabled)
+                ? "is-paused"
+                : memoryIndicator.isInjecting
+                  ? "is-active"
+                  : ""
+            }`}
+          >
+            <button
+              type="button"
+              class="prism-memory-pill-main"
+              title={
+                memoryIndicator.isInjecting
+                  ? tr("memory.pillActiveTooltip", {
+                      name: memoryIndicator.primaryCollectionName ?? "",
+                      count: memoryIndicator.totalItemCount,
+                    })
+                  : !memoryIndicator.globalEnabled
+                    ? tr("memory.pillPausedTooltip")
+                    : tr("memory.pillEmptyTooltip", {
+                        name: memoryIndicator.primaryCollectionName ?? "",
+                      })
+              }
+              onClick={onOpenCollectionMemory}
+            >
+              <BookmarkIcon size={10} />
+              <span>{tr("memory.contextPill")}</span>
+              {memoryIndicator.totalItemCount > 0 && (
+                <span class="prism-memory-pill-count">{memoryIndicator.totalItemCount}</span>
+              )}
+            </button>
+            {memoryIndicator.totalItemCount > 0 && onToggleMemoryGlobalEnabled && (
+              <button
+                type="button"
+                class="prism-memory-pill-toggle"
+                title={
+                  memoryIndicator.globalEnabled
+                    ? tr("memory.pauseTooltip")
+                    : tr("memory.resumeTooltip")
+                }
+                aria-label={
+                  memoryIndicator.globalEnabled
+                    ? tr("memory.pauseTooltip")
+                    : tr("memory.resumeTooltip")
+                }
+                aria-pressed={memoryIndicator.globalEnabled}
+                onClick={onToggleMemoryGlobalEnabled}
+              >
+                <span class="prism-memory-pill-dot" aria-hidden="true" />
+              </button>
+            )}
+          </span>
+        )}
         {showPersonaPill && personaIndicator && (
           <button
             type="button"
@@ -385,6 +452,7 @@ interface ContextBudgetBarProps {
   implicitTokens?: number;
   conversationTokens: number;
   maxContextTokens: number;
+  autoCompactThresholdPct?: number;
   sessionTokens?: number;
   sessionCostUsd?: number;
   showCostEstimates?: boolean;
@@ -400,6 +468,7 @@ export function ContextBudgetBar({
   implicitTokens = 0,
   conversationTokens,
   maxContextTokens,
+  autoCompactThresholdPct,
   sessionTokens = 0,
   sessionCostUsd = 0,
   showCostEstimates = true,
@@ -424,8 +493,23 @@ export function ContextBudgetBar({
   const totalTokens = implicitTokens + attachedTokens + conversationTokens;
   const ratio = maxContextTokens > 0 ? totalTokens / maxContextTokens : 0;
   const progressPct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
-  const budgetClass = ratio > 0.85 ? "is-high" : ratio > 0.6 ? "is-medium" : "";
+  const thresholdPct =
+    typeof autoCompactThresholdPct === "number"
+      ? clampAutoCompactThresholdPct(autoCompactThresholdPct)
+      : undefined;
+  const thresholdRatio = typeof thresholdPct === "number" ? thresholdPct / 100 : undefined;
+  const highMark = typeof thresholdRatio === "number" ? Math.min(0.85, thresholdRatio) : 0.85;
+  const mediumMark =
+    typeof thresholdRatio === "number" ? Math.min(0.6, thresholdRatio * 0.75) : 0.6;
+  const budgetClass = ratio >= highMark ? "is-high" : ratio >= mediumMark ? "is-medium" : "";
   const isOverBudget = maxContextTokens > 0 && totalTokens > maxContextTokens;
+  const budgetTooltip =
+    typeof thresholdPct === "number" && maxContextTokens > 0
+      ? t("scope.budgetAutoCompactTooltip", {
+          pct: thresholdPct,
+          tokens: formatTokenCount(Math.round(maxContextTokens * (thresholdPct / 100))),
+        })
+      : t("scope.budgetTooltip");
 
   const costLabel =
     showCostEstimates && sessionCostUsd > 0
@@ -499,10 +583,16 @@ export function ContextBudgetBar({
               class={`prism-budget-fill ${budgetClass}`}
               style={{ width: `${progressPct}%` }}
             />
+            {typeof thresholdPct === "number" && (
+              <span
+                class="prism-budget-threshold-mark"
+                style={{ left: `${thresholdPct}%` }}
+              />
+            )}
           </div>
           <span
             class={`prism-budget-total ${budgetClass}`}
-            title={t("scope.budgetTooltip")}
+            title={budgetTooltip}
           >
             {formatTokenCount(totalTokens)}/{formatTokenCount(maxContextTokens)}
           </span>

@@ -1,0 +1,887 @@
+/* ============================================================================
+ * Epic 38 — Visual Paper-to-Paper "Diff" & Delta Reader (/diff)
+ * Zero-CDN offline Light & Dark styles powered by --prism-* tokens & scale.
+ * ========================================================================== */
+
+/* Progress Card Variant for /diff */
+.prism-lab-progress-card.is-kind-diff .prism-lab-orbit-badge {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent);
+}
+
+.prism-pd-parts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-pd-blocked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.prism-pd-blocked-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-card-bg);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+}
+
+.prism-pd-blocked-reason {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+.prism-pd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin: 4px 0;
+  border-radius: 10px;
+  border: 1px solid var(--prism-border-strong);
+  border-top: 2.5px solid var(--prism-accent);
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+  font-size: calc(12.2px * var(--prism-ui-scale, 1));
+  line-height: 1.48;
+  animation: prism-lab-card-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.prism-pd-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-pd-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prism-pd-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--prism-accent-soft);
+  border: 1px solid var(--prism-accent-border);
+  color: var(--prism-accent);
+  flex-shrink: 0;
+}
+
+.prism-pd-kicker {
+  font-weight: 700;
+  font-size: calc(12.2px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+}
+
+.prism-pd-rel-pill {
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-pd-rel-pill.is-outperforms {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.prism-pd-rel-pill.is-refutes {
+  border-color: rgba(239, 68, 68, 0.36);
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.prism-pd-grounding-pill,
+.prism-pd-privacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+  color: var(--prism-muted);
+}
+
+.prism-pd-privacy-pill {
+  border-color: rgba(217, 119, 6, 0.38);
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+/* Base A -> Target B Header Strip */
+.prism-pd-pair-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.prism-pd-paper-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
+}
+
+.prism-pd-paper-box:hover {
+  transform: translateY(-0.5px);
+}
+
+.prism-pd-paper-box.is-base {
+  border-color: rgba(239, 68, 68, 0.25);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.prism-pd-paper-box.is-base:hover {
+  border-color: rgba(239, 68, 68, 0.48);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.prism-pd-paper-box.is-target {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.prism-pd-paper-box.is-target:hover {
+  border-color: rgba(16, 185, 129, 0.52);
+  background: rgba(16, 185, 129, 0.1);
+}
+
+.prism-pd-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 6px;
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.prism-pd-letter.is-base {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+}
+
+.prism-pd-letter.is-target {
+  background: rgba(16, 185, 129, 0.18);
+  color: #047857;
+}
+
+.prism-pd-paper-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.prism-pd-paper-role {
+  font-size: calc(9.2px * var(--prism-ui-scale, 1));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--prism-muted);
+  font-weight: 700;
+}
+
+.prism-pd-paper-name {
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  color: var(--prism-text);
+  line-height: 1.32;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.prism-pd-paper-meta {
+  font-size: calc(9.8px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-pd-pair-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  color: var(--prism-muted);
+  flex-shrink: 0;
+}
+
+@media (max-width: 340px) {
+  .prism-pd-pair-strip {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .prism-pd-pair-arrow {
+    transform: rotate(90deg);
+    align-self: center;
+    font-size: 11px;
+    line-height: 1;
+  }
+}
+
+/* 1-Line Core Delta Hero */
+.prism-pd-core-delta {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-accent-border);
+  border-left: 3px solid var(--prism-accent);
+  background: var(--prism-accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prism-pd-core-delta-label {
+  font-size: calc(9.8px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--prism-accent-text);
+}
+
+.prism-pd-core-delta-text {
+  font-size: calc(12.3px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  color: var(--prism-text);
+  line-height: 1.45;
+}
+
+.prism-pd-unchanged {
+  font-size: calc(11.2px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+  margin-top: 2px;
+}
+
+/* Tabs */
+.prism-pd-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--prism-border);
+  padding-bottom: 6px;
+}
+
+.prism-pd-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3.5px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--prism-muted);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.prism-pd-tab:hover {
+  background: var(--prism-hover);
+  color: var(--prism-text);
+}
+
+.prism-pd-tab.is-active {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
+.prism-pd-tab-cnt {
+  font-size: calc(9.8px * var(--prism-ui-scale, 1));
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sections */
+.prism-pd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.prism-pd-section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-section-title {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--prism-muted);
+}
+
+.prism-pd-subhead {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  color: var(--prism-muted);
+  margin-top: 2px;
+}
+
+/* Method Diff Items */
+.prism-pd-method-list,
+.prism-pd-eq-list,
+.prism-pd-quant-list,
+.prism-pd-caveats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.prism-pd-method-item,
+.prism-pd-eq-item,
+.prism-pd-quant-row,
+.prism-pd-caveat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+}
+
+.prism-pd-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-item-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prism-pd-aspect {
+  font-size: calc(11.8px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+}
+
+.prism-pd-kind-badge,
+.prism-pd-caveat-kind {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: calc(9.6px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-muted);
+}
+
+.prism-pd-kind-badge.is-added {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.prism-pd-kind-badge.is-removed {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.prism-pd-kind-badge.is-replaced {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+
+.prism-pd-kind-badge.is-refined {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-pd-diff-split {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prism-pd-diff-pane {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  line-height: 1.44;
+}
+
+.prism-pd-diff-pane.is-removed {
+  border-left: 2.5px solid rgba(239, 68, 68, 0.72);
+  background: rgba(239, 68, 68, 0.07);
+}
+
+.prism-pd-diff-pane.is-added {
+  border-left: 2.5px solid rgba(16, 185, 129, 0.78);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.prism-pd-pane-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.prism-pd-diff-pane.is-removed .prism-pd-pane-tag {
+  color: #b91c1c;
+}
+
+.prism-pd-diff-pane.is-added .prism-pd-pane-tag {
+  color: #047857;
+}
+
+.prism-pd-why {
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+  line-height: 1.44;
+}
+
+/* Dual [A · p. N] / [B · p. M] Jump Chips */
+.prism-pd-anchors {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.prism-pd-anchor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  transition: transform 0.1s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.prism-pd-anchor-chip.is-unverified {
+  border-style: dashed;
+  opacity: 0.86;
+}
+
+.prism-pd-anchor-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.prism-pd-anchor-chip:hover {
+  transform: translateY(-0.5px);
+}
+
+.prism-pd-anchor-chip.is-base {
+  border-color: rgba(239, 68, 68, 0.34);
+  background: rgba(239, 68, 68, 0.09);
+  color: #b91c1c;
+}
+
+.prism-pd-anchor-chip.is-target {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+
+/* Equation Deltas */
+.prism-pd-eq-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-pd-eq-box {
+  padding: 6px 8px;
+  border-radius: 7px;
+  overflow-x: auto;
+}
+
+.prism-pd-eq-box.is-removed {
+  border: 1px solid rgba(239, 68, 68, 0.28);
+  border-left: 3px solid rgba(239, 68, 68, 0.72);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.prism-pd-eq-box.is-added {
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  border-left: 3px solid rgba(16, 185, 129, 0.78);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.prism-pd-eq-label {
+  display: block;
+  font-size: calc(9.6px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 3px;
+  color: var(--prism-muted);
+}
+
+.prism-pd-eq-math {
+  font-size: calc(11.8px * var(--prism-ui-scale, 1));
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.prism-pd-eq-math .prism-math-block,
+.prism-pd-eq-math .katex-display {
+  margin: 2px 0 !important;
+  text-align: left;
+}
+
+.prism-pd-eq-changed {
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--prism-accent-soft);
+  border: 1px solid var(--prism-accent-border);
+  font-size: calc(11.2px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+}
+
+/* Experiment Overlap */
+.prism-pd-rerun-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-toolbar-bg);
+}
+
+.prism-pd-rerun-banner.is-good {
+  border-color: rgba(16, 185, 129, 0.36);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.prism-pd-rerun-banner.is-caution {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.prism-pd-rerun-banner.is-warn {
+  border-color: rgba(239, 68, 68, 0.36);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.prism-pd-rerun-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--prism-text);
+}
+
+.prism-pd-rerun-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.prism-pd-rerun-banner.is-good .prism-pd-rerun-badge {
+  color: #047857;
+}
+
+.prism-pd-rerun-banner.is-caution .prism-pd-rerun-badge {
+  color: #b45309;
+}
+
+.prism-pd-rerun-banner.is-warn .prism-pd-rerun-badge {
+  color: #b91c1c;
+}
+
+.prism-pd-rerun-detail {
+  font-size: calc(11.4px * var(--prism-ui-scale, 1));
+  color: var(--prism-text);
+}
+
+.prism-pd-dataset-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.prism-pd-ds-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-ds-label {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  font-weight: 700;
+  color: var(--prism-muted);
+  min-width: 78px;
+  padding-top: 2px;
+}
+
+.prism-pd-ds-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1 1 auto;
+}
+
+.prism-pd-ds-chip {
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: calc(10.4px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-text);
+}
+
+.prism-pd-ds-chip.is-added {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.11);
+  color: #047857;
+}
+
+.prism-pd-ds-chip.is-removed {
+  border-color: rgba(239, 68, 68, 0.34);
+  background: rgba(239, 68, 68, 0.1);
+  color: #b91c1c;
+}
+
+.prism-pd-metric-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+/* Quantitative Deltas */
+.prism-pd-quant-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-quant-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-quant-bench {
+  font-size: calc(10.8px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+.prism-pd-quant-vals {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11.3px * var(--prism-ui-scale, 1));
+}
+
+.prism-pd-val.is-base {
+  color: var(--prism-muted);
+}
+
+.prism-pd-val.is-target {
+  font-weight: 700;
+  color: var(--prism-text);
+}
+
+.prism-pd-val-arrow {
+  color: var(--prism-muted);
+}
+
+.prism-pd-delta-badge {
+  padding: 1px 6.5px;
+  border-radius: 999px;
+  font-size: calc(10.3px * var(--prism-ui-scale, 1));
+  font-weight: 800;
+}
+
+.prism-pd-delta-badge.is-improved {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+}
+
+.prism-pd-delta-badge.is-regressed {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+
+.prism-pd-delta-badge.is-mixed,
+.prism-pd-delta-badge.is-neutral {
+  background: var(--prism-card-bg);
+  border: 1px solid var(--prism-border-strong);
+  color: var(--prism-muted);
+}
+
+.prism-pd-quant-caveat {
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  color: var(--prism-muted);
+}
+
+/* Footer */
+.prism-pd-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--prism-border);
+}
+
+.prism-pd-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.prism-pd-canvas-btn {
+  border-color: var(--prism-accent-border) !important;
+  background: var(--prism-accent-soft) !important;
+  color: var(--prism-accent-text) !important;
+}
+
+.prism-pd-canvas-btn:hover {
+  filter: brightness(0.97);
+}
+
+/* High-Contrast Dark Mode Refinements */
+:root[data-color-scheme="dark"] .prism-pd-letter.is-base,
+:root[data-color-scheme="dark"] .prism-pd-diff-pane.is-removed .prism-pd-pane-tag,
+:root[data-color-scheme="dark"] .prism-pd-anchor-chip.is-base,
+:root[data-color-scheme="dark"] .prism-pd-kind-badge.is-removed,
+:root[data-color-scheme="dark"] .prism-pd-ds-chip.is-removed,
+:root[data-color-scheme="dark"] .prism-pd-delta-badge.is-regressed,
+:root[data-color-scheme="dark"] .prism-pd-rel-pill.is-refutes,
+:root[data-color-scheme="dark"] .prism-pd-rerun-banner.is-warn .prism-pd-rerun-badge {
+  color: #fca5a5;
+}
+
+:root[data-color-scheme="dark"] .prism-pd-letter.is-target,
+:root[data-color-scheme="dark"] .prism-pd-diff-pane.is-added .prism-pd-pane-tag,
+:root[data-color-scheme="dark"] .prism-pd-anchor-chip.is-target,
+:root[data-color-scheme="dark"] .prism-pd-kind-badge.is-added,
+:root[data-color-scheme="dark"] .prism-pd-ds-chip.is-added,
+:root[data-color-scheme="dark"] .prism-pd-delta-badge.is-improved,
+:root[data-color-scheme="dark"] .prism-pd-rel-pill.is-outperforms,
+:root[data-color-scheme="dark"] .prism-pd-rerun-banner.is-good .prism-pd-rerun-badge {
+  color: #6ee7b7;
+}
+
+:root[data-color-scheme="dark"] .prism-pd-kind-badge.is-replaced,
+:root[data-color-scheme="dark"] .prism-pd-privacy-pill,
+:root[data-color-scheme="dark"] .prism-pd-rerun-banner.is-caution .prism-pd-rerun-badge {
+  color: #fcd34d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-pd-letter.is-base,
+  :root:not([data-color-scheme="light"]) .prism-pd-diff-pane.is-removed .prism-pd-pane-tag,
+  :root:not([data-color-scheme="light"]) .prism-pd-anchor-chip.is-base,
+  :root:not([data-color-scheme="light"]) .prism-pd-kind-badge.is-removed,
+  :root:not([data-color-scheme="light"]) .prism-pd-ds-chip.is-removed,
+  :root:not([data-color-scheme="light"]) .prism-pd-delta-badge.is-regressed,
+  :root:not([data-color-scheme="light"]) .prism-pd-rel-pill.is-refutes,
+  :root:not([data-color-scheme="light"]) .prism-pd-rerun-banner.is-warn .prism-pd-rerun-badge {
+    color: #fca5a5;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-pd-letter.is-target,
+  :root:not([data-color-scheme="light"]) .prism-pd-diff-pane.is-added .prism-pd-pane-tag,
+  :root:not([data-color-scheme="light"]) .prism-pd-anchor-chip.is-target,
+  :root:not([data-color-scheme="light"]) .prism-pd-kind-badge.is-added,
+  :root:not([data-color-scheme="light"]) .prism-pd-ds-chip.is-added,
+  :root:not([data-color-scheme="light"]) .prism-pd-delta-badge.is-improved,
+  :root:not([data-color-scheme="light"]) .prism-pd-rel-pill.is-outperforms,
+  :root:not([data-color-scheme="light"]) .prism-pd-rerun-banner.is-good .prism-pd-rerun-badge {
+    color: #6ee7b7;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-pd-kind-badge.is-replaced,
+  :root:not([data-color-scheme="light"]) .prism-pd-privacy-pill,
+  :root:not([data-color-scheme="light"]) .prism-pd-rerun-banner.is-caution .prism-pd-rerun-badge {
+    color: #fcd34d;
+  }
+}

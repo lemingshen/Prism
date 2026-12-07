@@ -1727,7 +1727,7 @@ class LibraryMutationManager {
     let readOnlyCount = 0;
     let missingCount = 0;
 
-    for (const spec of input.updates.slice(0, 25)) {
+    for (const spec of input.updates.slice(0, 50)) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.itemKey);
       if (!item || item.deleted || !item.isRegularItem?.() || isInternalItem(item)) {
         missingCount += 1;

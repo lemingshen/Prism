@@ -36,6 +36,12 @@ describe("libraryActions core engine", () => {
       "Toy Reproduction Lab (.ipynb)",
       "Explore Official Code Repo",
       "Run Deep Research (/deep-research)",
+      "Diff Papers (What's New?)",
+      "Find Open Research Gaps (/research-gaps)",
+      "Check Published Venues for Preprints",
+      "Prioritize Reading Queue (/reading-queue)",
+      "Guided Paper Skim (/guide-read)",
+      "Prerequisite Reading Path (/reading-path)",
     ]);
 
     const auditNumbers = enUS.find((a) => a.id === "builtin-action-audit-numbers");
@@ -53,6 +59,30 @@ describe("libraryActions core engine", () => {
     const deepResearch = enUS.find((a) => a.id === "builtin-action-deep-research");
     expect(deepResearch?.kind).toBe("deep_research");
     expect(deepResearch?.selectionScope).toBe("any");
+
+    const paperDiff = enUS.find((a) => a.id === "builtin-action-paper-diff");
+    expect(paperDiff?.kind).toBe("paper_diff");
+    expect(paperDiff?.selectionScope).toBe("multi");
+
+    const researchGaps = enUS.find((a) => a.id === "builtin-action-research-gaps");
+    expect(researchGaps?.kind).toBe("research_gaps");
+    expect(researchGaps?.selectionScope).toBe("multi");
+
+    const upgradePreprints = enUS.find((a) => a.id === "builtin-action-upgrade-preprints");
+    expect(upgradePreprints?.kind).toBe("upgrade_preprints");
+    expect(upgradePreprints?.selectionScope).toBe("any");
+
+    const readingQueue = enUS.find((a) => a.id === "builtin-action-reading-queue");
+    expect(readingQueue?.kind).toBe("reading_queue");
+    expect(readingQueue?.selectionScope).toBe("any");
+
+    const guidedRead = enUS.find((a) => a.id === "builtin-action-guided-read");
+    expect(guidedRead?.kind).toBe("guided_read");
+    expect(guidedRead?.selectionScope).toBe("single");
+
+    const readingPath = enUS.find((a) => a.id === "builtin-action-reading-path");
+    expect(readingPath?.kind).toBe("reading_path");
+    expect(readingPath?.selectionScope).toBe("single");
 
     const researchTable = enUS.find((a) => a.id === "builtin-action-research-table");
     expect(researchTable?.kind).toBe("extraction_matrix");
@@ -110,7 +140,7 @@ describe("libraryActions core engine", () => {
       { id: "dup", label: "Duplicate ID Action", kind: "prompt", prompt: "Second prompt" },
       { id: "empty-prompt", label: "Invalid prompt action", kind: "prompt", prompt: "   " },
       { id: "matrix-1", label: "Matrix", kind: "extraction_matrix", prompt: "ignored" },
-      ...Array.from({ length: 30 }, (_, i) => ({
+      ...Array.from({ length: 35 }, (_, i) => ({
         id: `extra-${i}`,
         label: `Extra ${i}`,
         kind: "prompt",

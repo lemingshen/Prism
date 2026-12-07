@@ -1,6 +1,6 @@
 ---
 title: Citation Graph, Radar, Matrix & Writing
-description: Master all 17 customizable Library Prism Actions (including Paper-to-Slides Studio, Benchmark Explorer, Math & Table Audit, Toy Reproduction Lab, Batch Paper Triage & Highlights Outline), the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
+description: Master all 23 customizable Library Prism Actions (including Preprint Venue Upgrades /upgrade-preprints, Smart Reading Queue /reading-queue, Verified Research Gaps /research-gaps, Paper Diff /diff, Deep Research, Code Bridge, Paper-to-Slides Studio, Benchmark Explorer, Math & Table Audit, Toy Reproduction Lab, Batch Paper Triage & Highlights Outline), the Research Extraction Matrix, the Interactive Citation & Related-Work Graph, Cross-Paper Contradiction & Consensus Radar, LaTeX/Obsidian/BibTeX exports, and /translate.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -11,7 +11,7 @@ Beyond single-paper deep reading, Prism accelerates literature exploration, syst
 
 ## 1. Library Right-Click `Prism Actions ▸`
 
-Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **17 built-in workflows**:
+Right-click **one or multiple papers** in your Zotero Library and open **`Prism Actions ▸`**. Prism ships with **21 built-in workflows**:
 
 | # | Action | Triggered Workflow | Selection Scope | Best Used For |
 | --- | --- | --- | --- | --- |
@@ -34,8 +34,12 @@ Right-click **one or multiple papers** in your Zotero Library and open **`Prism 
 | 17 | **Toy Reproduction Lab (`.ipynb`)** | **`/toy-repro`** | **1 item** | Synthesizes a sandbox-validated `nbformat: 4` Jupyter Notebook implementing the paper's core equation or algorithm on synthetic data ([Math Audit & Toy Lab Guide](./math-audit-and-toy-lab)) |
 | 18 | **Explore Official Code Repo** | **`/code-bridge`** | **1 item** | Discovers the official GitHub / Hugging Face repository, maps equations to verified source lines, and audits Paper vs. Code hyperparameter mismatches ([Paper ↔ Code Companion Guide](./code-bridge)) |
 | 19 | **Run Deep Research (`/deep-research`)** | **`/deep-research`** | 1+ items | Launches multi-stage autonomous Zotero PDF + Open Academic Web research with an editable sub-question plan, verifiable Evidence Ledger, and 1-click batch import ([Deep Research Guide](./deep-research)) |
+| 20 | **Diff Papers (What's New?)** | **`/diff`** | **2+ items** | Visual Paper-to-Paper Diff isolating method, KaTeX equation, fair re-run baseline, quantitative gain & caveat deltas with dual `[A · p. N]` / `[B · p. M]` PDF jumps ([Paper Diff Guide](./paper-diff)) |
+| 21 | **Find Open Research Gaps (`/research-gaps`)** | **`/research-gaps`** | **2+ items** | Mines verbatim limitations across 2–30 papers, cross-checks newer papers & local library neighbors, and surfaces verified open gaps with hypotheses & validation checklists ([Research Gaps Guide](./research-gaps)) |
+| 22 | **Check Published Venues for Preprints** | **`/upgrade-preprints`** | 1–50 items | Zero-LLM Crossref/OpenAlex/Semantic Scholar check upgrading preprints to verified peer-reviewed venues via one atomic Approval Card + Undo ([Library Hygiene Guide](./library-hygiene)) |
+| 23 | **Prioritize Reading Queue (`/reading-queue`)** | **`/reading-queue`** | 1+ items | Zero-LLM multi-signal ranker prioritizing unread papers locally by Tier 1 Semantic Centroid, citation velocity, recency & PDF reading time ([Library Hygiene Guide](./library-hygiene)) |
 
-At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, **`Find Consensus & Contradictions in Prism`**, and **`Highlights to Research Outline in Prism`**.
+At the bottom of `Prism Actions ▸`, you also get **`Ask Prism about this item`**, **`Add to Prism Chat`** (adds up to **15 items** at once), **`Run Vision OCR on Paper`** (launches Vision OCR & selectable PDF text embedding on a single selected paper), and **`Add custom action…`**. Right-clicking any Zotero collection provides **`Ask Prism about this collection`**, **`Open Citation Graph in Prism`**, **`Find Consensus & Contradictions in Prism`**, **`Find Open Research Gaps in Prism`**, **`Check Published Venues for Preprints in Prism`**, **`Prioritize Reading Queue in Prism`**, and **`Highlights to Research Outline in Prism`**.
 
 ### Batch "Paper Triage" Workflow (`1–20` New Imports)
 Select 1 to 20 newly imported papers in Zotero's Library → right-click → **`Prism Actions ▸ Triage Selected Papers`** to open an inline **Pre-Flight Checklist** with live cost & privacy preview:
@@ -52,9 +56,9 @@ Right-click any Zotero collection → **`Highlights to Research Outline in Prism
 - Preserves clickable `zotero://open-pdf/library/items/<key>?page=<n>&annotation=<annKey>` (and group library `zotero://open-pdf/groups/<groupID>/...`) deep links on every bullet—clicking any link opens the exact page and annotation right inside Zotero Reader, and the entire outline exports cleanly to a **Zotero Note**, **Obsidian Markdown**, or **LaTeX**.
 
 ### Customizing Your Own Library Actions
-Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **24 custom actions**:
+Open **Prism Settings → General Settings → Library Right-Click Actions** to configure up to **30 custom actions**:
 
-- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, **`Run Contradiction & Consensus Radar`**, **`Open Paper-to-Slides Studio`**, **`Build SOTA & Pareto Benchmark Explorer`**, or **`Batch Paper Triage workflow`**.
+- **Action Kind:** Choose **`Run prompt in Prism Chat`**, **`Open Research Extraction Matrix`**, **`Open Citation & Related-Work Graph`**, **`Run Contradiction & Consensus Radar`**, **`Open Paper-to-Slides Studio`**, **`Build SOTA & Pareto Benchmark Explorer`**, **`Batch Paper Triage workflow`**, **`Visual Paper-to-Paper Diff (What's New?)`**, **`Verified Research Gap & Novelty Finder (/research-gaps)`**, **`Preprint → Published Venue Upgrade Detector (/upgrade-preprints)`**, **`Smart Reading Queue (/reading-queue)`**, or any built-in studio workflow.
 - **Selection Scope:** Show on **`Any selection (1 or more papers)`**, **`Single paper only`**, or **`Multiple papers (2+)`**.
 - **Bind to a `/` Skill:** Link directly to any built-in or custom `SKILL.md` command.
 - **Dynamic Placeholders:** Use `{{title}}`, `{{authors}}`, `{{year}}`, and `{{count}}` inside your custom prompt template (up to `1,200` chars).
@@ -142,8 +146,8 @@ Explore foundational backward references, forward citations, co-citation cluster
 - **Navigation, Live Counts & Multi-Select:** Pan, zoom, **`Fit view`**, search instantly by title/author/venue/DOI, filter by **`In Library` / `Missing`**, link direction with live counts (`All links`, `References (N)`, `Cited By (M)`, `Related (K)`), earliest **publication year**, and **minimum citations**. Hold **`Shift+Click`** or drag with the **Marquee Lasso** tool to multi-select a cluster.
 - **Split Inspector & Cached Prism Brief:** Click any node to view its abstract, venue, citation count, **cached Prism Brief** (if already generated), and dedicated **`References — Cites (N)`**, **`Cited By — Citations (M)`**, and **`Related / Co-Cited (K)`** lists—or double-click an in-library node to open it in Zotero Reader.
 - **Direct Workflow Actions:**
-  - Single node: **`Open in Reader`**, **`Chat in Prism`**, **`Recenter Here`**, **`Add to Matrix`**, **`Open PDF` / `Open DOI`**, or **`Import to Zotero`** (stages a reviewed import modal with target collection picker, OA PDF detection, and atomic **Undo** that updates the graph live).
-  - Multi-selected nodes: **`Compare in Prism (N)`**, **`Extraction Matrix`**, or batch **`Import Missing (N)`**.
+  - Single node: **`Open in Reader`**, **`Chat in Prism`**, **`Recenter Here`**, **`Add to Matrix`**, **`Diff with Seed`** (launches [Paper Diff (`/diff`)](./paper-diff) comparing this in-library paper against the graph's seed paper), **`Send to Canvas`**, **`Open PDF` / `Open DOI`**, or **`Import to Zotero`** (stages a reviewed import modal with target collection picker, OA PDF detection, and atomic **Undo** that updates the graph live).
+  - Multi-selected nodes: **`Compare in Prism (N)`**, **`Diff 2 Papers`** (when 2 in-library nodes are selected), **`Extraction Matrix`**, **`Send to Canvas`**, or batch **`Import Missing (N)`**.
 - **7-Day Local Cache:** Resolved external neighborhoods are cached locally at `<ZoteroProfile>/prism-cache/citation-graph-cache.v1.json` for 7 days (click **`Refresh`** anytime to bypass the cache).
 
 <DocScreenshot

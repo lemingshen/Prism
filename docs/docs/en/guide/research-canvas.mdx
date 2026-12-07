@@ -24,7 +24,7 @@ Reading a single paper is linear, but synthesizing 15–40 papers across methods
 | **Zotero Menu Bar → `Tools → Open Prism Research Canvas`** | Opens the standalone Research Canvas window anytime |
 | **Collection Right-Click → `Open in Prism Research Canvas`** | Seeds a new spatial board populated with up to 40 papers (plus cached **Prism Briefs**) from that collection |
 | **Library Item Right-Click → `Prism Actions ▸ Send to Prism Research Canvas`** | Drops 1–40 selected papers directly onto the canvas |
-| **`Send to Canvas` inside Citation Graph / Contradiction Radar / X-Ray Lens** | Exports selected Citation Graph papers & citation arrows, converts a **Contradiction Radar** report into **Contradiction Frames**, verified quote cards, and `refutes` / `supports` arrows, or sends an **X-Ray Lens** figure/equation crop directly with live `p. N` jump |
+| **`Send to Canvas` inside Citation Graph / Contradiction Radar / X-Ray Lens / Paper Diff (`/diff`) / Research Gaps (`/research-gaps`)** | Exports selected Citation Graph papers & citation arrows, converts a **Contradiction Radar** report into **Contradiction Frames**, verified quote cards, and `refutes` / `supports` arrows, sends an **X-Ray Lens** figure/equation crop with live `p. N` jump, seeds a **[Paper Diff](./paper-diff)** pair (**Base A** left, **Target B** right, directional semantic edge, and **Delta Summary Note** below), or exports **[Verified Research Gaps](./research-gaps)** as cited papers linked to colored **Open Gap & Hypothesis Note cards** |
 | **`Send to Canvas` inside Paper Annotations Drawer** | Drops any saved PDF highlight or saved PDF area figure crop onto the canvas with live `p. N` jump |
 
 ## 2. Five Rich Card Types & Semantic Directional Arrows
@@ -48,6 +48,14 @@ Reading a single paper is linear, but synthesizing 15–40 papers across methods
 - **`Synthesize Selected Region`:** Marquee-lasso any cluster of papers, quotes, figures, notes, and semantic arrows, choose **`Related Work`**, **`Research Plan`**, or **`Synthesis Note`**, and either:
   - **`Draft on Canvas`** — spawns an editable, citation-grounded Markdown + KaTeX note card right beside your selection; or
   - **`Open in Chat`** — opens **Prism Workspace Chat** pre-attached with those exact `@` papers and your structured synthesis prompt.
+- **`Diff 2 Papers` (`/diff`) & `Find Research Gaps` (`/research-gaps`):** Select **2 paper cards** to reveal **`Diff 2 Papers`** (chronological [Visual Paper-to-Paper Diff](./paper-diff)), or select **2+ paper cards** to reveal **`Find Research Gaps`** ([Verified Research Gap & Novelty Finder](./research-gaps)) right in the floating selection bar.
+
+<DocScreenshot
+  name="send-to-canvas"
+  title="Prism Research Canvas — Paper Diff Handoff & Diff 2 Papers"
+  caption="Sending a Paper Diff card to Research Canvas creates Base (A) and Target (B) Paper cards connected by a semantic edge (replaces / extends / outperforms / refutes) with a Delta Summary Note below, and selecting 2 paper cards surfaces 'Diff 2 Papers' in the floating bar."
+/>
+
 - **Strict Local-Only Privacy Guardrail:** Before any cloud LLM call, Prism inspects **every item inside the target canvas region** against your protected tags and collections (fail-closed on unreadable metadata). If blocked, Prism lets you **switch to a local model (Ollama / LM Studio)** in one click or **Apply Offline Clusters** with zero cloud traffic.
 
 ## 5. Multi-Device Zotero Sync & Lossless Obsidian `.canvas`

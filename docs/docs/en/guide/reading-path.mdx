@@ -1,0 +1,72 @@
+---
+title: Prerequisite Reading Path Builder (/reading-path)
+description: Build a topologically ordered foundational learning ladder (Core Foundations -> Direct Precursors -> Target Paper) matched against your Zotero library, with 1-click OA PDF imports, inline Prism Briefs, Research Canvas timeline export, and strict offline Privacy Guardrails.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Prerequisite Reading Path Builder (`/reading-path`)
+
+When crossing into an adjacent research area or opening a dense new paper, the paper often presupposes familiarity with 4–6 foundational concepts and direct precursor works. Rather than falling down an unstructured citation rabbit hole, Prism's **Prerequisite Reading Path Builder (`/reading-path`)** builds a crisp, topologically ordered learning ladder showing *what to study first, why it matters, and what you already own in Zotero*.
+
+<DocScreenshot
+  name="reading-path"
+  title="Prism — Prerequisite Reading Path Builder"
+  caption="Prerequisite Reading Path card on FedConv (MobiSys 2024), displaying the ~90m prep budget across 4 prerequisites, 45 OpenAlex references checked, 3-column KPI scoreboard (4 Prerequisites · 2 In Your Library · 1 Missing · 1 OA PDF), Level 1 Core Foundations progression rail, verified emerald p. 2 / p. 1 target-paper jump chips, concrete 'What to learn before returning' guidance, and 1-click Import OA PDF."
+/>
+
+---
+
+## 1. Six Ways to Launch Prerequisite Reading Path
+
+1. **Top Bar `Studios ▾` Menu (Recommended):** Click **`Studios ▾` → Prerequisite Reading Path** directly from the Prism sidebar header on any open paper (or with an `@Paper` attached).
+2. **Citation Graph Inspector:** Click any in-library paper node inside the interactive [Citation Graph](./synthesis-and-writing) and click **`Build Prerequisite Path`** in the right-hand inspector drawer.
+3. **X-Ray Lens Equation / Figure Handoff:** Click **`Prerequisite Path`** in the footer of any [X-Ray Lens](./xray-ocr-and-briefs) equation or figure card—automatically focusing the learning ladder on the mathematical concepts and symbols behind that exact figure or equation.
+4. **Zotero Library Right-Click:** Right-click any paper in Zotero → **`Prism Actions ▸ Prerequisite Reading Path (/reading-path)`**.
+5. **Command Palette (`⌘K` / `Ctrl+K`):** Search **Prerequisite Reading Path**.
+6. **Direct Slash Command:** Type **`/reading-path`** directly in Paper Chat (optionally with a focus angle such as `/reading-path focus on the optimization theory prerequisites`, or attaching `@Paper`). Note: the `/` autocomplete menu intentionally displays only enabled Skills and External MCP servers.
+
+---
+
+## 2. Ordered 3-Tier Learning Ladder (`Level 1 → Level 2 → Level 3`)
+
+Prism extracts the paper's **Background / Preliminaries / Related Work** passages and **References** list directly from the PDF text index, optionally enriches referenced works and Open Access PDF links via zero-key **OpenAlex**, cross-matches every candidate against your **live Zotero library** (DOI → arXiv ID → PMID → normalized title similarity), and runs **Kahn's topological sort** with chronological tie-breaking:
+
+- **Level 1 — Core Foundations:** Foundational concepts and landmark papers you should grasp first.
+- **Level 2 — Direct Precursors:** Immediate methods, architectures, and baselines that the current paper directly builds upon or extends.
+- **Level 3 — Current Paper:** The target paper itself, linked cleanly from its direct precursors.
+
+Every step in the card includes:
+- **Interactive Progress Check-Off:** Click the step number circle to check off prerequisites as you finish them (updating the header progress pill).
+- **Dependency Lineage (`Builds on #1, #2`):** Shows how earlier foundational steps feed into direct precursors.
+- ***"What to learn before returning"* Callout:** 2–3 concrete sentences pinpointing the exact mechanism, notation, or theorem to take away before moving on—paired with a clickable emerald **`p. N`** jump chip showing where the target paper cites or assumes that prerequisite.
+- **3-Column KPI Filter Scoreboard:** Instantly filter across **`Prerequisites`**, **`In Your Library`**, or **`Missing (N OA PDF)`**.
+
+---
+
+## 3. Owned Library Actions, 1-Click OA Import & Research Canvas Handoff
+
+- **For `In Your Zotero Library` Steps:**
+  - **`Open PDF`** (or **`Open in Zotero`**): Opens the precursor paper directly in Zotero Reader.
+  - **`Open Prism Brief`**: Expands an inline **Prism Brief** drawer right inside the ladder step (instantly displaying cached briefs or generating & caching one on demand without leaving the chat).
+- **For `Missing` Steps:**
+  - **`Import OA PDF`** (per step) or **`Import Missing (N)`** (batch footer button): Stages an atomic Zotero **Approval Card** (`Preview → Approve → Commit` + 1-click Undo) with automatic duplicate protection and Open Access PDF attachment.
+  - **`Source`**: Opens the paper's DOI, arXiv, or landing page in your default browser.
+- **Send to Research Canvas:**
+  - Click **`Send to Research Canvas`** in the card footer to open a clean **left-to-right 3-column learning timeline** on [Research Canvas](./research-canvas) (`Level 1` frame → `Level 2` frame → `Level 3` frame), with owned Zotero papers hydrated as live Paper Cards (including cached Prism Briefs), missing/concept steps rendered as rich Note Cards, and directional **`inspired by`** / **`extends`** arrows connecting the dependency graph.
+- **Markdown Export (`Copy .md`):** Copies the complete ordered ladder with ownership status, learning objectives, and DOI/OA links.
+
+<DocScreenshot
+  name="reading-path-canvas"
+  title="Prism Research Canvas — Prerequisite Reading Path 3-Column Timeline"
+  caption="One-click 'Send to Research Canvas' handoff laying out Level 1 Core Foundations (study Note Cards), Level 2 Direct Precursors (live Zotero Paper Cards for HeteroFL and FedRolex with Open PDF), and Level 3 Target Paper (FedConv with expandable Prism Brief) connected left-to-right by curved inspired by and extends arrows."
+/>
+
+---
+
+## 4. Offline Fallback & Fail-Closed Privacy Guardrails
+
+- **Privacy-Guardrail-Protected Papers:** If the target paper matches any Local-Only tag or protected collection rule in [Privacy Guardrails](./privacy-and-sync), Prism fails closed **before** any PDF extraction, OpenAlex lookup, or LLM call:
+  - Cloud LLM providers are blocked with 1-click local model retry buttons (**Ollama / LM Studio / vLLM**).
+  - Even when running with a local model, Prism enforces **strictly offline execution** (**`Local-Only · Zero OpenAlex`** badge)—making **zero outbound OpenAlex or network calls** and resolving prerequisites purely from the PDF's own references and your local Zotero library.
+- **Graceful Offline Fallback:** If you are working without internet access, Prism automatically switches to **`Offline Library Mode`** and builds the ladder cleanly from PDF references and local Zotero holdings.

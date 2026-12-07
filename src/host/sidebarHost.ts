@@ -74,9 +74,11 @@ import { convertPdfBytesToMarkdownPages } from "../core/pdf2mdAdapter";
 import { adaptMessagesForModelCapabilities } from "../core/providers/adapters";
 import {
   buildPromptCacheKey,
+  clampAutoCompactThresholdPct,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
   lookupModelContextWindow,
   NATIVE_SERVER_TOOL_LABELS,
   resolveApiStyle,
@@ -175,6 +177,7 @@ import {
   WORKSPACE_STORE_KEY,
   type AgentApprovalPolicyConfig,
   type ApprovalProposal,
+  type AttachedMentionContext,
   type ChatHistoryAttachmentFilter,
   type ChatHistorySortBy,
   type ChatScope,
@@ -198,6 +201,8 @@ import {
   type ProviderSaveInput,
   type ReadingContextSnapshot,
   type ReasoningEffort,
+  type CollectionMemoryDraftInput,
+  type CollectionMemoryStore,
   type ResearchPersonaConfig,
   type SendWhileStreamingMode,
   type SettingsTabId,
@@ -279,7 +284,14 @@ import {
   injectInlineWebSourceMarkers,
 } from "../core/webSourceMarkers";
 import { bilingualReaderManager } from "./bilingualReaderManager";
+import { resolvePaperDiffOrder } from "../core/paperDiff";
 import { codeBridgeManager } from "./codeBridgeManager";
+import { paperDiffManager } from "./paperDiffManager";
+import { libraryHygieneManager } from "./libraryHygieneManager";
+import { guidedReadManager } from "./guidedReadManager";
+import { collectionMemoryManager } from "./collectionMemoryManager";
+import { readingPathManager } from "./readingPathManager";
+import { researchGapsManager } from "./researchGapsManager";
 import { deepResearchManager } from "./deepResearchManager";
 import { mathTableAuditManager } from "./mathTableAuditManager";
 import { mcpClientManager } from "./mcpClientManager";
@@ -660,6 +672,70 @@ export class SidebarHost {
     focusHint?: string;
   } | null = null;
 
+  private pendingPaperDiffPreset: {
+    baseItemKey: string;
+    targetItemKey: string;
+    baseLibraryID?: number;
+    targetLibraryID?: number;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null = null;
+
+  private pendingOpenCollectionMemory: {
+    collectionKey?: string;
+    collectionName?: string;
+    draft?: CollectionMemoryDraftInput;
+    drafts?: CollectionMemoryDraftInput[];
+  } | null = null;
+
+  private pendingResearchGapsPreset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null = null;
+
+  private pendingPreprintUpgradePreset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null = null;
+
+  private pendingReadingQueuePreset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    targetStoreKey: string;
+    mentions: AttachedMentionContext[];
+  } | null = null;
+
+  private pendingGuidedReadPreset: {
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions?: AttachedMentionContext[];
+  } | null = null;
+
+  private pendingReadingPathPreset: {
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    targetStoreKey: string;
+    mentions?: AttachedMentionContext[];
+  } | null = null;
+
   private pendingDeepResearchPreset: import("../core/types").DeepResearchLauncherPreset | null =
     null;
 
@@ -735,6 +811,7 @@ export class SidebarHost {
       observePref("maxToolSteps", () => this.broadcastProviders()),
       observePref("showCostEstimates", () => this.broadcastProviders()),
       observePref("autoCompactEnabled", () => this.broadcastProviders()),
+      observePref("autoCompactThresholdPct", () => this.broadcastProviders()),
       observePref("enableItemPaneBrief", () => this.broadcastProviders()),
       observePref("autoGenerateBriefOnSelect", () => this.broadcastProviders()),
       observePref("sendWhileStreamingMode", () => this.broadcastProviders()),
@@ -1113,6 +1190,110 @@ export class SidebarHost {
       return;
     }
 
+    if (action.kind === "paper_diff") {
+      const pair = items.slice(0, 2);
+      if (pair.length >= 2 && pair[0]?.key && pair[1]?.key) {
+        const ordered = resolvePaperDiffOrder(
+          {
+            itemKey: pair[0].key,
+            libraryID: pair[0].libraryID,
+            year: String(pair[0].getField?.("date") ?? pair[0].getField?.("year") ?? ""),
+          },
+          {
+            itemKey: pair[1].key,
+            libraryID: pair[1].libraryID,
+            year: String(pair[1].getField?.("date") ?? pair[1].getField?.("year") ?? ""),
+          },
+        );
+        this.launchPaperDiff({
+          baseItemKey: ordered.base.itemKey,
+          targetItemKey: ordered.target.itemKey,
+          baseLibraryID: ordered.base.libraryID,
+          targetLibraryID: ordered.target.libraryID,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "research_gaps") {
+      const targetItems = items.slice(0, 30);
+      if (targetItems.length >= 2) {
+        const mentions = targetItems
+          .slice(0, 15)
+          .map((it) => buildMentionCandidateFromItem(it))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m));
+        this.launchResearchGaps({
+          itemKeys: targetItems.map((it) => it.key).filter(Boolean),
+          libraryID: targetItems[0]?.libraryID,
+          sourceLabel: `${targetItems.length} selected papers`,
+          mentions,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "upgrade_preprints") {
+      const targetItems = items.slice(0, 50);
+      if (targetItems.length >= 1) {
+        const mentions = targetItems
+          .slice(0, 15)
+          .map((it) => buildMentionCandidateFromItem(it))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m));
+        this.launchPreprintUpgrade({
+          itemKeys: targetItems.map((it) => it.key).filter(Boolean),
+          libraryID: targetItems[0]?.libraryID,
+          sourceLabel: `${targetItems.length} selected paper${targetItems.length === 1 ? "" : "s"}`,
+          mentions,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "reading_queue") {
+      const targetItems = items.slice(0, 60);
+      if (targetItems.length >= 1) {
+        const mentions = targetItems
+          .slice(0, 15)
+          .map((it) => buildMentionCandidateFromItem(it))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m));
+        this.launchReadingQueue({
+          itemKeys: targetItems.map((it) => it.key).filter(Boolean),
+          libraryID: targetItems[0]?.libraryID,
+          sourceLabel: `${targetItems.length} selected paper${targetItems.length === 1 ? "" : "s"}`,
+          mentions,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "guided_read") {
+      const first = items[0];
+      if (first) {
+        const mention = buildMentionCandidateFromItem(first);
+        this.launchGuidedRead({
+          itemKey: first.key,
+          libraryID: first.libraryID,
+          paperTitle: String(first.getField?.("title") ?? "").trim() || undefined,
+          mentions: mention ? [mention] : undefined,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "reading_path") {
+      const first = items[0];
+      if (first) {
+        const mention = buildMentionCandidateFromItem(first);
+        this.launchReadingPath({
+          itemKey: first.key,
+          libraryID: first.libraryID,
+          paperTitle: String(first.getField?.("title") ?? "").trim() || undefined,
+          mentions: mention ? [mention] : undefined,
+        });
+      }
+      return;
+    }
+
     if (action.kind === "deep_research") {
       const targetItems = items.slice(0, 12);
       const first = targetItems[0];
@@ -1475,16 +1656,29 @@ export class SidebarHost {
     benchmarkExplorerManager.cancelAll();
     mathTableAuditManager.cancelAll();
     codeBridgeManager.cancelAll();
+    paperDiffManager.cancelAll();
+    researchGapsManager.cancelAll();
+    libraryHygieneManager.cancelAll();
+    guidedReadManager.cancelAll();
+    readingPathManager.cancelAll();
     deepResearchManager.cancelAll();
     bilingualReaderManager.cancelAll();
+    void collectionMemoryManager.flushSyncSave();
     for (const sideCtrl of this.activeSideStreams.values()) {
       sideCtrl.abort();
     }
     this.activeSideStreams.clear();
+    this.pendingOpenCollectionMemory = null;
     this.pendingContradictionPreset = null;
     this.pendingMathAuditPreset = null;
     this.pendingToyReproPreset = null;
     this.pendingCodeBridgePreset = null;
+    this.pendingPaperDiffPreset = null;
+    this.pendingResearchGapsPreset = null;
+    this.pendingPreprintUpgradePreset = null;
+    this.pendingReadingQueuePreset = null;
+    this.pendingGuidedReadPreset = null;
+    this.pendingReadingPathPreset = null;
     this.pendingDeepResearchPreset = null;
     this.pendingPaperTriagePreflight = null;
     this.pendingHighlightsOutline = null;
@@ -1798,6 +1992,12 @@ export class SidebarHost {
 
   private getAutoCompactEnabled(): boolean {
     return Boolean(getPref<boolean>("autoCompactEnabled", true));
+  }
+
+  private getAutoCompactThresholdPct(): number {
+    return clampAutoCompactThresholdPct(
+      Number(getPref<number | string>("autoCompactThresholdPct", DEFAULT_AUTO_COMPACT_THRESHOLD_PCT)),
+    );
   }
 
   private getEnableItemPaneBrief(): boolean {
@@ -4075,6 +4275,260 @@ export class SidebarHost {
           codeBridgeManager.cancelRun(data.requestId);
           break;
         }
+        case "ui:runPaperDiff": {
+          void this.handleRunPaperDiff(replyWin, data);
+          break;
+        }
+        case "ui:cancelPaperDiff": {
+          paperDiffManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:launchPaperDiffFromWindow": {
+          this.launchPaperDiff({
+            baseItemKey: data.baseItemKey,
+            targetItemKey: data.targetItemKey,
+            baseLibraryID: data.baseLibraryID,
+            targetLibraryID: data.targetLibraryID,
+            focusHint: data.focusHint,
+          });
+          break;
+        }
+        case "ui:runResearchGaps": {
+          void this.handleRunResearchGaps(replyWin, data);
+          break;
+        }
+        case "ui:cancelResearchGaps": {
+          researchGapsManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:draftResearchGapsProposal": {
+          void this.handleDraftResearchGapsProposal(replyWin, data);
+          break;
+        }
+        case "ui:exportResearchGaps": {
+          void this.handleExportResearchGaps(replyWin, data);
+          break;
+        }
+        case "ui:launchResearchGapsFromWindow": {
+          this.launchResearchGaps({
+            itemKeys: data.itemKeys,
+            collectionKey: data.collectionKey,
+            libraryID: data.libraryID,
+            focusQuery: data.focusQuery,
+            sourceLabel: data.sourceLabel,
+            matrixHints: data.matrixHints,
+          });
+          break;
+        }
+        case "ui:runPreprintUpgrade": {
+          void this.handleRunPreprintUpgrade(replyWin, data);
+          break;
+        }
+        case "ui:cancelPreprintUpgrade": {
+          libraryHygieneManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:proposePreprintUpgrades": {
+          void this.handleProposePreprintUpgrades(replyWin, data);
+          break;
+        }
+        case "ui:runReadingQueue": {
+          void this.handleRunReadingQueue(replyWin, data);
+          break;
+        }
+        case "ui:cancelReadingQueue": {
+          libraryHygieneManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:generateReadingQueueBrief": {
+          void this.handleGenerateReadingQueueBrief(replyWin, data);
+          break;
+        }
+        case "ui:runGuidedRead": {
+          void this.handleRunGuidedRead(replyWin, data);
+          break;
+        }
+        case "ui:cancelGuidedRead": {
+          guidedReadManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:proposeGuidedReadHighlights": {
+          void this.handleProposeGuidedReadHighlights(replyWin, data);
+          break;
+        }
+        case "ui:runReadingPath": {
+          void this.handleRunReadingPath(replyWin, data);
+          break;
+        }
+        case "ui:cancelReadingPath": {
+          readingPathManager.cancelRun(data.requestId);
+          break;
+        }
+        case "ui:proposeReadingPathImport": {
+          void this.handleProposeReadingPathImport(replyWin, data);
+          break;
+        }
+        case "ui:openReadingPathBrief": {
+          void this.handleOpenReadingPathBrief(replyWin, data);
+          break;
+        }
+        case "ui:launchReadingPathFromWindow": {
+          const hydratedMentions = this.hydrateMentionsForPreset({
+            itemKeys: [data.itemKey],
+            libraryID: data.libraryID,
+          });
+          this.launchReadingPath({
+            itemKey: data.itemKey,
+            libraryID: data.libraryID,
+            paperTitle: hydratedMentions[0]?.label,
+            focusHint: data.focusHint,
+            mentions: hydratedMentions.length > 0 ? hydratedMentions : undefined,
+          });
+          break;
+        }
+        case "ui:loadCollectionMemory": {
+          void (async () => {
+            const store = await collectionMemoryManager.loadStore(Boolean(data.forceSync));
+            this.broadcastCollectionMemory(store);
+          })();
+          break;
+        }
+        case "ui:upsertCollectionMemoryItems": {
+          void (async () => {
+            try {
+              const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+              let targetKey = (data.collectionKey || "").trim();
+              let targetName = (data.collectionName || "").trim();
+              const targetLibId = data.libraryID ?? ctx.libraryID;
+              if (!targetKey) {
+                const firstItemKey = data.items.find((it) => it.sourceItemKey)?.sourceItemKey;
+                if (firstItemKey && typeof Zotero !== "undefined") {
+                  try {
+                    const zItem = await Zotero.Items.getByLibraryAndKeyAsync(
+                      targetLibId ?? Zotero.Libraries.userLibraryID,
+                      firstItemKey,
+                    );
+                    const colIds = zItem && typeof zItem === "object" ? (zItem.getCollections?.() ?? []) : [];
+                    if (colIds.length > 0) {
+                      const col = Zotero.Collections.get(colIds[0]!);
+                      if (col && !col.deleted) {
+                        targetKey = col.key;
+                        targetName = col.name;
+                      }
+                    }
+                  } catch {
+                    // Fallback below
+                  }
+                }
+                if (!targetKey && ctx.collectionKey) {
+                  targetKey = ctx.collectionKey;
+                  targetName = ctx.collectionName || "";
+                } else if (!targetKey && ctx.itemCollectionKeys && ctx.itemCollectionKeys.length > 0) {
+                  targetKey = ctx.itemCollectionKeys[0]!;
+                }
+              }
+              if (!targetKey) {
+                this.openCollectionMemoryHub({ drafts: data.items });
+                this.postToWindow(replyWin, {
+                  channel: BRIDGE_CHANNEL,
+                  type: "host:collectionMemoryActionResult",
+                  ok: false,
+                  action: "save",
+                  message: "Select a Zotero collection in the Knowledge Hub to save this entry.",
+                });
+                return;
+              }
+              const res = await collectionMemoryManager.upsertItems({
+                collectionKey: targetKey,
+                collectionName: targetName || undefined,
+                libraryID: targetLibId,
+                drafts: data.items,
+              });
+              const resolvedName = res.store.hubs[targetKey]?.collectionName || targetName || targetKey;
+              this.broadcastCollectionMemory(res.store);
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:collectionMemoryActionResult",
+                ok: true,
+                action: "save",
+                collectionKey: targetKey,
+                collectionName: resolvedName,
+                savedCount: res.savedItems.length,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:collectionMemoryActionResult",
+                ok: false,
+                action: "save",
+                message: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:deleteCollectionMemoryItem": {
+          void (async () => {
+            const store = await collectionMemoryManager.deleteItem(data.collectionKey, data.itemId);
+            this.broadcastCollectionMemory(store);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:collectionMemoryActionResult",
+              ok: true,
+              action: "delete",
+              collectionKey: data.collectionKey,
+            });
+          })();
+          break;
+        }
+        case "ui:toggleCollectionMemoryHubEnabled": {
+          void (async () => {
+            const store = await collectionMemoryManager.toggleHubEnabled(
+              data.collectionKey,
+              Boolean(data.enabled),
+              data.collectionName,
+            );
+            this.broadcastCollectionMemory(store);
+          })();
+          break;
+        }
+        case "ui:toggleCollectionMemoryGlobalEnabled": {
+          void (async () => {
+            const store = await collectionMemoryManager.toggleGlobalEnabled(Boolean(data.enabled));
+            this.broadcastCollectionMemory(store);
+          })();
+          break;
+        }
+        case "ui:updateCollectionMemoryHubSettings": {
+          void (async () => {
+            const store = await collectionMemoryManager.updateHubSettings(data.collectionKey, {
+              maxPromptChars: data.maxPromptChars,
+              collectionName: data.collectionName,
+            });
+            this.broadcastCollectionMemory(store);
+          })();
+          break;
+        }
+        case "ui:exportCollectionMemory": {
+          void (async () => {
+            const res = await collectionMemoryManager.exportHub(
+              replyWin,
+              data.collectionKey,
+              data.format,
+            );
+            if (!res.cancelled) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:collectionMemoryActionResult",
+                ok: res.ok,
+                action: "export",
+                collectionKey: data.collectionKey,
+                message: res.message,
+              });
+            }
+          })();
+          break;
+        }
         case "ui:exportCodeBridge": {
           void this.handleExportCodeBridge(replyWin, data);
           break;
@@ -4275,6 +4729,11 @@ export class SidebarHost {
         }
         case "ui:setAutoCompactEnabled": {
           setPref("autoCompactEnabled", Boolean(data.enabled));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setAutoCompactThresholdPct": {
+          setPref("autoCompactThresholdPct", clampAutoCompactThresholdPct(data.thresholdPct));
           this.broadcastProviders();
           break;
         }
@@ -6611,6 +7070,29 @@ export class SidebarHost {
     );
     if (personaPromptBlock) {
       staticLines.push("", personaPromptBlock);
+    }
+
+    // Epic 44 (FR-44.1 & FR-44.3): Inject bounded, deterministically sorted, fail-closed
+    // `<collection_memory>` block into the static cached prefix for prompt-cache stability.
+    const mentionCollectionKeys = (request.attachedMentions ?? [])
+      .filter((m) => m.kind === "collection" && typeof m.key === "string" && m.key.trim().length > 0)
+      .map((m) => m.key.trim());
+    const memoryCollectionKeys = Array.from(
+      new Set([...activeCollectionKeys, ...mentionCollectionKeys]),
+    );
+    if (memoryCollectionKeys.length > 0) {
+      try {
+        const memResult = await collectionMemoryManager.buildSafeCollectionMemoryPromptForChat({
+          activeCollectionKeys: memoryCollectionKeys,
+          providerBaseUrl: precomputed?.providerBaseUrl,
+          libraryID: context.libraryID,
+        });
+        if (memResult.promptBlock) {
+          staticLines.push("", memResult.promptBlock);
+        }
+      } catch (err) {
+        logger.debug(`Collection Memory prompt injection skipped (fail-closed): ${formatZoteroError(err)}`);
+      }
     }
 
     if (request.scope === "paper" && request.includeActivePaper && context.title) {
@@ -10699,6 +11181,7 @@ export class SidebarHost {
           maxToolSteps: this.getMaxToolSteps(),
           showCostEstimates: this.getShowCostEstimates(),
           autoCompactEnabled: this.getAutoCompactEnabled(),
+          autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
           enableItemPaneBrief: this.getEnableItemPaneBrief(),
           autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
           sendWhileStreamingMode: this.getSendWhileStreamingMode(),
@@ -10852,6 +11335,10 @@ export class SidebarHost {
       setPref("maxToolSteps", backup.preferences.maxToolSteps);
       setPref("showCostEstimates", backup.preferences.showCostEstimates);
       setPref("autoCompactEnabled", backup.preferences.autoCompactEnabled);
+      setPref(
+        "autoCompactThresholdPct",
+        clampAutoCompactThresholdPct(backup.preferences.autoCompactThresholdPct),
+      );
       if (typeof backup.preferences.enableItemPaneBrief === "boolean") {
         setPref("enableItemPaneBrief", backup.preferences.enableItemPaneBrief);
       }
@@ -10987,6 +11474,7 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
       enableItemPaneBrief: this.getEnableItemPaneBrief(),
       autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
@@ -11919,6 +12407,7 @@ export class SidebarHost {
       maxToolSteps: this.getMaxToolSteps(),
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
+      autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
       enableItemPaneBrief: this.getEnableItemPaneBrief(),
       autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
@@ -11926,6 +12415,7 @@ export class SidebarHost {
       enablePromptCaching: this.getEnablePromptCaching(),
       autoTaskRouting: this.getAutoTaskRouting(),
       researchPersona: this.getResearchPersona(),
+      collectionMemory: collectionMemoryManager.getCachedStoreSnapshot(),
       libraryCollections: this.getLibraryCollectionsSnapshot(context.libraryID),
       uiLocale: this.getUiLocale(),
       zoteroLocale: this.getZoteroLocale(),
@@ -11948,6 +12438,17 @@ export class SidebarHost {
       context,
       theme: readZoteroTheme(this.win),
     });
+
+    void collectionMemoryManager
+      .loadStore(false)
+      .then((store) => {
+        this.postToWindow(targetWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:collectionMemoryUpdated",
+          store,
+        });
+      })
+      .catch(() => {});
 
     void this.refreshAllConfiguredModels(false);
 
@@ -12190,6 +12691,69 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runCodeBridgePreset",
         ...cbPayload,
+      });
+    }
+    if (this.pendingPaperDiffPreset) {
+      const diffPayload = this.pendingPaperDiffPreset;
+      this.pendingPaperDiffPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runPaperDiffPreset",
+        ...diffPayload,
+      });
+    }
+    if (this.pendingOpenCollectionMemory) {
+      const memPayload = this.pendingOpenCollectionMemory;
+      this.pendingOpenCollectionMemory = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:openCollectionMemory",
+        ...memPayload,
+      });
+    }
+    if (this.pendingResearchGapsPreset) {
+      const gapsPayload = this.pendingResearchGapsPreset;
+      this.pendingResearchGapsPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runResearchGapsPreset",
+        ...gapsPayload,
+      });
+    }
+    if (this.pendingPreprintUpgradePreset) {
+      const upPayload = this.pendingPreprintUpgradePreset;
+      this.pendingPreprintUpgradePreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runPreprintUpgradePreset",
+        ...upPayload,
+      });
+    }
+    if (this.pendingReadingQueuePreset) {
+      const rqPayload = this.pendingReadingQueuePreset;
+      this.pendingReadingQueuePreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runReadingQueuePreset",
+        ...rqPayload,
+      });
+    }
+    if (this.pendingGuidedReadPreset) {
+      const grPayload = this.pendingGuidedReadPreset;
+      this.pendingGuidedReadPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runGuidedReadPreset",
+        ...grPayload,
+      });
+    }
+    if (this.pendingReadingPathPreset) {
+      const rpPayload = this.pendingReadingPathPreset;
+      this.pendingReadingPathPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:launchReadingPath",
+        ...rpPayload,
       });
     }
     if (this.pendingDeepResearchPreset) {
@@ -14152,6 +14716,1507 @@ export class SidebarHost {
         storeKey: data.storeKey,
         sessionId: data.sessionId,
         nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  public launchPaperDiff(preset: {
+    baseItemKey: string;
+    targetItemKey: string;
+    baseLibraryID?: number;
+    targetLibraryID?: number;
+    focusHint?: string;
+    preserveOrder?: boolean;
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    let resolvedBaseKey = preset.baseItemKey;
+    let resolvedTargetKey = preset.targetItemKey;
+    let resolvedBaseLib = preset.baseLibraryID;
+    let resolvedTargetLib = preset.targetLibraryID;
+    const mentions: AttachedMentionContext[] = [];
+    if (typeof Zotero !== "undefined") {
+      const lookupItem = (k: string, lib?: number): Zotero.Item | null => {
+        const libs: number[] = [];
+        if (typeof lib === "number") libs.push(lib);
+        const userLib = Zotero.Libraries.userLibraryID;
+        if (!libs.includes(userLib)) libs.push(userLib);
+        for (const lid of libs) {
+          try {
+            const it = Zotero.Items.getByLibraryAndKey(lid, k);
+            if (it && !it.deleted) return it;
+          } catch {
+            // Try next library
+          }
+        }
+        try {
+          for (const g of Zotero.Groups?.getAll?.() ?? []) {
+            if (libs.includes(g.libraryID)) continue;
+            const it = Zotero.Items.getByLibraryAndKey(g.libraryID, k);
+            if (it && !it.deleted) return it;
+          }
+        } catch {
+          // Ignore group lookup error
+        }
+        return null;
+      };
+      let baseItem = lookupItem(resolvedBaseKey, resolvedBaseLib);
+      let targetItem = lookupItem(resolvedTargetKey, resolvedTargetLib);
+      if (!preset.preserveOrder && baseItem && targetItem) {
+        const ordered = resolvePaperDiffOrder(
+          {
+            itemKey: baseItem.key,
+            libraryID: baseItem.libraryID,
+            year: String(baseItem.getField?.("date") ?? baseItem.getField?.("year") ?? ""),
+            item: baseItem,
+          },
+          {
+            itemKey: targetItem.key,
+            libraryID: targetItem.libraryID,
+            year: String(targetItem.getField?.("date") ?? targetItem.getField?.("year") ?? ""),
+            item: targetItem,
+          },
+        );
+        baseItem = ordered.base.item;
+        targetItem = ordered.target.item;
+        resolvedBaseKey = baseItem.key;
+        resolvedTargetKey = targetItem.key;
+        resolvedBaseLib = baseItem.libraryID;
+        resolvedTargetLib = targetItem.libraryID;
+      }
+      for (const item of [baseItem, targetItem]) {
+        if (!item) continue;
+        try {
+          const m = buildMentionCandidateFromItem(item);
+          if (m) mentions.push(m);
+        } catch {
+          // Ignore mention hydration failure
+        }
+      }
+    }
+    this.pendingPaperDiffPreset = {
+      baseItemKey: resolvedBaseKey,
+      targetItemKey: resolvedTargetKey,
+      baseLibraryID: resolvedBaseLib,
+      targetLibraryID: resolvedTargetLib,
+      focusHint: preset.focusHint,
+      targetStoreKey: WORKSPACE_STORE_KEY,
+      mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async handleRunPaperDiff(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      baseItemKey: string;
+      targetItemKey: string;
+      baseLibraryID?: number;
+      targetLibraryID?: number;
+      focusHint?: string;
+      autoOrderByYear?: boolean;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await paperDiffManager.runPaperDiff({
+        win: this.win,
+        requestId: data.requestId,
+        baseItemKey: data.baseItemKey,
+        targetItemKey: data.targetItemKey,
+        baseLibraryID: data.baseLibraryID,
+        targetLibraryID: data.targetLibraryID,
+        focusHint: data.focusHint,
+        autoOrderByYear: data.autoOrderByYear,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:paperDiffProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:paperDiffResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.targetLibraryID ?? data.baseLibraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "paper_diff_card", payload: result.payload! }],
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:paperDiffResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        payload: result.payload,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:paperDiffResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private broadcastCollectionMemory(store: CollectionMemoryStore): void {
+    const payload: HostToUiMessage = {
+      channel: BRIDGE_CHANNEL,
+      type: "host:collectionMemoryUpdated",
+      store,
+    };
+    for (const slot of this.slots.values()) {
+      if (slot.uiReady) {
+        this.postToSlot(slot, payload);
+      }
+    }
+    const canvasWin = this.getCanvasWindow();
+    if (canvasWin && !canvasWin.closed) {
+      this.postToWindow(canvasWin, payload);
+    }
+    const extractionWin = this.getExtractionWindow();
+    if (extractionWin && !extractionWin.closed) {
+      this.postToWindow(extractionWin, payload);
+    }
+  }
+
+  public openCollectionMemoryHub(opts?: {
+    collectionKey?: string;
+    collectionName?: string;
+    draft?: CollectionMemoryDraftInput;
+    drafts?: CollectionMemoryDraftInput[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    this.pendingOpenCollectionMemory = {
+      collectionKey: opts?.collectionKey,
+      collectionName: opts?.collectionName,
+      draft: opts?.draft,
+      drafts: opts?.drafts,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchResearchGaps(preset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    focusQuery?: string;
+    sourceLabel?: string;
+    matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+    mentions?: AttachedMentionContext[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    let mentions: AttachedMentionContext[] = preset.mentions ? [...preset.mentions] : [];
+    if (mentions.length === 0 && typeof Zotero !== "undefined") {
+      const userLib = Zotero.Libraries.userLibraryID;
+      const libId = preset.libraryID ?? userLib;
+      const lookupLibs: number[] = [libId];
+      if (!lookupLibs.includes(userLib)) lookupLibs.push(userLib);
+      try {
+        for (const g of Zotero.Groups?.getAll?.() ?? []) {
+          if (!lookupLibs.includes(g.libraryID)) lookupLibs.push(g.libraryID);
+        }
+      } catch {
+        // Ignore group enumeration failure
+      }
+      if (preset.collectionKey) {
+        for (const lid of lookupLibs) {
+          try {
+            const col = Zotero.Collections.getByLibraryAndKey(lid, preset.collectionKey);
+            if (col && typeof col === "object") {
+              mentions = [buildMentionCandidateFromCollection(col)];
+              break;
+            }
+          } catch {
+            // Try next library
+          }
+        }
+      } else if (preset.itemKeys && preset.itemKeys.length > 0) {
+        for (const k of preset.itemKeys.slice(0, 15)) {
+          for (const lid of lookupLibs) {
+            try {
+              const it = Zotero.Items.getByLibraryAndKey(lid, k);
+              if (it && !it.deleted) {
+                const m = buildMentionCandidateFromItem(it);
+                if (m) mentions.push(m);
+                break;
+              }
+            } catch {
+              // Try next library
+            }
+          }
+        }
+      }
+    }
+    this.pendingResearchGapsPreset = {
+      itemKeys: preset.itemKeys,
+      collectionKey: preset.collectionKey,
+      libraryID: preset.libraryID,
+      focusQuery: preset.focusQuery,
+      sourceLabel: preset.sourceLabel,
+      matrixHints: preset.matrixHints,
+      targetStoreKey: WORKSPACE_STORE_KEY,
+      mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private async handleRunResearchGaps(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      focusQuery?: string;
+      sourceLabel?: string;
+      matrixHints?: import("../core/types").ContradictionRadarMatrixHint[];
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const result = await researchGapsManager.runResearchGaps({
+        win: this.win,
+        requestId: data.requestId,
+        itemKeys: data.itemKeys,
+        collectionKey: data.collectionKey,
+        libraryID: data.libraryID,
+        focusQuery: data.focusQuery,
+        sourceLabel: data.sourceLabel,
+        matrixHints: data.matrixHints,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, completed, total, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:researchGapsProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            completed,
+            total,
+            detail,
+          });
+        },
+      });
+
+      if (result.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:researchGapsResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+
+      if (result.ok && result.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "research_gaps_card", payload: result.payload! }],
+            citations: result.citations ?? node.citations,
+            model: result.modelLabel ?? node.model,
+            usage: result.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: result.ok,
+        payload: result.payload,
+        markdownSummary: result.markdownSummary,
+        citations: result.citations,
+        modelLabel: result.modelLabel,
+        usage: result.usage,
+        error: result.error,
+        privacyBlocked: result.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleDraftResearchGapsProposal(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      payload: import("../core/types").ResearchGapsPayload;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await researchGapsManager.draftProposalMotivation({
+        payload: data.payload,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+      });
+
+      if (res.ok && res.draft) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.payload.libraryID,
+          (node) => ({
+            ...node,
+            parts: node.parts.map((part) =>
+              part.type === "research_gaps_card"
+                ? {
+                    type: "research_gaps_card" as const,
+                    payload: {
+                      ...part.payload,
+                      proposalDraft: res.draft,
+                      updatedAt: Date.now(),
+                    },
+                  }
+                : part,
+            ),
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsDraftResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        draft: res.draft,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsDraftResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleExportResearchGaps(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      payload: import("../core/types").ResearchGapsPayload;
+      format: import("../core/types").ResearchGapsExportFormat;
+    },
+  ): Promise<void> {
+    try {
+      const res = await researchGapsManager.exportReport(this.win, data.payload, data.format);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsExportResult",
+        requestId: data.requestId,
+        ok: res.ok,
+        format: res.format,
+        cancelled: res.cancelled,
+        message: res.message,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:researchGapsExportResult",
+        requestId: data.requestId,
+        ok: false,
+        format: data.format,
+        message: formatZoteroError(err),
+      });
+    }
+  }
+
+  public launchPreprintUpgrade(preset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    mentions?: AttachedMentionContext[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    const mentions = this.hydrateMentionsForPreset(preset);
+    this.pendingPreprintUpgradePreset = {
+      itemKeys: preset.itemKeys,
+      collectionKey: preset.collectionKey,
+      libraryID: preset.libraryID,
+      sourceLabel: preset.sourceLabel,
+      targetStoreKey: WORKSPACE_STORE_KEY,
+      mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchReadingQueue(preset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    sourceLabel?: string;
+    mentions?: AttachedMentionContext[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    const mentions = this.hydrateMentionsForPreset(preset);
+    this.pendingReadingQueuePreset = {
+      itemKeys: preset.itemKeys,
+      collectionKey: preset.collectionKey,
+      libraryID: preset.libraryID,
+      sourceLabel: preset.sourceLabel,
+      targetStoreKey: WORKSPACE_STORE_KEY,
+      mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchGuidedRead(preset: {
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    mentions?: AttachedMentionContext[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+    const targetStoreKey = preset.itemKey || ctx.itemKey || WORKSPACE_STORE_KEY;
+    this.pendingGuidedReadPreset = {
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      paperTitle: preset.paperTitle,
+      focusHint: preset.focusHint,
+      targetStoreKey,
+      mentions: preset.mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchReadingPath(preset: {
+    itemKey: string;
+    libraryID?: number;
+    paperTitle?: string;
+    focusHint?: string;
+    mentions?: AttachedMentionContext[];
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+    const targetStoreKey = preset.itemKey || ctx.itemKey || WORKSPACE_STORE_KEY;
+    this.pendingReadingPathPreset = {
+      itemKey: preset.itemKey,
+      libraryID: preset.libraryID,
+      paperTitle: preset.paperTitle,
+      focusHint: preset.focusHint,
+      targetStoreKey,
+      mentions: preset.mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  private hydrateMentionsForPreset(preset: {
+    itemKeys?: string[];
+    collectionKey?: string;
+    libraryID?: number;
+    mentions?: AttachedMentionContext[];
+  }): AttachedMentionContext[] {
+    if (preset.mentions && preset.mentions.length > 0) return [...preset.mentions];
+    const mentions: AttachedMentionContext[] = [];
+    if (typeof Zotero === "undefined") return mentions;
+    const userLib = Zotero.Libraries.userLibraryID;
+    const libId = preset.libraryID ?? userLib;
+    const lookupLibs: number[] = [libId];
+    if (!lookupLibs.includes(userLib)) lookupLibs.push(userLib);
+    try {
+      for (const g of Zotero.Groups?.getAll?.() ?? []) {
+        if (!lookupLibs.includes(g.libraryID)) lookupLibs.push(g.libraryID);
+      }
+    } catch {
+      // Ignore
+    }
+    if (preset.collectionKey) {
+      for (const lid of lookupLibs) {
+        try {
+          const col = Zotero.Collections.getByLibraryAndKey(lid, preset.collectionKey);
+          if (col && typeof col === "object") {
+            mentions.push(buildMentionCandidateFromCollection(col));
+            break;
+          }
+        } catch {
+          // Try next
+        }
+      }
+    } else if (preset.itemKeys && preset.itemKeys.length > 0) {
+      for (const k of preset.itemKeys.slice(0, 15)) {
+        for (const lid of lookupLibs) {
+          try {
+            const it = Zotero.Items.getByLibraryAndKey(lid, k);
+            if (it && !it.deleted) {
+              const m = buildMentionCandidateFromItem(it);
+              if (m) mentions.push(m);
+              break;
+            }
+          } catch {
+            // Try next
+          }
+        }
+      }
+    }
+    return mentions;
+  }
+
+  private async handleRunPreprintUpgrade(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await libraryHygieneManager.runPreprintUpgradeScan({
+        win: this.win,
+        requestId: data.requestId,
+        itemKeys: data.itemKeys,
+        collectionKey: data.collectionKey,
+        libraryID: data.libraryID,
+        sourceLabel: data.sourceLabel,
+        onProgress: (phase, completed, total, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:preprintUpgradeProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            completed,
+            total,
+            detail,
+          });
+        },
+      });
+      if (res.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:preprintUpgradeResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+      if (res.ok && res.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          res.payload.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "preprint_upgrade_card", payload: res.payload! }],
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:preprintUpgradeResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        payload: res.payload,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:preprintUpgradeResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleProposePreprintUpgrades(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      libraryID?: number;
+      selectedItems: Array<{
+        itemKey: string;
+        itemType?: string;
+        fields: Record<string, string>;
+      }>;
+    },
+  ): Promise<void> {
+    try {
+      const res = await libraryHygieneManager.proposePreprintUpgrades({
+        libraryID: data.libraryID,
+        selectedItems: data.selectedItems,
+      });
+      if (!res.ok || !res.proposal) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:preprintUpgradeProposed",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: res.error || "Could not prepare preprint upgrade proposal.",
+        });
+        return;
+      }
+      await this.persistContradictionRadarNodeUpdate(
+        data.storeKey,
+        data.sessionId,
+        data.nodeId,
+        data.libraryID,
+        (node) => ({
+          ...node,
+          proposals: [...(node.proposals ?? []), res.proposal!],
+          updatedAt: Date.now(),
+        }),
+      );
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:preprintUpgradeProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: true,
+        proposal: res.proposal,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:preprintUpgradeProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunReadingQueue(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKeys?: string[];
+      collectionKey?: string;
+      libraryID?: number;
+      sourceLabel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await libraryHygieneManager.runSmartReadingQueue({
+        win: this.win,
+        requestId: data.requestId,
+        itemKeys: data.itemKeys,
+        collectionKey: data.collectionKey,
+        libraryID: data.libraryID,
+        sourceLabel: data.sourceLabel,
+        onProgress: (phase, completed, total, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:readingQueueProgress",
+            requestId: data.requestId,
+            storeKey: data.storeKey,
+            sessionId: data.sessionId,
+            nodeId: data.nodeId,
+            phase,
+            completed,
+            total,
+            detail,
+          });
+        },
+      });
+      if (res.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:readingQueueResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Cancelled.",
+        });
+        return;
+      }
+      if (res.ok && res.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          res.payload.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "reading_queue_card", payload: res.payload! }],
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingQueueResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        payload: res.payload,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingQueueResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleGenerateReadingQueueBrief(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey: string;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const res = await libraryHygieneManager.generateBriefForQueueItem({
+        win: this.win,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        runtime: this.getProviderRuntime(),
+      });
+      if (res.ok && res.briefOneLiner) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.libraryID,
+          (node) => ({
+            ...node,
+            parts: node.parts.map((part) =>
+              part.type === "reading_queue_card"
+                ? {
+                    type: "reading_queue_card" as const,
+                    payload: {
+                      ...part.payload,
+                      items: part.payload.items.map((it) =>
+                        it.itemKey === data.itemKey
+                          ? { ...it, hasBrief: true, briefOneLiner: res.briefOneLiner }
+                          : it,
+                      ),
+                      updatedAt: Date.now(),
+                    },
+                  }
+                : part,
+            ),
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingQueueBriefResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        itemKey: data.itemKey,
+        ok: res.ok,
+        briefOneLiner: res.briefOneLiner,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingQueueBriefResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        itemKey: data.itemKey,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunGuidedRead(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await guidedReadManager.runGuidedRead({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        focusHint: data.focusHint,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:guidedReadProgress",
+            requestId: data.requestId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+      if (res.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:guidedReadResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Guided Paper Skim cancelled.",
+        });
+        return;
+      }
+      if (res.ok && res.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          res.payload.libraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "guided_read_card", payload: res.payload! }],
+            citations: res.citations ?? node.citations,
+            model: res.modelLabel ?? node.model,
+            usage: res.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:guidedReadResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        payload: res.payload,
+        markdownSummary: res.markdownSummary,
+        citations: res.citations,
+        modelLabel: res.modelLabel,
+        usage: res.usage,
+        error: res.error,
+        privacyBlocked: res.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:guidedReadResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleProposeGuidedReadHighlights(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey: string;
+      libraryID?: number;
+      passages: Array<{
+        pageNumber: number;
+        quoteText: string;
+        color: string;
+        comment: string;
+        tags?: string[];
+      }>;
+    },
+  ): Promise<void> {
+    try {
+      const res = await guidedReadManager.proposeGuidedReadHighlights(this.win, {
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        passages: data.passages,
+      });
+      if (res.ok && res.proposal) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.libraryID,
+          (node) => ({
+            ...node,
+            proposals: [...(node.proposals ?? []), res.proposal!],
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:guidedReadHighlightsProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        proposal: res.proposal,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:guidedReadHighlightsProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunReadingPath(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey?: string;
+      libraryID?: number;
+      focusHint?: string;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      const res = await readingPathManager.runReadingPath({
+        win: this.win,
+        requestId: data.requestId,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        focusHint: data.focusHint,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:readingPathProgress",
+            requestId: data.requestId,
+            nodeId: data.nodeId,
+            phase,
+            detail,
+          });
+        },
+      });
+      if (res.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:readingPathResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Prerequisite Reading Path cancelled.",
+        });
+        return;
+      }
+      if (res.ok && res.payload) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          res.payload.targetLibraryID ?? data.libraryID,
+          (node) => ({
+            ...node,
+            parts: [{ type: "reading_path_card", payload: res.payload! }],
+            citations: res.citations ?? node.citations,
+            model: res.modelLabel ?? node.model,
+            usage: res.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        payload: res.payload,
+        markdownSummary: res.markdownSummary,
+        citations: res.citations,
+        modelLabel: res.modelLabel,
+        usage: res.usage,
+        error: res.error,
+        privacyBlocked: res.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleProposeReadingPathImport(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      libraryID?: number;
+      papers: Array<{
+        stepId: string;
+        title: string;
+        authors?: string[];
+        year?: number;
+        venue?: string;
+        doi?: string;
+        arxivId?: string;
+        url?: string;
+        openAccessPdfUrl?: string;
+        reason?: string;
+      }>;
+    },
+  ): Promise<void> {
+    try {
+      const libraryID =
+        typeof data.libraryID === "number"
+          ? data.libraryID
+          : typeof Zotero !== "undefined"
+            ? Zotero.Libraries.userLibraryID
+            : 1;
+      const selected = data.papers.slice(0, 10);
+      if (selected.length === 0) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:readingPathImportProposed",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "No missing prerequisite papers selected to import.",
+        });
+        return;
+      }
+
+      const res = await libraryMutationManager.proposeImportPapers({
+        summary:
+          selected.length === 1
+            ? `Import prerequisite "${selected[0]!.title.slice(0, 72)}"`
+            : `Import ${selected.length} missing prerequisite papers from Reading Path`,
+        libraryID,
+        papers: selected.map((p) => ({
+          doi: p.doi,
+          title: p.title,
+          authors: p.authors,
+          year: p.year,
+          venue: p.venue,
+          url: p.url || (p.arxivId ? `https://arxiv.org/abs/${p.arxivId}` : undefined),
+          openAccessPdfUrl:
+            p.openAccessPdfUrl ||
+            (p.arxivId ? `https://arxiv.org/pdf/${p.arxivId}.pdf` : undefined),
+          reason: p.reason || "Prerequisite reading step",
+        })),
+      });
+
+      if (!res.proposal || res.error) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:readingPathImportProposed",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: res.error || "Could not prepare OA paper import proposal.",
+        });
+        return;
+      }
+
+      await this.persistContradictionRadarNodeUpdate(
+        data.storeKey,
+        data.sessionId,
+        data.nodeId,
+        libraryID,
+        (node) => ({
+          ...node,
+          proposals: [...(node.proposals ?? []), res.proposal!],
+          updatedAt: Date.now(),
+        }),
+      );
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathImportProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: true,
+        proposal: res.proposal,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathImportProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleOpenReadingPathBrief(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKey: string;
+      libraryID?: number;
+    },
+  ): Promise<void> {
+    try {
+      const res = await readingPathManager.getOrGenerateBriefForStep({
+        win: this.win,
+        itemKey: data.itemKey,
+        libraryID: data.libraryID,
+        runtime: this.getProviderRuntime(),
+      });
+      if (res.ok && (res.briefOneLiner || res.briefCoreQuestion)) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          data.libraryID,
+          (node) => ({
+            ...node,
+            parts: node.parts.map((part) =>
+              part.type === "reading_path_card"
+                ? {
+                    type: "reading_path_card" as const,
+                    payload: {
+                      ...part.payload,
+                      steps: part.payload.steps.map((st) =>
+                        st.itemKey === data.itemKey
+                          ? {
+                              ...st,
+                              hasBrief: true,
+                              briefOneLiner: res.briefOneLiner ?? st.briefOneLiner,
+                              briefCoreQuestion: res.briefCoreQuestion ?? st.briefCoreQuestion,
+                              briefKeyMethod: res.briefKeyMethod ?? st.briefKeyMethod,
+                              briefMainFindings: res.briefMainFindings ?? st.briefMainFindings,
+                            }
+                          : st,
+                      ),
+                      updatedAt: Date.now(),
+                    },
+                  }
+                : part,
+            ),
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathBriefResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        itemKey: data.itemKey,
+        ok: res.ok,
+        briefOneLiner: res.briefOneLiner,
+        briefCoreQuestion: res.briefCoreQuestion,
+        briefKeyMethod: res.briefKeyMethod,
+        briefMainFindings: res.briefMainFindings,
+        error: res.error,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:readingPathBriefResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        itemKey: data.itemKey,
         ok: false,
         error: formatZoteroError(err),
       });

@@ -1,5 +1,13 @@
 import { renderMarkdownToZoteroNoteHtml } from "../libraryMutations";
 import type { ChatExportScope, ChatNode, ChatSession, CitationAnchor, PaperChatStore } from "../types";
+import { exportPaperDiffToMarkdown } from "../paperDiff";
+import { exportResearchGapsToMarkdown } from "../researchGaps";
+import {
+  exportPreprintUpgradesToMarkdown,
+  exportReadingQueueToMarkdown,
+} from "../libraryHygiene";
+import { exportGuidedReadToMarkdown } from "../guidedRead";
+import { exportReadingPathToMarkdown } from "../readingPath";
 import { exportXRayPayloadToMarkdown } from "../xrayLens";
 import {
   getActivePath,
@@ -316,6 +324,72 @@ function formatNodeMarkdown(node: ChatNode, branchTag?: string): string {
       if (xrayMd && (!text || !text.includes(xp.payload.title))) {
         if (text) lines.push("");
         lines.push(xrayMd);
+      }
+    }
+  }
+
+  const diffParts = node.parts.filter((p) => p.type === "paper_diff_card");
+  for (const dp of diffParts) {
+    if (dp.type === "paper_diff_card") {
+      const diffMd = exportPaperDiffToMarkdown(dp.payload);
+      if (diffMd && (!text || !text.includes(dp.payload.coreDelta))) {
+        if (text) lines.push("");
+        lines.push(diffMd);
+      }
+    }
+  }
+
+  const gapParts = node.parts.filter((p) => p.type === "research_gaps_card");
+  for (const gp of gapParts) {
+    if (gp.type === "research_gaps_card") {
+      const gapMd = exportResearchGapsToMarkdown(gp.payload).markdown;
+      if (gapMd && (!text || !text.includes(gp.payload.title))) {
+        if (text) lines.push("");
+        lines.push(gapMd);
+      }
+    }
+  }
+
+  const preprintParts = node.parts.filter((p) => p.type === "preprint_upgrade_card");
+  for (const pp of preprintParts) {
+    if (pp.type === "preprint_upgrade_card") {
+      const upMd = exportPreprintUpgradesToMarkdown(pp.payload);
+      if (upMd && (!text || !text.includes(pp.payload.title))) {
+        if (text) lines.push("");
+        lines.push(upMd);
+      }
+    }
+  }
+
+  const queueParts = node.parts.filter((p) => p.type === "reading_queue_card");
+  for (const qp of queueParts) {
+    if (qp.type === "reading_queue_card") {
+      const rqMd = exportReadingQueueToMarkdown(qp.payload);
+      if (rqMd && (!text || !text.includes(qp.payload.title))) {
+        if (text) lines.push("");
+        lines.push(rqMd);
+      }
+    }
+  }
+
+  const guidedParts = node.parts.filter((p) => p.type === "guided_read_card");
+  for (const gp of guidedParts) {
+    if (gp.type === "guided_read_card") {
+      const grMd = exportGuidedReadToMarkdown(gp.payload);
+      if (grMd && (!text || !text.includes(gp.payload.paperTitle))) {
+        if (text) lines.push("");
+        lines.push(grMd);
+      }
+    }
+  }
+
+  const readingPathParts = node.parts.filter((p) => p.type === "reading_path_card");
+  for (const rp of readingPathParts) {
+    if (rp.type === "reading_path_card") {
+      const rpMd = exportReadingPathToMarkdown(rp.payload);
+      if (rpMd && (!text || !text.includes(rp.payload.targetTitle))) {
+        if (text) lines.push("");
+        lines.push(rpMd);
       }
     }
   }

@@ -1,0 +1,71 @@
+---
+title: Guided Paper Skim & Auto-Highlight Roadmap (/guide-read)
+description: Generate a Research-Persona-tailored Must-Read vs. Skim section roadmap with verified [p. N] jumps and apply 5 color-coded key-sentence Zotero PDF highlights via Approval Card + atomic Undo.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Guided Paper Skim & Auto-Highlight Roadmap (`/guide-read`)
+
+Opening an unfamiliar 18-page paper cold is mentally fatiguing: you want an immediate map of which sections are essential versus skimmable for **your specific research angle**, plus a fast way to anchor the 5 highest-signal sentences directly on the PDF itself.
+
+Prism's **Guided Paper Skim & Auto-Highlight Roadmap (`/guide-read`)** parses the PDF's real section outline, classifies every major section against your active **Research Persona**, strictly verifies 5 color-coded key sentences against the PDF text index via Prism's **4-pass highlight matcher**, and hands off native Zotero PDF highlighting through Prism's atomic **`Preview → Approve → Commit` + Undo** Approval Card.
+
+<DocScreenshot
+  name="guide-read"
+  title="Prism — Guided Paper Skim & Auto-Highlight Roadmap (/guide-read)"
+  caption="Guided Paper Skim card triggered via /guide-read on FedConv (MobiSys 2024), showing the must-read vs. deep-read time budget (~27m must-read · ~61m deep · 14p), 5/5 PDF-verified highlight grounding badge, TL;DR callout, 3-column Must-Read / Skim / Skip / Ref KPI scoreboard, segmented filter tabs, interactive section check-offs, and clickable emerald p. N PDF jump chips."
+/>
+
+---
+
+## 1. Five Ways to Launch `/guide-read`
+
+1. **Empty Paper Sidebar Hero Button:** Open any paper in Zotero and click **`Guided Skim & 5 Highlights (/guide-read)`** directly on the empty sidebar welcome screen.
+2. **Chat Slash Command:** Type **`/guide-read`** in Paper Chat (optionally adding a focus angle such as `/guide-read focus on edge latency and ablation controls`, or attaching `@Paper`).
+3. **Zotero Library Right-Click:** Right-click any paper in Zotero → **`Prism Actions ▸ Guided Paper Skim (/guide-read)`**.
+4. **Command Palette (`⌘K` / `Ctrl+K`):** Search **Guided Paper Skim (`/guide-read`)**.
+5. **Smart Reading Queue Handoff:** Click **`Guided Skim (/guide-read)`** on any row inside a [Smart Reading Queue](./library-hygiene) card to launch a tailored skim roadmap sized to that paper's estimated skim time.
+
+---
+
+## 2. Persona-Tailored Section Roadmap (`Must-Read` · `Skim` · `Skip / Ref`)
+
+Before calling the LLM, Prism deterministically extracts the paper's true section headings, page spans (`p. N–M`), and per-section word counts directly from the PDF text index (filtering out Figure/Table captions and numeric rows). When your **Research Persona** or **Per-Collection Instructions** are enabled, Prism passes them into the planning prompt and displays a **`Persona-tailored`** pill on the card:
+
+- **3-Column Clickable Priority Scoreboard:** Filter the roadmap instantaneously across **`Must-Read`**, **`Skim`**, **`Skip / Ref`**, or **`All`**.
+- **Estimated Time Budget:** Shows both focused must-read minutes and full deep-read minutes (`~9m must-read · ~26m deep · 14p`).
+- **Verified `[p. N]` Section Jumps:** Every section row includes a concise 1-line takeaway, an optional persona rationale explaining *why* that priority was assigned, and a clickable emerald **`p. N`** chip verified against the PDF text index that jumps and flash-highlights the section opening in Zotero Reader.
+
+---
+
+## 3. Five Color-Coded Key Passages & Atomic Zotero PDF Highlights (+ Undo)
+
+Alongside the section roadmap, Prism extracts **5 verbatim key sentences** mapped directly to Zotero's native PDF highlight palette:
+
+| Color | Role | What It Anchors |
+| :---: | :--- | :--- |
+| 🟡 **Yellow** (`#ffd400`) | **Core Claim / Motivation** | Central research problem, thesis, or motivation |
+| 🔵 **Blue** (`#2ea8e5`) | **Key Method / Contribution** | Core mechanism, algorithm, or architectural novelty |
+| 🟢 **Green** (`#5fb236`) | **Headline Quantitative Result** | Strongest benchmark gain, speedup, or ablation headline |
+| 🔴 **Red** (`#ff6666`) | **Main Limitation / Caveat** | Primary assumption, failure mode, or stated limitation |
+| 🟣 **Purple** (`#a28ae5`) | **Experimental Setup / Dataset** | Primary benchmarks, datasets, or hardware evaluation setup |
+
+### Strict 4-Pass PDF Verification & Auto-Page Correction
+
+- Every key sentence is validated deterministically against the extracted PDF text index using Prism's **4-pass `matchQuoteToTextSpans`** engine (handling hyphenated line wraps, ligatures, and punctuation differences).
+- If the model misstates a page number, Prism searches adjacent and remaining pages and **auto-corrects `pageNumber`** (`p.✓` badge) so every jump and highlight lands on the exact real PDF page.
+
+### One-Click Native Zotero Highlighting + Atomic Undo
+
+1. Use the checkboxes on each of the 5 passages to toggle which highlights you want (all verified passages are selected by default).
+2. Click **`Apply N Highlights to PDF`** to stage Prism's native **`Preview → Approve → Commit`** Approval Card directly below the roadmap—displaying exact 4-pass PDF rectangle match status and per-highlight checkboxes before anything is written.
+3. Click **Approve** to create native Zotero PDF highlights (tagged `prism-guided-read` + role tag with `[Role] ...` margin comments) visible immediately in Zotero Reader and synced across devices.
+4. Click **Undo** anytime to revert the entire batch cleanly with **0 orphaned annotations**.
+
+---
+
+## 4. Fail-Closed Privacy Guardrail & Cross-Device Sync
+
+- **Fail-Closed Privacy Guardrail:** Before extracting full PDF text or calling any cloud LLM, Prism evaluates the target paper against your [Local-Only Privacy Guardrail](./privacy-and-sync) tags and collections (including nested subcollections). If protected, Prism blocks cloud inference and presents a 1-click **`Run offline with <Local Provider>`** retry button.
+- **Persistent & Sync-Safe:** Guided Skim cards persist in `PaperChatStore`, sync conflict-free via Zotero Sync, appear in the Chat Outline, feed follow-up chat context automatically, support clean Markdown export (**`Copy .md`**), and can be edited or regenerated cleanly into sibling branches.

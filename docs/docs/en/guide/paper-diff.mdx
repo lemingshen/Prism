@@ -1,0 +1,72 @@
+---
+title: Visual Paper-to-Paper Diff & Delta Reader (/diff)
+description: Isolate exactly what is new between two papers — method & architecture diff, side-by-side KaTeX equation deltas, experimental & fair re-run audit, quantitative gains vs. caveats, dual PDF jumps, and Research Canvas handoffs.
+---
+
+import { DocScreenshot } from "../../../components/DocScreenshot";
+
+# Visual Paper-to-Paper "Diff" & Delta Reader (`/diff`)
+
+When you already know a foundational paper (e.g., *FedAvg*, *Transformer*, *LoRA*, or *DDPM*) and pick up a follow-up paper, you rarely want two generic summaries from scratch—you want a **technical diff** showing *only* what changed, what improved, what stayed the same, and what caveats came along with the change.
+
+Prism's **Visual Paper-to-Paper Diff & Delta Reader (`/diff`)** extracts both PDFs in parallel, isolates the genuine technical delta from **Base Paper (A)** to **Target Paper (B)**, independently verifies verbatim page quotes in *both* PDFs, and renders a persistent, Zotero-synced **Paper Diff Card** inline in chat.
+
+<DocScreenshot
+  name="paper-diff"
+  title="Prism — Visual Paper-to-Paper Diff & Delta Reader (/diff)"
+  caption="Visual Paper-to-Paper Diff card showing clickable Base (A) and Target (B) paper cards with venue metadata, 18/18 verbatim-verified grounding badge, Swap A ↔ B, Core Delta hero with Unchanged Foundation, section filter tabs, and red/emerald Method & Architecture Diff panes with verified A · p. N and B · p. M PDF jump chips."
+/>
+
+## 1. Four Ways to Launch `/diff`
+
+1. **Zotero Library Right-Click (Fastest):** Select **2 papers** in your Zotero Library → right-click → **`Prism Actions ▸ Diff Papers (What's New?)`**. Prism automatically sets the earlier paper as **Base (A)** and the newer paper as **Target (B)** (preserving selection order on ties) and opens a clean Workspace session.
+2. **Chat Slash Command or Command Palette:** Type **`/diff @PaperA @PaperB`** (plus an optional focus hint such as `focus on loss objective and VRAM overhead`), or press **`⌘K` / `Ctrl+K`** → **Paper Diff (What's New?)**. Explicit `/diff @PaperA @PaperB` strictly respects your A → B order; when you already have a paper open in Zotero Reader and type **`/diff @OtherPaper`**, Prism pairs both papers and automatically places the earlier paper as **Base (A)** and the newer paper as **Target (B)**.
+3. **Interactive Citation Graph:** Click any in-library paper node in the [Citation & Related-Work Graph](./synthesis-and-writing) and click **`Diff with Seed`** in the Inspector—or multi-select **2 in-library nodes** and click **`Diff 2 Papers`** (automatically ordered chronologically across Personal and Group libraries).
+4. **Spatial Research Canvas:** Select **2 paper cards** on your [Research Canvas](./research-canvas) and click **`Diff 2 Papers`** in the floating selection bar (also automatically ordered chronologically).
+
+:::tip Swap Base ↔ Target Anytime
+Clicked papers in the reverse order or want to analyze a newer baseline against a classic method? Click **`Swap A ↔ B`** in the top-right header of any Paper Diff Card to start a reversed `B → A` diff turn with the swapped paper chips attached.
+:::
+
+## 2. Inside the Visual Paper Diff Card
+
+Every diff card is organized into a scannable header, hero summary, and filterable tabs (**`All`**, **`Method`**, **`Equations`**, **`Experiments`**, **`Gains & Caveats`**):
+
+- **Clickable Base (A) → Target (B) Paper Cards:** Displays each paper's concise label plus `venue · year` micro-metadata, wraps cleanly across narrow sidebars, and lets you click either **Paper A** or **Paper B** to jump straight to that paper in Zotero Reader.
+- **1-Line Core Delta & Relationship Pill:** Immediately classifies how Target Paper (B) relates to Base Paper (A) (**`Extends`**, **`Outperforms`**, **`Refutes`**, **`Replaces`**, or **`Complements`**), states the single-sentence core innovation, and summarizes the **Unchanged Foundation** you don't need to re-read.
+- **Method & Architecture Diff (`− A` vs. `+ B`):** Structured diff cards tagged **`Added`**, **`Removed`**, **`Replaced`**, or **`Refined`**, juxtaposing Base Paper (A)'s approach in red-tinted panes against Target Paper (B)'s changes in emerald-tinted panes—plus *Why it matters*.
+- **Equation & Objective Delta (Offline KaTeX):** Renders Base (A) and Target (B) equations side-by-side via offline **KaTeX**, explicitly highlighting the **`Changed term`** and mathematical significance.
+- **Experimental & Baseline Delta + Fair Re-run Verdict:** Lists **Shared**, **New in B (`+`)**, and **Dropped from A (`−`)** datasets alongside protocol/metric changes and a prominent **Fair Re-run Verdict** badge:
+  - **`Fair Re-run (Identical Setup)`** — Target Paper B re-ran Base Paper A under matching splits/hardware.
+  - **`Partial Re-run`** / **`Reported Numbers Only`** — B copied numbers from A's table or re-ran only a subset.
+  - **`Different Setup / Budget`** — B changed backbone, pre-training data, or compute budget.
+- **Quantitative Gains vs. Caveats:** Compact metric comparison rows (`A → B` with color-coded delta pills) paired with explicit **`Caveats, Overhead & Trade-offs`** (compute, memory, data, assumptions, or scope limits).
+
+## 3. Dual Clickable `[A · p. N]` & `[B · p. M]` PDF Jumps
+
+Every method diff, equation delta, experiment verdict, quantitative row, and caveat carries dual provenance chips:
+- **`A · p. N`** (rose-tinted) jumps Zotero Reader straight to **Base Paper (A)** page `N` and flash-highlights the verbatim quote.
+- **`B · p. M`** (emerald-tinted) jumps Zotero Reader straight to **Target Paper (B)** page `M` and flash-highlights the verbatim quote.
+
+Prism independently verifies every quote against **both** PDFs (automatically correcting misstated page numbers when the verbatim quote resides on another page) and displays the live grounding ratio (`verified / total`) in the card header. Verbatim-verified chips display a solid border with an indicator dot, while unverified page hints use a subtle dashed outline.
+
+## 4. Handoffs, Exports & Multi-Device Sync
+
+Use the action bar at the bottom of any Paper Diff Card to carry findings straight into your workflow:
+- **`Copy Markdown`:** Copies a structured GFM report (Core Delta, Method Diff, LaTeX equations, dataset overlap, quantitative table, caveats, and `[A · p. N]` / `[B · p. M]` markers) for Obsidian, Notion, or GitHub.
+- **`Copy LaTeX`:** Copies a clean LaTeX `\subsection*`, `\begin{equation*}`, and `\begin{tabular}` block ready for Overleaf or Related Work drafts.
+- **`Send to Canvas`:** Launches [Research Canvas](./research-canvas) pre-seeded with **Base Paper (A)** on the left, **Target Paper (B)** on the right, a directional semantic arrow (`extends`, `outperforms`, `refutes`, or `inspired_by`), and a linked **Delta Summary Note** card underneath.
+- **`Ask Follow-Up`:** Pre-fills and focuses the chat composer so you can type your exact follow-up question without premature auto-sending, keeping the full structured diff in conversation history.
+- **Background-Safe Progress, Zotero Sync & Branching:** While a 4-stage diff (`Privacy → 2 PDFs → Diff → Verify`) runs, you can freely switch to **Bilingual** or **Code Repo** mode—the live background-activity indicator stays lit until ready. Completed Paper Diff Cards are stored as structured `paper_diff_card` parts in `PaperChatStore`, survive multi-device Zotero Sync merges cleanly, appear in the **Chat Outline**, and support inline **Regenerate** branching with a different model.
+
+<DocScreenshot
+  name="send-to-canvas"
+  title="Prism Research Canvas — Seeded Directly from Paper Diff (/diff)"
+  caption="Clicking 'Send to Canvas' on a Paper Diff card opens a synced Research Canvas board with Base Paper (A) and Target Paper (B) connected by a directional semantic arrow (e.g. replaces), a purple Delta Summary Note underneath, and 'Diff 2 Papers' right in the floating selection bar."
+/>
+
+## 5. Fail-Closed Privacy Guardrail (Both Papers Checked)
+
+Before extracting full text or calling any cloud LLM, Prism evaluates your [Local-Only Privacy Guardrail](./privacy-and-sync) across **both** Paper A and Paper B:
+- If **either** paper carries a protected tag or lives in a protected collection, cloud providers are strictly **blocked fail-closed**.
+- Prism displays an inline **Privacy Blocked** card naming the exact blocked paper(s) and matched rule(s), with 1-click retry buttons for any configured local provider (**Ollama**, **LM Studio**, **vLLM**) to keep both PDFs 100% on-device.

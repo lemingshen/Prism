@@ -1263,3 +1263,104 @@ export function LanguagesIcon({ size = 14, class: className }: IconProps): JSX.E
     </svg>
   );
 }
+
+export function GitCompareIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="4" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+      <circle cx="12" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.3" />
+      <path
+        d="M4 5.1V11.2C4 12 4.6 12.5 5.4 12.5H7.2M12 10.9V4.8C12 4 11.4 3.5 10.6 3.5H8.8"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+      />
+      <path
+        d="M9.9 2.2L8.4 3.5L9.9 4.8M6.1 11.2L7.6 12.5L6.1 13.8"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function SwapHorizontalIcon({ size = 13, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M3 5.5H13M10.5 3L13 5.5L10.5 8M13 10.5H3M5.5 8L3 10.5L5.5 13"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function CompassGapIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3" />
+      <polygon
+        points="10.8,5.2 9.1,9.1 5.2,10.8 6.9,6.9"
+        stroke="currentColor"
+        stroke-width="1.2"
+        stroke-linejoin="round"
+      />
+      <circle cx="8" cy="8" r="0.9" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ArrowUpCircleIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.3" />
+      <path
+        d="M8 11.2V5M5.3 7.5L8 4.8L10.7 7.5"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ListOrderedIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M6.5 4H13.5M6.5 8H13.5M6.5 12H13.5"
+        stroke="currentColor"
+        stroke-width="1.35"
+        stroke-linecap="round"
+      />
+      <path
+        d="M2.6 3.5H3.6V5.5M2.6 5.5H4.4M2.5 7.4C2.9 7 3.9 7 3.9 7.8C3.9 8.3 2.5 8.8 2.5 9.2H4.2M2.5 11.3H3.9L3.1 12.1C3.8 12.1 4.1 12.5 4.1 13C4.1 13.5 3.2 13.7 2.5 13.3"
+        stroke="currentColor"
+        stroke-width="1.15"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function AlertTriangleIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M7.14 2.75L1.86 12C1.48 12.66 1.96 13.5 2.72 13.5H13.28C14.04 13.5 14.52 12.66 14.14 12L8.86 2.75C8.48 2.08 7.52 2.08 7.14 2.75Z"
+        stroke="currentColor"
+        stroke-width="1.3"
+        stroke-linejoin="round"
+      />
+      <path d="M8 6.2V9.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+      <circle cx="8" cy="11.3" r="0.75" fill="currentColor" />
+    </svg>
+  );
+}

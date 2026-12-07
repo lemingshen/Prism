@@ -8,6 +8,7 @@ pref("extensions.zotero.prism.uiFontSize", 13);
 pref("extensions.zotero.prism.maxToolSteps", 6);
 pref("extensions.zotero.prism.showCostEstimates", true);
 pref("extensions.zotero.prism.autoCompactEnabled", true);
+pref("extensions.zotero.prism.autoCompactThresholdPct", 82);
 pref("extensions.zotero.prism.enableProviderNativeTools", true);
 pref("extensions.zotero.prism.enablePromptCaching", true);
 pref("extensions.zotero.prism.autoTaskRouting", true);

@@ -26,6 +26,13 @@ import {
   switchBranch,
   toggleSessionPin,
 } from "../../src/core/chat/tree";
+import {
+  clampAutoCompactThresholdPct,
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  estimateAutoCompactThresholdPricing,
+  MAX_AUTO_COMPACT_THRESHOLD_PCT,
+  MIN_AUTO_COMPACT_THRESHOLD_PCT,
+} from "../../src/core/providers/catalog";
 import type { ApprovalProposal, PaperChatStore } from "../../src/core/types";
 
 describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () => {
@@ -442,6 +449,154 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
       now: 8002,
     }).session;
     expect(shouldAutoCompactBranch(getActivePath(bigSingle), 12_500, 14_336)).toBe(true);
+  });
+
+  it("honors custom auto-compact thresholds and computes live per-model pricing hints", () => {
+    expect(clampAutoCompactThresholdPct(undefined)).toBe(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT);
+    expect(clampAutoCompactThresholdPct(Number.NaN)).toBe(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT);
+    expect(clampAutoCompactThresholdPct(3)).toBe(MIN_AUTO_COMPACT_THRESHOLD_PCT);
+    expect(clampAutoCompactThresholdPct(99)).toBe(MAX_AUTO_COMPACT_THRESHOLD_PCT);
+    expect(clampAutoCompactThresholdPct(24.6)).toBe(25);
+
+    // Custom 25% threshold triggers on a 1M model at 260k tokens, whereas default 82% does not
+    let session = createEmptySession("paper", "Long 1M Chat", 9000, "sess-threshold");
+    session = appendNode(session, { id: "u1", parentId: null, role: "user", text: "Q1", now: 9001 }).session;
+    session = appendNode(session, { id: "a1", parentId: "u1", role: "assistant", text: "A1", now: 9002 }).session;
+    session = appendNode(session, { id: "u2", parentId: "a1", role: "user", text: "Q2", now: 9003 }).session;
+    session = appendNode(session, { id: "a2", parentId: "u2", role: "assistant", text: "A2", now: 9004 }).session;
+    const path = getActivePath(session);
+
+    expect(shouldAutoCompactBranch(path, 260_000, 1_000_000)).toBe(false);
+    expect(shouldAutoCompactBranch(path, 260_000, 1_000_000, 0.25)).toBe(true);
+    expect(shouldAutoCompactBranch(path, 240_000, 1_000_000, 0.25)).toBe(false);
+    // Out-of-range ratios clamp safely to [0.10, 0.95]
+    expect(shouldAutoCompactBranch(path, 50_000, 1_000_000, 0.01)).toBe(false);
+    expect(shouldAutoCompactBranch(path, 105_000, 1_000_000, 0.01)).toBe(true);
+
+    const claudeCaps = {
+      contextWindow: 1_000_000,
+      supportsVision: true,
+      supportsImageOutput: false,
+      supportsTools: true,
+      thinkingStrategy: "anthropic-budget" as const,
+      reasoningEfforts: ["low", "medium", "high"] as ("low" | "medium" | "high")[],
+      inputCostPer1M: 3,
+      outputCostPer1M: 15,
+    };
+
+    // 82% of 1M = 820k -> high spend + >200k long-context warning with 1-click 20% cap suggestion
+    const highHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 82,
+      effectiveMaxContext: 1_000_000,
+      capabilities: claudeCaps,
+      baseUrl: "https://api.anthropic.com",
+      apiStyle: "claude",
+      category: "claude",
+      model: "claude-sonnet-4-6",
+      enablePromptCaching: true,
+    });
+    expect(highHint.triggerTokens).toBe(820_000);
+    expect(highHint.peakTurnUncachedUsd).toBeCloseTo(2.46, 3);
+    expect(highHint.peakTurnCachedUsd).toBeCloseTo(0.5781, 3);
+    expect(highHint.compactionCallUsd).toBeCloseTo(0.6006, 3);
+    expect(highHint.costTier).toBe("high");
+    expect(highHint.above200kLongContext).toBe(true);
+    expect(highHint.suggestedUnder200kPct).toBe(20);
+    expect(highHint.lowCeilingWarning).toBe(false);
+
+    // Lowering to the suggested 20% (200k) clears the >200k warning and drops cached spend to moderate
+    const cappedHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 20,
+      effectiveMaxContext: 1_000_000,
+      capabilities: claudeCaps,
+      baseUrl: "https://api.anthropic.com",
+      apiStyle: "claude",
+      category: "claude",
+      model: "claude-sonnet-4-6",
+      enablePromptCaching: true,
+    });
+    expect(cappedHint.triggerTokens).toBe(200_000);
+    expect(cappedHint.above200kLongContext).toBe(false);
+    expect(cappedHint.suggestedUnder200kPct).toBeUndefined();
+    expect(cappedHint.costTier).toBe("moderate");
+
+    // With prompt caching off, uncached 200k on Sonnet ($0.60/turn) stays high spend
+    const uncachedHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 20,
+      effectiveMaxContext: 1_000_000,
+      capabilities: claudeCaps,
+      baseUrl: "https://api.anthropic.com",
+      apiStyle: "claude",
+      category: "claude",
+      model: "claude-sonnet-4-6",
+      enablePromptCaching: false,
+    });
+    expect(uncachedHint.costTier).toBe("high");
+    expect(uncachedHint.compactionCallUsd).toBeCloseTo(0.6225, 3);
+
+    // Low ceiling warning triggers at <16k on a >=32k model, but not on tiny 8k models
+    const tightHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 10,
+      effectiveMaxContext: 128_000,
+      capabilities: { ...claudeCaps, contextWindow: 128_000, inputCostPer1M: 0.25, outputCostPer1M: 2 },
+      baseUrl: "https://api.openai.com/v1",
+      apiStyle: "openai",
+      category: "openai",
+      model: "gpt-5-mini",
+      enablePromptCaching: true,
+    });
+    expect(tightHint.triggerTokens).toBe(12_800);
+    expect(tightHint.costTier).toBe("low");
+    expect(tightHint.lowCeilingWarning).toBe(true);
+
+    // Local models always report free ($0) and no cloud long-context pricing surcharge
+    const localHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 82,
+      effectiveMaxContext: 262_144,
+      capabilities: claudeCaps,
+      baseUrl: "http://localhost:11434/v1",
+      model: "llama3.3:70b",
+    });
+    expect(localHint.isLocalModel).toBe(true);
+    expect(localHint.costTier).toBe("free");
+    expect(localHint.peakTurnUncachedUsd).toBe(0);
+    expect(localHint.above200kLongContext).toBe(false);
+
+    // Custom unpriced cloud models still provide token budget & >200k guidance
+    const unpricedHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 82,
+      effectiveMaxContext: 400_000,
+      capabilities: { ...claudeCaps, inputCostPer1M: undefined, outputCostPer1M: undefined },
+      baseUrl: "https://custom-gateway.example.com/v1",
+      model: "my-custom-llm",
+    });
+    expect(unpricedHint.hasPricing).toBe(false);
+    expect(unpricedHint.costTier).toBe("unknown");
+    expect(unpricedHint.triggerTokens).toBe(328_000);
+    expect(unpricedHint.above200kLongContext).toBe(true);
+    expect(unpricedHint.suggestedUnder200kPct).toBe(50);
+
+    // Separate Fast / Cheap compaction route computes compactionCallUsd on the fast model
+    const routedFastHint = estimateAutoCompactThresholdPricing({
+      thresholdPct: 20,
+      effectiveMaxContext: 1_000_000,
+      capabilities: { ...claudeCaps, inputCostPer1M: 1.25, outputCostPer1M: 10 },
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiStyle: "google",
+      category: "google",
+      model: "gemini-2.5-pro",
+      enablePromptCaching: true,
+      compactionOverride: {
+        capabilities: { ...claudeCaps, inputCostPer1M: 0.15, outputCostPer1M: 0.6 },
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        apiStyle: "google",
+        category: "google",
+        model: "gemini-2.5-flash",
+      },
+    });
+    expect(routedFastHint.compactionRouteModel).toBe("Gemini 2.5 Flash");
+    // 200k * $0.15/1M + 1.5k * $0.60/1M = $0.03 + $0.0009 = $0.0309
+    expect(routedFastHint.compactionCallUsd).toBeCloseTo(0.0309, 4);
   });
 
   it("supports per-paper session pinning, sorting, persistence round-trip, and deterministic cross-device pin merge", () => {

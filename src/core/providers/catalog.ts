@@ -355,6 +355,204 @@ export function clampMaxToolSteps(steps: number): number {
   return Math.min(15, Math.max(1, Math.round(steps)));
 }
 
+export const DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 82;
+export const MIN_AUTO_COMPACT_THRESHOLD_PCT = 10;
+export const MAX_AUTO_COMPACT_THRESHOLD_PCT = 95;
+export const AUTO_COMPACT_THRESHOLD_PRESETS = [15, 25, 50, 70, 82] as const;
+export const LONG_CONTEXT_PRICING_WARNING_TOKENS = 200_000;
+export const LOW_COMPACT_CEILING_WARNING_TOKENS = 16_000;
+
+export function clampAutoCompactThresholdPct(pct: unknown): number {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) {
+    return DEFAULT_AUTO_COMPACT_THRESHOLD_PCT;
+  }
+  return Math.min(
+    MAX_AUTO_COMPACT_THRESHOLD_PCT,
+    Math.max(MIN_AUTO_COMPACT_THRESHOLD_PCT, Math.round(pct)),
+  );
+}
+
+export type AutoCompactCostTier = "free" | "low" | "moderate" | "high" | "unknown";
+
+export interface AutoCompactThresholdPricingHint {
+  thresholdPct: number;
+  effectiveMaxContext: number;
+  triggerTokens: number;
+  isLocalModel: boolean;
+  hasPricing: boolean;
+  inputCostPer1M?: number;
+  outputCostPer1M?: number;
+  /** Estimated uncached input cost of a single turn right before compaction triggers */
+  peakTurnUncachedUsd?: number;
+  /** Estimated warm-cache (~85% prefix hit) input cost right before compaction triggers */
+  peakTurnCachedUsd?: number;
+  /** Estimated one-time cost of the compaction summary request itself */
+  compactionCallUsd?: number;
+  /** Optional compact model label when compaction executes on a separate Fast / Cheap route */
+  compactionRouteModel?: string;
+  /** Cost tier summarizing expected peak turn spend (respecting prompt caching) */
+  costTier: AutoCompactCostTier;
+  /** True when triggerTokens > 200k on a non-local model (where many APIs apply higher long-context pricing) */
+  above200kLongContext: boolean;
+  /** Suggested threshold percentage that keeps triggerTokens <= 200k */
+  suggestedUnder200kPct?: number;
+  /** True when triggerTokens < 16k on a >=32k model (compacts very frequently) */
+  lowCeilingWarning: boolean;
+}
+
+const COMPACT_PRICE_HINT_CACHE_HIT_RATIO = 0.85;
+const COMPACT_SUMMARY_OUTPUT_TOKENS = 1_500;
+
+/**
+ * Estimates live token budget and per-turn / compaction-call USD pricing hints for a
+ * user-selected auto-compact threshold percentage against the active model's capabilities
+ * (and optional Fast / Cheap compaction route when native compaction does not apply).
+ */
+export function estimateAutoCompactThresholdPricing(params: {
+  thresholdPct: number;
+  effectiveMaxContext: number;
+  capabilities?: ModelCapabilities;
+  baseUrl?: string;
+  apiStyle?: ApiWireStyle;
+  category?: ProviderCategory;
+  model?: string;
+  enablePromptCaching?: boolean;
+  compactionOverride?: {
+    capabilities?: ModelCapabilities;
+    baseUrl?: string;
+    apiStyle?: ApiWireStyle;
+    category?: ProviderCategory;
+    model?: string;
+  };
+}): AutoCompactThresholdPricingHint {
+  const thresholdPct = clampAutoCompactThresholdPct(params.thresholdPct);
+  const effectiveMaxContext =
+    Number.isFinite(params.effectiveMaxContext) && params.effectiveMaxContext >= 2_048
+      ? Math.round(params.effectiveMaxContext)
+      : 128_000;
+  const triggerTokens = Math.max(1, Math.round(effectiveMaxContext * (thresholdPct / 100)));
+  const isLocalModel = Boolean(params.baseUrl && isLocalEndpointUrl(params.baseUrl));
+  const enablePromptCaching = params.enablePromptCaching !== false;
+  const lowCeilingWarning =
+    effectiveMaxContext >= 32_000 && triggerTokens < LOW_COMPACT_CEILING_WARNING_TOKENS;
+
+  if (isLocalModel) {
+    return {
+      thresholdPct,
+      effectiveMaxContext,
+      triggerTokens,
+      isLocalModel: true,
+      hasPricing: false,
+      peakTurnUncachedUsd: 0,
+      peakTurnCachedUsd: 0,
+      compactionCallUsd: 0,
+      costTier: "free",
+      above200kLongContext: false,
+      lowCeilingWarning,
+    };
+  }
+
+  const above200kLongContext = triggerTokens > LONG_CONTEXT_PRICING_WARNING_TOKENS;
+  const rawSuggested = Math.floor(
+    (LONG_CONTEXT_PRICING_WARNING_TOKENS / effectiveMaxContext) * 100,
+  );
+  const suggestedUnder200kPct =
+    above200kLongContext &&
+    rawSuggested >= MIN_AUTO_COMPACT_THRESHOLD_PCT &&
+    rawSuggested < thresholdPct
+      ? rawSuggested
+      : undefined;
+
+  const caps = params.capabilities;
+  const hasPricing = Boolean(
+    caps && typeof caps.inputCostPer1M === "number" && typeof caps.outputCostPer1M === "number",
+  );
+
+  if (!hasPricing || !caps) {
+    return {
+      thresholdPct,
+      effectiveMaxContext,
+      triggerTokens,
+      isLocalModel: false,
+      hasPricing: false,
+      costTier: "unknown",
+      above200kLongContext,
+      suggestedUnder200kPct,
+      lowCeilingWarning,
+    };
+  }
+
+  const cacheUsage: UsageCacheBreakdown = {
+    cacheReadTokens: Math.round(triggerTokens * COMPACT_PRICE_HINT_CACHE_HIT_RATIO),
+    apiStyle: params.apiStyle,
+    category: params.category,
+    model: params.model,
+  };
+
+  const peakTurnUncachedUsd = estimateUsageCostUsd(caps, triggerTokens, 0);
+  const peakTurnCachedUsd = estimateUsageCostUsd(caps, triggerTokens, 0, cacheUsage);
+
+  let compactionCallUsd: number | undefined;
+  let compactionRouteModel: string | undefined;
+  const ov = params.compactionOverride;
+  if (ov) {
+    compactionRouteModel = ov.model ? formatCompactModelName(ov.model) : undefined;
+    if (ov.baseUrl && isLocalEndpointUrl(ov.baseUrl)) {
+      compactionCallUsd = 0;
+    } else if (
+      ov.capabilities &&
+      typeof ov.capabilities.inputCostPer1M === "number" &&
+      typeof ov.capabilities.outputCostPer1M === "number"
+    ) {
+      // Separate model route has a cold prefix cache, so estimate uncached input + summary output
+      compactionCallUsd = estimateUsageCostUsd(
+        ov.capabilities,
+        triggerTokens,
+        COMPACT_SUMMARY_OUTPUT_TOKENS,
+      );
+    }
+  }
+  if (compactionCallUsd === undefined) {
+    compactionRouteModel = undefined;
+    compactionCallUsd = estimateUsageCostUsd(
+      caps,
+      triggerTokens,
+      COMPACT_SUMMARY_OUTPUT_TOKENS,
+      enablePromptCaching ? cacheUsage : undefined,
+    );
+  }
+
+  const referencePeakUsd =
+    enablePromptCaching && typeof peakTurnCachedUsd === "number"
+      ? peakTurnCachedUsd
+      : (peakTurnUncachedUsd ?? 0);
+
+  const costTier: AutoCompactCostTier =
+    above200kLongContext || referencePeakUsd >= 0.25
+      ? "high"
+      : referencePeakUsd >= 0.05
+        ? "moderate"
+        : "low";
+
+  return {
+    thresholdPct,
+    effectiveMaxContext,
+    triggerTokens,
+    isLocalModel: false,
+    hasPricing: true,
+    inputCostPer1M: caps.inputCostPer1M,
+    outputCostPer1M: caps.outputCostPer1M,
+    peakTurnUncachedUsd,
+    peakTurnCachedUsd,
+    compactionCallUsd,
+    compactionRouteModel,
+    costTier,
+    above200kLongContext,
+    suggestedUnder200kPct,
+    lowCeilingWarning,
+  };
+}
+
 export const MIN_MODEL_CONTEXT_WINDOW = 2_048;
 export const MAX_MODEL_CONTEXT_WINDOW = 20_000_000;
 

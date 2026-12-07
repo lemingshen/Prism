@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { buildMemoryDraftFromCanvasNote } from "../core/collectionMemory";
 import {
   createTranslator,
   resolveUiLocale,
@@ -73,9 +74,12 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CompassGapIcon,
+  GitCompareIcon,
   CloseIcon,
   DownloadIcon,
   EditIcon,
+  BookmarkIcon,
   ExternalWindowIcon,
   FileTextIcon,
   FitViewIcon,
@@ -305,6 +309,17 @@ export function CanvasApp(): JSX.Element {
   );
 
   const selectedSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds]);
+  const selectedDiffPapers = useMemo(() => {
+    const seen = new Set<string>();
+    const papers: Array<{ itemKey: string; libraryID?: number }> = [];
+    for (const id of selectedNodeIds) {
+      const n = nodeById.get(id);
+      if (!n || !n.itemKey || seen.has(n.itemKey)) continue;
+      seen.add(n.itemKey);
+      papers.push({ itemKey: n.itemKey, libraryID: n.libraryID });
+    }
+    return papers;
+  }, [selectedNodeIds, nodeById]);
   const selectedEdge = useMemo(
     () => (selectedEdgeId ? activeEdges.find((e) => e.id === selectedEdgeId) ?? null : null),
     [activeEdges, selectedEdgeId],
@@ -661,6 +676,20 @@ export function CanvasApp(): JSX.Element {
         case "host:canvasExportResult": {
           if (!msg.cancelled) {
             showToast(msg.message || (msg.ok ? t("canvas.exportSuccess") : t("canvas.exportFailed")), !msg.ok);
+          }
+          break;
+        }
+        case "host:collectionMemoryActionResult": {
+          if (msg.action === "save") {
+            showToast(
+              msg.ok
+                ? t("memory.savedToCollectionToast", {
+                    count: msg.savedCount ?? 1,
+                    name: msg.collectionName ?? "",
+                  })
+                : msg.message || t("memory.saveFailedToast"),
+              !msg.ok,
+            );
           }
           break;
         }
@@ -2508,6 +2537,26 @@ export function CanvasApp(): JSX.Element {
                             </span>
                           </button>
                         )}
+                        {node.kind === "note" && (
+                          <button
+                            type="button"
+                            class="prism-cnode-mini-btn"
+                            title={t("memory.saveToMemoryTooltip")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const draft = buildMemoryDraftFromCanvasNote(node);
+                              postToHost({
+                                channel: BRIDGE_CHANNEL,
+                                type: "ui:upsertCollectionMemoryItems",
+                                collectionKey: "",
+                                items: [draft],
+                              });
+                            }}
+                          >
+                            <BookmarkIcon size={10} />
+                            <span>{t("memory.saveToMemoryShort")}</span>
+                          </button>
+                        )}
                         {(node.kind === "note" || node.kind === "quote" || node.kind === "figure") && (
                           <button
                             type="button"
@@ -3121,6 +3170,45 @@ export function CanvasApp(): JSX.Element {
                   <ExternalWindowIcon size={12} />
                   <span>{t("canvas.openInPrismChat")}</span>
                 </button>
+
+                {selectedDiffPapers.length === 2 && (
+                  <button
+                    type="button"
+                    class="prism-canvas-btn"
+                    onClick={() =>
+                      postToHost({
+                        channel: BRIDGE_CHANNEL,
+                        type: "ui:launchPaperDiffFromWindow",
+                        baseItemKey: selectedDiffPapers[0]!.itemKey,
+                        targetItemKey: selectedDiffPapers[1]!.itemKey,
+                        baseLibraryID: selectedDiffPapers[0]!.libraryID,
+                        targetLibraryID: selectedDiffPapers[1]!.libraryID,
+                      })
+                    }
+                  >
+                    <GitCompareIcon size={12} />
+                    <span>{t("canvas.diffTwoPapers")}</span>
+                  </button>
+                )}
+
+                {selectedDiffPapers.length >= 2 && (
+                  <button
+                    type="button"
+                    class="prism-canvas-btn"
+                    onClick={() =>
+                      postToHost({
+                        channel: BRIDGE_CHANNEL,
+                        type: "ui:launchResearchGapsFromWindow",
+                        itemKeys: selectedDiffPapers.map((p) => p.itemKey),
+                        libraryID: selectedDiffPapers[0]!.libraryID,
+                        sourceLabel: activeBoard.name || `${selectedDiffPapers.length} Canvas Papers`,
+                      })
+                    }
+                  >
+                    <CompassGapIcon size={12} />
+                    <span>{t("canvas.findResearchGaps")}</span>
+                  </button>
+                )}
 
                 <span class="prism-canvas-divider" />
 

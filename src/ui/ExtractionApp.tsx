@@ -1,5 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { buildMemoryDraftsFromExtractionMatrix } from "../core/collectionMemory";
 import {
   buildCustomSelectionLabel,
   DEFAULT_EXTRACTION_COLUMNS,
@@ -61,9 +62,11 @@ import {
   ChevronRightIcon,
   ChevronUpIcon,
   CloseIcon,
+  CompassGapIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
+  BookmarkIcon,
   ExternalWindowIcon,
   FileTextIcon,
   HistoryIcon,
@@ -571,6 +574,20 @@ export function ExtractionApp(): JSX.Element {
         }
         case "host:saveImageNoteResult": {
           showNotice(data.ok, data.message);
+          break;
+        }
+        case "host:collectionMemoryActionResult": {
+          if (data.action === "save") {
+            showNotice(
+              data.ok,
+              data.ok
+                ? tr("memory.savedToCollectionToast", {
+                    count: data.savedCount ?? 1,
+                    name: data.collectionName ?? "",
+                  })
+                : data.message || tr("memory.saveFailedToast"),
+            );
+          }
           break;
         }
         case "host:privacyBlocked": {
@@ -1239,6 +1256,85 @@ export function ExtractionApp(): JSX.Element {
     });
     showNotice(true, tr("radar.launchedFromMatrixNotice", { count: keys.length }));
   }, [table, selectedKeys, showNotice, tr]);
+
+  const handleFindResearchGaps = useCallback(() => {
+    const keys =
+      table && table.rows.length >= 2
+        ? table.rows.map((r) => r.itemKey).filter(Boolean).slice(0, 30)
+        : selectedKeys.slice(0, 30);
+    if (keys.length < 2) {
+      showNotice(false, tr("researchGaps.needAtLeastTwoPapers"));
+      return;
+    }
+    const matrixHints: ContradictionRadarMatrixHint[] | undefined =
+      table && table.rows.length >= 2
+        ? table.rows.slice(0, 30).map((row) => ({
+            itemKey: row.itemKey,
+            paperTitle: row.paperTitle,
+            cells: table.columns
+              .map((col) => {
+                const cell = row.cells[col.id];
+                if (!cell?.value?.trim() || cell.value.trim() === "—") return null;
+                return {
+                  columnName: col.name,
+                  value: cell.value.trim(),
+                  pageNumber: cell.pageNumber,
+                  quoteSnippet: cell.quoteSnippet,
+                };
+              })
+              .filter((c): c is NonNullable<typeof c> => Boolean(c)),
+          }))
+        : undefined;
+
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:launchResearchGapsFromWindow",
+      itemKeys: keys,
+      sourceLabel: table?.title || `${keys.length} selected papers`,
+      matrixHints,
+    });
+    showNotice(true, tr("researchGaps.launchedFromMatrixNotice", { count: keys.length }));
+  }, [table, selectedKeys, showNotice, tr]);
+
+  const handleSaveMatrixToMemory = useCallback(() => {
+    if (!table || table.rows.length === 0) return;
+    const matchedCol = (catalog?.sources ?? []).find(
+      (s) => s.kind === "collection" && s.id === scopeId,
+    );
+    const targetColKey = matchedCol?.key || "";
+    const targetColName = matchedCol?.label || "";
+    const drafts = buildMemoryDraftsFromExtractionMatrix({
+      templateName: table.title || "Extraction Matrix",
+      columns: table.columns.map((c) => ({ id: c.id, label: c.name })),
+      rows: table.rows
+        .filter((r) => r.status === "done")
+        .map((r) => {
+          const values: Record<string, string> = {};
+          for (const col of table.columns) {
+            const val = r.cells[col.id]?.value;
+            if (val) values[col.id] = val;
+          }
+          return {
+            itemKey: r.itemKey,
+            title: r.paperTitle,
+            authorsSummary: r.authorsSummary,
+            year: r.year,
+            values,
+          };
+        }),
+    });
+    if (drafts.length === 0) {
+      showNotice(false, tr("memory.saveFailedToast"));
+      return;
+    }
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:upsertCollectionMemoryItems",
+      collectionKey: targetColKey,
+      collectionName: targetColName || undefined,
+      items: drafts,
+    });
+  }, [table, catalog, scopeId, showNotice, tr]);
 
   const handleCreateSlidesFromMatrix = useCallback(() => {
     const keys =
@@ -3247,6 +3343,16 @@ export function ExtractionApp(): JSX.Element {
                 <button
                   type="button"
                   class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
+                  disabled={!hasMatrix || isRunning}
+                  title={tr("memory.saveToMemoryTooltip")}
+                  onClick={handleSaveMatrixToMemory}
+                >
+                  <BookmarkIcon size={11} />
+                  <span>{tr("memory.saveToMemoryShort")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
                   disabled={
                     isRunning ||
                     ((table?.rows.length ?? 0) < 2 && selectedKeys.length < 2)
@@ -3256,6 +3362,19 @@ export function ExtractionApp(): JSX.Element {
                 >
                   <RadarIcon size={11} />
                   <span>{tr("radar.detectFromMatrixBtn")}</span>
+                </button>
+                <button
+                  type="button"
+                  class="prism-btn-secondary prism-btn-xs prism-btn-inline-icon"
+                  disabled={
+                    isRunning ||
+                    ((table?.rows.length ?? 0) < 2 && selectedKeys.length < 2)
+                  }
+                  title={tr("researchGaps.fromMatrixTooltip")}
+                  onClick={handleFindResearchGaps}
+                >
+                  <CompassGapIcon size={11} />
+                  <span>{tr("researchGaps.fromMatrixBtn")}</span>
                 </button>
                 <button
                   type="button"

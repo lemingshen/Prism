@@ -15,6 +15,7 @@ import { sanitizeResearchPersonaConfig } from "./persona";
 import { sanitizePrivacyGuardConfig } from "./privacyGuard";
 import { stripUrlSecrets } from "./redact";
 import {
+  clampAutoCompactThresholdPct,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
@@ -278,6 +279,7 @@ export interface PrismSettingsBackup {
     maxToolSteps: number;
     showCostEstimates: boolean;
     autoCompactEnabled: boolean;
+    autoCompactThresholdPct?: number;
     enableItemPaneBrief?: boolean;
     autoGenerateBriefOnSelect?: boolean;
     sendWhileStreamingMode?: SendWhileStreamingMode;
@@ -390,6 +392,9 @@ export function buildSecretFreeSettingsBackup(
       maxToolSteps: clampMaxToolSteps(input.preferences.maxToolSteps),
       showCostEstimates: Boolean(input.preferences.showCostEstimates),
       autoCompactEnabled: input.preferences.autoCompactEnabled !== false,
+      autoCompactThresholdPct: clampAutoCompactThresholdPct(
+        input.preferences.autoCompactThresholdPct,
+      ),
       enableItemPaneBrief: input.preferences.enableItemPaneBrief !== false,
       autoGenerateBriefOnSelect: input.preferences.autoGenerateBriefOnSelect === true,
       sendWhileStreamingMode: sanitizeSendWhileStreamingMode(
@@ -544,6 +549,7 @@ export function parseSettingsBackup(
         ),
         showCostEstimates: rawPrefs.showCostEstimates !== false,
         autoCompactEnabled: rawPrefs.autoCompactEnabled !== false,
+        autoCompactThresholdPct: clampAutoCompactThresholdPct(rawPrefs.autoCompactThresholdPct),
         enableItemPaneBrief: rawPrefs.enableItemPaneBrief !== false,
         autoGenerateBriefOnSelect: rawPrefs.autoGenerateBriefOnSelect === true,
         sendWhileStreamingMode: sanitizeSendWhileStreamingMode(rawPrefs.sendWhileStreamingMode),

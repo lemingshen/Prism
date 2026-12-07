@@ -22,6 +22,7 @@ import {
   FlaskNotebookIcon,
   GitBranchIcon,
   ImageIcon,
+  RouteIcon,
   ShieldCheckIcon,
   XRayLensIcon,
 } from "./Icons";
@@ -37,6 +38,7 @@ interface XRayLensCardProps {
   onSimulateInPython?: (prompt: string) => void;
   onLaunchToyRepro?: (payload: XRayAnalysisPayload) => void;
   onLaunchCodeBridge?: (payload: XRayAnalysisPayload) => void;
+  onLaunchReadingPath?: (payload: XRayAnalysisPayload) => void;
   onSendToCanvas?: (payload: XRayAnalysisPayload, imageSrc?: string) => void;
 }
 
@@ -72,6 +74,7 @@ export function XRayLensCard({
   onSimulateInPython,
   onLaunchToyRepro,
   onLaunchCodeBridge,
+  onLaunchReadingPath,
   onSendToCanvas,
 }: XRayLensCardProps): JSX.Element {
   const { t } = useI18n();
@@ -579,6 +582,17 @@ export function XRayLensCard({
             >
               <GitBranchIcon size={12} />
               <span>{t("codeBridge.fromXRayBtn")}</span>
+            </button>
+          )}
+          {onLaunchReadingPath && (
+            <button
+              type="button"
+              class="prism-btn-mini prism-btn-inline-icon"
+              title={t("readingPath.fromXRayTooltip")}
+              onClick={() => onLaunchReadingPath(payload)}
+            >
+              <RouteIcon size={12} />
+              <span>{t("readingPath.fromXRayBtn")}</span>
             </button>
           )}
           {onLaunchToyRepro && (

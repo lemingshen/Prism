@@ -24,10 +24,12 @@ import type {
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import {
+  BookmarkIcon,
   CanvasIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CompassGapIcon,
   CopyIcon,
   DownloadIcon,
   FileTextIcon,
@@ -59,6 +61,8 @@ export interface ContradictionRadarCardProps {
   ) => void;
   onCreateSlides?: (report: ContradictionRadarReport) => void;
   onSendToCanvas?: (report: ContradictionRadarReport) => void;
+  onFindResearchGaps?: (report: ContradictionRadarReport) => void;
+  onSaveToMemory?: (report: ContradictionRadarReport, themeId?: string) => void;
 }
 
 type StanceFilter = "all" | ContradictionStance;
@@ -75,6 +79,8 @@ export function ContradictionRadarCard({
   onExportReport,
   onCreateSlides,
   onSendToCanvas,
+  onFindResearchGaps,
+  onSaveToMemory,
 }: ContradictionRadarCardProps): JSX.Element {
   const { t } = useI18n();
   const [stanceFilter, setStanceFilter] = useState<StanceFilter>("all");
@@ -292,6 +298,19 @@ export function ContradictionRadarCard({
                 {isExpanded && (
                   <div class="prism-radar-theme-body">
                     <p class="prism-radar-summary">{theme.summary}</p>
+                    {onSaveToMemory && (
+                      <div class="prism-theme-memory-row">
+                        <button
+                          type="button"
+                          class="prism-pin-memory-chip"
+                          title={t("memory.saveThemeTooltip")}
+                          onClick={() => onSaveToMemory(report, theme.id)}
+                        >
+                          <BookmarkIcon size={10} />
+                          <span>{t("memory.saveThemeShort")}</span>
+                        </button>
+                      </div>
+                    )}
 
                     {/* Side-by-Side Position Comparison Grid */}
                     <div class="prism-radar-positions-grid">
@@ -507,8 +526,32 @@ export function ContradictionRadarCard({
           )}
         </div>
 
-        {(onExportReport || onCreateSlides || onSendToCanvas) && (
+        {(onExportReport ||
+          onCreateSlides ||
+          onSendToCanvas ||
+          onFindResearchGaps ||
+          onSaveToMemory) && (
           <div class="prism-radar-footer-group is-export">
+            {onSaveToMemory && (
+              <button
+                type="button"
+                class="prism-btn-mini prism-btn-inline-icon"
+                onClick={() => onSaveToMemory(report)}
+              >
+                <BookmarkIcon size={11} />
+                <span>{t("memory.saveToMemoryBtn")}</span>
+              </button>
+            )}
+            {onFindResearchGaps && (
+              <button
+                type="button"
+                class="prism-btn-mini prism-btn-inline-icon"
+                onClick={() => onFindResearchGaps(report)}
+              >
+                <CompassGapIcon size={11} />
+                <span>{t("researchGaps.fromRadarBtn")}</span>
+              </button>
+            )}
             {onSendToCanvas && (
               <button
                 type="button"

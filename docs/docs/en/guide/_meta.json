@@ -1,24 +1,137 @@
 [
-  { "type": "section-header", "label": "Start Here" },
-  { "type": "file", "name": "getting-started", "label": "Getting Started & Workspace Tour" },
-  { "type": "file", "name": "providers-and-models", "label": "Providers, Routing & Spend" },
-  { "type": "section-header", "label": "Deep Reading & Understanding" },
-  { "type": "file", "name": "reading-and-chat", "label": "Sidebar Reading, Citations & Chat" },
-  { "type": "file", "name": "bilingual-read", "label": "Bilingual PDF Reading (/bilingual-read)" },
-  { "type": "file", "name": "xray-ocr-and-briefs", "label": "X-Ray Lens, Vision OCR & Briefs" },
-  { "type": "file", "name": "math-audit-and-toy-lab", "label": "Math Audit & Toy Repro Lab (.ipynb)" },
-  { "type": "file", "name": "code-bridge", "label": "Paper ↔ Code Companion (/code-bridge)" },
-  { "type": "section-header", "label": "Research Studios & Synthesis" },
-  { "type": "file", "name": "deep-research", "label": "Autonomous Deep Research (/deep-research)" },
-  { "type": "file", "name": "slides-studio", "label": "Paper-to-Slides Studio" },
-  { "type": "file", "name": "benchmark-explorer", "label": "SOTA & Pareto Benchmark Explorer" },
-  { "type": "file", "name": "field-pulse", "label": "Weekly Field Pulse (New-Paper Radar)" },
-  { "type": "file", "name": "research-canvas", "label": "Spatial Research Canvas Whiteboard" },
-  { "type": "file", "name": "synthesis-and-writing", "label": "Citation Graph, Radar, Matrix & Writing" },
-  { "type": "section-header", "label": "Automation, MCP & Privacy" },
-  { "type": "file", "name": "skills-and-mcp", "label": "Skills, Agent Tools, MCP & Web AI" },
-  { "type": "file", "name": "privacy-and-sync", "label": "Privacy Guardrails, Sync & Backups" },
-  { "type": "section-header", "label": "Help & Community" },
-  { "type": "file", "name": "faq", "label": "FAQ & Troubleshooting" },
-  { "type": "file", "name": "feedback", "label": "Feedback & Feature Requests" }
+  {
+    "type": "section-header",
+    "label": "Start Here"
+  },
+  {
+    "type": "file",
+    "name": "getting-started",
+    "label": "Getting Started & Workspace Tour"
+  },
+  {
+    "type": "file",
+    "name": "providers-and-models",
+    "label": "Providers, Routing & Spend"
+  },
+  {
+    "type": "section-header",
+    "label": "Deep Reading & Understanding"
+  },
+  {
+    "type": "file",
+    "name": "reading-and-chat",
+    "label": "Sidebar Reading, Citations & Chat"
+  },
+  {
+    "type": "file",
+    "name": "guided-read",
+    "label": "Guided Paper Skim (/guide-read)"
+  },
+  {
+    "type": "file",
+    "name": "reading-path",
+    "label": "Prerequisite Reading Path (/reading-path)"
+  },
+  {
+    "type": "file",
+    "name": "bilingual-read",
+    "label": "Bilingual PDF Reading (/bilingual-read)"
+  },
+  {
+    "type": "file",
+    "name": "xray-ocr-and-briefs",
+    "label": "X-Ray Lens, Vision OCR & Briefs"
+  },
+  {
+    "type": "file",
+    "name": "math-audit-and-toy-lab",
+    "label": "Math Audit & Toy Repro Lab (.ipynb)"
+  },
+  {
+    "type": "file",
+    "name": "code-bridge",
+    "label": "Paper ↔ Code Companion (/code-bridge)"
+  },
+  {
+    "type": "file",
+    "name": "paper-diff",
+    "label": "Paper-to-Paper Diff (/diff)"
+  },
+  {
+    "type": "section-header",
+    "label": "Research Studios & Synthesis"
+  },
+  {
+    "type": "file",
+    "name": "deep-research",
+    "label": "Autonomous Deep Research (/deep-research)"
+  },
+  {
+    "type": "file",
+    "name": "research-gaps",
+    "label": "Verified Research Gaps (/research-gaps)"
+  },
+  {
+    "type": "file",
+    "name": "library-hygiene",
+    "label": "Preprint Upgrades & Reading Queue"
+  },
+  {
+    "type": "file",
+    "name": "slides-studio",
+    "label": "Paper-to-Slides Studio"
+  },
+  {
+    "type": "file",
+    "name": "benchmark-explorer",
+    "label": "SOTA & Pareto Benchmark Explorer"
+  },
+  {
+    "type": "file",
+    "name": "field-pulse",
+    "label": "Weekly Field Pulse (New-Paper Radar)"
+  },
+  {
+    "type": "file",
+    "name": "research-canvas",
+    "label": "Spatial Research Canvas Whiteboard"
+  },
+  {
+    "type": "file",
+    "name": "synthesis-and-writing",
+    "label": "Citation Graph, Radar, Matrix & Writing"
+  },
+  {
+    "type": "file",
+    "name": "collection-memory",
+    "label": "Collection Knowledge Hub (Project Memory)"
+  },
+  {
+    "type": "section-header",
+    "label": "Automation, MCP & Privacy"
+  },
+  {
+    "type": "file",
+    "name": "skills-and-mcp",
+    "label": "Skills, Agent Tools, MCP & Web AI"
+  },
+  {
+    "type": "file",
+    "name": "privacy-and-sync",
+    "label": "Privacy Guardrails, Sync & Backups"
+  },
+  {
+    "type": "section-header",
+    "label": "Help & Community"
+  },
+  {
+    "type": "file",
+    "name": "faq",
+    "label": "FAQ & Troubleshooting"
+  },
+  {
+    "type": "file",
+    "name": "feedback",
+    "label": "Feedback & Feature Requests"
+  }
 ]

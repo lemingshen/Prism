@@ -53,19 +53,27 @@ import {
 } from "../../core/starterPrompts";
 import {
   addModelToProviderCuration,
+  AUTO_COMPACT_THRESHOLD_PRESETS,
+  clampAutoCompactThresholdPct,
   clampFontSize,
   clampMaxToolSteps,
   clampUiFontSize,
+  DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  estimateAutoCompactThresholdPricing,
+  formatCompactModelName,
   isFastLightweightModel,
   isModelImageGenerationCapable,
   lookupModelContextWindow,
+  MAX_AUTO_COMPACT_THRESHOLD_PCT,
   MAX_RECENT_FETCHED_MODELS,
+  MIN_AUTO_COMPACT_THRESHOLD_PCT,
   OTHER_ENDPOINT_TEMPLATES,
   PROVIDER_CATEGORY_ORDER,
   PROVIDER_CATEGORY_PRESETS,
   removeModelFromProviderCuration,
   resetProviderModelCuration,
   resolveApiStyle,
+  resolveEffectiveContextTokens,
   resolveModelCapabilities,
   resolveProviderEditorModels,
   sanitizeAddedModels,
@@ -73,6 +81,7 @@ import {
   sanitizeModelContextWindows,
   type OtherEndpointTemplate,
 } from "../../core/providers/catalog";
+import { formatSpendUsd } from "../../core/spendTracker";
 import {
   collectActiveModelsForRouting,
   encodeTaskRouteValue,
@@ -163,9 +172,11 @@ interface ProviderSettingsProps {
   uiFontSize?: number;
   toggleShortcut?: string;
   platform?: "mac" | "win" | "linux";
+  maxContextTokens?: number;
   maxToolSteps: number;
   showCostEstimates: boolean;
   autoCompactEnabled?: boolean;
+  autoCompactThresholdPct?: number;
   enableItemPaneBrief?: boolean;
   autoGenerateBriefOnSelect?: boolean;
   sendWhileStreamingMode?: SendWhileStreamingMode;
@@ -210,6 +221,7 @@ interface ProviderSettingsProps {
   onChangeMaxToolSteps: (steps: number) => void;
   onChangeShowCostEstimates: (show: boolean) => void;
   onChangeAutoCompactEnabled?: (enabled: boolean) => void;
+  onChangeAutoCompactThresholdPct?: (thresholdPct: number) => void;
   onChangeEnableItemPaneBrief?: (enabled: boolean) => void;
   onChangeAutoGenerateBriefOnSelect?: (enabled: boolean) => void;
   onChangeSendWhileStreamingMode?: (mode: SendWhileStreamingMode) => void;
@@ -481,6 +493,7 @@ export function ProviderSettings({
   uiFontSize = 13,
   toggleShortcut = DEFAULT_TOGGLE_SHORTCUT,
   platform = "mac",
+  maxContextTokens = 0,
   maxToolSteps,
   showCostEstimates,
   providerError,
@@ -505,6 +518,8 @@ export function ProviderSettings({
   onChangeShowCostEstimates,
   autoCompactEnabled = true,
   onChangeAutoCompactEnabled,
+  autoCompactThresholdPct = DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
+  onChangeAutoCompactThresholdPct,
   enableItemPaneBrief = true,
   onChangeEnableItemPaneBrief,
   autoGenerateBriefOnSelect = false,
@@ -694,7 +709,13 @@ export function ProviderSettings({
       libraryActionDraft.kind === "audit_numbers" ||
       libraryActionDraft.kind === "toy_repro" ||
       libraryActionDraft.kind === "code_bridge" ||
-      libraryActionDraft.kind === "deep_research"
+      libraryActionDraft.kind === "deep_research" ||
+      libraryActionDraft.kind === "paper_diff" ||
+      libraryActionDraft.kind === "research_gaps" ||
+      libraryActionDraft.kind === "upgrade_preprints" ||
+      libraryActionDraft.kind === "reading_queue" ||
+      libraryActionDraft.kind === "guided_read" ||
+      libraryActionDraft.kind === "reading_path"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -3343,6 +3364,30 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeDeepResearch")}
                               </span>
+                            ) : action.kind === "paper_diff" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgePaperDiff")}
+                              </span>
+                            ) : action.kind === "research_gaps" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeResearchGaps")}
+                              </span>
+                            ) : action.kind === "upgrade_preprints" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeUpgradePreprints")}
+                              </span>
+                            ) : action.kind === "reading_queue" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeReadingQueue")}
+                              </span>
+                            ) : action.kind === "guided_read" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeGuidedRead")}
+                              </span>
+                            ) : action.kind === "reading_path" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeReadingPath")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3392,7 +3437,19 @@ export function ProviderSettings({
                                               ? tr("settings.libraryActionsCodeBridgeDesc")
                                               : action.kind === "deep_research"
                                                 ? tr("settings.libraryActionsDeepResearchDesc")
-                                                : action.prompt}
+                                                : action.kind === "paper_diff"
+                                                  ? tr("settings.libraryActionsPaperDiffDesc")
+                                                  : action.kind === "research_gaps"
+                                                    ? tr("settings.libraryActionsResearchGapsDesc")
+                                                    : action.kind === "upgrade_preprints"
+                                                      ? tr("settings.libraryActionsUpgradePreprintsDesc")
+                                                      : action.kind === "reading_queue"
+                                                        ? tr("settings.libraryActionsReadingQueueDesc")
+                                                        : action.kind === "guided_read"
+                                                          ? tr("settings.libraryActionsGuidedReadDesc")
+                                                          : action.kind === "reading_path"
+                                                            ? tr("settings.libraryActionsReadingPathDesc")
+                                                            : action.prompt}
                           </div>
                         </div>
 
@@ -3802,22 +3859,264 @@ export function ProviderSettings({
                   </span>
                 </label>
 
-                <label class="prism-switch-row" data-setting-id="general-auto-compact">
-                  <span class="prism-switch-copy">
-                    <span class="prism-switch-title">{tr("settings.autoCompactTitle")}</span>
-                    <span class="prism-switch-desc">{tr("settings.autoCompactDesc")}</span>
-                  </span>
-                  <span class="prism-toggle-switch">
-                    <input
-                      type="checkbox"
-                      checked={autoCompactEnabled}
-                      onChange={(e) =>
-                        onChangeAutoCompactEnabled?.((e.currentTarget as HTMLInputElement).checked)
-                      }
-                    />
-                    <span class="prism-toggle-track" aria-hidden="true" />
-                  </span>
-                </label>
+                <div class="prism-setting-subblock" data-setting-id="general-auto-compact">
+                  <label class="prism-switch-row">
+                    <span class="prism-switch-copy">
+                      <span class="prism-switch-title">{tr("settings.autoCompactTitle")}</span>
+                      <span class="prism-switch-desc">{tr("settings.autoCompactDesc")}</span>
+                    </span>
+                    <span class="prism-toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={autoCompactEnabled}
+                        onChange={(e) =>
+                          onChangeAutoCompactEnabled?.((e.currentTarget as HTMLInputElement).checked)
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+
+                  {autoCompactEnabled && (() => {
+                    const chatProviders = providers.filter((p) => !p.capabilities.isEmbeddingModel);
+                    const activeChatProvider =
+                      (activeProviderId
+                        ? chatProviders.find((p) => p.id === activeProviderId)
+                        : undefined) ??
+                      chatProviders[0] ??
+                      null;
+                    const effectiveMaxContext = activeChatProvider
+                      ? resolveEffectiveContextTokens(
+                          activeChatProvider.maxContextTokens,
+                          activeChatProvider.capabilities.contextWindow,
+                        )
+                      : maxContextTokens >= 2048
+                        ? maxContextTokens
+                        : 128_000;
+                    const safePct = clampAutoCompactThresholdPct(autoCompactThresholdPct);
+                    const approxTriggerTokens = Math.max(
+                      1,
+                      Math.round(effectiveMaxContext * (safePct / 100)),
+                    );
+                    const canUseNativeCompact = Boolean(
+                      activeChatProvider &&
+                        (activeChatProvider.category === "openai" ||
+                          (activeChatProvider.category === "claude" &&
+                            approxTriggerTokens >= 45_000)),
+                    );
+                    const fastRoute =
+                      !canUseNativeCompact && activeChatProvider
+                        ? resolveProviderForTask(
+                            "fast",
+                            providers,
+                            activeChatProvider.id,
+                            taskRouting,
+                          ).profile
+                        : null;
+                    const separateFastRoute =
+                      fastRoute &&
+                      activeChatProvider &&
+                      (fastRoute.id !== activeChatProvider.id ||
+                        fastRoute.model !== activeChatProvider.model)
+                        ? fastRoute
+                        : null;
+                    const hint = estimateAutoCompactThresholdPricing({
+                      thresholdPct: safePct,
+                      effectiveMaxContext,
+                      capabilities: activeChatProvider?.capabilities,
+                      baseUrl: activeChatProvider?.baseUrl,
+                      apiStyle: activeChatProvider?.apiStyle,
+                      category: activeChatProvider?.category,
+                      model: activeChatProvider?.model,
+                      enablePromptCaching,
+                      compactionOverride: separateFastRoute
+                        ? {
+                            capabilities: separateFastRoute.capabilities,
+                            baseUrl: separateFastRoute.baseUrl,
+                            apiStyle: separateFastRoute.apiStyle,
+                            category: separateFastRoute.category,
+                            model: separateFastRoute.model || separateFastRoute.name,
+                          }
+                        : undefined,
+                    });
+                    const formatRate = (rate: number) =>
+                      rate < 0.1 ? `$${Number(rate.toFixed(3))}` : `$${Number(rate.toFixed(2))}`;
+                    const modelLabel = activeChatProvider
+                      ? formatCompactModelName(activeChatProvider.model || activeChatProvider.name)
+                      : "";
+                    const tierLabel =
+                      hint.costTier === "free"
+                        ? tr("settings.autoCompactTierFree")
+                        : hint.costTier === "low"
+                          ? tr("settings.autoCompactTierLow")
+                          : hint.costTier === "moderate"
+                            ? tr("settings.autoCompactTierModerate")
+                            : hint.costTier === "high"
+                              ? tr("settings.autoCompactTierHigh")
+                              : tr("settings.autoCompactTierUnknown");
+                    const primaryPeakUsd =
+                      enablePromptCaching && typeof hint.peakTurnCachedUsd === "number"
+                        ? hint.peakTurnCachedUsd
+                        : hint.peakTurnUncachedUsd;
+
+                    return (
+                      <div class="prism-auto-compact-panel">
+                        <div class="prism-appearance-row">
+                          <span class="prism-auto-compact-label">
+                            {tr("settings.autoCompactThresholdLabel")}
+                          </span>
+                          <span class="prism-font-value">
+                            {tr("settings.autoCompactThresholdValue", {
+                              pct: hint.thresholdPct,
+                              trigger: formatTokenCount(hint.triggerTokens),
+                              max: formatTokenCount(hint.effectiveMaxContext),
+                            })}
+                          </span>
+                        </div>
+
+                        <div class="prism-font-controls">
+                          <span class="prism-auto-compact-bound">
+                            {MIN_AUTO_COMPACT_THRESHOLD_PCT}%
+                          </span>
+                          <input
+                            type="range"
+                            class="prism-range"
+                            min={MIN_AUTO_COMPACT_THRESHOLD_PCT}
+                            max={MAX_AUTO_COMPACT_THRESHOLD_PCT}
+                            step={1}
+                            value={hint.thresholdPct}
+                            aria-label={tr("settings.autoCompactThresholdLabel")}
+                            onInput={(e) =>
+                              onChangeAutoCompactThresholdPct?.(
+                                clampAutoCompactThresholdPct(
+                                  Number((e.currentTarget as HTMLInputElement).value),
+                                ),
+                              )
+                            }
+                          />
+                          <span class="prism-auto-compact-bound">
+                            {MAX_AUTO_COMPACT_THRESHOLD_PCT}%
+                          </span>
+                        </div>
+
+                        <div class="prism-model-chips">
+                          {AUTO_COMPACT_THRESHOLD_PRESETS.map((presetPct) => {
+                            const active = hint.thresholdPct === presetPct;
+                            const label =
+                              presetPct === DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
+                                ? tr("settings.autoCompactPresetDefault", { pct: presetPct })
+                                : `${presetPct}%`;
+                            return (
+                              <button
+                                key={presetPct}
+                                type="button"
+                                class={`prism-chip-btn ${active ? "is-active" : ""}`}
+                                onClick={() => onChangeAutoCompactThresholdPct?.(presetPct)}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div class={`prism-auto-compact-price-card tier-${hint.costTier}`}>
+                          <div class="prism-auto-compact-price-head">
+                            <span class="prism-auto-compact-model-meta">
+                              {activeChatProvider
+                                ? hint.hasPricing &&
+                                  typeof hint.inputCostPer1M === "number" &&
+                                  typeof hint.outputCostPer1M === "number"
+                                  ? tr("settings.autoCompactModelRate", {
+                                      model: modelLabel,
+                                      inRate: formatRate(hint.inputCostPer1M),
+                                      outRate: formatRate(hint.outputCostPer1M),
+                                    })
+                                  : tr("settings.autoCompactModelNoRate", {
+                                      model: modelLabel,
+                                      max: formatTokenCount(hint.effectiveMaxContext),
+                                    })
+                                : tr("settings.autoCompactNoProvider", {
+                                    max: formatTokenCount(hint.effectiveMaxContext),
+                                  })}
+                            </span>
+                            <span class={`prism-auto-compact-tier-badge tier-${hint.costTier}`}>
+                              {tierLabel}
+                            </span>
+                          </div>
+
+                          {hint.hasPricing &&
+                          typeof primaryPeakUsd === "number" &&
+                          typeof hint.peakTurnUncachedUsd === "number" &&
+                          typeof hint.compactionCallUsd === "number" ? (
+                            <div class="prism-auto-compact-metrics">
+                              <div class="prism-auto-compact-metric">
+                                <span class="prism-auto-compact-metric-label">
+                                  {tr("settings.autoCompactPeakInputLabel")}
+                                </span>
+                                <span class="prism-auto-compact-metric-val">
+                                  ~{formatSpendUsd(primaryPeakUsd)}
+                                </span>
+                                <span class="prism-auto-compact-metric-sub">
+                                  {enablePromptCaching
+                                    ? tr("settings.autoCompactPeakCachedSub", {
+                                        uncached: `~${formatSpendUsd(hint.peakTurnUncachedUsd)}`,
+                                      })
+                                    : tr("settings.autoCompactPeakUncachedSub")}
+                                </span>
+                              </div>
+                              <div class="prism-auto-compact-metric">
+                                <span class="prism-auto-compact-metric-label">
+                                  {tr("settings.autoCompactCompactCallLabel")}
+                                </span>
+                                <span class="prism-auto-compact-metric-val">
+                                  ~{formatSpendUsd(hint.compactionCallUsd)}
+                                </span>
+                                <span class="prism-auto-compact-metric-sub">
+                                  {hint.compactionRouteModel
+                                    ? tr("settings.autoCompactCompactViaModel", {
+                                        model: hint.compactionRouteModel,
+                                      })
+                                    : tr("settings.autoCompactCompactCallSub")}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <div class="prism-auto-compact-note">
+                              {hint.isLocalModel
+                                ? tr("settings.autoCompactLocalNote")
+                                : tr("settings.autoCompactUnpricedNote")}
+                            </div>
+                          )}
+
+                          {hint.above200kLongContext && (
+                            <div class="prism-auto-compact-advisory is-warn">
+                              <span>{tr("settings.autoCompactLongContextWarn")}</span>
+                              {typeof hint.suggestedUnder200kPct === "number" && (
+                                <button
+                                  type="button"
+                                  class="prism-auto-compact-cap-btn"
+                                  onClick={() =>
+                                    onChangeAutoCompactThresholdPct?.(hint.suggestedUnder200kPct!)
+                                  }
+                                >
+                                  {tr("settings.autoCompactCap200kBtn", {
+                                    pct: hint.suggestedUnder200kPct,
+                                  })}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {!hint.above200kLongContext && hint.lowCeilingWarning && (
+                            <div class="prism-auto-compact-advisory is-info">
+                              <span>{tr("settings.autoCompactLowCeilingNote")}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
 
                 <label class="prism-switch-row" data-setting-id="general-native-tools">
                   <span class="prism-switch-copy">
@@ -4568,6 +4867,30 @@ export function ProviderSettings({
                               value: "deep_research",
                               label: tr("settings.libraryActionsTypeDeepResearch"),
                             },
+                            {
+                              value: "paper_diff",
+                              label: tr("settings.libraryActionsTypePaperDiff"),
+                            },
+                            {
+                              value: "research_gaps",
+                              label: tr("settings.libraryActionsTypeResearchGaps"),
+                            },
+                            {
+                              value: "upgrade_preprints",
+                              label: tr("settings.libraryActionsTypeUpgradePreprints"),
+                            },
+                            {
+                              value: "reading_queue",
+                              label: tr("settings.libraryActionsTypeReadingQueue"),
+                            },
+                            {
+                              value: "guided_read",
+                              label: tr("settings.libraryActionsTypeGuidedRead"),
+                            },
+                            {
+                              value: "reading_path",
+                              label: tr("settings.libraryActionsTypeReadingPath"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
@@ -4593,7 +4916,19 @@ export function ProviderSettings({
                                                   ? "code_bridge"
                                                   : val === "deep_research"
                                                     ? "deep_research"
-                                                    : "prompt",
+                                                    : val === "paper_diff"
+                                                      ? "paper_diff"
+                                                      : val === "research_gaps"
+                                                        ? "research_gaps"
+                                                        : val === "upgrade_preprints"
+                                                          ? "upgrade_preprints"
+                                                          : val === "reading_queue"
+                                                            ? "reading_queue"
+                                                            : val === "guided_read"
+                                                              ? "guided_read"
+                                                              : val === "reading_path"
+                                                                ? "reading_path"
+                                                                : "prompt",
                             })
                           }
                         />

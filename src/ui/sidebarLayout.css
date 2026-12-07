@@ -70,6 +70,8 @@
 .prism-studios-popover {
   width: 288px;
   max-width: calc(100vw - 18px);
+  max-height: min(82vh, 620px);
+  overflow-y: auto;
   padding: 6px;
 }
 
@@ -177,6 +179,11 @@
   color: #db2777;
 }
 
+.prism-studio-menu-icon.is-reading-path {
+  background: color-mix(in srgb, #6366f1 16%, transparent);
+  color: #4f46e5;
+}
+
 :root[data-color-scheme="dark"] .prism-studio-menu-icon.is-matrix {
   color: #c4b5fd;
 }
@@ -189,6 +196,11 @@
   color: #f472b6;
 }
 
+:root[data-color-scheme="dark"] .prism-studio-menu-icon.is-reading-path {
+  background: color-mix(in srgb, #818cf8 22%, transparent);
+  color: #a5b4fc;
+}
+
 @media (prefers-color-scheme: dark) {
   :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-matrix {
     color: #c4b5fd;
@@ -198,6 +210,10 @@
   }
   :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-slides {
     color: #f472b6;
+  }
+  :root:not([data-color-scheme="light"]) .prism-studio-menu-icon.is-reading-path {
+    background: color-mix(in srgb, #818cf8 22%, transparent);
+    color: #a5b4fc;
   }
 }
 

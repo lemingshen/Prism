@@ -36,6 +36,13 @@ export type CommandPalettePayload =
   | { kind: "run_code_bridge" }
   | { kind: "open_deep_research" }
   | { kind: "toggle_bilingual_reader" }
+  | { kind: "run_paper_diff" }
+  | { kind: "run_research_gaps" }
+  | { kind: "run_upgrade_preprints" }
+  | { kind: "run_reading_queue" }
+  | { kind: "run_guided_read" }
+  | { kind: "run_reading_path" }
+  | { kind: "open_collection_memory" }
   | { kind: "open_all_history" }
   | { kind: "open_outline" }
   | { kind: "open_settings"; tab?: SettingsTabId }

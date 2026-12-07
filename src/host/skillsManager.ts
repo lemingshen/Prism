@@ -509,6 +509,90 @@ class SkillsManager {
       });
     }
 
+    if (!usedTriggers.has("/diff")) {
+      usedTriggers.add("/diff");
+      out.push({
+        id: "tool:paper_diff",
+        kind: "tool",
+        trigger: "/diff",
+        label: "Paper-to-Paper Diff & Delta Reader",
+        description:
+          "Isolate the exact technical delta (method, KaTeX equations, dataset overlap, quantitative gains & caveats) between two papers with dual [A · p. N] / [B · p. M] PDF jumps",
+        badge: "Diff",
+        toolName: "paper_diff",
+      });
+    }
+
+    if (!usedTriggers.has("/research-gaps")) {
+      usedTriggers.add("/research-gaps");
+      out.push({
+        id: "tool:research_gaps",
+        kind: "tool",
+        trigger: "/research-gaps",
+        label: "Verified Research Gap & Novelty Finder",
+        description:
+          "Mine verbatim limitations across 2–30 papers, cross-check against newer papers & local library neighbors, and surface verified open gaps with candidate hypotheses and validation checklists",
+        badge: "Gaps",
+        toolName: "research_gaps",
+      });
+    }
+
+    if (!usedTriggers.has("/upgrade-preprints")) {
+      usedTriggers.add("/upgrade-preprints");
+      out.push({
+        id: "tool:upgrade_preprints",
+        kind: "tool",
+        trigger: "/upgrade-preprints",
+        label: "Preprint → Published Venue Upgrade Detector",
+        description:
+          "Zero-LLM check across 1–50 arXiv/bioRxiv/medRxiv/SSRN preprints via Crossref, OpenAlex & Semantic Scholar with atomic Preview → Approve → Commit + Undo upgrades and duplicate detection",
+        badge: "Hygiene",
+        toolName: "upgrade_preprints",
+      });
+    }
+
+    if (!usedTriggers.has("/reading-queue")) {
+      usedTriggers.add("/reading-queue");
+      out.push({
+        id: "tool:reading_queue",
+        kind: "tool",
+        trigger: "/reading-queue",
+        label: "Smart Reading Queue",
+        description:
+          "Zero-LLM multi-signal ranker prioritizing unread papers by Tier 1 Semantic Centroid fit, citation velocity, recency, and local PDF reading-time estimates",
+        badge: "Queue",
+        toolName: "reading_queue",
+      });
+    }
+
+    if (!usedTriggers.has("/guide-read")) {
+      usedTriggers.add("/guide-read");
+      out.push({
+        id: "tool:guided_read",
+        kind: "tool",
+        trigger: "/guide-read",
+        label: "Guided Paper Skim & Auto-Highlight",
+        description:
+          "Persona-tailored Must-Read vs. Skim section roadmap with [p. N] jumps and 5 color-coded PDF-verified key highlights via Approval Card + Undo",
+        badge: "Skim",
+        toolName: "guided_read",
+      });
+    }
+
+    if (!usedTriggers.has("/reading-path")) {
+      usedTriggers.add("/reading-path");
+      out.push({
+        id: "tool:reading_path",
+        kind: "tool",
+        trigger: "/reading-path",
+        label: "Prerequisite Reading Path Builder",
+        description:
+          "Build an ordered Level 1 → Level 2 → Level 3 foundational learning ladder, matching owned Zotero papers, 1-click OA PDF imports, and Research Canvas timeline export",
+        badge: "Path",
+        toolName: "reading_path",
+      });
+    }
+
     if (!usedTriggers.has("/pulse")) {
       usedTriggers.add("/pulse");
       out.push({

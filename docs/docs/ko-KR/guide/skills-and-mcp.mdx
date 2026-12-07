@@ -52,7 +52,7 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/sort-collections` | Sort Papers into Collections (컬렉션 분류) | 기존 Zotero 컬렉션 중 가장 적합한 위치를 근거와 함께 추천하고 배정 제안 |
 | `/tidy-up` | Audit & Clean Metadata/Tags (메타데이터/태그 감사 및 정리) | 누락된 DOI, 학회/저널, 초록, 지저분한 태그, 미분류 항목을 점검(`Extra`의 Better BibTeX `Citation Key:` / `tex.*` 줄은 보존) |
 
-### 연구 및 빠른 응답 (2종 + 11개 내장 도구 명령)
+### 연구 및 빠른 응답 (2종 + 17개 내장 도구 명령)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online (온라인 관련 연구 탐색) | 오픈 학술 DB에서 관련·기초 논문을 검색하고 Zotero와 중복 제거 후 원클릭 OA 가져오기 제공 |
@@ -68,9 +68,15 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/canvas` | 공간 리서치 캔버스 *(내장 도구 명령)* | 논문·실시간 PDF 인용·그림 크롭·KaTeX 메모·의미 화살표·AI 자동 클러스터링·Obsidian `.canvas` 호환 60fps 2D 화이트보드 열기([리서치 캔버스 가이드](./research-canvas)) |
 | `/deep-research` | 하이브리드 자율 딥 리서치 *(내장 도구 명령)* | Zotero 라이브러리·OpenAlex·arXiv를 아우르는 투명한 ‘계획 → 검색 → 종합’ 파이프라인으로 구조화된 문헌 조사·비교표·연구 제안 요약을 생성([딥 리서치 가이드](./deep-research)) |
 | `/bilingual-read` | 페이지 동기화 이중 언어 PDF 도우미 *(내장 도구 명령)* | AI 토큰 비용 0의 페이지 동기화 이중 언어 번역 워크스페이스를 열어 기하학 기반 문단 분할·KaTeX 수식 보호·문단 클릭 PDF 이동을 제공([이중 언어 읽기 가이드](./bilingual-read)) |
+| `/diff` | 시각적 논문 차이 비교 및 델타 리더 *(내장 도구 명령)* | 두 논문(기준 A vs. 대상 B)의 방법론, KaTeX 수식 변화, 공정 재실험 베이스라인, 정량적 성능 향상과 한계를 이중 `[A · p. N]` / `[B · p. M]` PDF 점프 칩과 함께 비교([논문 차이 비교 가이드](./paper-diff)) |
+| `/research-gaps` | 검증된 연구 격차 및 참신성 탐색기 *(내장 도구 명령)* | 2–30편의 논문에서 원문 한계를 추출하고 최신 논문 및 로컬 라이브러리 이웃과 교차 검증해 `검증된 미해결` vs. `부분 해결됨` vs. `이미 해결됨`으로 분류하며 가설 및 연구비 동기 초안을 작성([연구 격차 가이드](./research-gaps)) |
+| `/upgrade-preprints` | 프리프린트 → 정식 출판 업그레이드 감지기 *(내장 도구 명령)* | LLM 호출 없이 Crossref·OpenAlex·Semantic Scholar에서 1–50편의 arXiv/bioRxiv/medRxiv/SSRN 프리프린트를 조회해 중복 경고 및 단일 원자적 `미리보기 → 승인 → 적용` + 실행 취소 카드로 업그레이드([프리프린트 업그레이드 및 읽기 대기열 가이드](./library-hygiene)) |
+| `/reading-queue` | 스마트 읽기 대기열 *(내장 도구 명령)* | LLM 호출 없이 Tier 1 시맨틱 중심 적합도, 인용 속도, 최신성 및 로컬 PDF 예상 읽기 시간으로 읽지 않은 논문의 우선순위를 로컬에서 정렬([프리프린트 업그레이드 및 읽기 대기열 가이드](./library-hygiene)) |
+| `/guide-read` | 가이드 논문 스킴 및 자동 하이라이트 *(내장 도구 명령)* | 연구 페르소나에 맞춘 필독(`Must-Read`) vs. 스킴(`Skim`) 섹션 로드맵(검증된 `[p. N]` 점프 포함)을 생성하고 승인 카드 + 원자적 실행 취소로 5가지 색상별 PDF 하이라이트 적용([가이드 논문 스킴 가이드](./guided-read)) |
+| `/reading-path` | 선수 지식 읽기 경로 빌더 *(내장 도구 명령)* | 내 Zotero 라이브러리와 매칭된 위상 정렬 `Level 1 → Level 2 → Level 3` 기초 학습 사다리를 구축하고 인라인 Prism Brief, 원클릭 OA PDF 가져오기 및 리서치 캔버스 타임라인 내보내기 제공([선수 지식 읽기 경로 가이드](./reading-path)) |
 
 :::tip 간결한 `/` 선택기
-채팅 입력창이나 메시지 편집창에서 **`/`**를 입력하면 메뉴가 깔끔하게 유지되도록 **활성화된 스킬(Skills)과 외부 MCP 서버만** 표시됩니다. 내장 스튜디오·도구 명령(`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`, `/deep-research`, `/bilingual-read`)은 **`스튜디오 ▾`** 메뉴, 컨텍스트 막대 배지, **`⌘K` / `Ctrl+K`** 명령 팔레트, 라이브러리 우클릭 **`Prism Actions ▸`**, 또는 직접 입력으로 계속 실행할 수 있습니다.
+채팅 입력창이나 메시지 편집창에서 **`/`**를 입력하면 메뉴가 깔끔하게 유지되도록 **활성화된 스킬(Skills)과 외부 MCP 서버만** 표시됩니다. 내장 스튜디오·도구 명령(`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`, `/deep-research`, `/bilingual-read`, `/diff`, `/research-gaps`, `/upgrade-preprints`, `/reading-queue`, `/guide-read`, `/reading-path`)은 **`스튜디오 ▾`** 메뉴, 컨텍스트 막대 배지, **`⌘K` / `Ctrl+K`** 명령 팔레트, 라이브러리 우클릭 **`Prism Actions ▸`**, 또는 직접 입력으로 계속 실행할 수 있습니다.
 :::
 
 ## 2. 사용자 지정 `SKILL.md` 작성, 편집 및 백업
