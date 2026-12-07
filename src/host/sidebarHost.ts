@@ -82,6 +82,7 @@ import {
   lookupModelContextWindow,
   NATIVE_SERVER_TOOL_LABELS,
   resolveApiStyle,
+  isModelImageGenerationCapable,
   resolveEffectiveContextTokens,
   resolveModelCapabilities,
 } from "../core/providers/catalog";
@@ -115,7 +116,6 @@ import {
   generateImageWithProvider,
   ProviderRequestError,
   runChatWithTools,
-  streamChatCompletion,
   testProviderConnection,
   type FetchLike,
   type ProviderRuntime,
@@ -187,10 +187,13 @@ import {
   type ClarificationRequest,
   type CompactContextRequest,
   type ExtractionTableState,
+  type GeneratedFileOutput,
+  type GeneratedImageOutput,
   type HostToUiMessage,
   type LibraryCollectionOption,
   type LibraryContextAction,
   type LibraryContextActionsConfig,
+  type ToolActivityRecord,
   type ToolDefinition,
   type LlmChatMessage,
   type MentionCandidate,
@@ -1772,6 +1775,14 @@ export class SidebarHost {
       }
     }
     this.activeRequests.clear();
+    for (const controller of this.activeSideStreams.values()) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors on teardown
+      }
+    }
+    this.activeSideStreams.clear();
     this.activeStreams.clear();
     clearUploadedFileCache();
     void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
@@ -4665,11 +4676,7 @@ export class SidebarHost {
           break;
         }
         case "ui:cancelSideQuestion": {
-          const ctrl = this.activeSideStreams.get(data.requestId);
-          if (ctrl) {
-            ctrl.abort();
-            this.activeSideStreams.delete(data.requestId);
-          }
+          this.abortSideQuestionRequest(data.requestId);
           break;
         }
         case "ui:runXRayAnalysis": {
@@ -17669,11 +17676,35 @@ export class SidebarHost {
     await jumpToCitationAndHighlight(this.win, citation);
   }
 
+  private abortSideQuestionRequest(requestId: string): void {
+    const ctrl = this.activeSideStreams.get(requestId);
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {
+        // Ignore abort error
+      }
+      this.activeSideStreams.delete(requestId);
+    }
+    for (const [clarId, entry] of Array.from(this.pendingClarifications.entries())) {
+      if (entry.request.requestId === requestId) {
+        this.resolvePendingClarification(clarId, "cancelled", []);
+      }
+    }
+    for (const [propId, entry] of Array.from(this.pendingProposalApprovals.entries())) {
+      if (entry.requestId === requestId) {
+        this.resolvePendingProposalApproval(propId, null);
+      }
+    }
+  }
+
   /**
-   * Executes an isolated ephemeral Side Question stream (Epic 33: FR-33.3 & FR-33.4) anchored
-   * to a highlighted excerpt from an assistant reply. Never mutates `PaperChatStore`, enforces
-   * fail-closed Privacy Guardrails BEFORE any context leaves the device, and resolves clickable
-   * `[N]` PDF page-jump citations when active paper context is enabled.
+   * Executes an isolated ephemeral Side Question in full Prism Agent Mode (Epic 33 + Agent Mode)
+   * anchored to a highlighted excerpt from an assistant reply or Bilingual paragraph.
+   * Never mutates `PaperChatStore`, enforces fail-closed Privacy Guardrails BEFORE any context
+   * leaves the device, supports built-in Zotero read/write tools, external MCP servers, provider
+   * native tools (Web Search, Code Execution, Image Generation), inline Approval & Clarification
+   * Cards, reasoning traces, and clickable `[N]` PDF + `[↗]` web citations.
    */
   private async handleSendSideQuestion(
     replyWin: Window,
@@ -17703,8 +17734,40 @@ export class SidebarHost {
       ? materializeProfileWithModel(baseProfile, request.overrideModel)
       : baseProfile;
 
+    const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
+    const caps = resolveModelCapabilities(
+      profile.category,
+      apiStyle,
+      profile.model,
+      profile.reasoningEffortsOverride,
+      profile.baseUrl,
+      profile.capabilitiesOverride,
+      lookupModelContextWindow(profile.modelContextWindows, profile.model),
+    );
+    if (caps.isEmbeddingModel) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:sideQuestionError",
+        requestId,
+        error: `"${profile.name}" (${profile.model}) is an embedding model and cannot be used for chat. Select a chat model in the composer bar.`,
+      });
+      return;
+    }
+
+    const effectiveReasoningEffort =
+      request.reasoningEffort && caps.reasoningEfforts.includes(request.reasoningEffort)
+        ? request.reasoningEffort
+        : caps.reasoningEfforts.length > 0
+          ? caps.defaultReasoningEffort
+          : undefined;
+
     const targetItemKey = request.itemKey ?? activeContext.itemKey;
     const targetLibraryId = request.libraryID ?? activeContext.libraryID ?? undefined;
+    const pinnedContext: ReadingContextSnapshot = {
+      ...activeContext,
+      itemKey: targetItemKey,
+      ...(targetLibraryId !== undefined ? { libraryID: targetLibraryId } : {}),
+    };
 
     // FR-33.4: Fail-closed Privacy Guardrail BEFORE any evidence loading or cloud API call
     const privacyCheck = await evaluateChatPrivacyForProvider({
@@ -17747,14 +17810,59 @@ export class SidebarHost {
       return;
     }
 
-    const controller = new AbortController();
+    const controller = new this.win.AbortController();
     this.activeSideStreams.set(requestId, controller);
 
+    let lastStreamPhase: StreamStatusPhase | null = null;
+    const setSidePhase = (phase: StreamStatusPhase | null) => {
+      if (phase === lastStreamPhase || controller.signal.aborted) return;
+      lastStreamPhase = phase;
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:sideQuestionDelta",
+        requestId,
+        statusPhase: phase,
+      });
+    };
+
+    let accumulatedReasoningMs = 0;
+    let activeReasoningSegmentStartAt: number | null = null;
+    let isReasoningActive = false;
+    const markReasoningStart = () => {
+      setSidePhase(null);
+      if (!isReasoningActive) {
+        isReasoningActive = true;
+        if (activeReasoningSegmentStartAt === null) {
+          activeReasoningSegmentStartAt = Date.now();
+        }
+      }
+    };
+    const markReasoningEnd = () => {
+      if (activeReasoningSegmentStartAt !== null) {
+        accumulatedReasoningMs += Math.max(0, Date.now() - activeReasoningSegmentStartAt);
+        activeReasoningSegmentStartAt = null;
+      }
+      isReasoningActive = false;
+    };
+
+    let rawAccumulated = "";
+    let emittedVisibleLen = 0;
+    let sideReasoning = "";
+    let sideToolActivities: ToolActivityRecord[] = [];
+    let sideProposals: ApprovalProposal[] = [];
+    let sideClarifications: ClarificationRequest[] = [];
+    const sideImages: GeneratedImageOutput[] = [];
+    const sideFiles: GeneratedFileOutput[] = [];
+    const toolWebSources: import("../core/types").ProviderWebSource[] = [];
+
     try {
+      setSidePhase("preparing_context");
+
       // Gather lightweight active-paper evidence so Side Question answers can emit clickable `[N]` citations
-      let evidenceCatalog: EvidenceSource[] = [];
+      const evidenceCatalog: EvidenceSource[] = [];
       let evidenceContextText = "";
       let citationGroundingPrompt = "";
+      let initialCrossPaper = false;
       if (request.includeActivePaper && targetItemKey) {
         try {
           const bundle = await buildTurnEvidenceCatalog(this.win, {
@@ -17762,40 +17870,227 @@ export class SidebarHost {
             includeActivePaper: true,
             skipActivePaperPreprocess: false,
             maxContextTokens: 16_000,
-            context: {
-              ...activeContext,
-              itemKey: targetItemKey,
-              ...(targetLibraryId !== undefined ? { libraryID: targetLibraryId } : {}),
-            },
+            context: pinnedContext,
             attachedQuotes: [{ text: request.selectedText }],
             userQuery: `${request.selectedText.slice(0, 300)} ${request.question}`,
             providerBaseUrl: profile.baseUrl,
           });
-          evidenceCatalog = bundle.sources;
+          evidenceCatalog.push(...bundle.sources);
+          initialCrossPaper = bundle.crossPaper;
           if (bundle.sources.length > 0) {
             evidenceContextText = buildCitationGroundingPrompt(bundle.sources, {
               crossPaper: bundle.crossPaper,
-            });
-            const paperAuthors =
-              activeContext.authorsSummary && activeContext.year
-                ? `${activeContext.authorsSummary} ${activeContext.year}`
-                : (activeContext.authorsSummary ?? undefined);
-            citationGroundingPrompt = buildInlineCitationClosingPrompt({
-              crossPaper: bundle.crossPaper,
-              activePaper: targetItemKey
-                ? {
-                    itemKey: targetItemKey,
-                    attachmentKey: activeContext.attachmentKey ?? undefined,
-                    paperTitle: activeContext.title ?? undefined,
-                    authorYear: paperAuthors,
-                  }
-                : undefined,
             });
           }
         } catch (err) {
           logger.debug(`Side question evidence lookup skipped: ${formatZoteroError(err)}`);
         }
       }
+
+      const paperAuthorsYear =
+        activeContext.authorsSummary && activeContext.year
+          ? `${activeContext.authorsSummary} ${activeContext.year}`
+          : activeContext.authorsSummary;
+
+      if (request.includeActivePaper && targetItemKey) {
+        citationGroundingPrompt = buildInlineCitationClosingPrompt({
+          crossPaper: initialCrossPaper,
+          activePaper: {
+            itemKey: targetItemKey,
+            attachmentKey: activeContext.attachmentKey ?? undefined,
+            paperTitle: activeContext.title ?? undefined,
+            authorYear: paperAuthorsYear ?? undefined,
+          },
+        });
+      }
+
+      // Build compact hierarchical Zotero collection snapshot for library/import/filing agent actions
+      let collectionTreePrompt = "";
+      try {
+        const libIdForCols = targetLibraryId ?? Zotero.Libraries.userLibraryID;
+        const rawCols = (Zotero.Collections.getByLibrary(libIdForCols, true) ?? []).filter((c) =>
+          Boolean(c && !c.deleted),
+        );
+        const colById = new Map<number, Zotero.Collection>();
+        for (const c of rawCols) {
+          colById.set(c.id, c);
+        }
+        const collectionTree = buildCollectionPaths(
+          rawCols.map((c) => {
+            const parentCol = typeof c.parentID === "number" ? colById.get(c.parentID) : undefined;
+            const childIds = typeof c.getChildItems === "function" ? c.getChildItems(true) : [];
+            return {
+              id: c.id,
+              key: c.key,
+              name: c.name,
+              parentKey: parentCol?.key,
+              itemCount: Array.isArray(childIds) ? childIds.length : 0,
+            };
+          }),
+        );
+        if (collectionTree.length > 0) {
+          const cappedCols = collectionTree.slice(0, 40);
+          const colLines = cappedCols.map(
+            (c) => `- ${c.path} (key: ${c.key}, items: ${c.itemCount ?? 0})`,
+          );
+          if (collectionTree.length > cappedCols.length) {
+            colLines.push(`- … (${collectionTree.length - cappedCols.length} more collections; use \`list_library_taxonomy\` to view all)`);
+          }
+          collectionTreePrompt = `## Zotero Collections\n${colLines.join("\n")}`;
+        }
+      } catch {
+        // Non-fatal collection snapshot failure
+      }
+
+      // Epic 44: Inject fail-closed Collection Knowledge Hub memory when active collections exist
+      let collectionMemoryPrompt = "";
+      const activeCollectionKeys = Array.from(
+        new Set([
+          ...(activeContext.itemCollectionKeys ?? []),
+          ...(activeContext.collectionKey ? [activeContext.collectionKey] : []),
+        ]),
+      );
+      if (activeCollectionKeys.length > 0) {
+        try {
+          const memResult = await collectionMemoryManager.buildSafeCollectionMemoryPromptForChat({
+            activeCollectionKeys,
+            providerBaseUrl: profile.baseUrl,
+            libraryID: targetLibraryId,
+          });
+          if (memResult.promptBlock) {
+            collectionMemoryPrompt = memResult.promptBlock;
+          }
+        } catch (err) {
+          logger.debug(`Side question Collection Memory skipped (fail-closed): ${formatZoteroError(err)}`);
+        }
+      }
+
+      // Resolve external MCP tools (with on-demand discovery if explicitly invoked by `/server`)
+      const recentSideText = [
+        request.selectedText.slice(0, 400),
+        ...request.turns.slice(-4).map((tr) => tr.text),
+        request.question,
+      ].join("\n");
+      const initialMcpServers = mcpClientManager.listServers();
+      const mcpTriggers = buildMcpSlashCommandCandidates(initialMcpServers, new Set())
+        .filter((c) => c.serverId && !c.toolName)
+        .map((c) => ({ serverId: c.serverId!, trigger: c.trigger }));
+      const explicitSlash = extractExplicitSlashInvocations(
+        request.question,
+        [],
+        mcpClientManager.getEnabledToolDefinitions().map((td) => td.name),
+        mcpTriggers,
+      );
+      const requestedMcpServerIds = new Set<string>(explicitSlash.matchedMcpServerIds);
+      const serversToDiscover = Array.from(requestedMcpServerIds)
+        .map((id) => initialMcpServers.find((s) => s.id === id && s.enabled))
+        .filter((srv): srv is NonNullable<typeof srv> => Boolean(srv && srv.tools.length === 0));
+      if (serversToDiscover.length > 0) {
+        setSidePhase("discovering_mcp");
+        const discoveryResults = await Promise.all(
+          serversToDiscover.map(async (srv) => {
+            try {
+              const res = await mcpClientManager.testAndDiscoverServer(srv.id);
+              return Boolean(res.ok && res.toolCount > 0);
+            } catch {
+              return false;
+            }
+          }),
+        );
+        if (discoveryResults.some(Boolean)) {
+          void this.broadcastEcosystemState().catch(() => {});
+        }
+      }
+
+      const mcpToolSelection = selectMcpToolsForTurn({
+        servers: mcpClientManager.listServers(),
+        requestedServerIds: requestedMcpServerIds,
+        explicitToolNames: new Set<string>(explicitSlash.matchedToolNames),
+        conversationText: recentSideText,
+      });
+      const dynamicallyLoadedMcpTools: ToolDefinition[] = [];
+
+      // Provider native tools & built-in Zotero agent tools (matching main chat Agent Mode)
+      const enableNativeTools = this.getEnableProviderNativeTools();
+      const activeNativeTools =
+        enableNativeTools && profile.category !== "other" && caps.supportsTools
+          ? (caps.nativeServerTools ?? [])
+          : [];
+      const hasNativeWebSearchForTurn =
+        enableNativeTools &&
+        caps.supportsTools &&
+        (activeNativeTools.includes("web_search") || activeNativeTools.includes("google_search"));
+      const webSearchCfg = getWebSearchConfigSummary();
+
+      const filteredBuiltinTools = BUILTIN_ZOTERO_TOOLS.filter((toolDef) => {
+        if (!caps.supportsVision && toolDef.name === "view_paper_pages") {
+          return false;
+        }
+        if (webSearchCfg.provider === "none") {
+          if (toolDef.name === "web_search" || toolDef.name === "search_academic_papers") {
+            return false;
+          }
+        } else if (hasNativeWebSearchForTurn && webSearchCfg.provider === "free") {
+          if (toolDef.name === "web_search") {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      const availableTools: ToolDefinition[] = [
+        ...filteredBuiltinTools,
+        ...mcpToolSelection.eagerTools,
+        ...(mcpToolSelection.loaderTool ? [mcpToolSelection.loaderTool] : []),
+      ];
+
+      // Optional routed `generate_image` client tool (matching main chat)
+      let imageGenProfile: import("../core/types").ProviderProfile | null = null;
+      try {
+        const summaries = providerStore.listSummaries();
+        const routing = providerStore.getTaskRouting();
+        const modelsByProvider = this.getModelsByProviderRecord();
+        const imageGenResolved = resolveProviderForTask(
+          "image_generation",
+          summaries,
+          profile.id,
+          routing,
+          modelsByProvider,
+        );
+        const imageGenTarget =
+          imageGenResolved.profile &&
+          !imageGenResolved.profile.capabilities.isEmbeddingModel &&
+          (imageGenResolved.source === "routed" ||
+            isModelImageGenerationCapable(
+              imageGenResolved.profile.model,
+              imageGenResolved.profile.capabilities,
+            ))
+            ? imageGenResolved.profile
+            : null;
+        if (imageGenTarget) {
+          const baseImgProfile = providerStore.getProfile(imageGenTarget.id);
+          if (baseImgProfile) {
+            imageGenProfile = materializeProfileWithModel(baseImgProfile, imageGenTarget.model);
+          }
+        }
+      } catch {
+        imageGenProfile = null;
+      }
+
+      const usesSameOpenAiNativeImageGen =
+        enableNativeTools &&
+        activeNativeTools.includes("image_generation") &&
+        Boolean(imageGenProfile) &&
+        imageGenProfile!.id === profile.id &&
+        imageGenProfile!.model === profile.model;
+      const attachGenerateImageTool = Boolean(imageGenProfile) && !usesSameOpenAiNativeImageGen;
+      if (attachGenerateImageTool) {
+        availableTools.push(GENERATE_IMAGE_TOOL);
+      }
+      const initialDisabledNativeTools: NativeServerToolKind[] =
+        attachGenerateImageTool && activeNativeTools.includes("image_generation")
+          ? ["image_generation"]
+          : [];
 
       const persona = this.getResearchPersona();
       const targetLang = resolveTargetResponseLanguage(persona);
@@ -17804,10 +18099,8 @@ export class SidebarHost {
           ? `Respond in ${targetLang.promptLanguageName} unless the user explicitly asks for another language.`
           : "";
 
-      const paperAuthorsYear =
-        activeContext.authorsSummary && activeContext.year
-          ? `${activeContext.authorsSummary} ${activeContext.year}`
-          : activeContext.authorsSummary;
+      const enablePromptCaching = this.getEnablePromptCaching();
+      const allowToolsForTurn = caps.supportsTools;
 
       const messages = buildSideQuestionMessages({
         selectedText: request.selectedText,
@@ -17817,26 +18110,385 @@ export class SidebarHost {
         turns: request.turns,
         paperTitle: request.includeActivePaper ? activeContext.title : null,
         paperAuthorsYear: request.includeActivePaper ? paperAuthorsYear : null,
+        paperItemKey: request.includeActivePaper ? targetItemKey : null,
         evidenceContextText,
         citationGroundingPrompt,
         responseLanguageInstruction,
+        agentToolsEnabled: allowToolsForTurn,
+        activeNativeServerTools: activeNativeTools,
+        hasNativeWebSearch: hasNativeWebSearchForTurn,
+        externalWebSearchDisabled: !hasNativeWebSearchForTurn && webSearchCfg.provider === "none",
+        supportsVision: caps.supportsVision,
+        collectionTreePrompt,
+        collectionMemoryPrompt,
+        enablePromptCaching,
       });
 
-      let rawAccumulated = "";
-      let emittedVisibleLen = 0;
+      const runtime = this.getProviderRuntime();
 
-      const streamRes = await streamChatCompletion({
+      const result = await runChatWithTools({
         profile,
         apiKey,
         messages,
-        maxOutputTokens: 2048,
-        enablePromptCaching: this.getEnablePromptCaching(),
-        maxTransientRetries: 2,
+        reasoningEffort: effectiveReasoningEffort,
+        tools: allowToolsForTurn ? availableTools : undefined,
+        getExtraTools: allowToolsForTurn ? () => dynamicallyLoadedMcpTools : undefined,
+        enableNativeTools: enableNativeTools && caps.supportsTools,
+        initialDisabledNativeTools:
+          initialDisabledNativeTools.length > 0 ? initialDisabledNativeTools : undefined,
+        enablePromptCaching,
+        maxSteps: this.getMaxToolSteps(),
         signal: controller.signal,
-        runtime: this.getProviderRuntime(),
+        runtime,
+        executeTool: allowToolsForTurn
+          ? async (call) => {
+              if (call.name === LOAD_MCP_TOOLS_NAME) {
+                const rawServer = String(call.parsedArguments?.server_name ?? "").trim();
+                const rawQuery = String(call.parsedArguments?.query ?? "").trim();
+                const resolved = resolveDeferredMcpToolsToLoad({
+                  servers: mcpClientManager.listServers(),
+                  serverName: rawServer,
+                  query: rawQuery || undefined,
+                });
+                if (!resolved.matchedServer || resolved.tools.length === 0) {
+                  return {
+                    toolCallId: call.id,
+                    name: call.name,
+                    isError: true,
+                    content: JSON.stringify({
+                      ok: false,
+                      error: `No enabled MCP server matching "${rawServer}" with discovered tools.`,
+                      availableServers: mcpClientManager
+                        .listServers()
+                        .filter((s) => s.enabled && s.tools.length > 0)
+                        .map((s) => s.name),
+                    }),
+                  };
+                }
+                const existingNames = new Set([
+                  ...availableTools.map((tDef) => tDef.name),
+                  ...dynamicallyLoadedMcpTools.map((tDef) => tDef.name),
+                ]);
+                for (const tool of resolved.tools) {
+                  if (!existingNames.has(tool.name)) {
+                    dynamicallyLoadedMcpTools.push(tool);
+                    existingNames.add(tool.name);
+                  }
+                }
+                return {
+                  toolCallId: call.id,
+                  name: call.name,
+                  content: JSON.stringify({
+                    ok: true,
+                    server: resolved.matchedServer.name,
+                    loadedCount: resolved.tools.length,
+                    tools: resolved.tools.map((tDef) => ({
+                      name: tDef.name,
+                      description: tDef.description.slice(0, 160),
+                    })),
+                    note: "These MCP tools are now active and callable in your next step.",
+                  }),
+                };
+              }
+
+              const toolRes = await executeBuiltinZoteroTool(this.win, call, {
+                pinnedContext,
+                providerBaseUrl: profile.baseUrl,
+                agentApprovalPolicy: this.getAgentApprovalPolicy(),
+                onEvidenceDiscovered: (discovered) => {
+                  for (const src of discovered) {
+                    evidenceCatalog.push({
+                      ...src,
+                      sourceId: `S${evidenceCatalog.length + 1}`,
+                    });
+                  }
+                },
+                onProposalCreated: (proposal) => {
+                  setSidePhase(null);
+                  sideProposals = upsertProposalList(sideProposals, proposal);
+                  this.postToWindow(replyWin, {
+                    channel: BRIDGE_CHANNEL,
+                    type: "host:sideQuestionDelta",
+                    requestId,
+                    proposal,
+                  });
+                },
+                onAwaitProposalApproval: (proposal) => {
+                  setSidePhase(null);
+                  markReasoningEnd();
+                  if (controller.signal.aborted) {
+                    return Promise.resolve(null);
+                  }
+                  const existingLive = libraryMutationManager.getLatestProposal(proposal.id);
+                  if (
+                    existingLive &&
+                    (existingLive.status === "committed" || existingLive.status === "rejected")
+                  ) {
+                    sideProposals = upsertProposalList(sideProposals, existingLive);
+                    return Promise.resolve(existingLive);
+                  }
+                  return new Promise<ApprovalProposal | null>((resolve) => {
+                    const onAbort = () => {
+                      this.resolvePendingProposalApproval(proposal.id, null);
+                    };
+                    controller.signal.addEventListener("abort", onAbort, { once: true });
+                    this.pendingProposalApprovals.set(proposal.id, {
+                      requestId,
+                      proposalId: proposal.id,
+                      streamRun: null,
+                      resolve: (decided) => {
+                        controller.signal.removeEventListener("abort", onAbort);
+                        if (decided) {
+                          sideProposals = upsertProposalList(sideProposals, decided);
+                        }
+                        resolve(decided);
+                      },
+                    });
+                  });
+                },
+                onRequestClarification: ({ title, questions }) => {
+                  setSidePhase(null);
+                  markReasoningEnd();
+                  const clarId = `clarify-${createUuid().slice(0, 12)}`;
+                  const now = Date.now();
+                  const clarification: ClarificationRequest = {
+                    id: clarId,
+                    requestId,
+                    title,
+                    questions,
+                    status: "pending",
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  sideClarifications = upsertClarificationList(sideClarifications, clarification);
+                  this.postToWindow(replyWin, {
+                    channel: BRIDGE_CHANNEL,
+                    type: "host:sideQuestionDelta",
+                    requestId,
+                    clarification,
+                  });
+
+                  if (controller.signal.aborted) {
+                    const cancelled: ClarificationRequest = {
+                      ...clarification,
+                      status: "cancelled",
+                      updatedAt: Date.now(),
+                    };
+                    sideClarifications = upsertClarificationList(sideClarifications, cancelled);
+                    this.postToWindow(replyWin, {
+                      channel: BRIDGE_CHANNEL,
+                      type: "host:clarificationUpdated",
+                      clarification: cancelled,
+                    });
+                    return Promise.resolve({
+                      id: clarId,
+                      status: "cancelled" as const,
+                      answers: [],
+                    });
+                  }
+
+                  return new Promise((resolve) => {
+                    const onAbort = () => {
+                      this.resolvePendingClarification(clarId, "cancelled", []);
+                    };
+                    controller.signal.addEventListener("abort", onAbort, { once: true });
+                    this.pendingClarifications.set(clarId, {
+                      request: clarification,
+                      replyWin,
+                      streamRun: null,
+                      resolve: (res) => {
+                        controller.signal.removeEventListener("abort", onAbort);
+                        const settled: ClarificationRequest = {
+                          ...clarification,
+                          status: res.status,
+                          answers: res.answers.length > 0 ? res.answers : undefined,
+                          updatedAt: Date.now(),
+                        };
+                        sideClarifications = upsertClarificationList(sideClarifications, settled);
+                        resolve(res);
+                      },
+                    });
+                  });
+                },
+                onLibraryMutated: () => {
+                  this.pushContext(false);
+                },
+                onGenerateImage: imageGenProfile
+                  ? async ({ prompt, aspectRatio, caption }) => {
+                      try {
+                        const imgPrivacy = await evaluateChatPrivacyForProvider({
+                          profile: imageGenProfile!,
+                          scope: request.scope,
+                          includeActivePaper: request.includeActivePaper,
+                          activeContextSource: activeContext.source,
+                          activeItemKey: targetItemKey,
+                          activeAttachmentKey: activeContext.attachmentKey,
+                          activeCollectionKey: activeContext.collectionKey,
+                          attachedQuotes: [{ text: request.selectedText }],
+                          libraryID: targetLibraryId,
+                        });
+                        if (!imgPrivacy.decision.allowed) {
+                          return {
+                            ok: false,
+                            error:
+                              "Blocked by Local-Only Privacy Guardrail: protected Zotero items cannot be sent to a cloud Image Generation model.",
+                          };
+                        }
+                        const imgApiKey = providerStore.resolveApiKey(imageGenProfile!.id);
+                        if (imageGenProfile!.apiKeyRequired !== false && !imgApiKey) {
+                          return {
+                            ok: false,
+                            error: t(this.getResolvedUiLocale(), "host.noApiKeyError", {
+                              name: imageGenProfile!.name,
+                            }),
+                          };
+                        }
+                        const imgRes = await generateImageWithProvider({
+                          profile: imageGenProfile!,
+                          apiKey: imgApiKey,
+                          prompt,
+                          aspectRatio,
+                          caption,
+                          signal: controller.signal,
+                          fetchImpl: this.getNonStreamingFetch(),
+                          runtime: this.getProviderRuntime(),
+                        });
+                        for (const rawImage of imgRes.images) {
+                          const image: GeneratedImageOutput = {
+                            ...rawImage,
+                            assetId: rawImage.assetId || `img-${createUuid().slice(0, 12)}`,
+                            caption: caption?.trim() || rawImage.caption,
+                            provider: imageGenProfile!.name,
+                            model: imageGenProfile!.model,
+                          };
+                          sideImages.push(image);
+                          this.postToWindow(replyWin, {
+                            channel: BRIDGE_CHANNEL,
+                            type: "host:sideQuestionDelta",
+                            requestId,
+                            image,
+                          });
+                        }
+                        return {
+                          ok: true,
+                          provider: imageGenProfile!.name,
+                          model: imageGenProfile!.model,
+                          imageCount: imgRes.images.length,
+                          revisedPrompt: imgRes.revisedPrompt,
+                          text: imgRes.text,
+                        };
+                      } catch (imgErr) {
+                        return {
+                          ok: false,
+                          error: redactSecrets(
+                            imgErr instanceof Error ? imgErr.message : String(imgErr),
+                          ),
+                        };
+                      }
+                    }
+                  : undefined,
+              });
+
+              if (
+                !toolRes.isError &&
+                (call.name === "web_search" ||
+                  call.name === "search_academic_papers" ||
+                  call.name === "fetch_web_url")
+              ) {
+                try {
+                  const parsedOut = JSON.parse(toolRes.content) as {
+                    hits?: Array<{ title?: string; url?: string }>;
+                    papers?: Array<{ title?: string; url?: string; openAccessPdfUrl?: string }>;
+                    url?: string;
+                    title?: string;
+                  };
+                  const candidates = [
+                    ...(Array.isArray(parsedOut.hits) ? parsedOut.hits : []),
+                    ...(Array.isArray(parsedOut.papers) ? parsedOut.papers : []),
+                    ...(typeof parsedOut.url === "string"
+                      ? [{ url: parsedOut.url, title: parsedOut.title }]
+                      : []),
+                  ];
+                  for (const c of candidates) {
+                    const u = typeof c.url === "string" ? c.url.trim() : "";
+                    if (!/^https?:\/\//i.test(u)) continue;
+                    const tStr =
+                      typeof c.title === "string" && c.title.trim() ? c.title.trim() : u;
+                    toolWebSources.push({ url: u, title: tStr });
+                  }
+                } catch {
+                  // Non-fatal web source harvest error
+                }
+              }
+
+              return toolRes;
+            }
+          : undefined,
         callbacks: {
+          onStreamPhase: (phase) => {
+            if (phase === "preparing_tools" || phase === "connecting_model") {
+              markReasoningEnd();
+            }
+            setSidePhase(phase);
+          },
+          onAttemptReset: (committedReasoning, reset) => {
+            markReasoningEnd();
+            sideReasoning = committedReasoning;
+            const removeIds =
+              reset?.removeToolActivityIds && reset.removeToolActivityIds.length > 0
+                ? reset.removeToolActivityIds
+                : undefined;
+            if (removeIds) {
+              const removeSet = new Set(removeIds);
+              sideToolActivities = sideToolActivities
+                .filter((act) => !removeSet.has(act.id))
+                .map((act) => (act.status === "running" ? { ...act, status: "done" } : act));
+            }
+            lastStreamPhase = "connecting_model";
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              resetReasoning: committedReasoning,
+              ...(removeIds ? { removeToolActivityIds: removeIds } : {}),
+              statusPhase: "connecting_model",
+            });
+          },
+          onReasoningStart: () => {
+            if (controller.signal.aborted) return;
+            markReasoningStart();
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              reasoningStarted: true,
+            });
+          },
+          onReasoningEnd: () => {
+            if (controller.signal.aborted) return;
+            markReasoningEnd();
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              reasoningEnded: true,
+            });
+          },
+          onReasoningDelta: (reasoningDelta) => {
+            if (!reasoningDelta || controller.signal.aborted) return;
+            markReasoningStart();
+            sideReasoning += reasoningDelta;
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              reasoningDelta,
+            });
+          },
           onTextDelta: (delta) => {
             if (!delta || controller.signal.aborted) return;
+            setSidePhase(null);
+            markReasoningEnd();
             rawAccumulated += delta;
             const visibleNow = stripStreamingCitationsBlock(rawAccumulated);
             if (visibleNow.length > emittedVisibleLen) {
@@ -17850,12 +18502,120 @@ export class SidebarHost {
               });
             }
           },
+          onImageOutput: (rawImage) => {
+            if (controller.signal.aborted) return;
+            const image: GeneratedImageOutput = {
+              ...rawImage,
+              assetId: rawImage.assetId || `img-${createUuid().slice(0, 12)}`,
+              provider: rawImage.provider ?? profile.name,
+              model: rawImage.model ?? profile.model,
+            };
+            sideImages.push(image);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              image,
+            });
+          },
+          onFileOutput: (rawFile) => {
+            if (controller.signal.aborted) return;
+            const file: GeneratedFileOutput = {
+              ...rawFile,
+              assetId: rawFile.assetId || `file-${createUuid().slice(0, 12)}`,
+              provider: rawFile.provider ?? profile.name,
+              model: rawFile.model ?? profile.model,
+            };
+            sideFiles.push(file);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              file,
+            });
+          },
+          onServerToolActivity: (toolActivity) => {
+            if (controller.signal.aborted) return;
+            if (toolActivity.status === "running") {
+              setSidePhase(null);
+              markReasoningEnd();
+            }
+            sideToolActivities = upsertToolActivity(sideToolActivities, toolActivity);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              toolActivity,
+            });
+          },
+          onToolStart: (call) => {
+            if (controller.signal.aborted) return;
+            setSidePhase(null);
+            markReasoningEnd();
+            const act: ToolActivityRecord = {
+              id: call.id,
+              name: call.name,
+              status: "running",
+              ...(call.name === "generate_image" && imageGenProfile
+                ? { summary: `${imageGenProfile.name} · ${imageGenProfile.model}` }
+                : {}),
+            };
+            sideToolActivities = upsertToolActivity(sideToolActivities, act);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              toolActivity: act,
+            });
+          },
+          onToolDone: (call, toolResult) => {
+            if (controller.signal.aborted) return;
+            const act: ToolActivityRecord = {
+              id: call.id,
+              name: call.name,
+              status: toolResult.isError ? "error" : "done",
+              ...(call.name === "generate_image" && imageGenProfile
+                ? { summary: `${imageGenProfile.name} · ${imageGenProfile.model}` }
+                : {}),
+              ...(toolResult.oauthReconnect ? { oauthReconnect: toolResult.oauthReconnect } : {}),
+            };
+            sideToolActivities = upsertToolActivity(sideToolActivities, act);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              toolActivity: act,
+            });
+          },
+          onToolFallback: (reason) => {
+            if (controller.signal.aborted) return;
+            logger.debug(`Side Question tool schema rejected by ${profile.name}; retrying without tools: ${reason}`);
+            const act: ToolActivityRecord = {
+              id: `tool-fallback-${requestId}`,
+              name: "tools unavailable (fallback)",
+              status: "error",
+              summary: reason,
+            };
+            sideToolActivities = upsertToolActivity(sideToolActivities, act);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:sideQuestionDelta",
+              requestId,
+              toolActivity: act,
+            });
+          },
         },
       });
 
-      const finalRaw = streamRes.text || rawAccumulated;
+      markReasoningEnd();
+
+      const uniqueEvidenceItemKeys = new Set(
+        evidenceCatalog.map((s) => s.itemKey).filter(Boolean),
+      );
+      const isCrossPaper = initialCrossPaper || uniqueEvidenceItemKeys.size > 1;
+      const finalRaw = result.text || rawAccumulated;
       const { cleanMarkdown, citations } = extractStructuredCitations(finalRaw, evidenceCatalog, {
-        crossPaper: false,
+        crossPaper: isCrossPaper,
         defaultActivePaper: targetItemKey
           ? {
               itemKey: targetItemKey,
@@ -17866,30 +18626,198 @@ export class SidebarHost {
           : undefined,
       });
 
-      if (streamRes.usage) {
+      // Enrich any citations missing verbatim quotes from local PDF pages
+      const genericQuoteRe = /^Cited passage on page \d+\.?$/i;
+      const citationsNeedingQuotes = result.aborted
+        ? []
+        : citations.filter(
+            (c) => (!c.quoteSnippet || genericQuoteRe.test(c.quoteSnippet.trim())) && c.itemKey,
+          );
+      if (citationsNeedingQuotes.length > 0 && typeof Zotero !== "undefined") {
+        try {
+          const pagesByItem = new Map<string, Set<number>>();
+          const needsFullScanByItem = new Set<string>();
+          for (const cit of citationsNeedingQuotes) {
+            if (!cit.quoteSnippet.trim()) {
+              needsFullScanByItem.add(cit.itemKey);
+            }
+            let pageSet = pagesByItem.get(cit.itemKey);
+            if (!pageSet) {
+              pageSet = new Set<number>();
+              pagesByItem.set(cit.itemKey, pageSet);
+            }
+            pageSet.add(cit.pageNumber);
+          }
+          const targetLib = targetLibraryId ?? Zotero.Libraries.userLibraryID;
+          for (const [itemKey, pageSet] of pagesByItem.entries()) {
+            const zItem = await Zotero.Items.getByLibraryAndKeyAsync(targetLib, itemKey);
+            if (!zItem || zItem.deleted) continue;
+            const requested = needsFullScanByItem.has(itemKey)
+              ? undefined
+              : Array.from(pageSet).slice(0, 12);
+            const bundle = await extractPaperBundle(
+              this.win,
+              zItem,
+              requested?.[0] ?? null,
+              requested,
+              { skipPdf2Md: true, maxPages: 18 },
+            );
+            const pageMap = new Map(bundle.pages.map((p) => [p.pageNumber, p.text]));
+            for (const cit of citationsNeedingQuotes) {
+              if (cit.itemKey !== itemKey) continue;
+              const markerPos = cleanMarkdown.indexOf(`[${cit.id}]`);
+              const claimHint =
+                markerPos >= 0
+                  ? cleanMarkdown.slice(Math.max(0, markerPos - 200), markerPos)
+                  : cleanMarkdown.slice(0, 200);
+              if (!cit.quoteSnippet.trim() && bundle.pages.length > 0) {
+                const bestMatch = findBestPageMatchInBundle(bundle.pages, claimHint);
+                if (bestMatch) {
+                  cit.pageNumber = bestMatch.pageNumber;
+                  cit.pageIndex = Math.max(0, bestMatch.pageNumber - 1);
+                  if (bestMatch.quoteSnippet) cit.quoteSnippet = bestMatch.quoteSnippet;
+                }
+              }
+              if (!cit.quoteSnippet.trim() || genericQuoteRe.test(cit.quoteSnippet.trim())) {
+                const pageText = pageMap.get(cit.pageNumber);
+                if (pageText) {
+                  const bestSentence = pickBestSentenceFromExcerpt(pageText, claimHint);
+                  if (bestSentence) cit.quoteSnippet = bestSentence;
+                }
+              }
+              if (!cit.quoteSnippet.trim()) {
+                cit.quoteSnippet = `Cited passage on page ${cit.pageNumber}.`;
+              }
+              if (!cit.authorYear && bundle.authorYear) cit.authorYear = bundle.authorYear;
+              if (!cit.paperTitle && bundle.paperTitle) cit.paperTitle = bundle.paperTitle;
+            }
+          }
+        } catch {
+          // Non-fatal quote enrichment failure
+        }
+      }
+      for (const cit of citations) {
+        if (!cit.quoteSnippet || !cit.quoteSnippet.trim()) {
+          cit.quoteSnippet = `Cited passage on page ${cit.pageNumber}.`;
+        }
+      }
+
+      // Inject compact inline web-source chips (`[↗](url)`) & single-line Sources footer
+      let finalMarkdown = cleanMarkdown || stripStreamingCitationsBlock(finalRaw);
+      const combinedWebSources = [...(result.webSources ?? []), ...toolWebSources];
+      if (combinedWebSources.length > 0) {
+        const dedupedSources = deduplicateWebSources(combinedWebSources);
+        const citedSources = dedupedSources.filter((src) => src.cited);
+        const preferredSources = citedSources.length > 0 ? citedSources : dedupedSources;
+        const originalLinkedCanonicalUrls = new Set(
+          extractHttpUrlsFromText(finalMarkdown).map((url) => canonicalizeWebSourceUrl(url)),
+        );
+        const compactInlineCanonicalUrls = extractCompactInlineSourceUrls(finalMarkdown);
+        const inlineInjected = injectInlineWebSourceMarkers(
+          finalMarkdown,
+          preferredSources,
+          result.webGroundingSpans,
+        );
+        finalMarkdown = inlineInjected.markdown;
+
+        const hasSourcesSection =
+          /(?:^|\n)(?:#{1,6}\s+|\*\*)?(?:web\s+sources?|sources?|references?|参考来源|參考來源|来源|來源|出典|출처)(?:\*\*)?\s*[:：]?(?:\*\*)?(?:\s*$|\s*\[)/im.test(
+            finalMarkdown,
+          );
+        const footerCandidates = (
+          result.webSources && result.webSources.length > 0
+            ? preferredSources
+            : preferredSources.filter((src) => {
+                const canon = canonicalizeWebSourceUrl(src.url);
+                return (
+                  inlineInjected.injectedUrls.has(canon) || compactInlineCanonicalUrls.has(canon)
+                );
+              })
+        )
+          .filter((src) => {
+            const canon = canonicalizeWebSourceUrl(src.url);
+            return (
+              inlineInjected.injectedUrls.has(canon) ||
+              compactInlineCanonicalUrls.has(canon) ||
+              (!originalLinkedCanonicalUrls.has(canon) && !cleanMarkdown.includes(src.url))
+            );
+          })
+          .slice(0, 8);
+        if (!hasSourcesSection && footerCandidates.length > 0) {
+          const sourceLines = footerCandidates.map((src) => {
+            const cleaned = src.title
+              .replace(/\s+/g, " ")
+              .replace(/[[\]()]/g, "")
+              .trim();
+            const safeTitle =
+              cleaned.length > 180 ? `${cleaned.slice(0, 177).trimEnd()}…` : cleaned || src.url;
+            return `- [${safeTitle}](${src.url})`;
+          });
+          const sourcesBlock = `**Sources:**\n${sourceLines.join("\n")}`;
+          finalMarkdown = finalMarkdown.trim()
+            ? `${finalMarkdown.trimEnd()}\n\n---\n${sourcesBlock}`
+            : sourcesBlock;
+        }
+      }
+
+      if (result.usage) {
         void usageLedgerManager.recordUsage({
           profile,
-          usage: streamRes.usage,
+          usage: result.usage,
           kind: "chat",
         });
       }
+
+      const wasAborted = Boolean(result.aborted || controller.signal.aborted);
+      const finalizedToolActivities = sideToolActivities.map((act) =>
+        act.status === "running"
+          ? { ...act, status: (wasAborted ? "error" : "done") as "error" | "done" }
+          : act,
+      );
+      const finalReasoning = (result.reasoning || sideReasoning).trim() || undefined;
 
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:sideQuestionDone",
         requestId,
-        finalText: cleanMarkdown || stripStreamingCitationsBlock(finalRaw),
+        finalText: finalMarkdown,
+        ...(finalReasoning ? { reasoning: finalReasoning } : {}),
+        ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+        ...(accumulatedReasoningMs > 0 ? { reasoningDurationMs: accumulatedReasoningMs } : {}),
+        ...(finalizedToolActivities.length > 0
+          ? { toolActivities: finalizedToolActivities }
+          : {}),
+        ...(sideProposals.length > 0 ? { proposals: sideProposals } : {}),
+        ...(sideClarifications.length > 0 ? { clarifications: sideClarifications } : {}),
+        ...(sideImages.length > 0 ? { ephemeralImages: sideImages } : {}),
+        ...(sideFiles.length > 0 ? { ephemeralFiles: sideFiles } : {}),
         citations: citations.length > 0 ? citations : undefined,
         model: profile.model,
-        aborted: streamRes.aborted || controller.signal.aborted,
+        ...(result.usage ? { usage: result.usage } : {}),
+        aborted: wasAborted,
       });
     } catch (err) {
+      markReasoningEnd();
       if (controller.signal.aborted) {
+        const finalizedToolActivities = sideToolActivities.map((act) =>
+          act.status === "running" ? { ...act, status: "error" as const } : act,
+        );
         this.postToWindow(replyWin, {
           channel: BRIDGE_CHANNEL,
           type: "host:sideQuestionDone",
           requestId,
-          finalText: "",
+          finalText: stripStreamingCitationsBlock(rawAccumulated),
+          ...(sideReasoning.trim() ? { reasoning: sideReasoning.trim() } : {}),
+          ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
+          ...(accumulatedReasoningMs > 0 ? { reasoningDurationMs: accumulatedReasoningMs } : {}),
+          ...(finalizedToolActivities.length > 0
+            ? { toolActivities: finalizedToolActivities }
+            : {}),
+          ...(sideProposals.length > 0 ? { proposals: sideProposals } : {}),
+          ...(sideClarifications.length > 0 ? { clarifications: sideClarifications } : {}),
+          ...(sideImages.length > 0 ? { ephemeralImages: sideImages } : {}),
+          ...(sideFiles.length > 0 ? { ephemeralFiles: sideFiles } : {}),
+          model: profile.model,
           aborted: true,
         });
         return;
@@ -17903,6 +18831,16 @@ export class SidebarHost {
       });
     } finally {
       this.activeSideStreams.delete(requestId);
+      for (const [clarId, entry] of Array.from(this.pendingClarifications.entries())) {
+        if (entry.request.requestId === requestId) {
+          this.resolvePendingClarification(clarId, "cancelled", []);
+        }
+      }
+      for (const [propId, entry] of Array.from(this.pendingProposalApprovals.entries())) {
+        if (entry.requestId === requestId) {
+          this.resolvePendingProposalApproval(propId, null);
+        }
+      }
     }
   }
 

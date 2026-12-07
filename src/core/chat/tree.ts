@@ -36,6 +36,8 @@ import type {
   ContentPart,
   ContradictionRadarReport,
   DeepResearchReport,
+  GeneratedFileOutput,
+  GeneratedImageOutput,
   LlmChatMessage,
   MathTableAuditReport,
   MentionKind,
@@ -372,6 +374,7 @@ export interface AppendNodeInput {
   compactedTokensAfter?: number;
   reasoning?: string;
   reasoningEffort?: ReasoningEffort;
+  reasoningDurationMs?: number;
   model?: string;
   usage?: TokenUsage;
   citations?: CitationAnchor[];
@@ -379,6 +382,10 @@ export interface AppendNodeInput {
   attachedMentions?: AttachedMentionContext[];
   attachedCommands?: AttachedSlashCommand[];
   toolActivities?: ToolActivityRecord[];
+  proposals?: ApprovalProposal[];
+  clarifications?: ClarificationRequest[];
+  ephemeralImages?: GeneratedImageOutput[];
+  ephemeralFiles?: GeneratedFileOutput[];
   contradictionRadar?: ContradictionRadarReport;
   mathAudit?: MathTableAuditReport;
   toyRepro?: ToyReproNotebookPayload;
@@ -415,6 +422,9 @@ export function appendNode(
     compactedTokensAfter: input.compactedTokensAfter,
     reasoning: input.reasoning,
     reasoningEffort: input.reasoningEffort,
+    ...(typeof input.reasoningDurationMs === "number"
+      ? { reasoningDurationMs: input.reasoningDurationMs }
+      : {}),
     model: input.model,
     usage: input.usage,
     citations: input.citations,
@@ -422,6 +432,16 @@ export function appendNode(
     attachedMentions: input.attachedMentions,
     attachedCommands: input.attachedCommands,
     toolActivities: input.toolActivities,
+    ...(input.proposals && input.proposals.length > 0 ? { proposals: input.proposals } : {}),
+    ...(input.clarifications && input.clarifications.length > 0
+      ? { clarifications: input.clarifications }
+      : {}),
+    ...(input.ephemeralImages && input.ephemeralImages.length > 0
+      ? { ephemeralImages: input.ephemeralImages }
+      : {}),
+    ...(input.ephemeralFiles && input.ephemeralFiles.length > 0
+      ? { ephemeralFiles: input.ephemeralFiles }
+      : {}),
     ...(input.contradictionRadar ? { contradictionRadar: input.contradictionRadar } : {}),
     ...(input.mathAudit ? { mathAudit: input.mathAudit } : {}),
     ...(input.toyRepro ? { toyRepro: input.toyRepro } : {}),

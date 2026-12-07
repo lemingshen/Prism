@@ -14,12 +14,21 @@
  */
 
 import type {
+  ApprovalProposal,
   AttachedContextItem,
   AttachedQuoteItem,
   CitationAnchor,
+  ClarificationRequest,
+  GeneratedFileOutput,
+  GeneratedImageOutput,
   LlmChatMessage,
+  NativeServerToolKind,
+  ReasoningEffort,
   SideQuestionExchangeTurn,
+  TokenUsage,
+  ToolActivityRecord,
 } from "./types";
+import { NATIVE_SERVER_TOOL_LABELS } from "./providers/catalog";
 import { createUuid, estimateTokens } from "./uiHelpers";
 
 export const MAX_SELECTION_EXCERPT_CHARS = 2400;
@@ -356,6 +365,8 @@ export function extractBoundedParentWindow(
 /**
  * Constructs bounded, deterministic `LlmChatMessage[]` for an isolated ephemeral Side Question
  * or quick intuitive Explain exchange (`FR-33.3`) without mutating main conversation history.
+ * Supports full Prism Agent Mode when `agentToolsEnabled` is true (Zotero PDF/library read & write
+ * tools, Approval Cards, Clarification Cards, Code Execution, web/academic search, and MCP tools).
  */
 export function buildSideQuestionMessages(input: {
   selectedText: string;
@@ -365,9 +376,18 @@ export function buildSideQuestionMessages(input: {
   turns?: Array<{ role: "user" | "assistant"; text: string }>;
   paperTitle?: string | null;
   paperAuthorsYear?: string | null;
+  paperItemKey?: string | null;
   citationGroundingPrompt?: string;
   evidenceContextText?: string;
   responseLanguageInstruction?: string;
+  agentToolsEnabled?: boolean;
+  activeNativeServerTools?: NativeServerToolKind[];
+  hasNativeWebSearch?: boolean;
+  externalWebSearchDisabled?: boolean;
+  supportsVision?: boolean;
+  collectionTreePrompt?: string;
+  collectionMemoryPrompt?: string;
+  enablePromptCaching?: boolean;
 }): LlmChatMessage[] {
   const excerpt = normalizeSelectionExcerpt(input.selectedText, MAX_SELECTION_EXCERPT_CHARS);
   const parentWindow = extractBoundedParentWindow(
@@ -377,6 +397,7 @@ export function buildSideQuestionMessages(input: {
   );
   const cleanQuestion = input.question.trim();
   const isExplainMode = input.mode === "explain";
+  const agentToolsEnabled = Boolean(input.agentToolsEnabled);
 
   const systemLines: string[] = isExplainMode
     ? [
@@ -389,12 +410,43 @@ export function buildSideQuestionMessages(input: {
         "- If paper evidence is provided below and you reference specific facts from the paper, include inline numbered citations (`[1]`, `[2]`, …) matching the citation instructions so the user can jump straight to the PDF.",
       ]
     : [
-        "You are Prism answering a quick, focused **Side Question** anchored to a specific excerpt the researcher highlighted from your earlier assistant reply.",
+        "You are Prism operating in an isolated **Side Question** agent thread anchored to a specific excerpt the researcher highlighted from your earlier assistant reply.",
         "Guidelines:",
-        "- Be concise, clear, and directly focused on the highlighted excerpt and the user's side question (avoid repeating the entire parent reply).",
+        "- Stay focused, clear, and directly anchored to the highlighted excerpt and the user's side question (avoid repeating the entire parent reply).",
         "- Use clean Markdown and KaTeX LaTeX (`$...$` / `$$...$$`) for equations when helpful.",
-        "- If paper evidence is provided below and you reference specific facts from the paper, include inline numbered citations (`[1]`, `[2]`, …) matching the citation instructions so the user can jump straight to the PDF.",
+        "- If paper evidence is provided below (or retrieved via tools) and you reference specific facts from Zotero papers, include inline numbered citations (`[1]`, `[2]`, …) matching the citation instructions so the user can jump straight to the PDF.",
       ];
+
+  if (agentToolsEnabled) {
+    const visionToolNote = input.supportsVision
+      ? "`read_paper_pages`, `view_paper_pages` (inspect figures/tables/equations visually), "
+      : "`read_paper_pages`, ";
+    systemLines.push(
+      "",
+      "## Agent Mode Capabilities (Isolated Side Thread)",
+      "- You have full Prism agent capabilities inside this side thread without cluttering the user's main chat history. Answer directly if the excerpt and provided evidence already suffice; proactively invoke tools whenever deeper PDF inspection, library search, web/academic lookup, calculation/plotting, or Zotero action improves accuracy or fulfills the user's request.",
+      `- **Paper & Zotero Library Tools:** ${visionToolNote}\`get_active_paper_metadata\`, \`get_paper_annotations\`, \`search_annotations\`, \`search_library_metadata\`, \`semantic_search_library\`, \`search_library_fulltext\`, \`get_paper_notes\`, \`read_note_content\`, and \`list_library_taxonomy\`.`,
+      "- **Zotero Actions & External MCP (Discover → Clarify → Act):** You can highlight PDF passages (`propose_pdf_annotations`), create/edit notes (`create_note`, `edit_note`), organize tags/collections/metadata (`manage_tags`, `assign_collections`, `update_metadata`), import external papers (`propose_import_paper`), and call enabled external MCP tools (`load_mcp_tools` when deferred). Inspect real context before writing; use `ask_user_questions` only when meaningful write/action parameters are unspecified (never stall pure reading or explanation questions with unnecessary clarification); after any Approval Card or clarification settles, continue automatically in the same turn.",
+      "- **Charts, Code Execution & Inline Web Citations:** Emit fenced ```chart JSON, ```mermaid, ```dot, or self-contained ```svg blocks for quick visuals, or invoke Code Execution / Code Interpreter (when available) to verify derivations, compute statistics, generate matplotlib plots, or export files (`$OUTPUT_DIR` / `/mnt/data/`). Whenever a claim comes from external web/academic search, mark that sentence inline with `[↗](exact_url \"Short Title\")` (avoid `|` in titles).",
+    );
+
+    if (input.activeNativeServerTools && input.activeNativeServerTools.length > 0) {
+      const labels = input.activeNativeServerTools
+        .map((k) => NATIVE_SERVER_TOOL_LABELS[k] ?? k)
+        .join(", ");
+      systemLines.push(`- **Provider Native Tools Enabled:** ${labels}.`);
+    }
+    if (!input.hasNativeWebSearch && !input.externalWebSearchDisabled) {
+      systemLines.push(
+        "- **External Search Tools Enabled:** `web_search`, `search_academic_papers`, and `fetch_web_url`.",
+      );
+    } else if (input.externalWebSearchDisabled) {
+      systemLines.push(
+        "- **External Web Search:** Disabled in Prism Settings (you can still read a user-pasted URL via `fetch_web_url`).",
+      );
+    }
+  }
+
   if (input.responseLanguageInstruction?.trim()) {
     systemLines.push(input.responseLanguageInstruction.trim());
   } else if (isExplainMode) {
@@ -402,11 +454,18 @@ export function buildSideQuestionMessages(input: {
       "Match the language of the highlighted assistant reply and user request unless asked otherwise.",
     );
   }
+  if (input.collectionMemoryPrompt?.trim()) {
+    systemLines.push("", input.collectionMemoryPrompt.trim());
+  }
   if (input.paperTitle?.trim()) {
     const meta = input.paperAuthorsYear?.trim()
       ? `${input.paperTitle.trim()} (${input.paperAuthorsYear.trim()})`
       : input.paperTitle.trim();
-    systemLines.push("", `Active paper: ${meta}`);
+    const keySuffix = input.paperItemKey?.trim() ? ` [itemKey: ${input.paperItemKey.trim()}]` : "";
+    systemLines.push("", `Active paper: ${meta}${keySuffix}`);
+  }
+  if (input.collectionTreePrompt?.trim()) {
+    systemLines.push("", input.collectionTreePrompt.trim());
   }
   if (excerpt) {
     systemLines.push("", "## Highlighted Excerpt from Prism Reply", `> ${excerpt.replace(/\n/g, "\n> ")}`);
@@ -424,7 +483,13 @@ export function buildSideQuestionMessages(input: {
   const messages: LlmChatMessage[] = [
     {
       role: "system",
-      parts: [{ type: "text", text: systemLines.join("\n") }],
+      parts: [
+        {
+          type: "text",
+          text: systemLines.join("\n"),
+          ...(input.enablePromptCaching ? { cacheControl: true } : {}),
+        },
+      ],
     },
   ];
 
@@ -449,7 +514,8 @@ export function buildSideQuestionMessages(input: {
 
 /**
  * Formats an ephemeral Side Question conversation so it can be cleanly promoted into the main
- * chat session as structured user/assistant turns (`Continue in Main Chat`, `FR-33.3`).
+ * chat session as structured user/assistant turns (`Continue in Main Chat`, `FR-33.3`), preserving
+ * quotes, citations, reasoning traces, tool activities, proposals, clarifications, and media outputs.
  */
 export function buildPromotedSideTurnsForMainChat(input: {
   selectedText: string;
@@ -460,10 +526,26 @@ export function buildPromotedSideTurnsForMainChat(input: {
   text: string;
   attachedQuotes?: AttachedQuoteItem[];
   citations?: CitationAnchor[];
+  reasoning?: string;
+  reasoningEffort?: ReasoningEffort;
+  reasoningDurationMs?: number;
+  toolActivities?: ToolActivityRecord[];
+  proposals?: ApprovalProposal[];
+  clarifications?: ClarificationRequest[];
+  ephemeralImages?: GeneratedImageOutput[];
+  ephemeralFiles?: GeneratedFileOutput[];
   model?: string;
+  usage?: TokenUsage;
 }> {
   const cleanExcerpt = normalizeSelectionExcerpt(input.selectedText);
-  const validTurns = input.turns.filter((t) => t.text.trim().length > 0 && !t.error);
+  const validTurns = input.turns.filter(
+    (t) =>
+      !t.error &&
+      (t.text.trim().length > 0 ||
+        (t.proposals && t.proposals.length > 0) ||
+        (t.ephemeralImages && t.ephemeralImages.length > 0) ||
+        (t.ephemeralFiles && t.ephemeralFiles.length > 0)),
+  );
   if (validTurns.length === 0) return [];
 
   let attachedOnFirstUser = false;
@@ -491,7 +573,26 @@ export function buildPromotedSideTurnsForMainChat(input: {
       role: "assistant" as const,
       text: t.text.trim(),
       ...(t.citations && t.citations.length > 0 ? { citations: t.citations } : {}),
+      ...(t.reasoning && t.reasoning.trim().length > 0 ? { reasoning: t.reasoning } : {}),
+      ...(t.reasoningEffort ? { reasoningEffort: t.reasoningEffort } : {}),
+      ...(typeof t.reasoningDurationMs === "number"
+        ? { reasoningDurationMs: t.reasoningDurationMs }
+        : {}),
+      ...(t.toolActivities && t.toolActivities.length > 0
+        ? { toolActivities: t.toolActivities }
+        : {}),
+      ...(t.proposals && t.proposals.length > 0 ? { proposals: t.proposals } : {}),
+      ...(t.clarifications && t.clarifications.length > 0
+        ? { clarifications: t.clarifications }
+        : {}),
+      ...(t.ephemeralImages && t.ephemeralImages.length > 0
+        ? { ephemeralImages: t.ephemeralImages }
+        : {}),
+      ...(t.ephemeralFiles && t.ephemeralFiles.length > 0
+        ? { ephemeralFiles: t.ephemeralFiles }
+        : {}),
       ...(t.model ? { model: t.model } : {}),
+      ...(t.usage ? { usage: t.usage } : {}),
     };
   });
 }

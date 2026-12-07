@@ -297,6 +297,146 @@ describe("Epic 33 — In-Chat Assistant Selection Popover (Quote & Side Question
       expect(zhSys).toContain("Simplified Chinese (简体中文)");
       expect(zhSys).not.toContain("Match the language of the highlighted assistant reply");
     });
+
+    it("includes full Agent Mode instructions, native tools, collections, and Collection Memory when agentToolsEnabled is true", () => {
+      const messages = buildSideQuestionMessages({
+        selectedText: "Theorem 3 shows convergence at rate O(1/sqrt(T)).",
+        parentAssistantText: "Theorem 3 shows convergence at rate O(1/sqrt(T)) under bounded variance.",
+        question: "Verify the proof in Appendix B and highlight it in yellow.",
+        mode: "question",
+        paperTitle: "Stochastic Optimization Bounds",
+        paperAuthorsYear: "Chen et al. 2026",
+        paperItemKey: "ITEM_OPT",
+        agentToolsEnabled: true,
+        supportsVision: true,
+        activeNativeServerTools: ["web_search", "code_execution"],
+        hasNativeWebSearch: true,
+        collectionTreePrompt: "## Zotero Collections\n- Optimization (key: COL1, items: 12)",
+        collectionMemoryPrompt: "<collection_memory>\n- Bounded variance assumption verified\n</collection_memory>",
+        enablePromptCaching: true,
+      });
+
+      expect(messages).toHaveLength(2);
+      const sysPart = messages[0]?.parts[0];
+      expect(sysPart?.type).toBe("text");
+      if (sysPart?.type === "text") {
+        expect(sysPart.cacheControl).toBe(true);
+        expect(sysPart.text).toContain("Agent Mode Capabilities");
+        expect(sysPart.text).toContain("read_paper_pages");
+        expect(sysPart.text).toContain("view_paper_pages");
+        expect(sysPart.text).toContain("propose_pdf_annotations");
+        expect(sysPart.text).toContain("ask_user_questions");
+        expect(sysPart.text).toContain("[itemKey: ITEM_OPT]");
+        expect(sysPart.text).toContain("Optimization (key: COL1, items: 12)");
+        expect(sysPart.text).toContain("<collection_memory>");
+      }
+    });
+
+    it("preserves full agentic turn artifacts (reasoning, tools, proposals, clarifications, images, files) when promoting to main chat", () => {
+      const sideTurns: SideQuestionExchangeTurn[] = [
+        { id: "u1", role: "user", text: "Highlight Theorem 3 in yellow and verify via Python.", createdAt: 10 },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "Verified and proposed the yellow PDF highlight [1].",
+          reasoning: "Checked page 14 proof and verified numerically.",
+          reasoningEffort: "high",
+          reasoningDurationMs: 2450,
+          toolActivities: [
+            { id: "tc1", name: "read_paper_pages", status: "done" },
+            {
+              id: "tc2",
+              name: "code_execution",
+              status: "done",
+              codeExecution: { language: "python", code: "print(1/10**0.5)", stdout: "0.3162" },
+            },
+          ],
+          proposals: [
+            {
+              id: "prop-1",
+              kind: "create_annotations",
+              status: "committed",
+              title: "Highlight Theorem 3",
+              summary: "1 highlight on page 14",
+              items: [],
+              createdAt: 11,
+              updatedAt: 12,
+            },
+          ],
+          clarifications: [
+            {
+              id: "clar-1",
+              requestId: "side-1",
+              title: "Confirm color",
+              questions: [],
+              status: "answered",
+              createdAt: 10,
+              updatedAt: 11,
+            },
+          ],
+          ephemeralImages: [
+            { assetId: "img-1", mimeType: "image/png", dataBase64: "AAAA", caption: "Convergence curve" },
+          ],
+          ephemeralFiles: [
+            {
+              assetId: "file-1",
+              name: "curve.csv",
+              mimeType: "text/csv",
+              kind: "text",
+              byteSize: 42,
+              dataBase64: "dCxib3VuZAoxLDEuMA==",
+              textContent: "t,bound\n1,1.0",
+            },
+          ],
+          model: "claude-sonnet-4-6",
+          usage: { inputTokens: 1200, outputTokens: 320, reasoningTokens: 400 },
+          createdAt: 12,
+        },
+      ];
+
+      const promoted = buildPromotedSideTurnsForMainChat({
+        selectedText: "Theorem 3",
+        sourceNodeId: "node-p1",
+        turns: sideTurns,
+      });
+
+      expect(promoted).toHaveLength(2);
+      const ast = promoted[1]!;
+      expect(ast.reasoning).toBe("Checked page 14 proof and verified numerically.");
+      expect(ast.reasoningEffort).toBe("high");
+      expect(ast.reasoningDurationMs).toBe(2450);
+      expect(ast.toolActivities).toHaveLength(2);
+      expect(ast.proposals).toHaveLength(1);
+      expect(ast.clarifications).toHaveLength(1);
+      expect(ast.ephemeralImages).toHaveLength(1);
+      expect(ast.ephemeralFiles).toHaveLength(1);
+      expect(ast.usage?.reasoningTokens).toBe(400);
+
+      // Verify appendNode preserves all promoted agentic fields cleanly
+      const store = createEmptyStore("PAPER_AGENT", "paper");
+      const sess = Object.values(store.sessions)[0]!;
+      const added = appendNode(sess, {
+        parentId: null,
+        role: "assistant",
+        text: ast.text,
+        reasoning: ast.reasoning,
+        reasoningEffort: ast.reasoningEffort,
+        reasoningDurationMs: ast.reasoningDurationMs,
+        toolActivities: ast.toolActivities,
+        proposals: ast.proposals,
+        clarifications: ast.clarifications,
+        ephemeralImages: ast.ephemeralImages,
+        ephemeralFiles: ast.ephemeralFiles,
+        model: ast.model,
+        usage: ast.usage,
+      });
+      expect(added.node.reasoningDurationMs).toBe(2450);
+      expect(added.node.toolActivities).toHaveLength(2);
+      expect(added.node.proposals).toHaveLength(1);
+      expect(added.node.clarifications).toHaveLength(1);
+      expect(added.node.ephemeralImages).toHaveLength(1);
+      expect(added.node.ephemeralFiles).toHaveLength(1);
+    });
   });
 
   describe("FR-33.4 Fail-Closed Privacy Guardrail Enforcement", () => {

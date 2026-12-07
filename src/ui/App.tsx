@@ -152,10 +152,13 @@ import {
   type ChatSearchStats,
   type ChatSession,
   type ClarificationAnswer,
+  type ClarificationRequest,
   type ChatStreamRequest,
   type ChatSyncStatus,
   type CitationAnchor,
   type ContentPart,
+  type GeneratedFileOutput,
+  type GeneratedImageOutput,
   type ContradictionDraftKind,
   type ContradictionRadarExportFormat,
   type ContradictionRadarMatrixHint,
@@ -226,6 +229,7 @@ import {
   type StorageMode,
   type StreamStatusPhase,
   type ThemeSnapshot,
+  type ToolActivityRecord,
   type ToyReproExportFormat,
   type ToyReproNotebookPayload,
   type ToyReproProgressPhase,
@@ -1003,6 +1007,14 @@ export function App(): JSX.Element {
     turns: SideQuestionExchangeTurn[];
     activeRequestId: string | null;
     streamingText: string;
+    streamingReasoning: string;
+    isReasoningStreaming: boolean;
+    streamingStatusPhase: StreamStatusPhase | null;
+    streamingToolActivities: ToolActivityRecord[];
+    streamingProposals: ApprovalProposal[];
+    streamingClarifications: ClarificationRequest[];
+    streamingImages: GeneratedImageOutput[];
+    streamingFiles: GeneratedFileOutput[];
     privacyBlocked: SideQuestionPrivacyBlocked | null;
   } | null>(null);
   const sideQuestionReqRef = useRef<string | null>(null);
@@ -2523,6 +2535,27 @@ export function App(): JSX.Element {
             const { store: nextStore } = replaceClarificationInStore(prev, updated);
             return nextStore;
           });
+          setSideQuestionState((prev) => {
+            if (!prev) return prev;
+            const inStream = prev.streamingClarifications.some((c) => c.id === updated.id);
+            const inTurns = prev.turns.some((tr) =>
+              tr.clarifications?.some((c) => c.id === updated.id),
+            );
+            if (!inStream && !inTurns) return prev;
+            return {
+              ...prev,
+              streamingClarifications: inStream
+                ? upsertClarificationList(prev.streamingClarifications, updated)
+                : prev.streamingClarifications,
+              turns: inTurns
+                ? prev.turns.map((tr) =>
+                    tr.clarifications?.some((c) => c.id === updated.id)
+                      ? { ...tr, clarifications: upsertClarificationList(tr.clarifications, updated) }
+                      : tr,
+                  )
+                : prev.turns,
+            };
+          });
           break;
         }
         case "host:proposalUpdated": {
@@ -2541,6 +2574,27 @@ export function App(): JSX.Element {
               persistStore(nextStore, false);
             }
             return nextStore;
+          });
+          setSideQuestionState((prev) => {
+            if (!prev) return prev;
+            const inStream = prev.streamingProposals.some((p) => p.id === updated.id);
+            const inTurns = prev.turns.some((tr) =>
+              tr.proposals?.some((p) => p.id === updated.id),
+            );
+            if (!inStream && !inTurns) return prev;
+            return {
+              ...prev,
+              streamingProposals: inStream
+                ? upsertProposalList(prev.streamingProposals, updated)
+                : prev.streamingProposals,
+              turns: inTurns
+                ? prev.turns.map((tr) =>
+                    tr.proposals?.some((p) => p.id === updated.id)
+                      ? { ...tr, proposals: upsertProposalList(tr.proposals, updated) }
+                      : tr,
+                  )
+                : prev.turns,
+            };
           });
           if (updated.error) {
             showTransientNotice("err", updated.error);
@@ -4652,9 +4706,92 @@ export function App(): JSX.Element {
           if (sideQuestionReqRef.current !== data.requestId) break;
           setSideQuestionState((prev) => {
             if (!prev || prev.activeRequestId !== data.requestId) return prev;
+            let nextText = prev.streamingText;
+            let nextReasoning = prev.streamingReasoning;
+            let nextIsReasoning = prev.isReasoningStreaming;
+            let nextPhase = prev.streamingStatusPhase;
+            let nextTools = prev.streamingToolActivities;
+            let nextProposals = prev.streamingProposals;
+            let nextClarifications = prev.streamingClarifications;
+            let nextImages = prev.streamingImages;
+            let nextFiles = prev.streamingFiles;
+
+            if (data.statusPhase !== undefined) {
+              nextPhase = data.statusPhase;
+              if (data.statusPhase === "preparing_tools" || data.statusPhase === "connecting_model") {
+                nextIsReasoning = false;
+              }
+            }
+            if (data.resetReasoning !== undefined) {
+              nextReasoning = data.resetReasoning;
+              nextIsReasoning = false;
+            }
+            if (data.removeToolActivityIds && data.removeToolActivityIds.length > 0) {
+              const removeSet = new Set(data.removeToolActivityIds);
+              nextTools = nextTools
+                .filter((act) => !removeSet.has(act.id))
+                .map((act) => (act.status === "running" ? { ...act, status: "done" } : act));
+            }
+            if (data.reasoningStarted) {
+              nextIsReasoning = true;
+              nextPhase = null;
+            }
+            if (data.reasoningDelta) {
+              nextReasoning += data.reasoningDelta;
+              nextIsReasoning = true;
+              nextPhase = null;
+            }
+            if (data.reasoningEnded) {
+              nextIsReasoning = false;
+            }
+            if (data.delta) {
+              nextText += data.delta;
+              nextIsReasoning = false;
+              nextPhase = null;
+            }
+            if (data.toolActivity) {
+              nextTools = upsertToolActivity(nextTools, data.toolActivity);
+              if (data.toolActivity.status === "running") {
+                nextIsReasoning = false;
+                nextPhase = null;
+              }
+            }
+            if (data.proposal) {
+              nextProposals = upsertProposalList(nextProposals, data.proposal);
+              nextPhase = null;
+            }
+            if (data.clarification) {
+              nextClarifications = upsertClarificationList(nextClarifications, data.clarification);
+              nextPhase = null;
+            }
+            if (data.image) {
+              const dup = data.image.assetId
+                ? nextImages.some((i) => i.assetId === data.image!.assetId)
+                : false;
+              if (!dup) {
+                nextImages = [...nextImages, data.image];
+              }
+            }
+            if (data.file) {
+              const dup = data.file.assetId
+                ? nextFiles.some((f) => f.assetId === data.file!.assetId)
+                : false;
+              if (!dup) {
+                nextFiles = [...nextFiles, data.file];
+              }
+            }
+
             return {
               ...prev,
-              streamingText: prev.streamingText + data.delta,
+              streamingText: nextText,
+              streamingReasoning: nextReasoning,
+              isReasoningStreaming: nextIsReasoning,
+              streamingStatusPhase: nextPhase,
+              streamingToolActivities: nextTools,
+              streamingProposals: nextProposals,
+              streamingClarifications: nextClarifications,
+              streamingImages: nextImages,
+              streamingFiles: nextFiles,
             };
           });
           break;
@@ -4666,15 +4803,56 @@ export function App(): JSX.Element {
           setSideQuestionState((prev) => {
             if (!prev || prev.activeRequestId !== data.requestId) return prev;
             const resolvedText = (data.finalText || prev.streamingText).trim();
-            const nextTurns = resolvedText
+            const resolvedReasoning = (data.reasoning ?? prev.streamingReasoning).trim() || undefined;
+            const resolvedTools = (data.toolActivities ?? prev.streamingToolActivities).map((act) =>
+              act.status === "running"
+                ? { ...act, status: (data.aborted ? "error" : "done") as "error" | "done" }
+                : act,
+            );
+            const resolvedProposals =
+              data.proposals && data.proposals.length > 0
+                ? data.proposals
+                : prev.streamingProposals;
+            const resolvedClarifications =
+              data.clarifications && data.clarifications.length > 0
+                ? data.clarifications
+                : prev.streamingClarifications;
+            const resolvedImages =
+              data.ephemeralImages && data.ephemeralImages.length > 0
+                ? data.ephemeralImages
+                : prev.streamingImages;
+            const resolvedFiles =
+              data.ephemeralFiles && data.ephemeralFiles.length > 0
+                ? data.ephemeralFiles
+                : prev.streamingFiles;
+            const hasContent =
+              resolvedText.length > 0 ||
+              resolvedProposals.length > 0 ||
+              resolvedImages.length > 0 ||
+              resolvedFiles.length > 0 ||
+              resolvedTools.length > 0;
+            const nextTurns = hasContent
               ? [
                   ...prev.turns,
                   {
                     id: createUuid(),
                     role: "assistant" as const,
                     text: resolvedText,
+                    ...(resolvedReasoning ? { reasoning: resolvedReasoning } : {}),
+                    ...(data.reasoningEffort ? { reasoningEffort: data.reasoningEffort } : {}),
+                    ...(typeof data.reasoningDurationMs === "number"
+                      ? { reasoningDurationMs: data.reasoningDurationMs }
+                      : {}),
+                    ...(resolvedTools.length > 0 ? { toolActivities: resolvedTools } : {}),
+                    ...(resolvedProposals.length > 0 ? { proposals: resolvedProposals } : {}),
+                    ...(resolvedClarifications.length > 0
+                      ? { clarifications: resolvedClarifications }
+                      : {}),
+                    ...(resolvedImages.length > 0 ? { ephemeralImages: resolvedImages } : {}),
+                    ...(resolvedFiles.length > 0 ? { ephemeralFiles: resolvedFiles } : {}),
                     citations: data.citations,
                     model: data.model,
+                    ...(data.usage ? { usage: data.usage } : {}),
                     createdAt: Date.now(),
                   },
                 ]
@@ -4684,6 +4862,14 @@ export function App(): JSX.Element {
               turns: nextTurns,
               activeRequestId: null,
               streamingText: "",
+              streamingReasoning: "",
+              isReasoningStreaming: false,
+              streamingStatusPhase: null,
+              streamingToolActivities: [],
+              streamingProposals: [],
+              streamingClarifications: [],
+              streamingImages: [],
+              streamingFiles: [],
             };
           });
           break;
@@ -4694,18 +4880,28 @@ export function App(): JSX.Element {
           }
           setSideQuestionState((prev) => {
             if (!prev || prev.activeRequestId !== data.requestId) return prev;
+            const resetStream = {
+              activeRequestId: null as string | null,
+              streamingText: "",
+              streamingReasoning: "",
+              isReasoningStreaming: false,
+              streamingStatusPhase: null as StreamStatusPhase | null,
+              streamingToolActivities: [] as ToolActivityRecord[],
+              streamingProposals: [] as ApprovalProposal[],
+              streamingClarifications: [] as ClarificationRequest[],
+              streamingImages: [] as GeneratedImageOutput[],
+              streamingFiles: [] as GeneratedFileOutput[],
+            };
             if (data.privacyBlocked) {
               return {
                 ...prev,
-                activeRequestId: null,
-                streamingText: "",
+                ...resetStream,
                 privacyBlocked: data.privacyBlocked,
               };
             }
             return {
               ...prev,
-              activeRequestId: null,
-              streamingText: "",
+              ...resetStream,
               turns: [
                 ...prev.turns,
                 {
@@ -5545,14 +5741,34 @@ export function App(): JSX.Element {
       proposal: ApprovalProposal,
       selectedOccurrenceIndex?: number | "all",
     ) => {
+      const applyingProposal: ApprovalProposal = {
+        ...proposal,
+        status: "applying",
+        error: undefined,
+        updatedAt: Date.now(),
+      };
       setChatStore((prev) => {
-        const { store: nextStore } = replaceProposalInStore(prev, {
-          ...proposal,
-          status: "applying",
-          error: undefined,
-          updatedAt: Date.now(),
-        });
+        const { store: nextStore } = replaceProposalInStore(prev, applyingProposal);
         return nextStore;
+      });
+      setSideQuestionState((prev) => {
+        if (!prev) return prev;
+        const inStream = prev.streamingProposals.some((p) => p.id === proposal.id);
+        const inTurns = prev.turns.some((tr) => tr.proposals?.some((p) => p.id === proposal.id));
+        if (!inStream && !inTurns) return prev;
+        return {
+          ...prev,
+          streamingProposals: inStream
+            ? upsertProposalList(prev.streamingProposals, applyingProposal)
+            : prev.streamingProposals,
+          turns: inTurns
+            ? prev.turns.map((tr) =>
+                tr.proposals?.some((p) => p.id === proposal.id)
+                  ? { ...tr, proposals: upsertProposalList(tr.proposals, applyingProposal) }
+                  : tr,
+              )
+            : prev.turns,
+        };
       });
       engageAutoFollow(false);
       postToHost({
@@ -5624,14 +5840,34 @@ export function App(): JSX.Element {
 
   const handleUndoProposal = useCallback(
     (proposalId: string, proposal: ApprovalProposal) => {
+      const applyingProposal: ApprovalProposal = {
+        ...proposal,
+        status: "applying",
+        error: undefined,
+        updatedAt: Date.now(),
+      };
       setChatStore((prev) => {
-        const { store: nextStore } = replaceProposalInStore(prev, {
-          ...proposal,
-          status: "applying",
-          error: undefined,
-          updatedAt: Date.now(),
-        });
+        const { store: nextStore } = replaceProposalInStore(prev, applyingProposal);
         return nextStore;
+      });
+      setSideQuestionState((prev) => {
+        if (!prev) return prev;
+        const inStream = prev.streamingProposals.some((p) => p.id === proposal.id);
+        const inTurns = prev.turns.some((tr) => tr.proposals?.some((p) => p.id === proposal.id));
+        if (!inStream && !inTurns) return prev;
+        return {
+          ...prev,
+          streamingProposals: inStream
+            ? upsertProposalList(prev.streamingProposals, applyingProposal)
+            : prev.streamingProposals,
+          turns: inTurns
+            ? prev.turns.map((tr) =>
+                tr.proposals?.some((p) => p.id === proposal.id)
+                  ? { ...tr, proposals: upsertProposalList(tr.proposals, applyingProposal) }
+                  : tr,
+              )
+            : prev.turns,
+        };
       });
       postToHost({
         channel: BRIDGE_CHANNEL,
@@ -13173,6 +13409,14 @@ export function App(): JSX.Element {
         turns: [],
         activeRequestId: null,
         streamingText: "",
+        streamingReasoning: "",
+        isReasoningStreaming: false,
+        streamingStatusPhase: null,
+        streamingToolActivities: [],
+        streamingProposals: [],
+        streamingClarifications: [],
+        streamingImages: [],
+        streamingFiles: [],
         privacyBlocked: null,
       });
     },
@@ -13215,6 +13459,14 @@ export function App(): JSX.Element {
         ],
         activeRequestId: requestId,
         streamingText: "",
+        streamingReasoning: "",
+        isReasoningStreaming: false,
+        streamingStatusPhase: "preparing_context",
+        streamingToolActivities: [],
+        streamingProposals: [],
+        streamingClarifications: [],
+        streamingImages: [],
+        streamingFiles: [],
         privacyBlocked: null,
       });
 
@@ -13233,11 +13485,13 @@ export function App(): JSX.Element {
           includeActivePaper,
           itemKey: context.itemKey,
           libraryID: context.libraryID,
+          reasoningEffort: activeReasoningEffort,
         },
       });
     },
     [
       activeProvider,
+      activeReasoningEffort,
       activeSession,
       context.itemKey,
       context.libraryID,
@@ -13287,6 +13541,14 @@ export function App(): JSX.Element {
         ],
         activeRequestId: requestId,
         streamingText: "",
+        streamingReasoning: "",
+        isReasoningStreaming: false,
+        streamingStatusPhase: "preparing_context",
+        streamingToolActivities: [],
+        streamingProposals: [],
+        streamingClarifications: [],
+        streamingImages: [],
+        streamingFiles: [],
         privacyBlocked: null,
       });
 
@@ -13305,11 +13567,13 @@ export function App(): JSX.Element {
           includeActivePaper,
           itemKey: context.itemKey,
           libraryID: context.libraryID,
+          reasoningEffort: activeReasoningEffort,
         },
       });
     },
     [
       activeProvider,
+      activeReasoningEffort,
       context.itemKey,
       context.libraryID,
       includeActivePaper,
@@ -13403,6 +13667,7 @@ export function App(): JSX.Element {
             includeActivePaper,
             itemKey: context.itemKey,
             libraryID: context.libraryID,
+            reasoningEffort: activeReasoningEffort,
             ...(override
               ? { overrideProviderId: override.providerId, overrideModel: override.model }
               : {}),
@@ -13414,12 +13679,21 @@ export function App(): JSX.Element {
           turns: nextTurns,
           activeRequestId: requestId,
           streamingText: "",
+          streamingReasoning: "",
+          isReasoningStreaming: false,
+          streamingStatusPhase: "preparing_context",
+          streamingToolActivities: [],
+          streamingProposals: [],
+          streamingClarifications: [],
+          streamingImages: [],
+          streamingFiles: [],
           privacyBlocked: null,
         };
       });
     },
     [
       activeProvider,
+      activeReasoningEffort,
       context.itemKey,
       context.libraryID,
       includeActivePaper,
@@ -13443,13 +13717,37 @@ export function App(): JSX.Element {
     setSideQuestionState((prev) => {
       if (!prev) return prev;
       const partial = prev.streamingText.trim();
-      const nextTurns = partial
+      const partialReasoning = prev.streamingReasoning.trim() || undefined;
+      const finalizedTools = prev.streamingToolActivities.map((act) =>
+        act.status === "running" ? { ...act, status: "error" as const } : act,
+      );
+      const hasAny =
+        partial.length > 0 ||
+        prev.streamingProposals.length > 0 ||
+        prev.streamingImages.length > 0 ||
+        prev.streamingFiles.length > 0 ||
+        finalizedTools.length > 0;
+      const nextTurns = hasAny
         ? [
             ...prev.turns,
             {
               id: createUuid(),
               role: "assistant" as const,
               text: partial,
+              ...(partialReasoning ? { reasoning: partialReasoning } : {}),
+              ...(finalizedTools.length > 0 ? { toolActivities: finalizedTools } : {}),
+              ...(prev.streamingProposals.length > 0
+                ? { proposals: prev.streamingProposals }
+                : {}),
+              ...(prev.streamingClarifications.length > 0
+                ? { clarifications: prev.streamingClarifications }
+                : {}),
+              ...(prev.streamingImages.length > 0
+                ? { ephemeralImages: prev.streamingImages }
+                : {}),
+              ...(prev.streamingFiles.length > 0
+                ? { ephemeralFiles: prev.streamingFiles }
+                : {}),
               createdAt: Date.now(),
             },
           ]
@@ -13459,6 +13757,14 @@ export function App(): JSX.Element {
         turns: nextTurns,
         activeRequestId: null,
         streamingText: "",
+        streamingReasoning: "",
+        isReasoningStreaming: false,
+        streamingStatusPhase: null,
+        streamingToolActivities: [],
+        streamingProposals: [],
+        streamingClarifications: [],
+        streamingImages: [],
+        streamingFiles: [],
       };
     });
   }, []);
@@ -13474,6 +13780,41 @@ export function App(): JSX.Element {
     }
     setSideQuestionState(null);
   }, []);
+
+  const handleSaveSideTurnToMemory = useCallback(
+    (turn: SideQuestionExchangeTurn) => {
+      if (!turn.text.trim()) return;
+      const syntheticNode: ChatNode = {
+        id: turn.id,
+        parentId: null,
+        childrenIds: [],
+        activeChildIndex: 0,
+        role: "assistant",
+        parts: [{ type: "markdown", text: turn.text }],
+        citations: turn.citations,
+        createdAt: turn.createdAt,
+        updatedAt: turn.createdAt,
+      };
+      const draft = buildMemoryDraftFromChatNode(syntheticNode, {
+        itemKey: context.itemKey,
+        libraryID: context.libraryID,
+        title: context.title,
+        authorsSummary: context.authorsSummary,
+        year: context.year,
+        collectionKeys: context.itemCollectionKeys,
+      });
+      handleSaveDraftsToProjectMemory([draft]);
+    },
+    [
+      context.authorsSummary,
+      context.itemCollectionKeys,
+      context.itemKey,
+      context.libraryID,
+      context.title,
+      context.year,
+      handleSaveDraftsToProjectMemory,
+    ],
+  );
 
   const handlePromoteSideQuestionToMainChat = useCallback(() => {
     if (!sideQuestionState) return;
@@ -13500,7 +13841,16 @@ export function App(): JSX.Element {
         text: turn.text,
         attachedQuotes: turn.attachedQuotes,
         citations: turn.citations,
+        reasoning: turn.reasoning,
+        reasoningEffort: turn.reasoningEffort,
+        reasoningDurationMs: turn.reasoningDurationMs,
+        toolActivities: turn.toolActivities,
+        proposals: turn.proposals,
+        clarifications: turn.clarifications,
+        ephemeralImages: turn.ephemeralImages,
+        ephemeralFiles: turn.ephemeralFiles,
         model: turn.model,
+        usage: turn.usage,
         now: baseNow + idx,
       });
       updatedSess = appended.session;
@@ -15309,8 +15659,17 @@ export function App(): JSX.Element {
               mode={sideQuestionState.mode}
               turns={sideQuestionState.turns}
               streamingText={sideQuestionState.streamingText}
+              streamingReasoning={sideQuestionState.streamingReasoning}
+              isReasoningStreaming={sideQuestionState.isReasoningStreaming}
+              streamingStatusPhase={sideQuestionState.streamingStatusPhase}
+              streamingToolActivities={sideQuestionState.streamingToolActivities}
+              streamingProposals={sideQuestionState.streamingProposals}
+              streamingClarifications={sideQuestionState.streamingClarifications}
+              streamingImages={sideQuestionState.streamingImages}
+              streamingFiles={sideQuestionState.streamingFiles}
               isStreaming={Boolean(sideQuestionState.activeRequestId)}
               privacyBlocked={sideQuestionState.privacyBlocked}
+              mcpOAuthPendingIds={mcpOAuthPendingIds}
               onAsk={handleAskSideQuestion}
               onStop={handleStopSideQuestion}
               onCopy={handleCopy}
@@ -15318,6 +15677,19 @@ export function App(): JSX.Element {
               onClose={handleCloseSideQuestion}
               onOpenUrl={handleOpenUrl}
               onJumpToCitation={handleJumpToCitation}
+              onOpenImage={handleOpenMessageImage}
+              onSaveImageToNote={handleSaveImageToNote}
+              onDownloadImage={handleDownloadImage}
+              onDownloadFile={handleDownloadFile}
+              onSaveFileToZotero={handleSaveFileToZotero}
+              onApproveProposal={handleApproveProposal}
+              onRejectProposal={handleRejectProposal}
+              onUndoProposal={handleUndoProposal}
+              onSubmitClarification={handleSubmitClarification}
+              onOpenImportedPaper={handleOpenImportedPaperStable}
+              onReconnectMcpOAuth={handleReconnectMcpOAuth}
+              onCancelMcpOAuth={handleCancelMcpOAuth}
+              onSaveTurnToMemory={handleSaveSideTurnToMemory}
               onOpenSettings={() =>
                 openSettingsWindow({
                   initialTab: "providers",
@@ -16035,8 +16407,17 @@ export function App(): JSX.Element {
           mode={sideQuestionState.mode}
           turns={sideQuestionState.turns}
           streamingText={sideQuestionState.streamingText}
+          streamingReasoning={sideQuestionState.streamingReasoning}
+          isReasoningStreaming={sideQuestionState.isReasoningStreaming}
+          streamingStatusPhase={sideQuestionState.streamingStatusPhase}
+          streamingToolActivities={sideQuestionState.streamingToolActivities}
+          streamingProposals={sideQuestionState.streamingProposals}
+          streamingClarifications={sideQuestionState.streamingClarifications}
+          streamingImages={sideQuestionState.streamingImages}
+          streamingFiles={sideQuestionState.streamingFiles}
           isStreaming={Boolean(sideQuestionState.activeRequestId)}
           privacyBlocked={sideQuestionState.privacyBlocked}
+          mcpOAuthPendingIds={mcpOAuthPendingIds}
           onAsk={handleAskSideQuestion}
           onStop={handleStopSideQuestion}
           onCopy={handleCopy}
@@ -16044,6 +16425,19 @@ export function App(): JSX.Element {
           onClose={handleCloseSideQuestion}
           onOpenUrl={handleOpenUrl}
           onJumpToCitation={handleJumpToCitation}
+          onOpenImage={handleOpenMessageImage}
+          onSaveImageToNote={handleSaveImageToNote}
+          onDownloadImage={handleDownloadImage}
+          onDownloadFile={handleDownloadFile}
+          onSaveFileToZotero={handleSaveFileToZotero}
+          onApproveProposal={handleApproveProposal}
+          onRejectProposal={handleRejectProposal}
+          onUndoProposal={handleUndoProposal}
+          onSubmitClarification={handleSubmitClarification}
+          onOpenImportedPaper={handleOpenImportedPaperStable}
+          onReconnectMcpOAuth={handleReconnectMcpOAuth}
+          onCancelMcpOAuth={handleCancelMcpOAuth}
+          onSaveTurnToMemory={handleSaveSideTurnToMemory}
           onOpenSettings={() =>
             openSettingsWindow({
               initialTab: "providers",

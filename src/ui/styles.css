@@ -22820,9 +22820,14 @@ mark.prism-inchat-find-mark.is-active {
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
   display: flex;
   flex-direction: column;
-  max-height: min(360px, 48vh);
+  max-height: min(420px, 54vh);
   overflow: hidden;
   flex-shrink: 0;
+  transition: max-height 160ms ease;
+}
+
+.prism-side-drawer.is-expanded {
+  max-height: min(680px, 78vh);
 }
 
 :root[data-color-scheme="dark"] .prism-side-drawer {
@@ -22863,6 +22868,9 @@ mark.prism-inchat-find-mark.is-active {
 }
 
 .prism-side-drawer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: calc(10px * var(--prism-ui-scale));
   padding: 1px 6px;
   border-radius: 999px;
@@ -22870,6 +22878,16 @@ mark.prism-inchat-find-mark.is-active {
   color: var(--prism-accent);
   font-weight: 500;
   white-space: nowrap;
+}
+
+.prism-side-drawer-badge.is-agent {
+  border: 1px solid color-mix(in srgb, var(--prism-accent) 26%, transparent);
+  font-weight: 600;
+}
+
+.prism-side-expand-btn {
+  width: 22px;
+  height: 22px;
 }
 
 .prism-side-drawer-head-actions {
@@ -22997,23 +23015,49 @@ mark.prism-inchat-find-mark.is-active {
   font-size: calc(12px * var(--prism-ui-scale));
   color: var(--prism-text);
   line-height: 1.48;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .prism-side-assistant-bubble .prism-md {
   font-size: calc(12px * var(--prism-ui-scale));
 }
 
+.prism-side-assistant-bubble .prism-thinking-card {
+  margin-bottom: 0;
+}
+
+.prism-side-assistant-bubble .prism-proposals-stack,
+.prism-side-assistant-bubble .prism-code-exec-stack,
+.prism-side-assistant-bubble .prism-output-images,
+.prism-side-assistant-bubble .prism-output-files {
+  margin-top: 2px;
+}
+
 .prism-side-turn-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .prism-side-turn-model {
   font-size: calc(10px * var(--prism-ui-scale));
   color: var(--prism-muted);
+}
+
+.prism-side-turn-effort {
+  font-size: calc(9.5px * var(--prism-ui-scale));
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-surface-2);
+  color: var(--prism-muted);
+  line-height: 1.5;
 }
 
 .prism-side-copy-btn {

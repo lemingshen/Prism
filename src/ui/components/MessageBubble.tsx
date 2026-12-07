@@ -653,7 +653,7 @@ function extractLatestReasoningHeading(reasoning: string): string | null {
   return null;
 }
 
-function ThinkingDisclosure({
+export function ThinkingDisclosure({
   reasoning,
   reasoningTokens,
   reasoningDurationMs,
@@ -996,7 +996,7 @@ function formatCost(usd?: number): string | null {
   return `$${usd.toFixed(3)}`;
 }
 
-interface DisplayFileItem {
+export interface DisplayFileItem {
   key: string;
   assetId?: string;
   name: string;
@@ -1127,7 +1127,7 @@ function decodeTextFromDataUrl(dataUrl?: string): string | undefined {
   }
 }
 
-const CodeExecutionCard = memo(function CodeExecutionCard({
+export const CodeExecutionCard = memo(function CodeExecutionCard({
   activity,
   onCopy,
 }: {
@@ -1256,7 +1256,7 @@ const CodeExecutionCard = memo(function CodeExecutionCard({
   );
 });
 
-const ChatFileCard = memo(function ChatFileCard({
+export const ChatFileCard = memo(function ChatFileCard({
   nodeId,
   file,
   onCopy,

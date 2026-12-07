@@ -797,8 +797,17 @@ export interface SideQuestionExchangeTurn {
   id: string;
   role: "user" | "assistant";
   text: string;
+  reasoning?: string;
+  reasoningEffort?: ReasoningEffort;
+  reasoningDurationMs?: number;
+  toolActivities?: ToolActivityRecord[];
+  proposals?: ApprovalProposal[];
+  clarifications?: ClarificationRequest[];
+  ephemeralImages?: GeneratedImageOutput[];
+  ephemeralFiles?: GeneratedFileOutput[];
   citations?: CitationAnchor[];
   model?: string;
+  usage?: TokenUsage;
   error?: string;
   createdAt: number;
 }
@@ -826,6 +835,7 @@ export interface SideQuestionStreamRequest {
   includeActivePaper: boolean;
   itemKey?: string | null;
   libraryID?: number | null;
+  reasoningEffort?: ReasoningEffort;
   overrideProviderId?: string;
   overrideModel?: string;
 }
@@ -3023,15 +3033,35 @@ export type HostToUiMessage =
       channel: typeof BRIDGE_CHANNEL;
       type: "host:sideQuestionDelta";
       requestId: string;
-      delta: string;
+      delta?: string;
+      reasoningDelta?: string;
+      reasoningStarted?: boolean;
+      reasoningEnded?: boolean;
+      resetReasoning?: string;
+      removeToolActivityIds?: string[];
+      statusPhase?: StreamStatusPhase | null;
+      toolActivity?: ToolActivityRecord;
+      proposal?: ApprovalProposal;
+      clarification?: ClarificationRequest;
+      image?: GeneratedImageOutput;
+      file?: GeneratedFileOutput;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
       type: "host:sideQuestionDone";
       requestId: string;
       finalText: string;
+      reasoning?: string;
+      reasoningEffort?: ReasoningEffort;
+      reasoningDurationMs?: number;
+      toolActivities?: ToolActivityRecord[];
+      proposals?: ApprovalProposal[];
+      clarifications?: ClarificationRequest[];
+      ephemeralImages?: GeneratedImageOutput[];
+      ephemeralFiles?: GeneratedFileOutput[];
       citations?: CitationAnchor[];
       model?: string;
+      usage?: TokenUsage;
       aborted?: boolean;
     }
   | {

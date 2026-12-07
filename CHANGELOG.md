@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-07
+
+### Added
+- **Full Agent Mode for Ephemeral Side Questions (`SideQuestionDrawer`):**
+  - Upgraded **Side Question** (and **Explain** follow-ups in both Chat and Bilingual Read modes) from single-turn Q&A to Prism's full multi-step **Agent Mode** (`runChatWithTools`), while staying cleanly isolated from main chat history until promoted.
+  - Enabled the full Zotero read/write toolset (`read_paper_pages`, `view_paper_pages`, library & annotation search, `propose_pdf_annotations`, `create_note`, `edit_note`, `update_metadata`, `manage_tags`, `assign_collections`, `propose_import_paper`, `ask_user_questions`), external MCP servers (including deferred `load_mcp_tools` and on-demand `/server` discovery), provider native server tools (Web Search, Code Execution / Code Interpreter, Image Generation), built-in web/academic search, routed `generate_image`, active `reasoningEffort`, compact Zotero collection paths, fail-closed `<collection_memory>` injection, missing-quote PDF enrichment, and inline `[↗]` web source chips.
+  - Upgraded the Side Question Drawer UI with an **`Agent`** pill badge, 1-click **Expand / Compact drawer height** toggle, live **`ThinkingDisclosure`** (reasoning trace, phase status, and tool-call chips), **`CodeExecutionCard`**, inline generated/plot images (with lightbox zoom, Download, Save to Note), downloadable **`ChatFileCard`** outputs, MCP OAuth reconnect cards, interactive **`ApprovalCard`** & **`ClarificationCard`** stacks (with inline pause/resume & Undo), and a quick **`Memory`** (`Save to Project Memory`) button on completed turns.
+  - Upgraded **`Continue in Main Chat`** to preserve all promoted agent artifacts (`reasoning`, `reasoningEffort`, `reasoningDurationMs`, `toolActivities`, `proposals`, `clarifications`, `ephemeralImages`, `ephemeralFiles`, `citations`, `usage`) seamlessly into the main chat tree.
+
+### Changed
+- **6-Locale UI & 5-Locale Docs Sync:** Added localized `Agent` badge, expand/compact drawer tooltips, and updated descriptions across all 6 UI locales (`en-US`, `en-GB`, `zh-CN`, `zh-HK`, `ja-JP`, `ko-KR`), `README.md`, `HomeShowcase.tsx`, and all 5 `reading-and-chat.mdx` guides.
+
 ## [2.2.0] - 2026-12-07
 
 ### Added
