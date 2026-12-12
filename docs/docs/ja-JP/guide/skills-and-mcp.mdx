@@ -1,6 +1,6 @@
 ---
 title: スキル・エージェントツール・学術検索・MCP
-description: 内蔵 25 種の / スキル一覧、ポータブルな SKILL.md 作成、プレビュー・承認・元に戻す付き Zotero ツール全 26 種、キー不要の学術検索、双方向 MCP 設定を解説します。
+description: 内蔵 31 種の / スキル一覧、クイックスキルリボン、安全な宣言的テンプレート変数＆自動トリガー、ポータブルな SKILL.md 作成、プレビュー・承認・元に戻す付き Zotero ツール全 26 種、キー不要の学術検索、双方向 MCP 設定を解説します。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,14 +9,15 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism は Zotero の中で完結する本格的なリサーチエージェントです。再利用可能な `/` ワークフローの実行、API キー不要のオープン学術データベース検索、取り消し可能な Zotero ライブラリ編集の安全な提案、そして双方向の **Model Context Protocol（MCP）** 連携を備えています。
 
-## 1. 全 25 種の内蔵 `/` スキル完全カタログ
+## 1. 全 31 種の内蔵 `/` スキル完全カタログ
 
-Prism の入力欄で **`/`** を入力する（または **`⌘K` / `Ctrl+K`** を押す）と、すべてのスキルを一覧表示して実行できます（`↑` / `↓` と `Enter` または `Tab` で選択）。内蔵 25 スキルは **Prism 設定 → リサーチスキル** で検索・カテゴリ絞り込み・編集・個別の有効 / 無効切替が可能です。
+Prism の入力欄で **`/`** を入力する（または **`⌘K` / `Ctrl+K`** を押す）とすべてのスキルを実行でき、入力欄の上部に常駐するカラー付き **クイックスキルリボン** からワンクリック起動もできます。内蔵 31 スキルは **Prism 設定 → リサーチスキル** で検索・カテゴリ絞り込み・ピン留め・並べ替え・編集・個別オン/オフが可能です。
 
-### 精読（9 スキル）
+### 精読（10 スキル）
 | コマンド | 名称 | 主な機能 |
 | --- | --- | --- |
 | `/summarize` | 論文を要約 | 研究課題・仮説・手法・定量結果・限界・引用ポイントを根拠付きで構造化要約 |
+| `/experiment-details` | 実験詳細を抽出 | データセット・分割・前処理・ベースライン・ハイパーパラメータ・計算コスト・統計検定・評価指標をクリック可能な `[N]` PDF 引用付きで構造化抽出 |
 | `/compare` | 論文を比較 | 添付した 2 本以上の論文について比較表と合意点・矛盾点・未解決課題を統合分析 |
 | `/explain` | 文章・数式・図表を解説 | 難解な本文、LaTeX 数式、図表を直感的に解説（グラフや図には `view_paper_pages` を使用） |
 | `/xray` | 数式・図表 X-Ray レンズ | 検証済み `[p. N]` PDF ジャンプ付きインタラクティブ KaTeX 記号インスペクター、番号付き図表ピン、ビジュアルプレビュー展開＆ 1 クリック Python シミュレーション |
@@ -26,37 +27,42 @@ Prism の入力欄で **`/`** を入力する（または **`⌘K` / `Ctrl+K`** 
 | `/translate` | 学術パッセージを翻訳 | 数式や専門用語を保持しつつ、独立設定された「翻訳先の言語」へ忠実に学術翻訳 |
 | `/polish` | 学術英文の校正・翻訳推敲 | 科学的主張を弱めたり歪めたりせず、原稿ドラフトを洗練・翻訳推敲 |
 
-### 注釈（3 スキル）
+### 注釈（4 スキル）
 | コマンド | 名称 | 主な機能 |
 | --- | --- | --- |
 | `/annotate-guide` | 色分け PDF 学習ガイド | 重複のない 5 色ネイティブ PDF ハイライトを 8–20 件提案（`yellow` 課題、`blue` 手法、`green` 結果、`red` 限界、`purple` 定義） |
 | `/annotate` | 目的別 PDF 注釈 | 指定した観点に一致する箇所を抽出し、コメント・タグ付きのハイライトや下線を提案 |
 | `/find-annotations` | ハイライト検索＆統合 | 論文・コレクション・ライブラリ全体からハイライト・下線・画像切り抜き・コメントを検索し統合 |
+| `/analyze-annotations` | 注釈を分析・統合 | 選択中（または全件）の PDF ハイライトとコメントをテーマ別にクラスタリング・批評し、`[p. N]` ジャンプ付きで整理 |
 
-### 執筆（7 スキル）
+### 執筆（8 スキル）
 | コマンド | 名称 | 主な機能 |
 | --- | --- | --- |
 | `/highlights-outline` | ハイライトから研究アウトラインを作成 | 保存済みの Zotero PDF ハイライト・下線・コメントをテーマ別に構造化し、矛盾点を指摘しつつクリック可能な `zotero://open-pdf/...` リンクを保持 |
 | `/lit-review` | 文献レビュー統合執筆 | テーマ別に合意点・対立点・研究ギャップをクリック可能な引用付きで統合執筆 |
+| `/related-work-draft` | 関連研究ドラフト | 選択・添付した 1〜N 本の論文をテーマ別に統合し、`\cite{citekey}` / `[Author, Year]` 引用付きの序論・関連研究パラグラフを執筆 |
 | `/extract-table` | 比較テーブル抽出 | 各セルにページ引用を備えた根拠リンク付き Markdown 比較マトリクスをチャット内に作成 |
 | `/create-note` | 引用付き Zotero ノート作成 | 引用や LaTeX 数式を含む構造化された子ノートまたは独立 Zotero ノートを作成提案 |
 | `/edit-note` | ノートの推敲・構成改善 | 文体と引用を保ちながら、既存 Zotero ノートへの局所的な差分修正を提案 |
 | `/check-citations` | ノート引用の監査と強化 | Zotero ノート内の主張をライブラリ PDF と照合し、より強固な出典への差分修正を提案 |
 | `/review-note` | ノートへの査読フィードバック | **読み取り専用** で根拠不足の主張・論理の飛躍・不足している反論を建設的に指摘 |
 
-### 整理（4 スキル）
+### 整理（6 スキル）
 | コマンド | 名称 | 主な機能 |
 | --- | --- | --- |
+| `/controlled-tag` | 統制語彙で自動タグ付け | ファセット別タグタクソノミーに基づき 1〜50 件の論文を同義語変換・根拠表示・タグ別チェックボックス付き承認カードで分類（[ライブラリ整備＆タグタクソノミーガイド](./library-hygiene)） |
 | `/auto-tag` | 論文の自動タグ付け | タグの乱立を防ぐため既存の Zotero タグ語彙を優先しつつ、一貫した 2–5 個のタグを提案 |
 | `/tag-methodology` | 研究手法タグ分類 | 既定の **11 タグ固定分類体系**（`qualitative`、`quantitative`、`mixed-methods`、`experimental`、`survey`、`ethnography`、`computational`、`systems`、`benchmark`、`meta-analysis`、`theoretical`）—またはカスタム上書きリスト—に厳密に従って分類 |
 | `/sort-collections` | コレクション自動分類 | 既存の Zotero コレクションから最適な分類先を根拠付きで推薦し、割り当てを提案 |
 | `/tidy-up` | メタデータ・タグ監査と整備 | 欠損 DOI・掲載誌・要旨・雑多なタグ・未分類項目を監査（`Extra` 内の Better BibTeX `Citation Key:` / `tex.*` 行は保護） |
+| `/journal-venue` | 掲載誌・会議プロファイル | 選択アイテムの掲載誌・会議名、発行年、査読済み／プレプリント区分、研究上の位置づけを整理 |
 
-### 調査＆高速パス（2 スキル ＋ 17 個の内蔵ツールコマンド）
+### 調査＆高速パス（3 スキル ＋ 17 個の内蔵ツールコマンド）
 | コマンド | 名称 | 主な機能 |
 | --- | --- | --- |
 | `/discover` | 関連研究をオンライン探索 | オープン学術データベースから関連・基礎論文を検索し、Zotero 重複を除外のうえ 1 クリック OA インポートを提案 |
 | `/quick` | 高速直接回答（ツールなし） | `ツールなし高速モード`（`disableTools: true`）でライブラリ・Web ツール呼び出しをすべて省略して最速で直接回答 |
+| `/ask-clipboard` | クリップボードに質問 | 現在の OS クリップボード内容（秘密情報はローカルで自動伏字化）を読み取り、論文文脈で解説・翻訳・検証 |
 | `/graph` | 引用・関連論文グラフ *（内蔵ツールコマンド）* | `@` メンション、閲覧中の論文、または選択中のコレクションを起点に対話型の引用・関連論文グラフウィンドウを開く |
 | `/contradictions` | 矛盾・合意レーダー *（内蔵ツールコマンド）* | 2〜30 本の論文（`@` メンション・ライブラリ複数選択・コレクション）を、ページ引用と原稿下書き機能付きの検証済み「直接矛盾」「条件付き相違」「合意」カードへ統合分析する |
 | `/ocr` | Vision OCR *（内蔵ツールコマンド）* | スキャン PDF や数式が多い PDF ページに対して再開可能な Vision OCR を実行し、ローカルの Markdown + LaTeX キャッシュを作成して選択可能な Unicode テキスト層を PDF に埋め込む |
@@ -79,38 +85,72 @@ Prism の入力欄で **`/`** を入力する（または **`⌘K` / `Ctrl+K`** 
 チャット入力欄およびメッセージ編集欄で **`/`** を入力すると、ポップアップには **有効なスキル（Skills）と外部 MCP サーバーのみ** が表示されます。内蔵スタジオ／ツールコマンド（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`、`/diff`、`/research-gaps`、`/upgrade-preprints`、`/reading-queue`、`/guide-read`、`/reading-path`）は **`スタジオ ▾`** メニュー、コンテキストバーピル、**`⌘K` / `Ctrl+K`** コマンドパレット、ライブラリ右クリック **`Prism Actions ▸`**、または直接入力から引き続き実行できます。
 :::
 
-## 2. カスタム `SKILL.md` の作成・編集・バックアップ
+## 2. クイックスキルリボン・安全な宣言的テンプレート・`SKILL.md` 作成
 
+### 常駐カラー付きクイックスキルリボン
+よく使うスキルをチャット入力欄の真上にピン留めし、進行中の会話でもワンクリックで実行できます：
+- **ピン留め・カラー・並べ替え:** **Prism 設定 → リサーチスキル** で各スキルのピンを切り替え、アクセントカラー（または `#RRGGBB`）を設定し、ドラッグまたは `↑`/`↓` で `position` 順を自在に並べ替えられます。レイアウトは **`1行スクロール`**（既定）と **`複数行折り返し`** を切り替え可能です。
+- **ワンクリック実行＆インライン編集:** チップをクリックすると即座に実行（**`Shift+クリック`** で入力欄に添付）。**右クリック**・**`Alt+クリック`**・ホバー時の編集アイコンで中央モーダルをインライン表示でき、**`⌘S` / `Ctrl+S` で保存**、**`⌘R` / `Ctrl+R` で保存して即実行**できます。
+
+<DocScreenshot
+  name="quick-skill-ribbon"
+  title="Prism — チャット入力欄上部のクイックスキルリボン"
+  caption="チャット入力欄のすぐ上に固定されたカラー付きワンクリックスキルピル（論文要約・学術翻訳・実験詳細抽出）、展開／レイアウト切替とクイック非表示ボタン、コンテキスト予算バーを表示。"
+/>
+
+### 安全な宣言的コンテキスト変数（`eval()` 不使用）
+Prism は送信直前に 11 種のホワイトリスト宣言的 `{{変数}}` プレースホルダー（`{{変数 | 既定テキスト}}` 対応）をホスト側で安全に展開し、**任意の JavaScript 実行（`eval` / `new Function` / `${...}`）は一切許可しません**：
+- `{{user_input}}` — スキルと同時にユーザーが入力したテキスト
+- `{{locale}}` — 解決済みの応答言語または UI ロケール
+- `{{active_paper_meta}}` — 現在の論文の簡潔な書誌メタデータ
+- `{{pdf_selection}}` — Zotero PDF リーダーの選択テキストまたは添付引用
+- `{{selected_annotations}}` / `{{all_annotations}}` — 選択中または全件の PDF ハイライトとコメント
+- `{{selected_items_json}}` — Zotero ライブラリで選択中のアイテムの構造化 JSON *（クラウド送信前にフェイルクローズのプライバシーガードレールで検証）*
+- `{{note_selection}}` / `{{note_before_cursor}}` — Better Notes / Zotero ノートエディタの選択テキストまたはカーソル直前本文 *（プライバシーガードレール対象）*
+- `{{clipboard}}` — OS クリップボードテキスト *（送信前にローカルで API キー等を自動伏字化）*
+- `{{last_reply}}` — 現在の会話ブランチにおける直前のアシスタント返信
+
+### 透明な自動トリガー＆単発隔離モード
+- **キーワード＆安全正規表現 `autoTrigger`:** カンマ区切りキーワードまたは ReDoS 対策済みの `/regex/i` を設定可能。入力が一致すると **`自動`** バッジ付きチップが透明に添付され、1 クリック（`×`）で解除できます。
+- **単発隔離モード（`isolated: true`）:** 過去のチャット履歴を省略し現在のコンテキスト＋本ターンのみで実行し、スレッドには **`単発実行`** バッジ付きで記録します。
+- **スマート文脈フォールバック（`fallbackContext: true`）:** 組み込みユーティリティスキル（`/translate`・`/polish`・`/explain`・`/ask-clipboard`）および **スマート文脈フォールバック** を有効にしたカスタムスキルは、入力欄が空のまま実行された際に **明示入力／引用 → ノート選択 → PDF 選択 → 選択中の PDF 注釈 → 直前の回答** *（`fallbackAllowClipboard: true` 指定時のみ OS クリップボード）* の順で対象テキストを決定論的に解決します。すべての参照元はプライバシーガードレールを通過し、送信メッセージに **`ノート選択より`**・**`PDF 選択より · p. N`**・**`選択中の注釈より`**・**`直前の回答より`**・**`クリップボードより`** などの出典バッジを明示します。
+
+### カスタム `SKILL.md` の管理とバックアップ
 **Prism 設定 → リサーチスキル** でワークフローライブラリを一元管理できます：
-- **検索＆カテゴリフィルターピル:** スキル名、`/コマンド`、説明、許可ツールで絞り込みでき、件数付きのカテゴリピル（`すべて`、`精読`、`注釈`、`執筆`、`整理`、`調査`、`カスタム`）で素早く切り替えられます。
-- **全スキルの編集（内蔵スキルを含む）:** 任意のスキルカードをダブルクリック（または **編集** をクリック）して手順・推奨ツール・**`ツールなし高速モード`** トグルをカスタマイズできます（削除はカスタムスキル限定。内蔵スキルもきれいに無効化できます）。
-- **インポート・エクスポート・同期:** **`SKILL.md をインポート`**（Markdown の貼り付けまたは **`.md ファイルを選択…`**）、各カードの **`SKILL.md として書き出し`**、および独立 Zotero ノート経由でカスタムスキルを同期できる **`ノートにバックアップ`** / **`復元`** に対応しています。
+- **検索＆カテゴリフィルターピル:** スキル名、`/コマンド`、説明、許可ツールで絞り込みでき、件数付きのカテゴリピルで素早く切り替えられます。
+- **全スキルの編集（内蔵スキルを含む）:** 任意のスキルカードをダブルクリック（または **編集**）して手順、`{{...}}` 変数、色、ピン留め、順序、自動トリガー、単発モード、出力モード（`chat` / `note_insert` / `note_replace`）、推奨ツール、**`ツールなし高速モード`** を編集できます。
+- **インポート・エクスポート・同期:** **`SKILL.md をインポート`**、各カードの **`SKILL.md として書き出し`**、および独立 Zotero ノート経由の **`ノートにバックアップ`** / **`復元`** に対応しています。
 
 <DocScreenshot
   name="skills"
   title="設定 — リサーチスキル管理"
-  caption="SKILL.md ワークフローの一覧閲覧・検索・絞り込み・有効化切替・編集・インポート / エクスポートや、カスタムスキルの Zotero ノートへのバックアップを行えます。"
+  caption="SKILL.md ワークフローの一覧閲覧・検索・絞り込み・ピン留め並べ替え・編集・インポート / エクスポートや Zotero ノートへのバックアップを行えます。"
 />
 
 ### ポータブルな `SKILL.md` 形式
 ```markdown
 ---
-name: Grant Significance Check
-trigger: grant-check
-description: Evaluate how this paper supports a grant aim and stage a summary note.
+name: Related Work Synthesizer
+trigger: /related-work-custom
+description: Draft cohesive related-work paragraphs from selected papers.
 category: write
-allowed-tools: [read_paper_pages, search_library_papers, create_note]
+color: "#4F46E5"
+position: 3
+pinnedToRibbon: true
+isolated: false
+autoTrigger: "/^(draft related work|関連研究を執筆)/i"
+outputMode: chat
+allowed-tools: [get_active_paper_metadata, read_paper_pages, create_note]
 disable-tools: false
 enabled: true
 ---
 
-Analyze the active paper specifically for NIH/NSF grant writing:
-1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
-2. Identify methodological gaps our proposal addresses.
-3. Offer to create a child Zotero note summarizing these talking points.
+Synthesize the selected papers into 2–3 thematic paragraphs:
+{{selected_items_json | Use the active paper and attached @mentions.}}
+Focus: {{user_input | Highlight contrasting methods and open research gaps.}}
 ```
 
-対応するフロントマターフィールド：`name`（または `title`）、`trigger`（または `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（`[a, b]`、複数行 YAML `- a`、またはカンマ区切り）、`disable-tools`（真偽値。`tools: []` 指定でもツールなし高速モードを有効化）、`enabled`（真偽値）。
+対応するフロントマターフィールド：`name`（または `title`）、`trigger`（または `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`color`（`#RRGGBB`）、`position`（整数順位）、`pinnedToRibbon`（真偽値）、`isolated`（真偽値）、`autoTrigger`（キーワードまたは安全な `/regex/flags`）、`outputMode`（`chat | note_insert | note_replace`）、`fallbackContext`（真偽値）、`fallbackAllowClipboard`（真偽値）、`allowed-tools`、`disable-tools`、`enabled`。
 
 ## 3. 内蔵 Zotero エージェントツール（`プレビュー → 承認 → 適用` ＋ 元に戻す）
 

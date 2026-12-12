@@ -20,6 +20,7 @@ describe("libraryActions core engine", () => {
       "Summarize",
       "How does this fit into my library?",
       "Find similar papers",
+      "Controlled Auto-Tag",
       "Auto-tag",
       "Sort into collections",
       "Fix metadata",

@@ -87,7 +87,7 @@ import {
   resolveModelCapabilities,
 } from "../core/providers/catalog";
 import {
-  clearUploadedFileCache,
+  evictUploadedFileByRemoteId,
   evictUploadedFileCache,
   prepareProviderPdfDocument,
   prepareProviderSandboxFiles,
@@ -156,6 +156,7 @@ import {
 import {
   buildMcpSlashCommandCandidates,
   extractExplicitSlashInvocations,
+  resolveSkillTemplateVariables,
 } from "../core/skills";
 import {
   parseLibraryActionsPref,
@@ -209,6 +210,7 @@ import {
   type ResearchPersonaConfig,
   type SendWhileStreamingMode,
   type SettingsTabId,
+  type SkillRibbonLayout,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
   type StorageMode,
@@ -258,6 +260,11 @@ import {
   normalizeGraphTitle,
 } from "../core/citationGraph";
 import {
+  getSmartFallbackPolicyForSkills,
+  resolveSmartContextFallback,
+  type SmartContextFallbackResult,
+} from "../core/contextFallback";
+import {
   chatStoreManager,
   PRISM_BRIEF_TAG,
   PRISM_CHAT_FILENAME,
@@ -267,15 +274,19 @@ import {
   PRISM_WORKSPACE_TAG,
 } from "./chatStore";
 import { citationGraphManager } from "./citationGraphManager";
+import { readOsClipboardSnapshot, readOsClipboardTextOnly } from "./clipboardBridge";
 import { contradictionRadarManager } from "./contradictionRadarManager";
 import { detectReadingContext, hasCachedDetectedCodeRepo } from "./contextDetector";
 import { errorReporterHost } from "./errorReporterHost";
 import { extractionManager } from "./extractionManager";
+import { providerFileCacheManager } from "./providerFileCacheManager";
 import {
   buildFeedbackMetaSnapshot,
   launchMailtoSafely,
   submitUserFeedback,
 } from "./feedbackHost";
+import { collectLiveDiagnosticsReport } from "./diagnosticsHost";
+import { sanitizeSamplingParameters } from "../core/sampling";
 import { getWebSearchConfigSummary, saveWebSearchConfig } from "./externalDiscovery";
 import { buildWorkspaceChatSynthesisPrompt } from "../core/researchCanvas";
 import { fieldPulseManager } from "./fieldPulseManager";
@@ -294,6 +305,7 @@ import { libraryHygieneManager } from "./libraryHygieneManager";
 import { guidedReadManager } from "./guidedReadManager";
 import { collectionMemoryManager } from "./collectionMemoryManager";
 import { readingPathManager } from "./readingPathManager";
+import { tagTaxonomyManager } from "./tagTaxonomyManager";
 import { researchGapsManager } from "./researchGapsManager";
 import { deepResearchManager } from "./deepResearchManager";
 import { mathTableAuditManager } from "./mathTableAuditManager";
@@ -314,7 +326,12 @@ import {
   type ReaderAnnotationLike,
   type ZoteroReaderLike,
 } from "./pdfCropCapture";
-import { findReaderForAttachment, getReaderPageInfo, getReaderPdfViewerWindow } from "./readerAccess";
+import {
+  findReaderForAttachment,
+  getReaderPageInfo,
+  getReaderPdfViewerWindow,
+  getReaderSelectedAnnotations,
+} from "./readerAccess";
 import { jumpToCitationAndHighlight } from "./pdfJumpAndHighlight";
 import { pdfOcrManager } from "./pdfOcrManager";
 import {
@@ -333,6 +350,14 @@ import { providerStore } from "./providerStore";
 import { semanticIndexManager } from "./semanticIndexManager";
 import { benchmarkExplorerManager } from "./benchmarkExplorerManager";
 import { slidesStudioManager } from "./slidesStudioManager";
+import {
+  cleanUserInputForTemplate,
+  collectActiveNoteEditorContext,
+  collectSkillTemplateContext,
+  extractLastAssistantReplyText,
+  previewSkillPrivacyItemTargets,
+  readLivePdfReaderSelection,
+} from "./skillContextResolver";
 import { skillsManager } from "./skillsManager";
 import { readZoteroTheme, watchZoteroTheme } from "./themeSync";
 import { updateCheckerHost } from "./updateCheckerHost";
@@ -580,15 +605,20 @@ export class SidebarHost {
   private isHoveringTabBarDuringDrag = false;
   private tabDragGuardBound = false;
 
-  private pendingSelection: {
+  private pendingSelections: Array<{
     text: string;
     pageNumber: number | null;
     itemKey: string | null;
     attachmentKey: string | null;
+    sourceKind?: "reader" | "assistant" | "annotation";
+    annotationKey?: string;
+    annotationColor?: string;
+    annotationType?: string;
+    comment?: string;
     autoPrompt?: string;
     focusInput?: boolean;
     sendImmediately?: boolean;
-  } | null = null;
+  }> = [];
 
   private pendingMentions: Array<{
     mention: MentionCandidate;
@@ -644,6 +674,8 @@ export class SidebarHost {
     totalSelected: number;
     cappedAt: number;
   } | null = null;
+
+  private pendingRunSkillId: string | null = null;
 
   private pendingContradictionPreset: {
     itemKeys?: string[];
@@ -739,6 +771,14 @@ export class SidebarHost {
     mentions?: AttachedMentionContext[];
   } | null = null;
 
+  private pendingControlledAutoTagPreset: {
+    itemKeys: string[];
+    libraryID?: number;
+    sourceLabel?: string;
+    mentions?: import("../core/types").MentionCandidate[];
+    userInstruction?: string;
+  } | null = null;
+
   private pendingDeepResearchPreset: import("../core/types").DeepResearchLauncherPreset | null =
     null;
 
@@ -815,6 +855,8 @@ export class SidebarHost {
       observePref("showCostEstimates", () => this.broadcastProviders()),
       observePref("autoCompactEnabled", () => this.broadcastProviders()),
       observePref("autoCompactThresholdPct", () => this.broadcastProviders()),
+      observePref("skillRibbonVisible", () => this.broadcastProviders()),
+      observePref("skillRibbonLayout", () => this.broadcastProviders()),
       observePref("enableItemPaneBrief", () => this.broadcastProviders()),
       observePref("autoGenerateBriefOnSelect", () => this.broadcastProviders()),
       observePref("sendWhileStreamingMode", () => this.broadcastProviders()),
@@ -965,11 +1007,16 @@ export class SidebarHost {
     pageNumber: number | null;
     itemKey: string | null;
     attachmentKey: string | null;
+    sourceKind?: "reader" | "assistant" | "annotation";
+    annotationKey?: string;
+    annotationColor?: string;
+    annotationType?: string;
+    comment?: string;
     autoPrompt?: string;
     focusInput?: boolean;
     sendImmediately?: boolean;
   }): void {
-    this.pendingSelection = payload;
+    this.pendingSelections.push(payload);
     this.tryMountSlots();
     const slot = this.slots.get("reader") ?? this.getCurrentSlot();
     if (!slot) {
@@ -1292,6 +1339,26 @@ export class SidebarHost {
           libraryID: first.libraryID,
           paperTitle: String(first.getField?.("title") ?? "").trim() || undefined,
           mentions: mention ? [mention] : undefined,
+        });
+      }
+      return;
+    }
+
+    if (action.kind === "controlled_auto_tag") {
+      const targetItems = items.slice(0, 50);
+      if (targetItems.length >= 1) {
+        const mentions = targetItems
+          .slice(0, 15)
+          .map((it) => buildMentionCandidateFromItem(it))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m));
+        this.launchControlledAutoTag({
+          itemKeys: targetItems.map((it) => it.key).filter(Boolean),
+          libraryID: targetItems[0]?.libraryID,
+          sourceLabel:
+            targetItems.length === 1
+              ? String(targetItems[0]?.getField?.("title") ?? "").trim() || "1 selected paper"
+              : `${targetItems.length} selected papers`,
+          mentions,
         });
       }
       return;
@@ -1682,6 +1749,8 @@ export class SidebarHost {
     this.pendingReadingQueuePreset = null;
     this.pendingGuidedReadPreset = null;
     this.pendingReadingPathPreset = null;
+    this.pendingControlledAutoTagPreset = null;
+    tagTaxonomyManager.cancelAll();
     this.pendingDeepResearchPreset = null;
     this.pendingPaperTriagePreflight = null;
     this.pendingHighlightsOutline = null;
@@ -1784,7 +1853,6 @@ export class SidebarHost {
     }
     this.activeSideStreams.clear();
     this.activeStreams.clear();
-    clearUploadedFileCache();
     void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
     extractionManager.cancelActiveRun();
 
@@ -2011,6 +2079,14 @@ export class SidebarHost {
     );
   }
 
+  private getSkillRibbonVisible(): boolean {
+    return Boolean(getPref<boolean>("skillRibbonVisible", true));
+  }
+
+  private getSkillRibbonLayout(): SkillRibbonLayout {
+    return getPref<string>("skillRibbonLayout", "scroll") === "wrap" ? "wrap" : "scroll";
+  }
+
   private getEnableItemPaneBrief(): boolean {
     return Boolean(getPref<boolean>("enableItemPaneBrief", true));
   }
@@ -2031,6 +2107,10 @@ export class SidebarHost {
 
   private getEnablePromptCaching(): boolean {
     return Boolean(getPref<boolean>("enablePromptCaching", true));
+  }
+
+  private getExcludeReferencesFromRag(): boolean {
+    return Boolean(getPref<boolean>("excludeReferencesFromRag", true));
   }
 
   private getAutoTaskRouting(): boolean {
@@ -3464,6 +3544,7 @@ export class SidebarHost {
           this.openSettingsWindow({
             tab: data.initialTab,
             newProviderCategory: data.newProviderCategory,
+            anchorId: data.anchorId,
           });
           break;
         }
@@ -4540,6 +4621,258 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:saveTagTaxonomy": {
+          const saved = tagTaxonomyManager.saveConfig(data.config);
+          this.broadcastTagTaxonomy(saved);
+          break;
+        }
+        case "ui:harvestLibraryTags": {
+          void (async () => {
+            try {
+              const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+              const res = await tagTaxonomyManager.harvestLibraryTags(
+                data.libraryID ?? ctx.libraryID ?? undefined,
+              );
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:libraryTagsHarvested",
+                ok: true,
+                libraryID: res.libraryID,
+                totalTags: res.totalTags,
+                totalApplications: res.totalApplications,
+                tags: res.tags,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:libraryTagsHarvested",
+                ok: false,
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:scanTagHygiene": {
+          void (async () => {
+            try {
+              const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+              const report = await tagTaxonomyManager.scanLibraryTagHygiene(
+                data.libraryID ?? ctx.libraryID ?? undefined,
+              );
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: true,
+                report,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: false,
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:runTagHygieneAiSynonyms": {
+          void (async () => {
+            try {
+              const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+              const res = await tagTaxonomyManager.runAiSemanticSynonymPass({
+                libraryID: data.libraryID ?? ctx.libraryID ?? undefined,
+                mode: data.mode ?? "auto",
+                modelsByProvider: this.getModelsByProviderRecord(),
+                runtime: this.getProviderRuntime(),
+              });
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: res.ok,
+                report: res.report,
+                aiAssistMode: res.aiAssistMode,
+                aiAssistModel: res.aiAssistModel,
+                aiSkippedProtectedCount: res.aiSkippedProtectedCount,
+                error: res.error,
+              });
+            } catch (err) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: false,
+                error: formatZoteroError(err),
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:applyTagConsolidation": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+            const libId = data.libraryID ?? ctx.libraryID ?? undefined;
+            const res = await tagTaxonomyManager.applyTagConsolidation({
+              libraryID: libId,
+              merges: data.merges,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:tagHygieneActionResult",
+              ok: res.ok,
+              action: "consolidate",
+              affectedItemCount: res.affectedItemCount,
+              mergedTagCount: res.mergedTagCount,
+              undoSnapshot: res.undoSnapshot,
+              message: res.undoSnapshot?.description,
+              error: res.error,
+            });
+            if (res.ok) {
+              const refreshed = await tagTaxonomyManager.scanLibraryTagHygiene(libId);
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: true,
+                report: refreshed,
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:pruneOrphanTags": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+            const libId = data.libraryID ?? ctx.libraryID ?? undefined;
+            const res = await tagTaxonomyManager.pruneOrphanTags({
+              libraryID: libId,
+              tags: data.tags,
+            });
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:tagHygieneActionResult",
+              ok: res.ok,
+              action: "prune_orphans",
+              affectedItemCount: res.affectedItemCount,
+              mergedTagCount: res.mergedTagCount,
+              undoSnapshot: res.undoSnapshot,
+              message: res.undoSnapshot?.description,
+              error: res.error,
+            });
+            if (res.ok) {
+              const refreshed = await tagTaxonomyManager.scanLibraryTagHygiene(libId);
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: true,
+                report: refreshed,
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:undoTagConsolidation": {
+          void (async () => {
+            const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+            const res = await tagTaxonomyManager.undoTagConsolidation(data.snapshotId);
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:tagHygieneActionResult",
+              ok: res.ok,
+              action: "undo",
+              affectedItemCount: res.affectedItemCount,
+              message: res.ok
+                ? `Restored original tags on ${res.affectedItemCount} item${res.affectedItemCount === 1 ? "" : "s"}.`
+                : undefined,
+              error: res.error,
+            });
+            if (res.ok) {
+              const refreshed = await tagTaxonomyManager.scanLibraryTagHygiene(
+                ctx.libraryID ?? undefined,
+              );
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagHygieneReport",
+                ok: true,
+                report: refreshed,
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:exportTagTaxonomyFile": {
+          void (async () => {
+            const ext =
+              data.format === "yaml" ? "yaml" : data.format === "markdown" ? "md" : "json";
+            const filterLabel =
+              data.format === "yaml"
+                ? "YAML Files (*.yaml, *.yml)"
+                : data.format === "markdown"
+                  ? "Markdown Files (*.md)"
+                  : "JSON Files (*.json)";
+            const filterPattern =
+              data.format === "yaml"
+                ? "*.yaml; *.yml"
+                : data.format === "markdown"
+                  ? "*.md"
+                  : "*.json";
+            const saved = await promptSaveFileCrossVersion(replyWin, {
+              title: "Export Prism Tag Taxonomy",
+              defaultFileName: `prism-tag-taxonomy.${ext}`,
+              defaultExtension: ext,
+              filterLabel,
+              filterPattern,
+              data: data.content,
+            });
+            if (!saved.cancelled) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagTaxonomyFileResult",
+                ok: saved.ok,
+                action: "export",
+                format: data.format,
+                message: saved.message,
+                error: saved.ok ? undefined : saved.message,
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:importTagTaxonomyFile": {
+          void (async () => {
+            const opened = await promptOpenTextFileCrossVersion(replyWin, {
+              title: "Import Prism Tag Taxonomy (JSON / YAML / Markdown)",
+              filterLabel: "Taxonomy Files (*.json, *.yaml, *.yml, *.md, *.txt)",
+              filterPattern: "*.json; *.yaml; *.yml; *.md; *.txt",
+            });
+            if (opened.ok && opened.text) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagTaxonomyFileResult",
+                ok: true,
+                action: "import",
+                content: opened.text,
+                message: opened.message,
+              });
+            } else if (opened.message && !/cancel/i.test(opened.message)) {
+              this.postToWindow(replyWin, {
+                channel: BRIDGE_CHANNEL,
+                type: "host:tagTaxonomyFileResult",
+                ok: false,
+                action: "import",
+                error: opened.message,
+              });
+            }
+          })();
+          break;
+        }
+        case "ui:runControlledAutoTag": {
+          void this.handleRunControlledAutoTag(replyWin, data);
+          break;
+        }
+        case "ui:cancelControlledAutoTag": {
+          tagTaxonomyManager.cancel(data.requestId);
+          break;
+        }
         case "ui:exportCodeBridge": {
           void this.handleExportCodeBridge(replyWin, data);
           break;
@@ -4744,6 +5077,16 @@ export class SidebarHost {
           this.broadcastProviders();
           break;
         }
+        case "ui:setSkillRibbonVisible": {
+          setPref("skillRibbonVisible", Boolean(data.visible));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:setSkillRibbonLayout": {
+          setPref("skillRibbonLayout", data.layout === "wrap" ? "wrap" : "scroll");
+          this.broadcastProviders();
+          break;
+        }
         case "ui:setEnableItemPaneBrief": {
           setPref("enableItemPaneBrief", Boolean(data.enabled));
           this.broadcastProviders();
@@ -4771,6 +5114,35 @@ export class SidebarHost {
             void cleanupGeminiExplicitCaches({ fetchImpl: this.getNonStreamingFetch() });
           }
           this.broadcastProviders();
+          break;
+        }
+        case "ui:setExcludeReferencesFromRag": {
+          setPref("excludeReferencesFromRag", Boolean(data.enabled));
+          this.broadcastProviders();
+          break;
+        }
+        case "ui:getDiagnosticsReport": {
+          const report = collectLiveDiagnosticsReport({
+            win: this.win,
+            prismVersion: Zotero.Prism?.data.info?.version ?? "2.3.0",
+            platform: detectPlatform(),
+            uiLocale: this.getUiLocale(),
+            resolvedUiLocale: this.getResolvedUiLocale(),
+            zoteroLocale: this.getZoteroLocale(),
+            storageMode: this.getStorageMode(),
+            autoTaskRouting: this.getAutoTaskRouting(),
+            autoCompactEnabled: this.getAutoCompactEnabled(),
+            autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
+            enablePromptCaching: this.getEnablePromptCaching(),
+            enableProviderNativeTools: this.getEnableProviderNativeTools(),
+            excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
+            researchPersona: this.getResearchPersona(),
+          });
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:diagnosticsReport",
+            report,
+          });
           break;
         }
         case "ui:setAutoTaskRouting": {
@@ -4938,6 +5310,14 @@ export class SidebarHost {
         }
         case "ui:searchMentions": {
           void this.handleSearchMentions(replyWin, data.requestId, data.query);
+          break;
+        }
+        case "ui:readClipboard": {
+          this.handleReadClipboard(replyWin, data.requestId, data.mode);
+          break;
+        }
+        case "ui:attachSelectedAnnotations": {
+          void this.handleAttachSelectedAnnotations(replyWin);
           break;
         }
         case "ui:resolveDroppedItems": {
@@ -5561,6 +5941,27 @@ export class SidebarHost {
           })();
           break;
         }
+        case "ui:saveAndRunSkill": {
+          void (async () => {
+            const savedList = await skillsManager.saveSkill(data.skill);
+            const saved =
+              savedList.find((s) => s.id === data.skill.id) ??
+              savedList.find((s) => s.slug === data.skill.slug);
+            await this.broadcastEcosystemState();
+            if (saved?.id) {
+              this.pendingRunSkillId = saved.id;
+              this.tryMountSlots();
+              const slot = this.getCurrentSlot() ?? this.slots.get("library");
+              if (slot) {
+                this.activateSlot(slot);
+                if (slot.uiReady) {
+                  this.flushPendingAttachments(slot);
+                }
+              }
+            }
+          })();
+          break;
+        }
         case "ui:deleteSkill": {
           void (async () => {
             await skillsManager.deleteSkill(data.skillId);
@@ -5571,6 +5972,20 @@ export class SidebarHost {
         case "ui:toggleSkill": {
           void (async () => {
             await skillsManager.toggleSkill(data.skillId, data.enabled);
+            await this.broadcastEcosystemState();
+          })();
+          break;
+        }
+        case "ui:toggleSkillPin": {
+          void (async () => {
+            await skillsManager.toggleSkillPin(data.skillId, data.pinned);
+            await this.broadcastEcosystemState();
+          })();
+          break;
+        }
+        case "ui:reorderSkills": {
+          void (async () => {
+            await skillsManager.reorderSkills(data.orderedSkillIds);
             await this.broadcastEcosystemState();
           })();
           break;
@@ -6549,7 +6964,16 @@ export class SidebarHost {
   ): Promise<void> {
     try {
       const ctx = detectReadingContext(this.win);
-      const results = await searchLibraryMentions(query, ctx.libraryID);
+      const locale = this.getResolvedUiLocale();
+      const results = await searchLibraryMentions(query, ctx.libraryID, {
+        win: this.win,
+        clipboardLabels: {
+          label: t(locale, "clipboard.mentionLabel"),
+          emptySubtitle: t(locale, "clipboard.emptySubtitle"),
+          imageSubtitle: t(locale, "clipboard.imageReadySubtitle"),
+          redactedSuffix: t(locale, "clipboard.redactedBadge"),
+        },
+      });
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:mentionResults",
@@ -6564,6 +6988,90 @@ export class SidebarHost {
         requestId,
         results: [],
       });
+    }
+  }
+
+  private handleReadClipboard(
+    replyWin: Window,
+    requestId?: string,
+    mode: "attach" | "preview" = "attach",
+  ): void {
+    try {
+      const snapshot = readOsClipboardSnapshot(this.win, {
+        includeImage: mode !== "preview",
+      });
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:clipboardResult",
+        requestId,
+        mode,
+        snapshot,
+      });
+    } catch (err) {
+      logger.debug(`Clipboard read failed: ${String(err)}`);
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:clipboardResult",
+        requestId,
+        mode,
+        snapshot: { hasText: false, hasImage: false },
+        error: String(err),
+      });
+    }
+  }
+
+  private async handleAttachSelectedAnnotations(replyWin: Window): Promise<void> {
+    try {
+      const selected = getReaderSelectedAnnotations(this.win);
+      if (selected.length === 0) return;
+
+      const zWin = this.win as unknown as { Zotero_Tabs?: { selectedID?: string } };
+      const tabId = zWin.Zotero_Tabs?.selectedID;
+      const reader =
+        tabId && typeof Zotero !== "undefined"
+          ? (Zotero.Reader.getByTabID(tabId) as ZoteroReaderLike | undefined)
+          : undefined;
+
+      for (const ann of selected.slice(0, 15)) {
+        if (ann.annotationType === "image" && reader) {
+          const crop = await captureAnnotationCropImage(reader, {
+            key: ann.annotationKey,
+            type: "image",
+            comment: ann.comment,
+            position:
+              typeof ann.pageIndex === "number" || ann.rects
+                ? { pageIndex: ann.pageIndex, rects: ann.rects }
+                : undefined,
+          });
+          if (crop) {
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:attachMedia",
+              ...crop,
+              annotationKey: ann.annotationKey,
+            });
+            continue;
+          }
+        }
+        const combined = combineAnnotationTextAndComment(ann.text, ann.comment);
+        if (!combined) continue;
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachSelection",
+          text: combined,
+          pageNumber: ann.pageNumber ?? null,
+          itemKey: ann.itemKey ?? null,
+          attachmentKey: ann.attachmentKey ?? null,
+          sourceKind: "annotation",
+          annotationKey: ann.annotationKey,
+          annotationColor: ann.color,
+          annotationType: ann.annotationType,
+          comment: ann.comment,
+          focusInput: true,
+        });
+      }
+    } catch (err) {
+      logger.debug(`Attach selected annotations failed: ${String(err)}`);
     }
   }
 
@@ -6981,6 +7489,7 @@ export class SidebarHost {
       context?: ReadingContextSnapshot;
       enabledSkills?: import("../core/types").PrismSkill[];
       providerBaseUrl?: string;
+      smartFallback?: SmartContextFallbackResult | null;
     },
   ): Promise<{ staticText: string; dynamicText: string; collectionCount: number }> {
     const context = precomputed?.context ?? detectReadingContext(this.win);
@@ -7304,10 +7813,38 @@ export class SidebarHost {
     };
 
     if (activeSkillIdSet.size > 0) {
-      const resolvedTranslationLang = resolveTargetTranslationLanguage(this.getResearchPersona());
+      const personaCfg = this.getResearchPersona();
+      const resolvedTranslationLang = resolveTargetTranslationLanguage(personaCfg);
+      const invokedSkills = enabledSkills.filter((s) => activeSkillIdSet.has(s.id));
+      const resolvedLocaleLabel =
+        personaCfg.responseLanguage === "custom" && personaCfg.customResponseLanguage?.trim()
+          ? personaCfg.customResponseLanguage.trim()
+          : personaCfg.responseLanguage !== "auto"
+            ? personaCfg.responseLanguage
+            : this.getResolvedUiLocale();
+      const smartFallback = precomputed?.smartFallback ?? null;
+      const effectiveTemplateLastUserText =
+        smartFallback?.usedFallback &&
+        !cleanUserInputForTemplate(lastUserText, invokedSkills) &&
+        smartFallback.resolvedText
+          ? smartFallback.resolvedText
+          : lastUserText;
+      const templateContext = await collectSkillTemplateContext({
+        win: this.win,
+        activeSkills: invokedSkills,
+        context,
+        localeLabel: resolvedLocaleLabel,
+        lastUserText: effectiveTemplateLastUserText,
+        messages: request.messages,
+        attachedQuotes: request.attachedQuotes,
+      });
+
+      if (smartFallback?.usedFallback && smartFallback.promptInjectionBlock) {
+        dynamicLines.push("", smartFallback.promptInjectionBlock);
+      }
+
       dynamicLines.push("", "## Active Research Skills Invoked by User");
-      for (const skill of enabledSkills) {
-        if (!activeSkillIdSet.has(skill.id)) continue;
+      for (const skill of invokedSkills) {
         dynamicLines.push(`### Skill: ${skill.name} (${skill.trigger})`);
         if (
           (skill.id === "builtin-translate" ||
@@ -7321,6 +7858,15 @@ export class SidebarHost {
             `Configured Target Translation Language: **${resolvedTranslationLang.promptLanguageName}** — for this ${skill.trigger} request, translate into **${resolvedTranslationLang.promptLanguageName}**; this explicitly overrides the Preferred Response Language setting above unless the user names a different target language in this turn.`,
           );
         }
+        if (skill.outputMode === "note_insert") {
+          dynamicLines.push(
+            "Output Mode: `note_insert` — return clean, paste-ready Markdown prose/bullets suitable for direct insertion into a Zotero or Better Notes document without conversational preamble.",
+          );
+        } else if (skill.outputMode === "note_replace") {
+          dynamicLines.push(
+            "Output Mode: `note_replace` — return ONLY the clean revised replacement Markdown text ready to replace the selected note passage without conversational preamble.",
+          );
+        }
         if (skill.disableTools) {
           dynamicLines.push("Tools: disabled (answer directly without invoking any tools)");
         } else if (skill.allowedTools && skill.allowedTools.length > 0) {
@@ -7329,7 +7875,13 @@ export class SidebarHost {
             dynamicLines.push(`Recommended tools: ${filteredAllowed.join(", ")}`);
           }
         }
-        dynamicLines.push(skill.instructions);
+        const resolved = resolveSkillTemplateVariables(skill.instructions, templateContext.values);
+        if (resolved.clipboardRedacted) {
+          dynamicLines.push(
+            "Note: Credential-like tokens in the user's clipboard were automatically redacted locally as `[REDACTED]`.",
+          );
+        }
+        dynamicLines.push(resolved.text);
       }
     }
 
@@ -7597,8 +8149,108 @@ export class SidebarHost {
       return;
     }
 
-    // FR-14.2 & NFR-8: Enforce Local-Only Privacy Guardrail BEFORE any PDF upload or network call
+    // FR-14.2 & NFR-8: Enforce Local-Only Privacy Guardrail BEFORE any PDF upload or network call.
+    // Also inspect any Zotero items referenced by active skills' safe template variables
+    // (`{{selected_items_json}}`, `{{note_selection}}`, `{{note_before_cursor}}`, etc.).
     const privacyStartedAt = Date.now();
+    let skillExtraPrivacyTargets: Array<{ itemKey: string; libraryID?: number }> = [];
+    let preSmartFallback: SmartContextFallbackResult | null = null;
+    let directClipboardProvenance: import("../core/types").ContextSourceProvenance | null = null;
+    try {
+      const allEnabledSkills = (await skillsManager.listSkills()).filter((s) => s.enabled);
+      const lastTurnUserMsg = [...request.messages].reverse().find((m) => m.role === "user");
+      const lastTurnUserRaw = (lastTurnUserMsg?.parts ?? [])
+        .filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join(" ");
+      const preExplicit = extractExplicitSlashInvocations(lastTurnUserRaw, allEnabledSkills, [], []);
+      const preSkillIds = new Set<string>([
+        ...(request.activeSkillIds ?? []),
+        ...preExplicit.matchedSkillIds,
+      ]);
+      if (preSkillIds.size > 0) {
+        const preSkills = allEnabledSkills.filter((s) => preSkillIds.has(s.id));
+        skillExtraPrivacyTargets = previewSkillPrivacyItemTargets(
+          this.win,
+          preSkills,
+          activeContext,
+        );
+
+        // FR-49.3: Deterministic Smart Context Fallback Cascade for utility skills invoked
+        // without explicit typed text or explicit quote/clipboard/media/file attachments.
+        const fallbackPolicy = getSmartFallbackPolicyForSkills(preSkills);
+        const hasClipboardMention = (request.attachedMentions ?? []).some(
+          (m) => m.kind === "clipboard",
+        );
+        if (fallbackPolicy.enabled) {
+          const cleanedInput = cleanUserInputForTemplate(lastTurnUserRaw, preSkills);
+          const hasExplicitAttachments =
+            request.attachedQuotes.length > 0 ||
+            hasClipboardMention ||
+            (request.attachedFiles?.length ?? 0) > 0 ||
+            (lastTurnUserMsg?.parts ?? []).some((p) => p.type === "image");
+
+          if (!cleanedInput && !hasExplicitAttachments) {
+            const noteRes = collectActiveNoteEditorContext(this.win);
+            const livePdfSel =
+              activeContext.selectedText?.trim() || readLivePdfReaderSelection(this.win);
+            const selectedAnns =
+              activeContext.selectedAnnotations && activeContext.selectedAnnotations.length > 0
+                ? activeContext.selectedAnnotations
+                : getReaderSelectedAnnotations(this.win);
+            const lastReply = extractLastAssistantReplyText(request.messages);
+            const clipRes = fallbackPolicy.allowClipboard
+              ? readOsClipboardTextOnly(this.win)
+              : null;
+
+            preSmartFallback = resolveSmartContextFallback({
+              cleanedUserInput: cleanedInput,
+              hasExplicitAttachments: false,
+              noteSelection: noteRes.noteSelection,
+              pdfSelection: livePdfSel,
+              pdfSelectionPageNumber: activeContext.currentPage,
+              selectedAnnotations: selectedAnns,
+              lastReply,
+              clipboardText: clipRes?.text,
+              clipboardSecretsRedacted: clipRes?.secretsRedacted,
+              allowClipboard: fallbackPolicy.allowClipboard,
+            });
+
+            // Fail-closed Privacy Guardrail target binding for resolved fallback source
+            if (preSmartFallback.source === "note_selection" && noteRes.target?.itemKey) {
+              skillExtraPrivacyTargets.push(noteRes.target);
+            } else if (
+              preSmartFallback.source === "pdf_selection" ||
+              preSmartFallback.source === "selected_annotations"
+            ) {
+              const targetKey = activeContext.itemKey || activeContext.attachmentKey;
+              if (targetKey) {
+                skillExtraPrivacyTargets.push({
+                  itemKey: targetKey,
+                  libraryID: activeContext.libraryID,
+                });
+              }
+            }
+          }
+        } else if (
+          !hasClipboardMention &&
+          preSkills.some((s) => /\{\{\s*clipboard(?:\s*\|[^}]*)?\}\}/i.test(s.instructions))
+        ) {
+          // Skills explicitly embedding `{{clipboard}}` (e.g. `/ask-clipboard`) read OS clipboard
+          // directly without being overridden by prior assistant replies, and still show provenance.
+          const clipRes = readOsClipboardTextOnly(this.win);
+          if (clipRes.text) {
+            directClipboardProvenance = {
+              source: "clipboard",
+              ...(clipRes.secretsRedacted ? { secretsRedacted: true } : {}),
+              preview: clipRes.previewText,
+            };
+          }
+        }
+      }
+    } catch {
+      // Non-fatal pre-scan; core active paper / mention / quote privacy checks still run strictly
+    }
     const privacyCheck = await evaluateChatPrivacyForProvider({
       profile,
       scope: request.scope,
@@ -7609,6 +8261,8 @@ export class SidebarHost {
       activeCollectionKey: activeContext.collectionKey,
       attachedMentions: request.attachedMentions,
       attachedQuotes: request.attachedQuotes,
+      extraItemKeyTargets:
+        skillExtraPrivacyTargets.length > 0 ? skillExtraPrivacyTargets : undefined,
       libraryID: activeContext.libraryID,
     });
     const privacyMs = Date.now() - privacyStartedAt;
@@ -7627,6 +8281,23 @@ export class SidebarHost {
         },
       });
       return;
+    }
+
+    // Emit explicit Smart Context Fallback provenance badge only AFTER Privacy Guardrails pass (`FR-49.3`)
+    const turnProvenance =
+      (preSmartFallback?.usedFallback ? preSmartFallback.provenance : null) ??
+      directClipboardProvenance;
+    if (turnProvenance && request.userNodeId && request.sessionId && request.storeKey) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:turnContextSource",
+        requestId: request.requestId,
+        storeKey: request.storeKey,
+        sessionId: request.sessionId,
+        userNodeId: request.userNodeId,
+        contextSource: turnProvenance,
+        clipboardRedacted: turnProvenance.secretsRedacted,
+      });
     }
 
     const apiKey = providerStore.resolveApiKey(profile.id);
@@ -7911,6 +8582,7 @@ export class SidebarHost {
     };
 
     try {
+      providerFileCacheManager.init();
       setStreamPhase("preparing_context");
 
       // 1. Run independent pre-flight work concurrently:
@@ -8094,7 +8766,16 @@ export class SidebarHost {
       // `request.messages` starts with an OpenAI-only encrypted compaction block, transparently
       // rebuild full non-destructive history from the persisted store for the new target model.
       let sourceHistoryMessages: LlmChatMessage[] = [...request.messages];
+      if (request.isolated === true && sourceHistoryMessages.length > 1) {
+        const lastUserOnly = [...sourceHistoryMessages]
+          .reverse()
+          .find((m) => m.role === "user");
+        if (lastUserOnly) {
+          sourceHistoryMessages = [lastUserOnly];
+        }
+      }
       if (
+        request.isolated !== true &&
         !allowOpaqueCompaction &&
         sourceHistoryMessages.some((m) => m.parts.some((p) => p.type === "compaction")) &&
         request.storeKey &&
@@ -8175,12 +8856,16 @@ export class SidebarHost {
         }
       };
 
+      const historyPdfCacheKeys = new Set<string>();
+      const externalPdfCacheKeys = new Set<string>();
+
       // Normalize EVERY historical or current external `pdf_document` embedded in conversation
       // history concurrently so switching between ANY models (Claude <-> OpenAI <-> Gemini <-> DeepSeek/Ollama)
       // preserves full access to previously uploaded PDFs without serial upload stalls!
       const normalizeHistoryPdfDocuments = async (
         messages: LlmChatMessage[],
         useNativePdf: boolean,
+        forceReupload = false,
       ): Promise<LlmChatMessage[]> => {
         return Promise.all(
           messages.map(async (msg) => {
@@ -8208,8 +8893,12 @@ export class SidebarHost {
                       signal: controller.signal,
                       abortControllerCtor: runtime.AbortController,
                       onFilesApiAttemptStart: () => setStreamPhase("uploading_pdf"),
+                      forceReupload,
                     });
                     if (uploaded) {
+                      if (uploaded.prepared.fileId || uploaded.prepared.fileUri) {
+                        historyPdfCacheKeys.add(uploaded.cacheKey);
+                      }
                       return {
                         type: "pdf_document",
                         filename: uploaded.prepared.filename,
@@ -8285,6 +8974,9 @@ export class SidebarHost {
                   onFilesApiAttemptStart: () => setStreamPhase("uploading_pdf"),
                 });
                 if (uploaded) {
+                  if (uploaded.prepared.fileId || uploaded.prepared.fileUri) {
+                    externalPdfCacheKeys.add(uploaded.cacheKey);
+                  }
                   return { nativePdf: uploaded.prepared };
                 }
               }
@@ -8352,6 +9044,7 @@ export class SidebarHost {
         attachedMentions: request.attachedMentions,
         userQuery: userQueryText,
         providerBaseUrl: profile.baseUrl,
+        excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
       });
       const evidenceMs = Date.now() - evidenceStartedAt;
       const evidenceCatalog: EvidenceSource[] = [...evidenceBundle.sources];
@@ -8367,6 +9060,16 @@ export class SidebarHost {
         ...initialExplicitSlash.matchedSkillIds,
       ]);
       const turnActiveSkills = enabledSkillsForTurn.filter((s) => turnActiveSkillIds.has(s.id));
+      const isIsolatedTurn =
+        request.isolated === true || turnActiveSkills.some((s) => s.isolated === true);
+      if (isIsolatedTurn && sourceHistoryMessages.length > 1) {
+        const lastUserOnly = [...sourceHistoryMessages]
+          .reverse()
+          .find((m) => m.role === "user");
+        if (lastUserOnly) {
+          sourceHistoryMessages = [lastUserOnly];
+        }
+      }
       const hasExplicitMcpOrToolRequest =
         (request.preferredToolNames?.length ?? 0) > 0 ||
         requestedMcpServerIds.size > 0 ||
@@ -8536,6 +9239,7 @@ export class SidebarHost {
           context: activeContext,
           enabledSkills: enabledSkillsForTurn,
           providerBaseUrl: profile.baseUrl,
+          smartFallback: preSmartFallback,
         },
       );
       const sysPromptMs = Date.now() - sysPromptStartedAt;
@@ -8672,7 +9376,7 @@ export class SidebarHost {
       // Smart external MCP selection: keep lightweight servers eager, eagerly load any server
       // invoked via `/` or mentioned in recent conversation turns, and defer massive unmentioned
       // catalogs (e.g. Notion's 77 tools / 254 KB) behind a compact `load_mcp_tools` meta-tool.
-      const recentConversationText = request.messages
+      const recentConversationText = sourceHistoryMessages
         .slice(-4)
         .flatMap((m) =>
           m.parts
@@ -8694,7 +9398,7 @@ export class SidebarHost {
 
       const totalPreflightMs = Date.now() - turnStartedAt;
       logger.debug(
-        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", nativeTools=${activeNativeTools.join(",") || "none"}, nativePdf=${preparedNativePdf?.method ?? "none"}, sandboxFiles=${preparedSandboxFiles.length}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}, eagerMcpTools=${mcpToolSelection.eagerTools.length}, deferredMcpServers=${mcpToolSelection.deferredServers.length}, preflightMs=${totalPreflightMs} (privacy=${privacyMs}ms, pdfRead=${pdfReadMs}ms, pdfPrep=${pdfPrepMs}ms[${pdfPrepDetail}], mcp=${mcpDiscoverMs}ms, evidence=${evidenceMs}ms, sysPrompt=${sysPromptMs}ms[${systemSegments.collectionCount} cols], histNorm=${histNormMs}ms)`,
+        `Chat request started: provider="${profile.name}", model="${profile.model}", reasoningEffort="${effectiveReasoningEffort ?? "default"}", isolated=${isIsolatedTurn}, nativeTools=${activeNativeTools.join(",") || "none"}, nativePdf=${preparedNativePdf?.method ?? "none"}, sandboxFiles=${preparedSandboxFiles.length}, evidenceSources=${evidenceCatalog.length}, crossPaper=${evidenceBundle.crossPaper}, eagerMcpTools=${mcpToolSelection.eagerTools.length}, deferredMcpServers=${mcpToolSelection.deferredServers.length}, preflightMs=${totalPreflightMs} (privacy=${privacyMs}ms, pdfRead=${pdfReadMs}ms, pdfPrep=${pdfPrepMs}ms[${pdfPrepDetail}], mcp=${mcpDiscoverMs}ms, evidence=${evidenceMs}ms, sysPrompt=${sysPromptMs}ms[${systemSegments.collectionCount} cols], histNorm=${histNormMs}ms)`,
       );
 
       const hasNativeWebSearchForTurn =
@@ -8816,6 +9520,7 @@ export class SidebarHost {
         }
       }
 
+      const sanitizedTurnSampling = sanitizeSamplingParameters(request.sampling);
       const toolWebSources: import("../core/types").ProviderWebSource[] = [];
       const runTurn = () =>
         runChatWithTools({
@@ -8823,6 +9528,7 @@ export class SidebarHost {
           apiKey,
           messages: [systemMessage, ...activeHistory],
           reasoningEffort: effectiveReasoningEffort,
+          sampling: sanitizedTurnSampling,
           tools: allowToolsForTurn ? availableTools : undefined,
           getExtraTools: allowToolsForTurn ? () => dynamicallyLoadedMcpTools : undefined,
           enableNativeTools: effectiveNativeForTurn,
@@ -8836,6 +9542,21 @@ export class SidebarHost {
             if (geminiExplicitCache) {
               evictGeminiExplicitCache(geminiExplicitCache.cacheKey);
               geminiExplicitCache = null;
+            }
+          },
+          onSandboxFileMountRejected: (reason, isNotFound) => {
+            if (!isNotFound || preparedSandboxFiles.length === 0) return;
+            const mentionedIds = reason.match(/\bfile[_-][A-Za-z0-9_-]{4,}\b/g) ?? [];
+            let evictedAny = false;
+            for (const id of mentionedIds) {
+              if (evictUploadedFileByRemoteId(id) > 0) {
+                evictedAny = true;
+              }
+            }
+            if (!evictedAny) {
+              for (const sf of preparedSandboxFiles) {
+                evictUploadedFileCache(sf.cacheKey);
+              }
             }
           },
           executeTool: allowToolsForTurn
@@ -9428,37 +10149,114 @@ export class SidebarHost {
 
         if (canRecoverNativePdf) {
           const errMsg = firstErr.message;
+          const hasAnyRemotePdfRef =
+            Boolean(preparedNativePdf?.fileId || preparedNativePdf?.fileUri) ||
+            activeHistory.some((m) =>
+              m.parts.some((p) => p.type === "pdf_document" && Boolean(p.fileId || p.fileUri)),
+            );
           const isStaleFileError =
-            Boolean(preparedNativePdf?.fileId || preparedNativePdf?.fileUri) &&
+            hasAnyRemotePdfRef &&
             (firstErr.code === "not_found" ||
-              /file[_ -]?id|file.*not found|expired|permission_denied|no such file/i.test(errMsg));
+              /\bfile[_ -]?id\b|file\b[^\n]{0,48}\b(?:not found|expired|deleted|does not exist|invalid|missing)|no such file|permission_denied[^\n]{0,48}file|files\/[^\s]+[^\n]{0,48}(?:not found|expired|deleted)/i.test(
+                errMsg,
+              ));
 
-          if (isStaleFileError && rawPdfData && nativePdfCacheKey) {
-            // Cached provider file expired or was deleted: evict, re-upload once, and retry cleanly
-            logger.debug(`Cached provider PDF expired (${errMsg}); re-uploading once.`);
-            evictUploadedFileCache(nativePdfCacheKey);
-            const reuploaded = await prepareProviderPdfDocument({
-              profile,
-              apiKey,
-              strategy: pdfUploadStrategy,
-              attachmentKey: rawPdfData.attachment.key,
-              filename: rawPdfData.filename,
-              title: rawPdfData.title,
-              bytes: rawPdfData.bytes,
-              mtimeMs: rawPdfData.mtimeMs,
-              pageCount: activeContext.totalPages,
-              fetchImpl: runtime.fetch,
-              signal: controller.signal,
-              abortControllerCtor: runtime.AbortController,
-              onFilesApiAttemptStart: () => setStreamPhase("uploading_pdf"),
-              forceReupload: true,
-            });
-            if (reuploaded) {
-              preparedNativePdf = reuploaded.prepared;
+          if (isStaleFileError) {
+            // Cached provider file expired or was manually deleted on the provider console:
+            // surgically evict any named file ID (or the turn's remote PDF keys), re-upload once, and retry cleanly.
+            logger.debug(`Cached provider PDF stale/deleted (${errMsg}); evicting and re-uploading once.`);
+            const mentionedFileIds = new Set<string>([
+              ...(errMsg.match(/\bfile[_-][A-Za-z0-9_-]{4,}\b/g) ?? []),
+              ...(errMsg.match(/https?:\/\/[^\s"'<>]+\/files\/[A-Za-z0-9_-]+/g) ?? []),
+            ]);
+            let evictedNamed = false;
+            for (const remoteId of mentionedFileIds) {
+              if (evictUploadedFileByRemoteId(remoteId) > 0) {
+                evictedNamed = true;
+              }
+            }
+            const shouldReuploadActive =
+              Boolean(rawPdfData && nativePdfCacheKey) &&
+              (!evictedNamed ||
+                (Boolean(preparedNativePdf?.fileId) &&
+                  mentionedFileIds.has(preparedNativePdf!.fileId!)) ||
+                (Boolean(preparedNativePdf?.fileUri) &&
+                  mentionedFileIds.has(preparedNativePdf!.fileUri!)));
+            const shouldReuploadExternal =
+              (historyPdfCacheKeys.size > 0 || externalPdfCacheKeys.size > 0) &&
+              (!evictedNamed || !shouldReuploadActive);
+
+            if (!evictedNamed) {
+              if (nativePdfCacheKey) evictUploadedFileCache(nativePdfCacheKey);
+              for (const k of historyPdfCacheKeys) evictUploadedFileCache(k);
+              for (const k of externalPdfCacheKeys) evictUploadedFileCache(k);
+            }
+
+            let recoveredAny = false;
+            if (shouldReuploadActive && rawPdfData && nativePdfCacheKey) {
+              evictUploadedFileCache(nativePdfCacheKey);
+              const reuploaded = await prepareProviderPdfDocument({
+                profile,
+                apiKey,
+                strategy: pdfUploadStrategy,
+                attachmentKey: rawPdfData.attachment.key,
+                filename: rawPdfData.filename,
+                title: rawPdfData.title,
+                bytes: rawPdfData.bytes,
+                mtimeMs: rawPdfData.mtimeMs,
+                pageCount: activeContext.totalPages,
+                fetchImpl: runtime.fetch,
+                signal: controller.signal,
+                abortControllerCtor: runtime.AbortController,
+                onFilesApiAttemptStart: () => setStreamPhase("uploading_pdf"),
+                forceReupload: true,
+              });
+              if (reuploaded) {
+                preparedNativePdf = reuploaded.prepared;
+                recoveredAny = true;
+              }
+            }
+
+            let refreshedHistory = trimmedHistory;
+            let refreshedExternalPdfs = externalNativePdfs;
+            if (shouldReuploadExternal) {
+              refreshedHistory = adaptMessagesForModelCapabilities(
+                await normalizeHistoryPdfDocuments(sourceHistoryMessages, true, false),
+                {
+                  supportsVision: caps.supportsVision,
+                  allowOpaqueCompaction,
+                  modelName: profile.model,
+                },
+              );
+              if (attachedPdfFiles.length > 0) {
+                const reExternal: PreparedProviderPdf[] = [];
+                for (const extFile of attachedPdfFiles) {
+                  const pdfBytes = decodeBase64ToUint8Array(extFile.dataBase64!);
+                  const reUp = await prepareProviderPdfDocument({
+                    profile,
+                    apiKey,
+                    strategy: pdfUploadStrategy,
+                    attachmentKey: `ext-${extFile.id}`,
+                    filename: extFile.name,
+                    title: extFile.name,
+                    bytes: pdfBytes,
+                    fetchImpl: runtime.fetch,
+                    signal: controller.signal,
+                    abortControllerCtor: runtime.AbortController,
+                    onFilesApiAttemptStart: () => setStreamPhase("uploading_pdf"),
+                  });
+                  if (reUp) reExternal.push(reUp.prepared);
+                }
+                refreshedExternalPdfs = reExternal;
+              }
+              recoveredAny = true;
+            }
+
+            if (recoveredAny) {
               activeHistory = attachAnthropicSandboxFilesToLastUserTurn(
                 attachExternalPdfsToLastUserTurn(
-                  attachPdfToHistory(trimmedHistory, preparedNativePdf),
-                  externalNativePdfs,
+                  attachPdfToHistory(refreshedHistory, preparedNativePdf),
+                  refreshedExternalPdfs,
                 ),
                 preparedSandboxFiles,
               );
@@ -9473,11 +10271,12 @@ export class SidebarHost {
                 errMsg,
               ))
           ) {
-            // Provider/proxy rejected native raw PDF input: seamlessly fall back to `@opendocsg/pdf2md`
+            // Provider/proxy rejected native raw PDF input: seamlessly fall back to `@opendocsg/pdf2md`.
+            // Keep valid remote `fileId`/`fileUri` cached so switching back to a PDF-capable model never re-uploads!
             logger.debug(
               `Native raw PDF rejected by ${profile.name} (${errMsg}); falling back to @opendocsg/pdf2md Markdown processor.`,
             );
-            if (nativePdfCacheKey) {
+            if (nativePdfCacheKey && preparedNativePdf?.dataBase64) {
               evictUploadedFileCache(nativePdfCacheKey);
             }
             preparedNativePdf = null;
@@ -9515,6 +10314,7 @@ export class SidebarHost {
               attachedMentions: request.attachedMentions,
               userQuery: userQueryText,
               providerBaseUrl: profile.baseUrl,
+              excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
             });
             evidenceCatalog.length = 0;
             evidenceCatalog.push(...evidenceBundle.sources);
@@ -9537,6 +10337,7 @@ export class SidebarHost {
                 context: activeContext,
                 enabledSkills: enabledSkillsForTurn,
                 providerBaseUrl: profile.baseUrl,
+                smartFallback: preSmartFallback,
               },
             );
             systemMessage = this.buildSystemMessageFromSegments(systemSegments);
@@ -9686,7 +10487,12 @@ export class SidebarHost {
         }
       }
 
-      let finalMarkdown = cleanMarkdown;
+      let finalMarkdown =
+        cleanMarkdown.trim().length > 0
+          ? cleanMarkdown
+          : result.text.trim().length > 0
+            ? result.text.trim()
+            : cleanMarkdown;
       const combinedWebSources = [
         ...(result.webSources ?? []),
         ...toolWebSources,
@@ -11189,11 +11995,14 @@ export class SidebarHost {
           showCostEstimates: this.getShowCostEstimates(),
           autoCompactEnabled: this.getAutoCompactEnabled(),
           autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
+          skillRibbonVisible: this.getSkillRibbonVisible(),
+          skillRibbonLayout: this.getSkillRibbonLayout(),
           enableItemPaneBrief: this.getEnableItemPaneBrief(),
           autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
           sendWhileStreamingMode: this.getSendWhileStreamingMode(),
           enableProviderNativeTools: this.getEnableProviderNativeTools(),
           enablePromptCaching: this.getEnablePromptCaching(),
+          excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
           autoTaskRouting: this.getAutoTaskRouting(),
           uiLocale: this.getUiLocale(),
           monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
@@ -11203,6 +12012,7 @@ export class SidebarHost {
         researchPersona: this.getResearchPersona(),
         starterPrompts: this.getStarterPrompts(),
         libraryActions: this.getLibraryActions(),
+        tagTaxonomy: tagTaxonomyManager.loadConfig(),
         privacyGuard: getPrivacyGuardConfig(),
         agentApprovalPolicy: this.getAgentApprovalPolicy(),
         inboundMcpMode: inboundMcpServer.getStatus().mode,
@@ -11346,6 +12156,15 @@ export class SidebarHost {
         "autoCompactThresholdPct",
         clampAutoCompactThresholdPct(backup.preferences.autoCompactThresholdPct),
       );
+      if (typeof backup.preferences.skillRibbonVisible === "boolean") {
+        setPref("skillRibbonVisible", backup.preferences.skillRibbonVisible);
+      }
+      if (backup.preferences.skillRibbonLayout) {
+        setPref(
+          "skillRibbonLayout",
+          backup.preferences.skillRibbonLayout === "wrap" ? "wrap" : "scroll",
+        );
+      }
       if (typeof backup.preferences.enableItemPaneBrief === "boolean") {
         setPref("enableItemPaneBrief", backup.preferences.enableItemPaneBrief);
       }
@@ -11360,6 +12179,9 @@ export class SidebarHost {
       }
       setPref("enableProviderNativeTools", backup.preferences.enableProviderNativeTools);
       setPref("enablePromptCaching", backup.preferences.enablePromptCaching);
+      if (typeof backup.preferences.excludeReferencesFromRag === "boolean") {
+        setPref("excludeReferencesFromRag", backup.preferences.excludeReferencesFromRag);
+      }
       if (typeof backup.preferences.autoTaskRouting === "boolean") {
         setPref("autoTaskRouting", backup.preferences.autoTaskRouting);
       }
@@ -11368,6 +12190,10 @@ export class SidebarHost {
       setPref("starterPrompts", JSON.stringify(backup.starterPrompts));
       if (backup.libraryActions) {
         setPref("libraryActions", serializeLibraryActionsPref(backup.libraryActions));
+      }
+      if (backup.tagTaxonomy) {
+        const savedTaxonomy = tagTaxonomyManager.saveConfig(backup.tagTaxonomy);
+        this.broadcastTagTaxonomy(savedTaxonomy);
       }
       if (backup.pinnedModels) {
         const remappedPinned = sanitizePinnedModels(
@@ -11482,11 +12308,14 @@ export class SidebarHost {
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
       autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
+      skillRibbonVisible: this.getSkillRibbonVisible(),
+      skillRibbonLayout: this.getSkillRibbonLayout(),
       enableItemPaneBrief: this.getEnableItemPaneBrief(),
       autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
+      excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
       autoTaskRouting: this.getAutoTaskRouting(),
       researchPersona: this.getResearchPersona(),
       libraryCollections: this.getLibraryCollectionsSnapshot(context.libraryID),
@@ -11494,6 +12323,7 @@ export class SidebarHost {
       zoteroLocale: this.getZoteroLocale(),
       starterPrompts: this.getStarterPrompts(),
       libraryActions: this.getLibraryActions(),
+      tagTaxonomy: tagTaxonomyManager.loadConfig(),
       monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
       privacyGuard: getPrivacyGuardConfig(),
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
@@ -12382,6 +13212,7 @@ export class SidebarHost {
       context.locationCfi ?? "",
       context.title ?? "",
       context.detectedCodeRepo?.url ?? "",
+      (context.selectedAnnotations ?? []).map((a) => a.annotationKey).join(","),
     ].join("|");
   }
 
@@ -12415,11 +13246,14 @@ export class SidebarHost {
       showCostEstimates: this.getShowCostEstimates(),
       autoCompactEnabled: this.getAutoCompactEnabled(),
       autoCompactThresholdPct: this.getAutoCompactThresholdPct(),
+      skillRibbonVisible: this.getSkillRibbonVisible(),
+      skillRibbonLayout: this.getSkillRibbonLayout(),
       enableItemPaneBrief: this.getEnableItemPaneBrief(),
       autoGenerateBriefOnSelect: this.getAutoGenerateBriefOnSelect(),
       sendWhileStreamingMode: this.getSendWhileStreamingMode(),
       enableProviderNativeTools: this.getEnableProviderNativeTools(),
       enablePromptCaching: this.getEnablePromptCaching(),
+      excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
       autoTaskRouting: this.getAutoTaskRouting(),
       researchPersona: this.getResearchPersona(),
       collectionMemory: collectionMemoryManager.getCachedStoreSnapshot(),
@@ -12428,6 +13262,7 @@ export class SidebarHost {
       zoteroLocale: this.getZoteroLocale(),
       starterPrompts: this.getStarterPrompts(),
       libraryActions: this.getLibraryActions(),
+      tagTaxonomy: tagTaxonomyManager.loadConfig(),
       monthlySpendAlertUsd: usageLedgerManager.getMonthlyAlertUsd(),
       privacyGuard: getPrivacyGuardConfig(),
       agentApprovalPolicy: this.getAgentApprovalPolicy(),
@@ -12609,14 +13444,15 @@ export class SidebarHost {
     if (!slot.uiReady) {
       return;
     }
-    if (this.pendingSelection) {
-      const selection = this.pendingSelection;
-      this.pendingSelection = null;
-      this.postToSlot(slot, {
-        channel: BRIDGE_CHANNEL,
-        type: "host:attachSelection",
-        ...selection,
-      });
+    if (this.pendingSelections.length > 0) {
+      const queuedSelections = this.pendingSelections.splice(0, this.pendingSelections.length);
+      for (const selection of queuedSelections) {
+        this.postToSlot(slot, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:attachSelection",
+          ...selection,
+        });
+      }
     }
     if (this.pendingMentions.length > 0) {
       const queued = this.pendingMentions.splice(0, this.pendingMentions.length);
@@ -12662,6 +13498,15 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:runLibraryAction",
         ...actionPayload,
+      });
+    }
+    if (this.pendingRunSkillId) {
+      const skillId = this.pendingRunSkillId;
+      this.pendingRunSkillId = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:runSkill",
+        skillId,
       });
     }
     if (this.pendingContradictionPreset) {
@@ -12761,6 +13606,15 @@ export class SidebarHost {
         channel: BRIDGE_CHANNEL,
         type: "host:launchReadingPath",
         ...rpPayload,
+      });
+    }
+    if (this.pendingControlledAutoTagPreset) {
+      const catPayload = this.pendingControlledAutoTagPreset;
+      this.pendingControlledAutoTagPreset = null;
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:launchControlledAutoTag",
+        ...catPayload,
       });
     }
     if (this.pendingDeepResearchPreset) {
@@ -14935,6 +15789,22 @@ export class SidebarHost {
     }
   }
 
+  private broadcastTagTaxonomy(config: import("../core/types").TagTaxonomyConfig): void {
+    const payload: HostToUiMessage = {
+      channel: BRIDGE_CHANNEL,
+      type: "host:tagTaxonomyUpdated",
+      config,
+    };
+    for (const slot of this.slots.values()) {
+      if (slot.uiReady) {
+        this.postToSlot(slot, payload);
+      }
+    }
+    if (this.settingsWin && !this.settingsWin.closed) {
+      this.postToWindow(this.settingsWin, payload);
+    }
+  }
+
   private broadcastCollectionMemory(store: CollectionMemoryStore): void {
     const payload: HostToUiMessage = {
       channel: BRIDGE_CHANNEL,
@@ -15362,6 +16232,39 @@ export class SidebarHost {
       focusHint: preset.focusHint,
       targetStoreKey,
       mentions: preset.mentions,
+    };
+    this.tryMountSlots();
+    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    if (!slot) return;
+    this.activateSlot(slot);
+    if (slot.uiReady) {
+      this.postToSlot(slot, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:contextUpdated",
+        context: detectReadingContext(this.win),
+      });
+      this.flushPendingAttachments(slot);
+    }
+  }
+
+  public launchControlledAutoTag(preset: {
+    itemKeys: string[];
+    libraryID?: number;
+    sourceLabel?: string;
+    mentions?: import("../core/types").MentionCandidate[];
+    userInstruction?: string;
+  }): void {
+    try {
+      this.win.focus();
+    } catch {
+      // Ignore focus error
+    }
+    this.pendingControlledAutoTagPreset = {
+      itemKeys: preset.itemKeys.slice(0, 50),
+      libraryID: preset.libraryID,
+      sourceLabel: preset.sourceLabel,
+      mentions: preset.mentions,
+      userInstruction: preset.userInstruction,
     };
     this.tryMountSlots();
     const slot = this.getCurrentSlot() ?? this.slots.get("library");
@@ -15928,6 +16831,155 @@ export class SidebarHost {
       this.postToWindow(replyWin, {
         channel: BRIDGE_CHANNEL,
         type: "host:guidedReadHighlightsProposed",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: false,
+        error: formatZoteroError(err),
+      });
+    }
+  }
+
+  private async handleRunControlledAutoTag(
+    replyWin: Window,
+    data: {
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      itemKeys?: string[];
+      libraryID?: number;
+      userInstruction?: string;
+      overrideProviderId?: string;
+      overrideModel?: string;
+    },
+  ): Promise<void> {
+    try {
+      let targetKeys = (data.itemKeys ?? []).filter(Boolean);
+      let targetLibraryID = data.libraryID;
+      if (targetKeys.length === 0) {
+        // Fallback to active reader paper or currently selected library items (up to 50)
+        const ctx = detectReadingContext(this.win, { includeViewportPassage: false });
+        targetLibraryID = targetLibraryID ?? ctx.libraryID ?? undefined;
+        if (ctx.itemKey) {
+          targetKeys = [ctx.itemKey];
+        } else {
+          try {
+            const pane = (
+              this.win as unknown as {
+                ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] };
+              }
+            ).ZoteroPane;
+            const selected = pane?.getSelectedItems?.() ?? [];
+            const regularKeys: string[] = [];
+            for (const raw of selected) {
+              const item = raw?.isAttachment?.() || raw?.isNote?.() ? raw.parentItem : raw;
+              if (item && !item.deleted && item.isRegularItem?.() && item.key) {
+                if (!regularKeys.includes(item.key)) regularKeys.push(item.key);
+                if (!targetLibraryID && item.libraryID) targetLibraryID = item.libraryID;
+              }
+              if (regularKeys.length >= 50) break;
+            }
+            targetKeys = regularKeys;
+          } catch {
+            // Non-fatal selection lookup fallback
+          }
+        }
+      }
+
+      if (targetKeys.length === 0) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:controlledAutoTagResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Open a paper, attach papers via @mention, or select 1–50 items in Zotero Library before running /controlled-tag.",
+        });
+        return;
+      }
+
+      const res = await tagTaxonomyManager.runControlledAutoTag({
+        win: this.win,
+        requestId: data.requestId,
+        itemKeys: targetKeys,
+        libraryID: targetLibraryID,
+        userInstruction: data.userInstruction,
+        overrideProviderId: data.overrideProviderId,
+        overrideModel: data.overrideModel,
+        modelsByProvider: this.getModelsByProviderRecord(),
+        runtime: this.getProviderRuntime(),
+        onProgress: (phase, completedItems, totalItems, detail) => {
+          this.postToWindow(replyWin, {
+            channel: BRIDGE_CHANNEL,
+            type: "host:controlledAutoTagProgress",
+            requestId: data.requestId,
+            nodeId: data.nodeId,
+            phase,
+            completedItems,
+            totalItems,
+            detail,
+          });
+        },
+      });
+
+      if (res.aborted) {
+        this.postToWindow(replyWin, {
+          channel: BRIDGE_CHANNEL,
+          type: "host:controlledAutoTagResult",
+          requestId: data.requestId,
+          storeKey: data.storeKey,
+          sessionId: data.sessionId,
+          nodeId: data.nodeId,
+          ok: false,
+          error: "Controlled Auto-Tag cancelled.",
+        });
+        return;
+      }
+
+      if (res.ok) {
+        await this.persistContradictionRadarNodeUpdate(
+          data.storeKey,
+          data.sessionId,
+          data.nodeId,
+          targetLibraryID,
+          (node) => ({
+            ...node,
+            parts: res.markdownSummary
+              ? [{ type: "markdown", text: res.markdownSummary }]
+              : node.parts,
+            proposals: res.proposal ? [res.proposal] : node.proposals,
+            model: res.modelLabel ?? node.model,
+            usage: res.usage ?? node.usage,
+            error: undefined,
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:controlledAutoTagResult",
+        requestId: data.requestId,
+        storeKey: data.storeKey,
+        sessionId: data.sessionId,
+        nodeId: data.nodeId,
+        ok: res.ok,
+        proposal: res.proposal,
+        markdownSummary: res.markdownSummary,
+        modelLabel: res.modelLabel,
+        usage: res.usage,
+        stats: res.stats,
+        error: res.error,
+        privacyBlocked: res.privacyBlocked,
+      });
+    } catch (err) {
+      this.postToWindow(replyWin, {
+        channel: BRIDGE_CHANNEL,
+        type: "host:controlledAutoTagResult",
         requestId: data.requestId,
         storeKey: data.storeKey,
         sessionId: data.sessionId,
@@ -17874,6 +18926,7 @@ export class SidebarHost {
             attachedQuotes: [{ text: request.selectedText }],
             userQuery: `${request.selectedText.slice(0, 300)} ${request.question}`,
             providerBaseUrl: profile.baseUrl,
+            excludeReferencesFromRag: this.getExcludeReferencesFromRag(),
           });
           evidenceCatalog.push(...bundle.sources);
           initialCrossPaper = bundle.crossPaper;

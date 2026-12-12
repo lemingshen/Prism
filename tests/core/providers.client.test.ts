@@ -2583,4 +2583,238 @@ describe("NFR-3 Graceful Offline & Failure Modes + Native API Compaction + SOTA 
     expect(fetchSseApiErr).toHaveBeenCalledTimes(2);
     expect(sseErrRecovered.text).toBe("Recovered from api_error.");
   });
+
+  it("recovers automatically when a reasoning model finishes thinking/tools with empty visible output and tracks accurate single-turn contextTokens", async () => {
+    const geminiProfile: ProviderProfile = {
+      id: "gem-4-neon",
+      name: "Google Gemini",
+      category: "google",
+      apiStyle: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      model: "gemini-4-neon",
+    };
+
+    const sentBodies: Array<{
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      tools?: unknown[];
+      toolConfig?: { functionCallingConfig?: { mode?: string } };
+    }> = [];
+    let callCount = 0;
+
+    // 1. Reproduces exact screenshot bug: Gemini executes tool calls, then emits ONLY thought parts
+    //    with finishReason="STOP" and zero visible text -> Tier 1 recovery steps down reasoning to "low"
+    //    and synthesizes the complete visible answer!
+    const res1 = await runChatWithTools({
+      profile: geminiProfile,
+      apiKey: "AIza-test",
+      reasoningEffort: "high",
+      maxSteps: 6,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "Search for 3 relevant papers from the web." }] },
+      ],
+      tools: [
+        {
+          name: "search_academic_papers",
+          description: "Search academic papers",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify({
+          papers: [
+            { title: "FedProto: Federated Prototype Learning", year: 2022 },
+            { title: "HeteroFL: Computation and Communication Efficient FL", year: 2021 },
+            { title: "FedRolex: Model-Heterogeneous FL with Rolling Sub-Models", year: 2022 },
+          ],
+        }),
+      }),
+      fetchImpl: async (_url, init) => {
+        callCount += 1;
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (callCount === 1) {
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: "Searching for 3 related federated learning papers." },
+                      {
+                        functionCall: {
+                          name: "search_academic_papers",
+                          args: { query: "model heterogeneous federated learning" },
+                        },
+                        thoughtSignature: "tsig_1",
+                      },
+                    ],
+                  },
+                },
+              ],
+              usageMetadata: { promptTokenCount: 20_000, candidatesTokenCount: 120, thoughtsTokenCount: 800 },
+            })}\n\n`,
+          ]);
+        }
+        if (callCount === 2) {
+          // Thought-only completion with zero visible prose (repro of empty bubble bug!)
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      { thought: true, text: "Reviewed FedProto, HeteroFL, and FedRolex." },
+                    ],
+                  },
+                  finishReason: "STOP",
+                },
+              ],
+              usageMetadata: { promptTokenCount: 280_000, candidatesTokenCount: 0, thoughtsTokenCount: 7_100 },
+            })}\n\n`,
+          ]);
+        }
+        // Recovery Tier 1 returns the complete visible answer
+        return makeStreamResponse([
+          `data: ${JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: "Here are 3 relevant papers:\n1. **FedProto** (2022)\n2. **HeteroFL** (2021)\n3. **FedRolex** (2022)" },
+                  ],
+                },
+                finishReason: "STOP",
+              },
+            ],
+            usageMetadata: { promptTokenCount: 285_000, candidatesTokenCount: 90, thoughtsTokenCount: 200 },
+          })}\n\n`,
+        ]);
+      },
+    });
+
+    expect(callCount).toBe(3);
+    expect(res1.text).toContain("FedProto");
+    expect(res1.text).toContain("HeteroFL");
+    expect(res1.text).toContain("FedRolex");
+    // Recovery Tier 1 stepped down High -> Low reasoning and set mode: "NONE"
+    expect(sentBodies[2]?.generationConfig?.thinkingConfig?.thinkingLevel).toBe("low");
+    expect(sentBodies[2]?.toolConfig?.functionCallingConfig?.mode).toBe("NONE");
+    // Cumulative billing inputTokens reflects all 3 API calls (~585k), while single-turn
+    // contextTokens reflects ONLY Step 0's base prompt (~20k) + saved reply (never 585k!).
+    expect(res1.usage?.inputTokens).toBe(585_000);
+    expect(res1.usage?.contextTokens).toBeGreaterThanOrEqual(20_000);
+    expect(res1.usage?.contextTokens).toBeLessThan(21_000);
+
+    // 2. If both initial step AND Tier 1 return empty text, Tier 2 flattens tool history into
+    //    a pure tool-free plain-text synthesis pass and recovers cleanly!
+    const tier2Bodies: Array<{ tools?: unknown[]; contents?: Array<{ parts?: Array<{ text?: string }> }> }> = [];
+    let tier2Calls = 0;
+    const res2 = await runChatWithTools({
+      profile: geminiProfile,
+      apiKey: "AIza-test",
+      reasoningEffort: "high",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Summarize results." }] }],
+      tools: [
+        {
+          name: "search_academic_papers",
+          description: "Search papers",
+          parameters: { type: "object", properties: { query: { type: "string" } } },
+        },
+      ],
+      executeTool: async (call) => ({
+        toolCallId: call.id,
+        name: call.name,
+        content: '{"papers":[{"title":"Exact Recovered Paper"}]}',
+      }),
+      fetchImpl: async (_url, init) => {
+        tier2Calls += 1;
+        tier2Bodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (tier2Calls === 1) {
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ functionCall: { name: "search_academic_papers", args: { query: "test" } } }],
+                  },
+                },
+              ],
+            })}\n\n`,
+          ]);
+        }
+        if (tier2Calls === 2 || tier2Calls === 3) {
+          return makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [{ content: { parts: [{ thought: true, text: "Still thinking..." }] }, finishReason: "MAX_TOKENS" }],
+            })}\n\n`,
+          ]);
+        }
+        return makeStreamResponse([
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Recovered via plain-text fallback: Exact Recovered Paper." }] }, finishReason: "STOP" }],
+          })}\n\n`,
+        ]);
+      },
+    });
+    expect(tier2Calls).toBe(4);
+    expect(res2.text).toContain("Exact Recovered Paper");
+    // Tier 2 sends zero tools and embeds gathered tool results as plain text
+    expect(tier2Bodies[3]?.tools).toBeUndefined();
+    expect(JSON.stringify(tier2Bodies[3]?.contents)).toContain("Exact Recovered Paper");
+
+    // 3. If ALL recovery tiers still return empty visible text, throws a clear retryable ProviderRequestError
+    await expect(
+      runChatWithTools({
+        profile: geminiProfile,
+        apiKey: "AIza-test",
+        reasoningEffort: "high",
+        messages: [{ role: "user", parts: [{ type: "text", text: "Hello" }] }],
+        fetchImpl: async () =>
+          makeStreamResponse([
+            `data: ${JSON.stringify({
+              candidates: [{ content: { parts: [{ thought: true, text: "Thinking only." }] }, finishReason: "MAX_TOKENS" }],
+            })}\n\n`,
+          ]),
+      }),
+    ).rejects.toMatchObject({
+      code: "unknown",
+      action: "retry",
+    });
+
+    // 4. Fallback retries cleanly even when reasoningEffort === "off" sends `reasoning_effort: "none"` and proxy rejects it
+    const offBodies: Array<Record<string, unknown>> = [];
+    let offCalls = 0;
+    const offRes = await runChatWithTools({
+      profile: {
+        id: "ds-proxy-off",
+        name: "DeepSeek Proxy",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-flash",
+      },
+      apiKey: "sk-ds",
+      reasoningEffort: "off",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      fetchImpl: async (_url, init) => {
+        offCalls += 1;
+        offBodies.push(JSON.parse(String(init?.body ?? "{}")));
+        if (offCalls === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "Invalid value for reasoning_effort: none is not allowed" } }),
+            { status: 400 },
+          );
+        }
+        return makeStreamResponse([
+          'data: {"choices":[{"delta":{"content":"Recovered without reasoning_effort."},"finish_reason":"stop"}]}\n\n',
+          "data: [DONE]\n\n",
+        ]);
+      },
+    });
+    expect(offCalls).toBe(2);
+    expect(offBodies[0]?.reasoning_effort).toBe("none");
+    expect(offBodies[1]?.reasoning_effort).toBeUndefined();
+    expect(offRes.text).toBe("Recovered without reasoning_effort.");
+  });
 });

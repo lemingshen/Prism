@@ -1,0 +1,403 @@
+/*
+ * Epic 50 — Sampling Controls, Isolated Single-Turn Mode & Live Diagnostics Report
+ * Uses strictly verified `--prism-*` CSS tokens from `styles.css` with dual Dark Mode scoping.
+ */
+
+/* ── Composer Tuning Overflow Popover (FR-50.1 & FR-50.2) ─────────────────────────── */
+.prism-tuning-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.prism-tuning-btn {
+  position: relative;
+}
+
+.prism-tuning-active-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--prism-accent);
+  pointer-events: none;
+}
+
+.prism-tuning-popover {
+  position: absolute;
+  right: -46px;
+  bottom: calc(100% + 6px);
+  width: min(276px, calc(100vw - 24px));
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-popover-bg);
+  box-shadow: var(--prism-popover-shadow);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-tuning-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prism-tuning-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-tuning-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--prism-text);
+}
+
+.prism-tuning-sub {
+  font-size: 10.5px;
+  color: var(--prism-muted);
+}
+
+.prism-tuning-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.prism-tuning-preset-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-button-bg);
+  color: var(--prism-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.prism-tuning-preset-btn:hover {
+  background: var(--prism-hover);
+}
+
+.prism-tuning-preset-btn.is-active {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
+.prism-tuning-preset-val {
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--prism-muted);
+}
+
+.prism-tuning-preset-btn.is-active .prism-tuning-preset-val {
+  color: var(--prism-accent-text);
+}
+
+.prism-tuning-bypass-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(250, 167, 0, 0.11);
+  border: 1px solid rgba(250, 167, 0, 0.34);
+  color: var(--prism-text);
+}
+
+.prism-tuning-profile-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--prism-muted);
+}
+
+.prism-tuning-divider {
+  height: 1px;
+  background: var(--prism-border);
+}
+
+.prism-tuning-switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.prism-tuning-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.prism-tuning-switch-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--prism-text);
+}
+
+.prism-tuning-switch-desc {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--prism-muted);
+}
+
+.prism-tuning-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+/* Composer status pills for active Single-turn / Sampling overrides */
+.prism-composer-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  max-width: 100%;
+}
+
+.prism-composer-mode-pill.is-isolated {
+  border-color: rgba(124, 58, 237, 0.35);
+  background: rgba(124, 58, 237, 0.11);
+  color: #6d28d9;
+}
+
+.prism-composer-mode-pill.is-bypassed {
+  opacity: 0.78;
+  border-style: dashed;
+}
+
+.prism-composer-mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+/* ── Provider Advanced Sampling Fields (Settings → API Providers → Advanced) ─────── */
+.prism-sampling-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--prism-border);
+}
+
+.prism-sampling-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .prism-sampling-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Live Diagnostics Report Modal & Feedback Card (FR-50.4) ──────────────────────── */
+.prism-diagnostics-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.prism-diagnostics-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  background: rgba(0, 0, 0, 0.46);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.prism-diagnostics-modal {
+  width: min(680px, calc(100vw - 28px));
+  max-height: min(82vh, 720px);
+  background: var(--prism-card-bg);
+  border: 1px solid var(--prism-border-strong);
+  border-radius: 12px;
+  box-shadow: var(--prism-popover-shadow);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--prism-text);
+}
+
+.prism-diagnostics-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+}
+
+.prism-diagnostics-modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.prism-diagnostics-modal-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--prism-text);
+}
+
+.prism-diagnostics-modal-sub {
+  font-size: 11px;
+  color: var(--prism-muted);
+}
+
+.prism-diagnostics-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--prism-border);
+  background: var(--prism-surface);
+}
+
+.prism-diagnostics-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--prism-hover);
+  border: 1px solid var(--prism-border);
+  color: var(--prism-text);
+}
+
+.prism-diagnostics-chip.is-ok {
+  background: var(--prism-ok-bg);
+  border-color: var(--prism-ok-border);
+}
+
+.prism-diagnostics-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-diagnostics-privacy-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--prism-muted);
+}
+
+.prism-diagnostics-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-code-bg);
+  color: var(--prism-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.prism-diagnostics-loading {
+  padding: 28px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--prism-muted);
+}
+
+.prism-diagnostics-modal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+}
+
+.prism-diagnostics-foot-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 440px) {
+  .prism-diagnostics-modal {
+    width: calc(100vw - 16px);
+    max-height: 86vh;
+  }
+  .prism-diagnostics-modal-head,
+  .prism-diagnostics-summary-bar,
+  .prism-diagnostics-body,
+  .prism-diagnostics-modal-foot {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
+/* ── Dual Dark Mode Overrides ─────────────────────────────────────────────────────── */
+:root[data-color-scheme="dark"] .prism-composer-mode-pill.is-isolated {
+  border-color: rgba(167, 139, 250, 0.42);
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4b5fd;
+}
+
+:root[data-color-scheme="dark"] .prism-tuning-bypass-note {
+  background: rgba(250, 167, 0, 0.14);
+  border-color: rgba(250, 167, 0, 0.4);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-composer-mode-pill.is-isolated {
+    border-color: rgba(167, 139, 250, 0.42);
+    background: rgba(139, 92, 246, 0.18);
+    color: #c4b5fd;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-tuning-bypass-note {
+    background: rgba(250, 167, 0, 0.14);
+    border-color: rgba(250, 167, 0, 0.4);
+  }
+}

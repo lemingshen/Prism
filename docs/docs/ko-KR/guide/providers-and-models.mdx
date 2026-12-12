@@ -64,11 +64,16 @@ Prism 사이드바 하단에서 공급자별 **추론 강도**를 조절할 수 
 - **OpenAI:** `o1` / `o3` / `o4` 및 `GPT-5+` 추론 모델의 `reasoning.effort`로 직접 매핑됩니다.
 - **Claude:** Claude 4.6/5+ 모델에서는 **적응형 사고(Adaptive Thinking)**(`output_config.effort`, `max_tokens`를 최대 `64k`까지 자동 확장)를 사용하고, Claude 3.7 / 4에서는 보정된 사고 토큰 예산(`1,024 – 32,768` 토큰)을 사용합니다.
 - **Google Gemini:** Gemini 3/4+에서는 `includeThoughts: true`와 함께 `thinkingLevel`을, Gemini 2.5에서는 `thinkingBudget`(`0 – 24,576` 토큰)을 사용합니다.
-- **DeepSeek / OpenRouter / 사용자 지정:** 공급자 기본 추론 매개변수 또는 사용자가 재정의한 옵션을 사용합니다.
+- **DeepSeek / OpenRouter / OpenAI 호환 및 사용자 지정:** **DeepSeek**(`deepseek-flash`, `deepseek-v4-pro`, `deepseek-chat`, `deepseek-reasoner` — `reasoning_effort` 및 `thinking` 모드 지원), **OpenRouter**(`reasoning.effort`), **xAI Grok**, **Qwen / QwQ**, **Kimi**, **GLM**, **MiniMax**, **Mistral Magistral**, **Doubao Seed**, **OpenAI `gpt-oss`** 및 OpenAI/Claude 호환 게이트웨이에서 추론 강도 선택을 자동 활성화합니다. 프록시가 옵션을 거부해도 자동 자가 복구되며 **설정 → API 공급자 → 고급**에서 수동 재정의할 수 있습니다.
+
+### 샘플링 제어 (`Temperature`, `Top-P`, `최대 출력 토큰`) 및 공급자 인식 안전 가드
+- **프로필별 기본값:** **설정 → API 공급자 → 고급**에서 **`Temperature (0.0 – 2.0)`**, **`Top-P (0.0 – 1.0)`**, **`최대 출력 토큰`**을 선택적으로 설정할 수 있습니다(비워 두면 공급자 기본값을 사용하며, 비밀 키 제외 설정 백업에 깔끔하게 보존됩니다).
+- **턴별 빠른 프리셋:** 사이드바 입력창 도구 모음의 **슬라이더 아이콘**을 클릭하면 공급자 프로필을 수정하지 않고도 이번 턴의 **응답 스타일** 프리셋(**`기본값`**, **`정확함 (0.1)`**, **`균형 (0.7)`**, **`창의적 (1.0)`**)을 바로 선택할 수 있습니다.
+- **공급자 인식 추론 안전 가드 및 투명한 자동 재시도:** 활성 모델이 샘플링 재정의를 금지하거나 거부하는 사고/추론 모드로 실행될 때(**Anthropic** 확장/적응형 사고, **OpenAI** `o` 시리즈 / `GPT-5+` 추론, **DeepSeek** 사고 모드, **Google Gemini** 사고 모드, 그리고 해당 모델 계열의 **OpenRouter** 추론 모드), Prism은 `maxOutputTokens`는 유지한 채 `temperature`와 `top_p`만 자동으로 생략하고 튜닝 팝오버에 명확한 상태 안내를 표시합니다. Anthropic의 상호 배타 규칙(`temperature` vs. `top_p`)과 `[0, 1]` 범위도 자동으로 적용되며, 서드파티 게이트웨이가 HTTP `400`으로 샘플링 파라미터를 여전히 거부하더라도 Prism이 이를 `unsupported_sampling`으로 분류해 거부된 필드만 제외하고 투명하게 재시도합니다.
 
 ### 대화 도중 원활한 모델 전환, 자동 복구 및 안정성
 - **대화 도중 모델·공급자 자유 전환:** **같은 대화 스레드 안에서** OpenAI, Claude, Gemini, DeepSeek, Ollama 사이를 자유롭게 오갈 수 있습니다. Prism은 텍스트 전용 모델에 전달될 때 미지원 이미지/SVG를 텍스트 설명으로 자동 변환하고, 비-OpenAI 공급자에서는 OpenAI 전용 암호화 압축 블록을 우회해 HTTP `400` 오류 없이 전체 대화 기록을 유지합니다.
-- **자동 기능 자가 복구(Self-Healing):** 서드파티 게이트웨이나 API 티어가 내장 서버 도구, 외부 MCP 스키마, `cache_control`, `prompt_cache_key`, `reasoning.summary` 또는 Gemini 명시적 캐시를 거부하면, Prism은 내장 Zotero 도구를 유지한 채 거부된 필드만 제거하고 깔끔하게 재시도합니다.
+- **자동 기능 자가 복구 및 사고 후 빈 응답 복구:** 서드파티 게이트웨이나 API 티어가 내장 서버 도구, 외부 MCP 스키마, `cache_control`, `prompt_cache_key`, `reasoning.summary`, `reasoning_effort` 또는 Gemini 명시적 캐시를 거부하면, Prism은 내장 Zotero 도구를 유지한 채 거부된 필드만 제거하고 깔끔하게 재시도합니다. 또한 추론 모델이 사고나 다단계 도구 호출을 마친 뒤 보이는 본문 없이 종료하더라도 Prism이 단계적 종합 복구(추론 강도 하향 및 도구 없는 순수 텍스트 종합 폴백)를 자동 실행해 빈 답변이 남지 않도록 방지합니다.
 - **스트림 멈춤 감지 보호:** 클라우드 SSE 스트림은 **`180초`** 동안 수신 바이트가 없으면 무응답/끊긴 연결을 자동 감지합니다. 로컬 엔드포인트에서는 유휴 타임아웃이 비활성화되어 느린 로컬 추론 모델이 중간에 끊기지 않습니다.
 
 ## 3. OS 암호화 로컬 키 저장소
@@ -103,13 +108,13 @@ Prism 사이드바 하단에서 공급자별 **추론 강도**를 조절할 수 
 
 ## 5. 자동 PDF 전달 모드 및 내장 서버 도구
 
-- **공급자 내장 서버 도구 및 샌드박스 파일 마운트:** **설정 → 일반 설정 → 에이전트 및 비용 가드레일**에서 **`공급자 내장 서버 도구 기본 활성화`** *(기본값: 켜짐)*를 켜거나 꺼서 OpenAI/Claude/Gemini 공급자 호스팅 웹 검색, URL 가져오기, 코드 실행, 이미지 생성을 제어할 수 있습니다. OpenAI 또는 Claude에서 활성화되어 있으면 첨부했거나 이전 턴에서 생성된 데이터 파일(파일당 `<= 15 MB`, 최대 `10`개, `45분` 캐시)이 원격 샌드박스에 자동으로 마운트되어 Python/Bash가 원본 CSV, Excel, Parquet, ZIP 파일을 직접 분석할 수 있습니다.
+- **공급자 내장 서버 도구 및 샌드박스 파일 마운트:** **설정 → 일반 설정 → 에이전트 및 비용 가드레일**에서 **`공급자 내장 서버 도구 기본 활성화`** *(기본값: 켜짐)*를 켜거나 꺼서 OpenAI/Claude/Gemini 공급자 호스팅 웹 검색, URL 가져오기, 코드 실행, 이미지 생성을 제어할 수 있습니다. OpenAI 또는 Claude에서 활성화되어 있으면 첨부했거나 이전 턴에서 생성된 데이터 파일(파일당 `<= 15 MB`, 최대 `10`개, SHA-256 기반 로컬 영구 캐시 및 PDF 업로드와 중복 제거)이 원격 샌드박스에 자동으로 마운트되어 Python/Bash가 원본 CSV, Excel, Parquet, ZIP 파일을 직접 분석할 수 있습니다.
 - **자동 PDF 전달 계층(수동 전환 불필요):**
   1. **네이티브 PDF 업로드(공식 Claude, OpenAI, Gemini 및 `기타`의 Claude 방식 프록시):**
-     - 공급자의 Files API를 통해 원본 PDF를 한 번 업로드하고 후속 턴에서 파일 핸들을 재사용합니다:
-       - **Claude 및 Claude 방식 프록시:** 최대 **`32 MB`** 및 **`100`페이지**(캐시 `23시간`; 프록시가 `/v1/files`를 지원하지 않으면 인라인 원본 PDF `<= 24 MB`로 자동 폴백).
-       - **OpenAI:** 최대 **`48 MB`**(캐시 `23시간`; 인라인 폴백 `<= 24 MB`).
-       - **Gemini:** 이어 올리기(resumable upload) 방식 최대 **`50 MB`**(캐시 `44시간`; 인라인 폴백 `<= 18 MB`).
+     - 공급자의 Files API를 통해 원본 PDF를 **한 번만** 업로드하고 콘텐츠 SHA-256 기반 `file_id` / `fileUri`를 로컬(`prism-cache/provider-files.v1.json`)에 영구 저장합니다. 대화 턴, 세션, 창 닫기, Zotero 재시작을 거쳐도 동일 핸들을 재사용해 중복 업로드를 방지합니다(공급자 콘솔에서 수동 삭제되었거나 만료된 경우에만 자동 복구 재업로드):
+       - **Claude 및 Claude 방식 프록시:** 최대 **`32 MB`** 및 **`100`페이지**(삭제 전까지 영구 재사용; 프록시가 `/v1/files`를 지원하지 않으면 인라인 원본 PDF `<= 24 MB`로 자동 폴백).
+       - **OpenAI:** 최대 **`48 MB`**(삭제 전까지 영구 재사용; 인라인 폴백 `<= 24 MB`).
+       - **Gemini:** 이어 올리기(resumable upload) 방식 최대 **`50 MB`**(서버 `48시간` 보관 기간에 맞춰 재사용; 인라인 폴백 `<= 18 MB`).
   2. **구조화 Markdown / 텍스트 폴백(OpenAI 방식 `기타`, 로컬 LLM, 대용량 PDF):**
      - PDF를 로컬에서 구조화된 Markdown으로 변환(`<= 45 MB`)하며, 필요 시 로컬 Vision OCR 캐시(있는 경우), Zotero의 실시간 PDF.js 텍스트 레이어, 웹 스냅샷 DOM, `.zotero-ft-cache`, 서지 메타데이터 순으로 폴백합니다.
   3. **자동 Vision OCR 및 온디맨드 페이지 렌더링(`/ocr`, `view_paper_pages` 및 영역 캡처 질문):**

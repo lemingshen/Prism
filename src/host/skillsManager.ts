@@ -12,9 +12,14 @@ import {
   BUILTIN_RESEARCH_SKILLS,
   formatSkillCategoryBadge,
   normalizeSkillCategory,
+  normalizeSkillColor,
+  normalizeSkillOutputMode,
+  normalizeSkillPosition,
   parseSkillMarkdown,
   serializeSkillToMarkdown,
   slugifySkillTrigger,
+  sortSkillsByPosition,
+  validateAutoTriggerRule,
 } from "../core/skills";
 import type {
   ExternalMcpServerSummary,
@@ -98,11 +103,25 @@ class SkillsManager {
                 byId.set(b.id, b);
               } else if (existing.source === "builtin") {
                 if (existing.updatedAt === 1) {
-                  // Unmodified built-in skill: refresh definition while preserving user's enabled toggle
-                  byId.set(b.id, { ...b, enabled: existing.enabled });
-                } else if (!existing.category && b.category) {
-                  // User-edited built-in skill: keep custom edits and only backfill category
-                  byId.set(b.id, { ...existing, category: b.category });
+                  // Unmodified built-in skill: refresh definition while preserving user's enabled/pin/position overrides
+                  byId.set(b.id, {
+                    ...b,
+                    enabled: existing.enabled,
+                    ...(typeof existing.pinnedToRibbon === "boolean"
+                      ? { pinnedToRibbon: existing.pinnedToRibbon }
+                      : {}),
+                    ...(typeof existing.position === "number"
+                      ? { position: existing.position }
+                      : {}),
+                    ...(existing.color ? { color: existing.color } : {}),
+                  });
+                } else {
+                  // User-edited built-in skill: keep custom edits and backfill missing category/color
+                  byId.set(b.id, {
+                    ...existing,
+                    ...(!existing.category && b.category ? { category: b.category } : {}),
+                    ...(!existing.color && b.color ? { color: b.color } : {}),
+                  });
                 }
               }
             }
@@ -150,16 +169,22 @@ class SkillsManager {
 
   public async listSkills(): Promise<PrismSkill[]> {
     const list = await this.ensureLoaded();
-    return [...list].sort((a, b) => {
-      if (a.source !== b.source) return a.source === "user" ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
+    return sortSkillsByPosition(list);
   }
 
   public async saveSkill(rawSkill: PrismSkill): Promise<PrismSkill[]> {
     const list = await this.ensureLoaded();
     const slug = slugifySkillTrigger(rawSkill.trigger || rawSkill.slug || rawSkill.name);
     const source = rawSkill.source === "builtin" ? "builtin" : "user";
+    const color = normalizeSkillColor(rawSkill.color);
+    const position = normalizeSkillPosition(rawSkill.position);
+    const outputMode = normalizeSkillOutputMode(rawSkill.outputMode);
+    const validatedTrigger = validateAutoTriggerRule(rawSkill.autoTrigger);
+    const autoTrigger =
+      validatedTrigger.valid && validatedTrigger.kind !== "none"
+        ? validatedTrigger.normalized
+        : undefined;
+
     const clean: PrismSkill = {
       id: rawSkill.id?.trim() || `skill-${slug}-${createUuid().slice(0, 6)}`,
       name: rawSkill.name.trim() || "Custom Skill",
@@ -173,6 +198,18 @@ class SkillsManager {
           ? rawSkill.allowedTools.map((t) => t.trim()).filter(Boolean)
           : undefined,
       ...(rawSkill.disableTools ? { disableTools: true } : {}),
+      ...(color ? { color } : {}),
+      ...(typeof position === "number" ? { position } : {}),
+      ...(typeof rawSkill.pinnedToRibbon === "boolean"
+        ? { pinnedToRibbon: rawSkill.pinnedToRibbon }
+        : {}),
+      ...(rawSkill.isolated === true ? { isolated: true } : {}),
+      ...(autoTrigger ? { autoTrigger } : {}),
+      ...(outputMode && outputMode !== "chat" ? { outputMode } : {}),
+      ...(rawSkill.fallbackContext === true || rawSkill.fallbackAllowClipboard === true
+        ? { fallbackContext: true }
+        : {}),
+      ...(rawSkill.fallbackAllowClipboard === true ? { fallbackAllowClipboard: true } : {}),
       enabled: rawSkill.enabled !== false,
       source,
       updatedAt: Date.now(),
@@ -207,8 +244,52 @@ class SkillsManager {
   public async toggleSkill(skillId: string, enabled: boolean): Promise<PrismSkill[]> {
     const list = await this.ensureLoaded();
     this.skills = list.map((s) =>
-      s.id === skillId ? { ...s, enabled, updatedAt: Date.now() } : s,
+      s.id === skillId ? { ...s, enabled, updatedAt: s.updatedAt === 1 ? 1 : Date.now() } : s,
     );
+    await this.persistToDisk();
+    return this.listSkills();
+  }
+
+  public async toggleSkillPin(skillId: string, pinned: boolean): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    const maxPinnedPos = list.reduce(
+      (max, s) =>
+        s.pinnedToRibbon && typeof s.position === "number" ? Math.max(max, s.position) : max,
+      0,
+    );
+    this.skills = list.map((s) => {
+      if (s.id !== skillId) return s;
+      const nextPos = pinned ? (s.position ?? maxPinnedPos + 1) : s.position;
+      return {
+        ...s,
+        pinnedToRibbon: pinned,
+        ...(typeof nextPos === "number" ? { position: nextPos } : {}),
+        updatedAt: s.updatedAt === 1 ? 1 : Date.now(),
+      };
+    });
+    await this.persistToDisk();
+    return this.listSkills();
+  }
+
+  public async reorderSkills(orderedSkillIds: string[]): Promise<PrismSkill[]> {
+    const list = await this.ensureLoaded();
+    const posMap = new Map<string, number>();
+    let rank = 1;
+    for (const id of orderedSkillIds) {
+      if (id && !posMap.has(id)) {
+        posMap.set(id, rank);
+        rank += 1;
+      }
+    }
+    this.skills = list.map((s) => {
+      const nextPos = posMap.get(s.id);
+      if (typeof nextPos !== "number") return s;
+      return {
+        ...s,
+        position: nextPos,
+        updatedAt: s.updatedAt === 1 ? 1 : Date.now(),
+      };
+    });
     await this.persistToDisk();
     return this.listSkills();
   }
@@ -408,6 +489,8 @@ class SkillsManager {
         description: s.description,
         badge: formatSkillCategoryBadge(s),
         skillId: s.id,
+        ...(s.color ? { color: s.color } : {}),
+        ...(s.isolated ? { isolated: true } : {}),
       });
     }
 

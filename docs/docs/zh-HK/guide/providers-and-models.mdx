@@ -64,11 +64,16 @@ Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會�
 - **OpenAI：** 直接對應 `o1` / `o3` / `o4` 及 `GPT-5+` 推理模型的 `reasoning.effort`。
 - **Claude：** 在 Claude 4.6/5+ 模型上採用**自適應思考**（`output_config.effort`，並自動將 `max_tokens` 擴展至最高 `64k`）；在 Claude 3.7 / 4 上則套用已校準的思考 Token 預算（`1,024 – 32,768` tokens）。
 - **Google Gemini：** 在 Gemini 3/4+ 上使用 `thinkingLevel` 並開啟 `includeThoughts: true`；在 Gemini 2.5 上使用 `thinkingBudget`（`0 – 24,576` tokens）。
-- **DeepSeek / OpenRouter / 自訂端點：** 採用原生推理參數或你所設定的自訂覆寫規則。
+- **DeepSeek / OpenRouter / OpenAI 相容與自訂端點：** 自動為 **DeepSeek**（`deepseek-flash`、`deepseek-v4-pro`、`deepseek-chat`、`deepseek-reasoner`，透過 `reasoning_effort` 與 `thinking` 模式控制）、**OpenRouter**（`reasoning.effort`）、**xAI Grok**、**通義千問 Qwen / QwQ**、**Kimi**、**智譜 GLM**、**MiniMax**、**Mistral Magistral**、**豆包 Doubao Seed**、**OpenAI `gpt-oss`** 及各類 OpenAI/Claude 相容代理閘道開啟可選思考深度；若代理拒絕參數亦會自動自癒重試，並支援於 **設定 → API 服務商 → 進階設定** 手動覆寫。
+
+### 採樣控制（`Temperature`、`Top-P`、`最大輸出 Token`）與服務商感知安全護欄
+- **按服務商設定檔的預設值：** 在 **設定 → API 服務商 → 進階選項** 下，可按需要設定 **`溫度 Temperature (0.0 – 2.0)`**、**`核採樣 Top-P (0.0 – 1.0)`** 及 **`最大輸出 Token`**（留空即沿用服務商預設值；並在不含機密的設定備份中完整保留）。
+- **單輪快捷風格預設：** 點擊側邊欄輸入框工具列的**滑桿圖示**，毋須修改服務商設定檔即可為本輪對話挑選**回覆風格**預設——**`預設`**、**`嚴謹 (0.1)`**、**`均衡 (0.7)`** 或 **`創意 (1.0)`**。
+- **服務商感知的推理安全護欄與透明自動重試：** 每當目前模型運行於禁止或拒絕覆寫採樣參數的思考／推理模式時（包括 **Anthropic** 延伸／自適應思考、**OpenAI** `o` 系列 / `GPT-5+` 推理、**DeepSeek** 思考模式、**Google Gemini** 思考模式，以及 **OpenRouter** 路由至上述系列的推理模式），Prism 會自動略過 `temperature` 與 `top_p`（同時完整保留 `maxOutputTokens`），並在調整彈窗中顯示清晰的狀態提示。系統亦會自動套用 Anthropic 的互斥規則（`temperature` 與 `top_p` 不可同時傳送）及 `[0, 1]` 數值範圍限制；若任何第三方代理閘道仍對某項採樣參數回傳 HTTP `400`，Prism 會將其歸類為 `unsupported_sampling` 並自動移除被拒欄位後透明重試。
 
 ### 對話中途無縫切換、能力自癒與連線可靠性
 - **對話中途跨模型、跨服務商切換：** 你可以在**同一則對話內**隨時於 OpenAI、Claude、Gemini、DeepSeek 與 Ollama 之間切換。面對純文字模型時，Prism 會自動將不支援的圖片／SVG 降級為文字描述，並在切換至非 OpenAI 服務商時安全略過 OpenAI 專屬加密壓縮區塊，確保完整對話紀錄保持有效而不會觸發 HTTP `400` 錯誤。
-- **自動能力自癒：** 若第三方代理閘道或 API 層級拒絕某項官方伺服器工具、外部 MCP 結構描述、`cache_control`、`prompt_cache_key`、`reasoning.summary` 或 Gemini 顯式快取，Prism 只會精準移除被拒欄位並乾淨重試，絕不會連帶停用內建 Zotero 工具。
+- **自動能力自癒與思考後空白回覆恢復：** 若第三方代理閘道或 API 層級拒絕某項官方伺服器工具、外部 MCP 結構描述、`cache_control`、`prompt_cache_key`、`reasoning.summary`、`reasoning_effort` 或 Gemini 顯式快取，Prism 只會精準移除被拒欄位並乾淨重試，絕不會連帶停用內建 Zotero 工具。此外，若推理模型在思考或多步驟工具呼叫後未輸出可見正文，Prism 會自動執行漸進式統整恢復（視情況調降思考深度並在需要時退回純文字統整），避免出現空白回覆。
 - **串流停滯偵測保護：** 雲端 SSE 串流一旦連續 **`180s`** 零位元組回應即會偵測為中斷連線並提示重試；本機端點則停用閒置逾時，確保較慢的本機推理模型絕不會被過早切斷。
 
 ## 3. 作業系統級加密本機金鑰儲存
@@ -103,13 +108,13 @@ Prism 絕不內建過時的寫死模型下拉選單。**取得模型清單**會�
 
 ## 5. 自動 PDF 傳輸模式與官方內建伺服器工具
 
-- **官方內建伺服器工具與沙盒掛載：** 於 **設定 → 一般設定 → 智能體與費用護欄** 切換 **`預設啟用模型官方內建伺服器工具`** *（預設開啟）*，以啟用或停用 OpenAI／Claude／Gemini 服務商原生託管的聯網搜尋、網頁擷取、程式碼執行及圖像生成功能。在 OpenAI 或 Claude 上啟用後，已附加及先前生成的數據檔案（單檔 `<= 15 MB`、最多 `10` 個檔案、快取 `45 分鐘`）會自動掛載進遠端沙盒，讓 Python／Bash 直接處理原始 CSV、Excel、Parquet 或 ZIP 檔案。
+- **官方內建伺服器工具與沙盒掛載：** 於 **設定 → 一般設定 → 智能體與費用護欄** 切換 **`預設啟用模型官方內建伺服器工具`** *（預設開啟）*，以啟用或停用 OpenAI／Claude／Gemini 服務商原生託管的聯網搜尋、網頁擷取、程式碼執行及圖像生成功能。在 OpenAI 或 Claude 上啟用後，已附加及先前生成的數據檔案（單檔 `<= 15 MB`、最多 `10` 個檔案、依內容 SHA-256 持久化快取於本機並與 PDF 上傳共用去重）會自動掛載進遠端沙盒，讓 Python／Bash 直接處理原始 CSV、Excel、Parquet 或 ZIP 檔案。
 - **自動 PDF 傳輸層級（無需手動切換）：**
   1. **原生 PDF 上傳（官方 Claude、OpenAI、Gemini，以及「其他」系列中的 Claude 風格代理）：**
-     - 透過服務商的 Files API 一次性上傳原始 PDF，並於後續多輪對話中重複使用同一檔案控制代碼：
-       - **Claude 與 Claude 風格代理：** 最高支援 **`32 MB`** 及 **`100` 頁**（快取 `23h`；若代理不支援 `/v1/files` 會自動回退為行內原始 PDF `<= 24 MB`）。
-       - **OpenAI：** 最高支援 **`48 MB`**（快取 `23h`；行內後備 `<= 24 MB`）。
-       - **Gemini：** 透過可續傳上傳最高支援 **`50 MB`**（快取 `44h`；行內後備 `<= 18 MB`）。
+     - 透過服務商的 Files API 僅上傳原始 PDF **一次**，並將依內容 SHA-256 索引的 `file_id` / `fileUri` 持久化儲存在本機（`prism-cache/provider-files.v1.json`），跨對話輪次、工作階段、關閉視窗及重新啟動 Zotero 皆自動重用，絕不重複上傳（僅於遠端手動刪除或過期時自動重傳復原）：
+       - **Claude 與 Claude 風格代理：** 最高支援 **`32 MB`** 及 **`100` 頁**（持久重用直至遠端刪除；若代理不支援 `/v1/files` 會自動回退為行內原始 PDF `<= 24 MB`）。
+       - **OpenAI：** 最高支援 **`48 MB`**（持久重用直至遠端刪除；行內後備 `<= 24 MB`）。
+       - **Gemini：** 透過可續傳上傳最高支援 **`50 MB`**（依伺服器 `48h` 保存期自動重用；行內後備 `<= 18 MB`）。
   2. **結構化 Markdown／純文字後備（OpenAI 風格「其他」系列、本機大模型、超大 PDF）：**
      - 在本機將 PDF 轉換為結構化 Markdown（`<= 45 MB`），並按需回退至本機視覺 OCR 快取（如有）、Zotero 即時 PDF.js 文字層、網頁快照 DOM、`.zotero-ft-cache` 與書目中繼資料。
   3. **自動視覺 OCR 與按需頁面算繪（`/ocr`、`view_paper_pages` 與框選圖表發問）：**

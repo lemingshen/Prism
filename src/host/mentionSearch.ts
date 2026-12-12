@@ -3,6 +3,10 @@
  * Searches library items, PDF attachments, HTML snapshots, notes, tags, and collections.
  */
 
+import {
+  buildClipboardMentionCandidate,
+  matchesClipboardMentionQuery,
+} from "../core/contextFallback";
 import { buildCollectionPaths, getDescendantCollectionKeys } from "../core/libraryMutations";
 import { selectBalancedMentionCandidates } from "../core/mentions";
 import type { AttachedMentionContext, MentionCandidate } from "../core/types";
@@ -13,6 +17,7 @@ import {
   PRISM_CHAT_STORE_TAG,
   PRISM_WORKSPACE_TAG,
 } from "./chatStore";
+import { readOsClipboardSnapshot } from "./clipboardBridge";
 import { logger } from "./logger";
 import { isZoteroItemBlockedForCloudProvider } from "./privacyGuardHost";
 
@@ -202,20 +207,66 @@ export function buildMentionCandidateFromCollection(col: Zotero.Collection): Men
   };
 }
 
+export interface ClipboardMentionLabels {
+  label: string;
+  emptySubtitle: string;
+  imageSubtitle: string;
+  redactedSuffix: string;
+}
+
 /**
  * Queries the active Zotero library for `@` mention candidates across items, PDFs,
- * HTML snapshots, notes, collections, and tags.
+ * HTML snapshots, notes, collections, tags, and the live OS clipboard (`FR-49.1`).
  */
 export async function searchLibraryMentions(
   query: string,
   libraryIDOverride?: number,
+  options?: {
+    win?: Window | null;
+    clipboardLabels?: ClipboardMentionLabels;
+  },
 ): Promise<MentionCandidate[]> {
+  const candidates: MentionCandidate[] = [];
+
+  // 0. Dynamic `@clipboard` OS Clipboard candidate (`FR-49.1`):
+  // On bare `@` (empty query), only show when clipboard actually holds text or an image
+  // so Papers stay uncluttered at #1; when typing `@clip` / `@clipboard`, always show it.
+  if (matchesClipboardMentionQuery(query)) {
+    try {
+      const clip = readOsClipboardSnapshot(options?.win, { includeImage: false });
+      const explicitQuery = query.trim().length > 0;
+      if (explicitQuery || clip.hasText || clip.hasImage) {
+        const labels = options?.clipboardLabels ?? {
+          label: "Clipboard",
+          emptySubtitle: "OS clipboard (empty)",
+          imageSubtitle: "Image on OS clipboard",
+          redactedSuffix: "Secrets redacted",
+        };
+        candidates.push(
+          buildClipboardMentionCandidate({
+            label: labels.label,
+            previewText: clip.previewText,
+            estimatedTokens: clip.estimatedTokens,
+            hasImage: clip.hasImage,
+            secretsRedacted: clip.secretsRedacted,
+            redactedCount: clip.redactedCount,
+            emptySubtitle: labels.emptySubtitle,
+            imageSubtitle: labels.imageSubtitle,
+            redactedSuffix: labels.redactedSuffix,
+            textContent: clip.text,
+          }),
+        );
+      }
+    } catch (err) {
+      logger.debug(`Clipboard mention preview skipped: ${String(err)}`);
+    }
+  }
+
   if (typeof Zotero === "undefined") {
-    return [];
+    return selectBalancedMentionCandidates(candidates, query, { perKindLimit: 24, maxTotal: 96 });
   }
 
   const libraryID = libraryIDOverride ?? Zotero.Libraries.userLibraryID;
-  const candidates: MentionCandidate[] = [];
 
   // 1. Collections
   try {
@@ -407,11 +458,13 @@ export async function hydrateMentionsForSystemPrompt(
   defaultLibraryID?: number,
   providerBaseUrl?: string,
 ): Promise<string> {
-  if (!mentions || mentions.length === 0 || typeof Zotero === "undefined") {
+  if (!mentions || mentions.length === 0) {
     return "";
   }
 
-  const fallbackLibraryID = defaultLibraryID ?? Zotero.Libraries.userLibraryID;
+  const hasZotero = typeof Zotero !== "undefined";
+  const fallbackLibraryID =
+    defaultLibraryID ?? (hasZotero ? Zotero.Libraries.userLibraryID : 1);
   const sections: string[] = [];
   const isBlocked = (item: Zotero.Item | null | undefined): boolean =>
     Boolean(providerBaseUrl && isZoteroItemBlockedForCloudProvider(item, providerBaseUrl));
@@ -463,6 +516,19 @@ export async function hydrateMentionsForSystemPrompt(
   for (const mention of mentions) {
     const libraryID = mention.libraryID ?? fallbackLibraryID;
     try {
+      if (mention.kind === "clipboard") {
+        const clipText = (mention.textContent ?? "").trim();
+        if (clipText) {
+          const redactNote = mention.secretsRedacted
+            ? "\n*(Note: Credential-like tokens in the user's OS clipboard were locally masked as `[REDACTED]`.)*"
+            : "";
+          sections.push(`### @Clipboard Context${redactNote}\n${clipText}`);
+        }
+        continue;
+      }
+
+      if (!hasZotero) continue;
+
       if (mention.kind === "item") {
         const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, mention.key);
         if (!item || isBlocked(item)) continue;

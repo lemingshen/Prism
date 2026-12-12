@@ -355,6 +355,8 @@ export async function evaluateChatPrivacyForProvider(params: {
   activeCollectionKey?: string | null;
   attachedMentions?: AttachedMentionContext[];
   attachedQuotes?: Array<{ text: string; pageNumber?: number; itemKey?: string }>;
+  /** Additional Zotero items inspected by active skill template variables (e.g. `{{selected_items_json}}`, `{{note_selection}}`) */
+  extraItemKeyTargets?: Array<{ itemKey: string; libraryID?: number }>;
   libraryID?: number;
 }): Promise<{
   decision: PrivacyGuardDecision;
@@ -400,6 +402,11 @@ export async function evaluateChatPrivacyForProvider(params: {
 
   for (const quote of params.attachedQuotes ?? []) {
     if (quote.itemKey) itemKeys.push(quote.itemKey);
+  }
+  for (const target of params.extraItemKeyTargets ?? []) {
+    if (target.itemKey) {
+      itemKeyTargets.push({ itemKey: target.itemKey, libraryID: target.libraryID });
+    }
   }
 
   const extraItems: Zotero.Item[] = [];

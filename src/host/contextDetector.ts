@@ -15,6 +15,7 @@ import {
   extractReaderVisibleNonPdfPassage,
   getReaderLocationInfo,
   getReaderPdfViewerWindow,
+  getReaderSelectedAnnotations,
   type ZoteroReaderCompat,
 } from "./readerAccess";
 
@@ -383,6 +384,7 @@ export function detectReadingContext(
     selectedText: null,
     viewportPassage: null,
     detectedCodeRepo: null,
+    selectedAnnotations: [],
   };
 
   try {
@@ -423,6 +425,10 @@ export function detectReadingContext(
             : null;
           const readerDomLinks =
             loc.readerType === "pdf" ? extractReaderDomRepoLinks(viewerWin) : [];
+          const selectedAnnotations =
+            loc.readerType === "pdf"
+              ? getReaderSelectedAnnotations(win, reader, attachment ?? rawItem)
+              : [];
 
           return {
             source: "reader",
@@ -446,6 +452,7 @@ export function detectReadingContext(
             selectedText: null,
             viewportPassage,
             detectedCodeRepo: detectCodeRepoFromItem(paper, viewportPassage, readerDomLinks),
+            selectedAnnotations,
           };
         }
       }

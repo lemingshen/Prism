@@ -104,7 +104,19 @@ for jf in pathlib.Path(".scaffold/data/storage").rglob("prism-chat-history.json"
 '
 ```
 
-## 7. Final Verification
+## 7. Diagnose & Recover `> 512 KB` Diff-Preview Truncation
+
+If `npm run dev` / `esbuild` fails with unexpected syntax errors or CSS warnings (`... [truncated for diff preview]` or a missing block around byte offset `512 KB`) in `src/ui/App.tsx`, `src/host/sidebarHost.ts`, or `src/ui/styles.css`:
+
+1. Scan for literal truncation markers across the workspace:
+   ```bash
+   grep -rn "truncated for diff preview" src tests docs || echo "None"
+   ```
+2. Compare the affected line range against `git show HEAD:<file>` (and any post-`HEAD` edits) to isolate the exact dropped block.
+3. **Restore via `edit_file`** (not a raw shell/Python overwrite) so the IDE's diff-review buffer stays synchronized with disk and a subsequent Accept will not re-introduce the truncation.
+4. Re-run `npm run check` and confirm 0 TypeScript errors, 0 ESLint warnings, all Vitest tests passing, and 0 `esbuild`/CSS warnings.
+
+## 8. Final Verification
 
 After applying a fix, always run:
 

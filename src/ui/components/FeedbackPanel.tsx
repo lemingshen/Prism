@@ -22,7 +22,7 @@ import type {
   FeedbackSubmitResult,
 } from "../../core/types";
 import { useI18n } from "../i18nContext";
-import { CheckIcon, CopyIcon, GlobeIcon, MailIcon, SendIcon, ShieldCheckIcon } from "./Icons";
+import { CheckIcon, CopyIcon, FileTextIcon, GlobeIcon, MailIcon, SendIcon, ShieldCheckIcon } from "./Icons";
 
 interface FeedbackPanelProps {
   meta: FeedbackMetaSnapshot | null;
@@ -34,6 +34,9 @@ interface FeedbackPanelProps {
   onOpenExternalUrl: (url: string) => void;
   onCopyText: (text: string) => void;
   onToggleAutoErrorReporting: (enabled: boolean) => void;
+  onOpenDiagnosticsReport?: () => void;
+  onCopyDiagnosticsReport?: () => void;
+  copiedDiagnosticsReport?: boolean;
 }
 
 const CATEGORY_LABEL_KEYS: Record<FeedbackCategory, I18nKey> = {
@@ -53,6 +56,9 @@ export function FeedbackPanel({
   onOpenExternalUrl,
   onCopyText,
   onToggleAutoErrorReporting,
+  onOpenDiagnosticsReport,
+  onCopyDiagnosticsReport,
+  copiedDiagnosticsReport = false,
 }: FeedbackPanelProps): JSX.Element {
   const { t } = useI18n();
   const [category, setCategory] = useState<FeedbackCategory>("general");
@@ -458,6 +464,44 @@ export function FeedbackPanel({
             </div>
           </div>
         </form>
+      </div>
+
+      <div class="prism-settings-section" data-setting-id="feedback-diagnostics-report">
+        <div class="prism-section-label">{t("diagnostics.sectionTitle")}</div>
+        <div class="prism-appearance-card prism-feedback-card">
+          <div class="prism-switch-copy">
+            <span class="prism-switch-title">{t("diagnostics.cardTitle")}</span>
+            <span class="prism-switch-desc">{t("diagnostics.cardDesc")}</span>
+          </div>
+          <div class="prism-feedback-privacy-note">
+            <ShieldCheckIcon size={13} class="prism-prefs-trust-icon" />
+            <span>{t("diagnostics.redactionGuarantee")}</span>
+          </div>
+          <div class="prism-diagnostics-card-actions">
+            {onOpenDiagnosticsReport && (
+              <button
+                type="button"
+                class="prism-btn-secondary prism-btn-inline-icon"
+                onClick={onOpenDiagnosticsReport}
+              >
+                <FileTextIcon size={13} />
+                <span>{t("diagnostics.viewReportBtn")}</span>
+              </button>
+            )}
+            {onCopyDiagnosticsReport && (
+              <button
+                type="button"
+                class="prism-btn-secondary prism-btn-inline-icon"
+                onClick={onCopyDiagnosticsReport}
+              >
+                {copiedDiagnosticsReport ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                <span>
+                  {copiedDiagnosticsReport ? t("common.copied") : t("diagnostics.copyReportBtn")}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       <div class="prism-settings-section" data-setting-id="auto-error-reporting">

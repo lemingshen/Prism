@@ -5,10 +5,12 @@
  */
 
 import { fuzzyScore } from "./mentions";
+import { redactSecrets } from "./redact";
 import type {
   ExternalMcpServerSummary,
   PrismSkill,
   SkillCategory,
+  SkillOutputMode,
   SlashCommandCandidate,
 } from "./types";
 
@@ -20,6 +22,80 @@ export const SKILL_CATEGORY_LABELS: Record<SkillCategory, string> = {
   research: "Research",
   custom: "Custom",
 };
+
+/**
+ * Curated semantic hex accent palette for Quick Skill Ribbon chips and skill cards (FR-47.1).
+ * Chosen for strong contrast and visual harmony across both Zotero Light and Dark themes.
+ */
+export const SKILL_COLOR_PALETTE: ReadonlyArray<{ hex: string; name: string }> = [
+  { hex: "#4F46E5", name: "Indigo" },
+  { hex: "#2563EB", name: "Blue" },
+  { hex: "#0D9488", name: "Teal" },
+  { hex: "#059669", name: "Emerald" },
+  { hex: "#7C3AED", name: "Violet" },
+  { hex: "#D97706", name: "Amber" },
+  { hex: "#E11D48", name: "Rose" },
+  { hex: "#475569", name: "Slate" },
+];
+
+export const SKILL_CATEGORY_DEFAULT_COLORS: Record<SkillCategory, string> = {
+  reading: "#4F46E5",
+  annotate: "#7C3AED",
+  write: "#2563EB",
+  organize: "#D97706",
+  research: "#0D9488",
+  custom: "#475569",
+};
+
+const VALID_SKILL_OUTPUT_MODES = new Set<SkillOutputMode>(["chat", "note_insert", "note_replace"]);
+
+/**
+ * Validates and normalizes a CSS hex color (`#RGB` or `#RRGGBB`) to uppercase `#RRGGBB`.
+ * Rejects non-hex strings to prevent CSS injection.
+ */
+export function normalizeSkillColor(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const full = trimmed.match(/^#([0-9a-fA-F]{6})$/);
+  if (full) {
+    return `#${full[1]!.toUpperCase()}`;
+  }
+  const short = trimmed.match(/^#([0-9a-fA-F]{3})$/);
+  if (short) {
+    const [r, g, b] = short[1]!.toUpperCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return undefined;
+}
+
+export function normalizeSkillPosition(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.max(0, Math.min(9999, Math.round(raw)));
+  }
+  if (typeof raw === "string" && /^-?\d+$/.test(raw.trim())) {
+    const num = Number(raw.trim());
+    if (Number.isFinite(num)) {
+      return Math.max(0, Math.min(9999, Math.round(num)));
+    }
+  }
+  return undefined;
+}
+
+export function normalizeSkillOutputMode(raw: unknown): SkillOutputMode | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.trim().toLowerCase().replace(/-/g, "_") as SkillOutputMode;
+  return VALID_SKILL_OUTPUT_MODES.has(cleaned) ? cleaned : undefined;
+}
+
+export function resolveSkillAccentColor(
+  skill: Pick<PrismSkill, "color" | "category" | "source">,
+): string {
+  return (
+    normalizeSkillColor(skill.color) ??
+    SKILL_CATEGORY_DEFAULT_COLORS[normalizeSkillCategory(skill.category, skill.source)]
+  );
+}
 
 const VALID_SKILL_CATEGORIES = new Set<SkillCategory>([
   "reading",
@@ -85,6 +161,37 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "Attach clickable page-level citations for every factual claim, and explicitly mark any detail the paper does not report instead of guessing.",
     ].join("\n"),
     allowedTools: ["get_active_paper_metadata", "read_paper_pages", "view_paper_pages"],
+    color: "#4F46E5",
+    position: 1,
+    pinnedToRibbon: true,
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
+  {
+    id: "builtin-experiment-details",
+    name: "Extract Experiment Details",
+    slug: "experiment-details",
+    trigger: "/experiment-details",
+    category: "reading",
+    description:
+      "Extract structured experimental setup — datasets, splits, baselines, hyperparameters, compute budget, statistical tests, and metrics with [N] PDF citations.",
+    instructions: [
+      "Extract a thorough, structured experimental methodology and evaluation breakdown for the target paper(s):",
+      "{{active_paper_meta}}",
+      "Read the Method, Experiments, Implementation Details, and Appendix sections directly from the attached native PDF when available, or via `get_active_paper_metadata`, `read_paper_pages`, and `view_paper_pages` (for hyperparameter/ablation tables).",
+      "Organize the extraction cleanly with:",
+      "- **Datasets, Splits & Preprocessing** (sizes, train/val/test splits, filtering, data augmentation)",
+      "- **Model / Method Architecture & Key Hyperparameters** (optimizer, learning rate, schedule, batch size, epochs/steps, regularization, random seeds)",
+      "- **Baselines & Evaluation Protocol** (metrics, primary benchmarks, statistical significance tests / confidence intervals)",
+      "- **Hardware, Runtime & Compute Budget** (GPUs/TPUs, training/inference time, memory footprint, parameter counts)",
+      "- **Reproducibility & Missing Details** (explicitly mark `Not reported` for any omitted parameter instead of guessing; note code/data release availability)",
+      "Attach clickable page-level `[N]` citations for every reported number and setting.",
+    ].join("\n"),
+    allowedTools: ["get_active_paper_metadata", "read_paper_pages", "view_paper_pages"],
+    color: "#0D9488",
+    position: 3,
+    pinnedToRibbon: true,
     enabled: true,
     source: "builtin",
     updatedAt: 1,
@@ -133,6 +240,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "   - **Role in the Paper's Argument** (clearly separating the authors' claim from your analytical interpretation).",
     ].join("\n"),
     allowedTools: ["get_active_paper_metadata", "read_paper_pages", "view_paper_pages"],
+    fallbackContext: true,
     enabled: true,
     source: "builtin",
     updatedAt: 1,
@@ -251,6 +359,10 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "4. **Terminology & Optional Side-by-Side:** Append a compact **Key Terms** glossary (`Original → Translation`) for specialized domain terms when helpful. If the user asks for `side-by-side` or `bilingual`, align source and translated paragraphs in a two-column Markdown table or alternating blocks.",
     ].join("\n"),
     allowedTools: ["get_active_paper_metadata", "read_paper_pages"],
+    color: "#059669",
+    position: 2,
+    pinnedToRibbon: true,
+    fallbackContext: true,
     enabled: true,
     source: "builtin",
     updatedAt: 1,
@@ -270,6 +382,7 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "- For polishing: improve clarity, conciseness, and flow while keeping the author's original claim strength (never inflate hedged claims into absolutes).",
     ].join("\n"),
     allowedTools: ["get_paper_notes", "read_note_content"],
+    fallbackContext: true,
     enabled: true,
     source: "builtin",
     updatedAt: 1,
@@ -338,6 +451,37 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     updatedAt: 1,
   },
   {
+    id: "builtin-analyze-annotations",
+    name: "Analyze PDF Annotations",
+    slug: "analyze-annotations",
+    trigger: "/analyze-annotations",
+    category: "annotate",
+    description:
+      "Cluster, synthesize, and critically review your selected (or all) PDF highlights and margin comments into structured takeaways with [p. N] links.",
+    instructions: [
+      "Analyze and synthesize the user's PDF highlights and margin comments for the active paper:",
+      "{{active_paper_meta}}",
+      "Selected PDF annotations (if any):\n{{selected_annotations | None specifically selected — fall back to all paper annotations below.}}",
+      "All PDF annotations on the active paper:\n{{all_annotations | No inline annotations preloaded — call `get_paper_annotations` or `search_annotations` if needed.}}",
+      "1. Prioritize `Selected PDF annotations` whenever present; otherwise synthesize across `All PDF annotations` (or fetch via `get_paper_annotations` / `search_annotations`).",
+      "2. Group highlights thematically (Key Claims, Methods/Evidence, Critiques/Questions, Follow-up Ideas) rather than repeating them in raw chronological order.",
+      "3. Clearly distinguish **verbatim highlighted text** from **the user's own margin comments**, flag tensions or open questions, and preserve clickable `[p. N]` page citations for every point.",
+      "4. Offer to save the structured synthesis as a Zotero child note via `create_note` (Approval Card) if helpful.",
+    ].join("\n"),
+    allowedTools: [
+      "get_paper_annotations",
+      "search_annotations",
+      "get_active_paper_metadata",
+      "create_note",
+    ],
+    color: "#7C3AED",
+    position: 5,
+    pinnedToRibbon: true,
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
+  {
     id: "builtin-highlights-outline",
     name: "Highlights to Research Outline",
     slug: "highlights-outline",
@@ -392,6 +536,39 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
       "view_paper_pages",
       "create_note",
     ],
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
+  {
+    id: "builtin-related-work-draft",
+    name: "Draft Related Work / Introduction",
+    slug: "related-work-draft",
+    trigger: "/related-work-draft",
+    category: "write",
+    description:
+      "Synthesize 1–N selected or attached papers into publication-ready Related Work / Introduction paragraphs with \\cite{citekey} / [Author, Year] citations.",
+    instructions: [
+      "Draft cohesive, publication-ready **Introduction / Related Work** prose synthesizing the selected or attached papers by theme (never a paper-by-paper laundry list):",
+      "Active paper context:\n{{active_paper_meta}}",
+      "Selected Zotero library items (JSON):\n{{selected_items_json | No multi-item selection provided — use the active paper, attached @mentions, or search the library.}}",
+      "User focus / angle: {{user_input | Synthesize the core literature landscape, contrasting approaches and identifying the remaining research gap.}}",
+      "1. Inspect full details of each paper (use attached native PDFs, `read_paper_pages`, `search_library_metadata`, or `semantic_search_library` when abstracts alone are insufficient).",
+      "2. Organize into 2–4 thematic paragraphs that trace the progression of ideas, contrast methodological trade-offs, and funnel smoothly into the open research gap.",
+      "3. Cite every claim accurately using exact `\\cite{citekey}` when a Better BibTeX `citekey` is present in item metadata (or `[Author, Year]` otherwise), plus clickable `[N]` PDF citations where verified in full text.",
+      "4. Keep the scholarly register crisp, concise, and ready to paste into a manuscript or Zotero note (offer `create_note` if the user wants to save it).",
+    ].join("\n"),
+    allowedTools: [
+      "get_active_paper_metadata",
+      "read_paper_pages",
+      "search_library_metadata",
+      "semantic_search_library",
+      "create_note",
+    ],
+    color: "#4F46E5",
+    position: 4,
+    pinnedToRibbon: true,
+    autoTrigger: "/^(draft related work|write related work|写一段综述|撰写相关工作)/i",
     enabled: true,
     source: "builtin",
     updatedAt: 1,
@@ -556,6 +733,33 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     updatedAt: 1,
   },
   {
+    id: "builtin-controlled-tag",
+    name: "Controlled Auto-Tag (Taxonomy)",
+    slug: "controlled-tag",
+    trigger: "/controlled-tag",
+    category: "organize",
+    color: "#0ea5e9",
+    description:
+      "Tag 1–50 papers strictly against your facet-grouped Zotero Tag Taxonomy with synonym mapping, evidence justifications, and an atomic Approval Card.",
+    instructions: [
+      "Tag the active or selected paper(s) strictly against the user's configured Controlled Tag Taxonomy:",
+      "1. Inspect the user's structured facet taxonomy, selection policies (`Single-select` vs. `Multi-select`), alias/synonym mappings, and Strict Mode rules via `list_library_taxonomy`.",
+      "2. Read paper metadata (title, abstract, existing tags) and first-page PDF excerpt if needed.",
+      "3. Map synonyms to their canonical tags, respect per-facet selection limits, and flag any non-taxonomy proposals as unchecked New Candidates (or drop them in Strict Mode).",
+      "4. Stage all changes behind a facet-grouped Batch Tag Approval Card with 1-line evidence justifications and 1-click atomic Undo.",
+    ].join("\n"),
+    allowedTools: [
+      "list_library_taxonomy",
+      "get_active_paper_metadata",
+      "search_library_metadata",
+      "read_paper_pages",
+      "manage_tags",
+    ],
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
+  {
     id: "builtin-tag-methodology",
     name: "Tag by Methodology",
     slug: "tag-methodology",
@@ -638,6 +842,35 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     source: "builtin",
     updatedAt: 1,
   },
+  {
+    id: "builtin-journal-venue",
+    name: "Journal & Venue Profile",
+    slug: "journal-venue",
+    trigger: "/journal-venue",
+    category: "organize",
+    description:
+      "Summarize venue metadata, publication year, peer-review vs. preprint status, indexing, and research positioning for the active or selected item(s).",
+    instructions: [
+      "Summarize the publication venue and bibliographic standing for the active or selected Zotero item(s):",
+      "Active paper metadata:\n{{active_paper_meta}}",
+      "Selected Zotero library items (JSON):\n{{selected_items_json | Single active paper in scope.}}",
+      "1. Verify bibliographic venue fields (`publicationTitle`, conference/proceedings name, publisher, year, DOI, arXiv/preprint identifier) via `get_active_paper_metadata` or `search_library_metadata`.",
+      "2. When venue metadata is incomplete or the item is a preprint, check `search_academic_papers` (or `web_search` if needed) to verify whether a peer-reviewed journal/conference version exists.",
+      "3. Present a compact venue profile covering: **Venue & Publisher**, **Peer-Review Status** (peer-reviewed journal/conference vs. preprint/workshop/thesis), **Domain & Research Positioning**, and **Metadata Completeness Notes** (never fabricate impact factors or quartile rankings if unverified).",
+    ].join("\n"),
+    allowedTools: [
+      "get_active_paper_metadata",
+      "search_library_metadata",
+      "search_academic_papers",
+      "web_search",
+    ],
+    color: "#D97706",
+    position: 7,
+    pinnedToRibbon: false,
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
 
   // ── External Discovery & Fast Mode ────────────────────────────────────────
   {
@@ -688,7 +921,603 @@ export const BUILTIN_RESEARCH_SKILLS: PrismSkill[] = [
     source: "builtin",
     updatedAt: 1,
   },
+  {
+    id: "builtin-ask-clipboard",
+    name: "Ask About Clipboard",
+    slug: "ask-clipboard",
+    trigger: "/ask-clipboard",
+    category: "research",
+    description:
+      "Read your current OS clipboard text (secret-redacted) and answer, explain, translate, or debug it in context of the active paper or library.",
+    instructions: [
+      "Analyze and address the user's current OS clipboard snippet (already locally scrubbed of any detected API keys/tokens) in the context of the active paper and library:",
+      "Active paper metadata:\n{{active_paper_meta}}",
+      "Clipboard content:\n{{clipboard | (Clipboard is currently empty or contains non-text content.)}}",
+      "User request: {{user_input | Explain, clarify, or answer this clipboard content clearly in context of my active paper.}}",
+      "- If the clipboard is empty, briefly tell the user to copy the text/equation/code/abstract first and re-run `/ask-clipboard`.",
+      "- Otherwise, address the user's instruction directly (explain, translate, critique, check math/code, or cross-reference against the active paper via `read_paper_pages` / `search_library_metadata` when helpful).",
+    ].join("\n"),
+    allowedTools: ["get_active_paper_metadata", "read_paper_pages", "search_library_metadata"],
+    color: "#2563EB",
+    position: 6,
+    pinnedToRibbon: true,
+    enabled: true,
+    source: "builtin",
+    updatedAt: 1,
+  },
 ];
+
+// ── Safe Declarative Context Variables (`FR-47.2` — Zero eval / Zero Function) ──
+
+export type SkillTemplateVariableName =
+  | "user_input"
+  | "locale"
+  | "active_paper_meta"
+  | "pdf_selection"
+  | "selected_annotations"
+  | "all_annotations"
+  | "selected_items_json"
+  | "note_selection"
+  | "note_before_cursor"
+  | "clipboard"
+  | "last_reply";
+
+export interface SkillTemplateVariableSpec {
+  name: SkillTemplateVariableName;
+  token: `{{${SkillTemplateVariableName}}}`;
+  maxChars: number;
+  requiresZoteroItems?: boolean;
+  requiresClipboard?: boolean;
+  requiresNoteEditor?: boolean;
+}
+
+export const SKILL_TEMPLATE_VARIABLES: readonly SkillTemplateVariableSpec[] = [
+  { name: "user_input", token: "{{user_input}}", maxChars: 16_000 },
+  { name: "locale", token: "{{locale}}", maxChars: 128 },
+  {
+    name: "active_paper_meta",
+    token: "{{active_paper_meta}}",
+    maxChars: 6_000,
+    requiresZoteroItems: true,
+  },
+  { name: "pdf_selection", token: "{{pdf_selection}}", maxChars: 12_000 },
+  {
+    name: "selected_annotations",
+    token: "{{selected_annotations}}",
+    maxChars: 16_000,
+    requiresZoteroItems: true,
+  },
+  {
+    name: "all_annotations",
+    token: "{{all_annotations}}",
+    maxChars: 24_000,
+    requiresZoteroItems: true,
+  },
+  {
+    name: "selected_items_json",
+    token: "{{selected_items_json}}",
+    maxChars: 20_000,
+    requiresZoteroItems: true,
+  },
+  {
+    name: "note_selection",
+    token: "{{note_selection}}",
+    maxChars: 12_000,
+    requiresNoteEditor: true,
+  },
+  {
+    name: "note_before_cursor",
+    token: "{{note_before_cursor}}",
+    maxChars: 16_000,
+    requiresNoteEditor: true,
+  },
+  { name: "clipboard", token: "{{clipboard}}", maxChars: 16_000, requiresClipboard: true },
+  { name: "last_reply", token: "{{last_reply}}", maxChars: 16_000 },
+];
+
+const SKILL_TEMPLATE_VAR_MAP = new Map<string, SkillTemplateVariableSpec>(
+  SKILL_TEMPLATE_VARIABLES.map((spec) => [spec.name, spec]),
+);
+
+export type SkillTemplateContext = Partial<Record<SkillTemplateVariableName, string | null | undefined>>;
+
+export interface ResolvedSkillTemplateResult {
+  text: string;
+  usedVariables: SkillTemplateVariableName[];
+  truncatedVariables: SkillTemplateVariableName[];
+  clipboardRedacted: boolean;
+  rejectedExpressions: string[];
+}
+
+const JS_TEMPLATE_EXPR_RE = /\$\{[^}\n]{1,240}\}/g;
+const DOUBLE_BRACE_TOKEN_RE = /\{\{\s*([^{}\n]{1,320}?)\s*\}\}/g;
+const CODE_SYNTAX_PATTERN =
+  /(?:\b(?:eval|Function|window|globalThis|document|Zotero|Components|Services|ChromeUtils|import|require|fetch|process)\b|[();`]|=>|\[['"`])/;
+
+/**
+ * Detects unsafe code-execution syntax (such as Zotero GPT `${...}` embedded JS or
+ * `{{eval(...)}}` / `{{Zotero.*}}` expressions) inside skill instructions (`FR-47.2`).
+ * Prism NEVER executes skill text via `eval()` or `new Function()`.
+ */
+export function detectUnsafeSkillSyntax(instructions: string): string[] {
+  if (!instructions) return [];
+  const findings: string[] = [];
+  const seen = new Set<string>();
+  const pushFinding = (expr: string) => {
+    const cleaned = expr.trim().slice(0, 80);
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      findings.push(cleaned);
+    }
+  };
+
+  for (const match of instructions.matchAll(JS_TEMPLATE_EXPR_RE)) {
+    const raw = match[0]!;
+    // Skip obvious LaTeX math like `$...$` that accidentally precedes `{`? Only `${...}` is matched here.
+    pushFinding(raw);
+  }
+
+  for (const match of instructions.matchAll(DOUBLE_BRACE_TOKEN_RE)) {
+    const inner = (match[1] ?? "").trim();
+    const pipeIdx = inner.indexOf("|");
+    const varCandidate = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+    if (SKILL_TEMPLATE_VAR_MAP.has(varCandidate)) {
+      continue;
+    }
+    if (CODE_SYNTAX_PATTERN.test(inner)) {
+      pushFinding(match[0]!);
+    }
+  }
+
+  return findings;
+}
+
+/**
+ * Extracts the distinct whitelisted `{{variable}}` names referenced by a skill's instructions
+ * so the host only collects context sources that the active skill actually uses.
+ */
+export function extractReferencedTemplateVariables(
+  instructions: string,
+): SkillTemplateVariableName[] {
+  if (!instructions) return [];
+  const found = new Set<SkillTemplateVariableName>();
+  for (const match of instructions.matchAll(DOUBLE_BRACE_TOKEN_RE)) {
+    const inner = (match[1] ?? "").trim();
+    const pipeIdx = inner.indexOf("|");
+    const varName = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+    if (SKILL_TEMPLATE_VAR_MAP.has(varName)) {
+      found.add(varName as SkillTemplateVariableName);
+    }
+  }
+  return Array.from(found);
+}
+
+/**
+ * Pure-TS deterministic declarative variable resolver (`FR-47.2` — Zero `eval()`, Zero `new Function()`).
+ * - Substitutes whitelisted `{{var}}` and `{{var | fallback text}}` placeholders
+ * - Enforces deterministic per-variable character caps
+ * - Scrubs `{{clipboard}}` through `redactSecrets()`
+ * - Explicitly strips/rejects `${...}` and code-like `{{...}}` expressions without ever evaluating them
+ */
+export function resolveSkillTemplateVariables(
+  instructions: string,
+  context: SkillTemplateContext,
+  options?: { maxCharsOverrides?: Partial<Record<SkillTemplateVariableName, number>> },
+): ResolvedSkillTemplateResult {
+  if (!instructions) {
+    return {
+      text: "",
+      usedVariables: [],
+      truncatedVariables: [],
+      clipboardRedacted: false,
+      rejectedExpressions: [],
+    };
+  }
+
+  const usedSet = new Set<SkillTemplateVariableName>();
+  const truncatedSet = new Set<SkillTemplateVariableName>();
+  const rejectedExpressions: string[] = [];
+  let clipboardRedacted = false;
+
+  // 1. Strip any JS template-eval `${...}` expressions cleanly without evaluating them
+  const withoutJsEval = instructions.replace(JS_TEMPLATE_EXPR_RE, (full) => {
+    rejectedExpressions.push(full.trim().slice(0, 80));
+    return "";
+  });
+
+  // 2. Substitute whitelisted `{{variable}}` / `{{variable | fallback}}` placeholders
+  const text = withoutJsEval.replace(DOUBLE_BRACE_TOKEN_RE, (full, rawInner: string) => {
+    const inner = (rawInner ?? "").trim();
+    const pipeIdx = inner.indexOf("|");
+    const varName = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+    const fallback = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
+
+    const spec = SKILL_TEMPLATE_VAR_MAP.get(varName);
+    if (!spec) {
+      if (CODE_SYNTAX_PATTERN.test(inner)) {
+        rejectedExpressions.push(full.trim().slice(0, 80));
+        return "";
+      }
+      // Leave harmless non-code double braces intact (e.g., prose examples or nested LaTeX)
+      return full;
+    }
+
+    usedSet.add(spec.name);
+    let rawVal = typeof context[spec.name] === "string" ? context[spec.name]!.trim() : "";
+    if (spec.name === "clipboard" && rawVal) {
+      const scrubbed = redactSecrets(rawVal);
+      if (scrubbed !== rawVal) {
+        clipboardRedacted = true;
+      }
+      rawVal = scrubbed;
+    }
+
+    if (!rawVal) {
+      return fallback;
+    }
+
+    const budget = Math.max(
+      16,
+      options?.maxCharsOverrides?.[spec.name] ?? spec.maxChars,
+    );
+    if (rawVal.length > budget) {
+      truncatedSet.add(spec.name);
+      return `${rawVal.slice(0, budget)}\n…[truncated]`;
+    }
+    return rawVal;
+  });
+
+  return {
+    text,
+    usedVariables: Array.from(usedSet),
+    truncatedVariables: Array.from(truncatedSet),
+    clipboardRedacted,
+    rejectedExpressions,
+  };
+}
+
+// ── Safe Keyword & Bounded Regex Auto-Trigger Engine (`FR-47.3`) ─────────────
+
+const MAX_AUTO_TRIGGER_REGEX_LEN = 160;
+const MAX_AUTO_TRIGGER_GROUPS = 6;
+const MAX_AUTO_TRIGGER_QUANTIFIERS = 14;
+const MAX_AUTO_TRIGGER_REPEAT_BOUND = 50;
+const MAX_AUTO_TRIGGER_KEYWORDS = 12;
+const MAX_AUTO_TRIGGER_INPUT_CHARS = 500;
+const ALLOWED_REGEX_FLAGS = new Set(["i", "m", "u"]);
+
+export interface SafeRegexCheckResult {
+  safe: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates that a user-provided regex pattern is safe against catastrophic backtracking (ReDoS)
+ * before saving or evaluating `autoTrigger` rules (`FR-47.3`).
+ */
+export function isSafeAutoTriggerRegex(pattern: string, flags = ""): SafeRegexCheckResult {
+  if (!pattern || !pattern.trim()) {
+    return { safe: false, reason: "Regex pattern cannot be empty." };
+  }
+  if (pattern.length > MAX_AUTO_TRIGGER_REGEX_LEN) {
+    return {
+      safe: false,
+      reason: `Regex pattern exceeds ${MAX_AUTO_TRIGGER_REGEX_LEN} characters.`,
+    };
+  }
+
+  const seenFlags = new Set<string>();
+  for (const ch of flags) {
+    if (!ALLOWED_REGEX_FLAGS.has(ch) || seenFlags.has(ch)) {
+      return {
+        safe: false,
+        reason: `Unsupported regex flag "${ch}" (allowed: i, m, u).`,
+      };
+    }
+    seenFlags.add(ch);
+  }
+
+  // Reject backreferences (`\1`..`\9`) and lookbehind assertions (`(?<=`, `(?<!`)
+  if (/(^|[^\\])(?:\\\\)*\\[1-9]/.test(pattern)) {
+    return { safe: false, reason: "Backreferences (\\1-\\9) are not allowed in auto-trigger regexes." };
+  }
+  if (/\(\?<[=!]/.test(pattern)) {
+    return { safe: false, reason: "Lookbehind assertions are not allowed in auto-trigger regexes." };
+  }
+
+  // Structural single-pass scan for nested quantifiers, excessive bounds, and overlapping groups
+  let inCharClass = false;
+  let totalGroups = 0;
+  let totalQuantifiers = 0;
+  const groupStack: Array<{ hasQuantifier: boolean; hasAlternation: boolean; hasWildcard: boolean }> = [];
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      totalGroups += 1;
+      if (totalGroups > MAX_AUTO_TRIGGER_GROUPS) {
+        return { safe: false, reason: `Regex has too many groups (max ${MAX_AUTO_TRIGGER_GROUPS}).` };
+      }
+      groupStack.push({ hasQuantifier: false, hasAlternation: false, hasWildcard: false });
+      continue;
+    }
+    if (ch === "|") {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasAlternation = true;
+      continue;
+    }
+    if (ch === ".") {
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasWildcard = true;
+      continue;
+    }
+    if (ch === ")") {
+      const closed = groupStack.pop();
+      if (!closed) {
+        return { safe: false, reason: "Unbalanced closing parenthesis in regex." };
+      }
+      // Check whether the group itself is immediately quantified (`+`, `*`, `{n,m}`)
+      const next = pattern[i + 1];
+      const isRepeatingGroup = next === "+" || next === "*" || next === "{";
+      if (isRepeatingGroup) {
+        if (closed.hasQuantifier) {
+          return {
+            safe: false,
+            reason: "Nested quantifiers (e.g. (a+)+) are disallowed to prevent backtracking stalls.",
+          };
+        }
+        if (closed.hasAlternation && closed.hasWildcard) {
+          return {
+            safe: false,
+            reason: "Quantified wildcard alternation groups are disallowed for safety.",
+          };
+        }
+        if (closed.hasAlternation) {
+          // Conservatively disallow repeated alternation groups like `(a|ab)+` or `(foo|bar)+`
+          return {
+            safe: false,
+            reason: "Quantified alternation groups (e.g. (a|b)+) are disallowed to prevent ReDoS.",
+          };
+        }
+      }
+      // Propagate inner quantifier presence upward so deeply nested `((a+))+` is also caught
+      const parent = groupStack[groupStack.length - 1];
+      if (parent) {
+        if (closed.hasQuantifier || isRepeatingGroup) parent.hasQuantifier = true;
+        if (closed.hasWildcard) parent.hasWildcard = true;
+      }
+      continue;
+    }
+
+    if (ch === "+" || ch === "*") {
+      totalQuantifiers += 1;
+      if (totalQuantifiers > MAX_AUTO_TRIGGER_QUANTIFIERS) {
+        return {
+          safe: false,
+          reason: `Regex has too many quantifiers (max ${MAX_AUTO_TRIGGER_QUANTIFIERS}).`,
+        };
+      }
+      const prev = pattern[i - 1];
+      if (prev === "+" || prev === "*" || prev === "}") {
+        return { safe: false, reason: "Adjacent quantifiers are not allowed." };
+      }
+      const top = groupStack[groupStack.length - 1];
+      if (top) top.hasQuantifier = true;
+      continue;
+    }
+
+    if (ch === "{") {
+      const rest = pattern.slice(i);
+      const braceMatch = rest.match(/^\{(\d+)(?:,(\d*))?\}/);
+      if (braceMatch) {
+        const minN = Number(braceMatch[1]);
+        const hasComma = braceMatch[0]!.includes(",");
+        const maxN = braceMatch[2] ? Number(braceMatch[2]) : undefined;
+        if (
+          minN > MAX_AUTO_TRIGGER_REPEAT_BOUND ||
+          (typeof maxN === "number" && maxN > MAX_AUTO_TRIGGER_REPEAT_BOUND) ||
+          (hasComma && maxN === undefined && minN > 10)
+        ) {
+          return {
+            safe: false,
+            reason: `Repetition bound exceeds safe limit (${MAX_AUTO_TRIGGER_REPEAT_BOUND}).`,
+          };
+        }
+        totalQuantifiers += 1;
+        if (totalQuantifiers > MAX_AUTO_TRIGGER_QUANTIFIERS) {
+          return {
+            safe: false,
+            reason: `Regex has too many quantifiers (max ${MAX_AUTO_TRIGGER_QUANTIFIERS}).`,
+          };
+        }
+        const top = groupStack[groupStack.length - 1];
+        if (top && (hasComma || minN > 1)) {
+          top.hasQuantifier = true;
+        }
+        i += braceMatch[0]!.length - 1;
+      }
+    }
+  }
+
+  if (inCharClass || groupStack.length > 0) {
+    return { safe: false, reason: "Unclosed bracket or parenthesis in regex." };
+  }
+
+  try {
+    void new RegExp(pattern, flags);
+  } catch (err) {
+    return {
+      safe: false,
+      reason: err instanceof Error ? err.message : "Invalid regular expression syntax.",
+    };
+  }
+
+  return { safe: true };
+}
+
+export type AutoTriggerValidationResult =
+  | { valid: true; kind: "none" }
+  | { valid: true; kind: "regex"; pattern: string; flags: string; normalized: string }
+  | { valid: true; kind: "keywords"; phrases: string[]; normalized: string }
+  | { valid: false; reason: string };
+
+/**
+ * Parses and validates an `autoTrigger` rule: either comma-separated keyword phrases
+ * (case-insensitive) or a bounded regex literal (`/pattern/i`) (`FR-47.3`).
+ */
+export function validateAutoTriggerRule(raw: string | undefined): AutoTriggerValidationResult {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    return { valid: true, kind: "none" };
+  }
+
+  if (trimmed.startsWith("/")) {
+    const regexMatch = trimmed.match(/^\/(.+)\/([a-zA-Z]*)$/);
+    if (!regexMatch) {
+      return {
+        valid: false,
+        reason: 'Regex auto-triggers must follow `/pattern/flags` format (e.g. `/^(related work|写综述)/i`).',
+      };
+    }
+    const pattern = regexMatch[1]!;
+    const flags = regexMatch[2] ?? "";
+    const check = isSafeAutoTriggerRegex(pattern, flags);
+    if (!check.safe) {
+      return { valid: false, reason: check.reason ?? "Unsafe regex pattern." };
+    }
+    return {
+      valid: true,
+      kind: "regex",
+      pattern,
+      flags,
+      normalized: `/${pattern}/${flags}`,
+    };
+  }
+
+  const phrases = trimmed
+    .split(/[,，\n]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (phrases.length === 0) {
+    return { valid: true, kind: "none" };
+  }
+  if (phrases.length > MAX_AUTO_TRIGGER_KEYWORDS) {
+    return {
+      valid: false,
+      reason: `Too many keyword phrases (max ${MAX_AUTO_TRIGGER_KEYWORDS}).`,
+    };
+  }
+  for (const phrase of phrases) {
+    if (phrase.length < 2) {
+      return {
+        valid: false,
+        reason: `Keyword "${phrase}" is too short (minimum 2 characters).`,
+      };
+    }
+    if (phrase.length > 80) {
+      return {
+        valid: false,
+        reason: "Each keyword phrase must be 80 characters or fewer.",
+      };
+    }
+  }
+  return {
+    valid: true,
+    kind: "keywords",
+    phrases,
+    normalized: phrases.join(", "),
+  };
+}
+
+function escapeRegExpLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesKeywordPhrase(haystack: string, haystackLower: string, phrase: string): boolean {
+  const phraseLower = phrase.toLowerCase();
+  // Pure ASCII alphanumeric/hyphen phrases use word-boundary matching so "bib" does not match "library"
+  if (/^[a-z0-9][a-z0-9 _-]*[a-z0-9]$/.test(phraseLower)) {
+    const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpLiteral(phraseLower)}(?:$|[^a-z0-9])`, "i");
+    return re.test(haystack);
+  }
+  return haystackLower.includes(phraseLower);
+}
+
+/**
+ * Evaluates enabled skills with valid `autoTrigger` rules against composer input text (`FR-47.3`).
+ * Skips explicit `/` slash typing and dismissed skill IDs; returns matches ordered by `position`.
+ */
+export function matchAutoTriggerSkills(
+  inputText: string,
+  skills: readonly PrismSkill[],
+  dismissedSkillIds?: ReadonlySet<string>,
+): PrismSkill[] {
+  const trimmed = (inputText ?? "").trim();
+  if (!trimmed || trimmed.startsWith("/")) return [];
+  const bounded = trimmed.slice(0, MAX_AUTO_TRIGGER_INPUT_CHARS);
+  const boundedLower = bounded.toLowerCase();
+
+  const matches: PrismSkill[] = [];
+  for (const skill of sortSkillsByPosition(skills)) {
+    if (!skill.enabled || !skill.autoTrigger) continue;
+    if (dismissedSkillIds?.has(skill.id)) continue;
+
+    const rule = validateAutoTriggerRule(skill.autoTrigger);
+    if (!rule.valid || rule.kind === "none") continue;
+
+    if (rule.kind === "regex") {
+      try {
+        const re = new RegExp(rule.pattern, rule.flags);
+        if (re.test(bounded)) {
+          matches.push(skill);
+        }
+      } catch {
+        // Skip invalid runtime regex safely
+      }
+    } else if (rule.phrases.some((p) => matchesKeywordPhrase(bounded, boundedLower, p))) {
+      matches.push(skill);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Sorts skills respecting explicit numeric `position` rank first (lower numbers appear first),
+ * then custom user skills before built-in skills, then alphabetical name order (`FR-47.1`).
+ */
+export function sortSkillsByPosition(skills: readonly PrismSkill[]): PrismSkill[] {
+  return [...skills].sort((a, b) => {
+    const aHasPos = typeof a.position === "number" && Number.isFinite(a.position);
+    const bHasPos = typeof b.position === "number" && Number.isFinite(b.position);
+    if (aHasPos && bHasPos && a.position !== b.position) {
+      return a.position! - b.position!;
+    }
+    if (aHasPos !== bHasPos) {
+      return aHasPos ? -1 : 1;
+    }
+    if (a.source !== b.source) return a.source === "user" ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * Returns enabled skills pinned to the persistent Quick Skill Ribbon in `position` order (`FR-47.1`).
+ */
+export function getPinnedRibbonSkills(skills: readonly PrismSkill[]): PrismSkill[] {
+  return sortSkillsByPosition(skills.filter((s) => s.enabled && s.pinnedToRibbon === true));
+}
 
 /**
  * Parses a Markdown + YAML frontmatter `SKILL.md` document into a `PrismSkill` (`FR-8.5`).
@@ -803,6 +1632,32 @@ export function parseSkillMarkdown(
   const enabled =
     typeof meta.enabled === "string" ? meta.enabled.toLowerCase() !== "false" : true;
 
+  const color = normalizeSkillColor(typeof meta.color === "string" ? meta.color : undefined);
+  const position = normalizeSkillPosition(meta.position ?? meta.order ?? meta.rank);
+  const rawPinned =
+    meta.pinnedtoribbon ?? meta["pinned-to-ribbon"] ?? meta.pinned ?? meta.ribbon;
+  const pinnedToRibbon =
+    typeof rawPinned === "string" ? rawPinned.toLowerCase() === "true" : undefined;
+  const rawIsolated = meta.isolated ?? meta["single-turn"] ?? meta.singleturn ?? meta.stateless;
+  const isolated =
+    typeof rawIsolated === "string" ? rawIsolated.toLowerCase() === "true" : undefined;
+  const rawAutoTrigger =
+    typeof (meta.autotrigger ?? meta["auto-trigger"]) === "string"
+      ? String(meta.autotrigger ?? meta["auto-trigger"]).trim()
+      : undefined;
+  const validatedTrigger = validateAutoTriggerRule(rawAutoTrigger);
+  const autoTrigger =
+    validatedTrigger.valid && validatedTrigger.kind !== "none"
+      ? validatedTrigger.normalized
+      : undefined;
+  const outputMode = normalizeSkillOutputMode(meta.outputmode ?? meta["output-mode"]);
+  const rawFallback = meta.fallbackcontext ?? meta["fallback-context"];
+  const fallbackContext =
+    typeof rawFallback === "string" ? rawFallback.toLowerCase() === "true" : undefined;
+  const rawFallbackClip = meta.fallbackallowclipboard ?? meta["fallback-allow-clipboard"];
+  const fallbackAllowClipboard =
+    typeof rawFallbackClip === "string" ? rawFallbackClip.toLowerCase() === "true" : undefined;
+
   return {
     id: options?.id ?? `skill-${slug}-${Date.now().toString(36)}`,
     name: rawName,
@@ -813,6 +1668,14 @@ export function parseSkillMarkdown(
     instructions: body || `Apply the "${rawName}" workflow carefully.`,
     allowedTools,
     ...(disableTools ? { disableTools: true } : {}),
+    ...(color ? { color } : {}),
+    ...(typeof position === "number" ? { position } : {}),
+    ...(pinnedToRibbon ? { pinnedToRibbon: true } : {}),
+    ...(isolated ? { isolated: true } : {}),
+    ...(autoTrigger ? { autoTrigger } : {}),
+    ...(outputMode && outputMode !== "chat" ? { outputMode } : {}),
+    ...(fallbackContext || fallbackAllowClipboard ? { fallbackContext: true } : {}),
+    ...(fallbackAllowClipboard ? { fallbackAllowClipboard: true } : {}),
     enabled,
     source,
     updatedAt: Date.now(),
@@ -820,7 +1683,7 @@ export function parseSkillMarkdown(
 }
 
 /**
- * Serializes a `PrismSkill` back into standard `SKILL.md` Markdown + YAML frontmatter (`FR-8.5`).
+ * Serializes a `PrismSkill` back into standard `SKILL.md` Markdown + YAML frontmatter (`FR-8.5` & `FR-47.2`).
  */
 export function serializeSkillToMarkdown(skill: PrismSkill): string {
   const fm: string[] = [
@@ -831,6 +1694,35 @@ export function serializeSkillToMarkdown(skill: PrismSkill): string {
   ];
   if (skill.category) {
     fm.push(`category: ${skill.category}`);
+  }
+  const color = normalizeSkillColor(skill.color);
+  if (color) {
+    fm.push(`color: "${color}"`);
+  }
+  const position = normalizeSkillPosition(skill.position);
+  if (typeof position === "number") {
+    fm.push(`position: ${position}`);
+  }
+  if (skill.pinnedToRibbon) {
+    fm.push("pinnedToRibbon: true");
+  }
+  if (skill.isolated) {
+    fm.push("isolated: true");
+  }
+  if (skill.autoTrigger?.trim()) {
+    const validated = validateAutoTriggerRule(skill.autoTrigger);
+    if (validated.valid && validated.kind !== "none") {
+      fm.push(`autoTrigger: "${validated.normalized.replace(/"/g, '\\"')}"`);
+    }
+  }
+  if (skill.outputMode && skill.outputMode !== "chat") {
+    fm.push(`outputMode: ${skill.outputMode}`);
+  }
+  if (skill.fallbackContext || skill.fallbackAllowClipboard) {
+    fm.push("fallbackContext: true");
+  }
+  if (skill.fallbackAllowClipboard) {
+    fm.push("fallbackAllowClipboard: true");
   }
   if (skill.disableTools) {
     fm.push("disable-tools: true");

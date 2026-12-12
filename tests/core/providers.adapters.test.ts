@@ -1831,4 +1831,109 @@ describe("provider adapters & unified tool calling across all 4 categories", () 
       ),
     ).toBe(true);
   });
+
+  it("serializes reasoning_effort and thinking controls for DeepSeek, OpenRouter, xAI/Qwen/Kimi/GLM, and surfaces Gemini promptFeedback blocks", () => {
+    const dsProfile: ProviderProfile = {
+      id: "p-ds-flash",
+      name: "DeepSeek",
+      category: "other",
+      apiStyle: "openai",
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "deepseek-flash",
+    };
+    const dsHigh = buildProviderRequest({
+      profile: dsProfile,
+      apiKey: "sk-ds",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Prove theorem 1" }] }],
+      stream: true,
+      reasoningEffort: "high",
+    });
+    expect(dsHigh.body.reasoning_effort).toBe("high");
+    expect(dsHigh.body.thinking).toEqual({ type: "enabled" });
+
+    const dsOff = buildProviderRequest({
+      profile: dsProfile,
+      apiKey: "sk-ds",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      stream: true,
+      reasoningEffort: "off",
+    });
+    expect(dsOff.body.reasoning_effort).toBe("none");
+    expect(dsOff.body.thinking).toEqual({ type: "disabled" });
+
+    // Third-party OpenAI-compat proxy hosting DeepSeek sends standard reasoning_effort without non-standard thinking
+    const dsProxy = buildProviderRequest({
+      profile: {
+        ...dsProfile,
+        baseUrl: "https://gateway.example/v1",
+        model: "deepseek-v4-pro",
+      },
+      apiKey: "sk-gw",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Analyze" }] }],
+      stream: true,
+      reasoningEffort: "max",
+    });
+    expect(dsProxy.body.reasoning_effort).toBe("max");
+    expect(dsProxy.body.thinking).toBeUndefined();
+
+    // DeepSeek Anthropic-compatible endpoint disables thinking when effort is "off"
+    const dsAnthropicOff = buildProviderRequest({
+      profile: {
+        id: "p-ds-ant",
+        name: "DeepSeek Anthropic",
+        category: "other",
+        apiStyle: "claude",
+        baseUrl: "https://api.deepseek.com/anthropic",
+        model: "deepseek-flash",
+      },
+      apiKey: "sk-ds",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Quick reply" }] }],
+      stream: true,
+      reasoningEffort: "off",
+    });
+    expect(dsAnthropicOff.body.thinking).toEqual({ type: "disabled" });
+
+    // xAI Grok & Qwen send standard reasoning_effort including "none" when turned off
+    const grokOff = buildProviderRequest({
+      profile: {
+        id: "p-grok",
+        name: "xAI",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://api.x.ai/v1",
+        model: "grok-4",
+      },
+      apiKey: "xai-key",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Hi" }] }],
+      stream: true,
+      reasoningEffort: "off",
+    });
+    expect(grokOff.body.reasoning_effort).toBe("none");
+
+    // OpenRouter preserves xhigh reasoning effort
+    const orXHigh = buildProviderRequest({
+      profile: {
+        id: "p-or-xh",
+        name: "OpenRouter",
+        category: "other",
+        apiStyle: "openai",
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: "deepseek/deepseek-v4-pro",
+      },
+      apiKey: "sk-or",
+      messages: [{ role: "user", parts: [{ type: "text", text: "Deep dive" }] }],
+      stream: true,
+      reasoningEffort: "xhigh",
+    });
+    expect(orXHigh.body.reasoning).toEqual({ effort: "xhigh" });
+
+    // Gemini promptFeedback block without candidates surfaces as streamError instead of silent empty output
+    const blockedChunk = parseProviderSseEvent("google", {
+      event: "message",
+      data: JSON.stringify({
+        promptFeedback: { blockReason: "SAFETY", blockReasonMessage: "Blocked by safety filter." },
+      }),
+    });
+    expect(blockedChunk?.streamError).toContain("SAFETY");
+  });
 });

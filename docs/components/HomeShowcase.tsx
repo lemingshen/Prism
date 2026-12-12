@@ -282,6 +282,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
           "Strict deterministic matching (title similarity >= 0.90 + author surname overlap + year sanity) with expandable field-by-field diffs & preserved arXiv Extra provenance",
           "Flags duplicate published entries already in your Zotero library (with attachment & annotation counts) and surfaces direct OA camera-ready PDF links",
           "Applies all selected upgrades in one atomic Preview → Approve → Commit (+ Undo) Approval Card while fail-closed Privacy Guardrails skip confidential items & unpublished drafts",
+          "Also includes Controlled-Vocabulary Tag Taxonomy (/controlled-tag on 1–50 items), Zero-LLM Library Tag Harvesting, JSON/YAML/Markdown import-export, and atomic Tag Hygiene synonym consolidation (+ Undo)",
         ],
         link: "/guide/library-hygiene",
         linkLabel: "Explore Preprint Upgrades →",
@@ -384,6 +385,40 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaTitle: "Prism Sidebar — Context Bar Memory Pill & Live Cross-Paper Recall",
         mediaHint:
           "Prism sidebar chat on FedConv showing the highlighted emerald Memory 1 split pill in the Context Bar and Prism instantly recalling the Federated Learning collection's established Project Metric = Custom-F1 finding.",
+      },
+      {
+        mediaName: "quick-skill-ribbon",
+        eyebrow: "Programmable Skills 2.0",
+        title: "One-click color-coded skills docked right above your composer",
+        desc: "Pin your favorite built-in or custom SKILL.md workflows to the persistent Quick Skill Ribbon right above the chat box—run in 1 click, Shift+Click to attach, or right-click to edit inline with safe zero-eval {{context}} variables and ReDoS-guarded auto-triggers.",
+        points: [
+          "Single-row horizontal scroll or wrapped multi-row layout, per-skill accent colors, drag/arrow ordering, and instant collapse/hide toggle right above the composer",
+          "11 whitelisted declarative {{...}} placeholders (PDF selection, annotations, library JSON, note selection, secret-scrubbed clipboard, last reply) with zero eval() and Privacy Guardrails",
+          "Right-click / Alt+Click inline Skill Editor (⌘S Save · ⌘R Save & Run), transparent Auto-Trigger pills with 1-click dismiss, Isolated Single-Turn mode, and Smart Context Fallback (Note → PDF → Selected Annotations → Last Reply) with explicit provenance badges",
+          "Native @clipboard bridge (secret-scrubbed text & PNG/JPEG images via @clipboard, composer + menu, or ⌘K) plus contextual N Selected Annotation(s) pill with clickable [p. N] PDF jumps",
+          "Per-profile & per-turn Sampling Controls (Temperature / Top-P / Max Output with Reasoning-aware safety guards), composer Single-turn isolated toggle, automatic References-section RAG filtering, and ⌘K Live Diagnostics Report",
+        ],
+        link: "/guide/skills-and-mcp",
+        linkLabel: "Explore Programmable Skills 2.0 →",
+        mediaTitle: "Prism — Persistent Quick Skill Ribbon Above Chat Composer",
+        mediaHint:
+          "Quick Skill Ribbon docked above the Prism chat composer showing color-coded 1-click pills (Summarize Paper, Translate Academic Passage, Experiment Details), layout chevron, and quick-hide control alongside the Context Budget bar and reasoning effort selector.",
+      },
+      {
+        mediaName: "tag-taxonomy",
+        eyebrow: "Tag Taxonomy & Hygiene",
+        title: "Enforce a clean controlled-vocabulary tag taxonomy across your entire library",
+        desc: "Stop tag sprawl with structured tag facets, synonym aliases, Strict vs. Flexible Mode, zero-LLM Library Tag Harvesting, batch /controlled-tag on 1–50 papers, and atomic Tag Hygiene synonym consolidation with 1-click Undo.",
+        points: [
+          "Organize canonical facets (domain/, method/, dataset/, modality/, status/) with tag definitions, synonym aliases, single/multi-select caps, and JSON / YAML / Markdown import-export",
+          "Zero-LLM Harvest Library tab scans your entire Zotero library offline with frequency bars, Select top 25 unmapped, and Auto-group by prefix/ bootstrapping",
+          "Run /controlled-tag or Prism Actions ▸ Controlled Auto-Tag on 1–50 items with deterministic validation, facet-grouped Approval Card checkboxes, Privacy Guardrails & atomic 1-click Undo",
+        ],
+        link: "/guide/library-hygiene",
+        linkLabel: "Explore Tag Taxonomy & Hygiene →",
+        mediaTitle: "Prism Settings — Tag Taxonomy & Hygiene Manager",
+        mediaHint:
+          "Prism Settings → General Settings → Tag Taxonomy & Hygiene showing Strict Taxonomy Mode, Max tags/paper, Import/Export, + Add Facet, and Harvest Library frequency bars with Auto-group by prefix/.",
       },
       {
         mediaName: "citation-graph",
@@ -534,7 +569,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaName: "skills-and-approval-card",
         eyebrow: "Safe Automation",
         title: "Reusable / skills with Preview, Approve & Undo",
-        desc: "Run 20+ built-in SKILL.md workflows or connect external MCP servers—every highlight, note, metadata fix, tag, or collection edit previews inline and stays atomically undoable.",
+        desc: "Run 31 built-in SKILL.md workflows from a color-coded Quick Skill Ribbon (with safe {{context}} variables, regex auto-triggers, and inline ⌘S/⌘R editing) or connect external MCP servers—every highlight, note, metadata fix, tag, or collection edit previews inline and stays atomically undoable.",
         points: [
           "Per-tool approval policy: Ask approval or Auto-execute",
           "Built-in zero-key academic search across OpenAlex, arXiv, Crossref, PubMed & more",
@@ -742,6 +777,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
           "严格确定性核验（标题相似度 ≥ 0.90 + 作者姓氏重合 + 年份合理性），展开查看逐字段差异并在 Extra 字段完整保留 arXiv 溯源信息",
           "自动扫描本地 Zotero 库标出已存在的重复正式发表条目（附附件与批注数量）并提供开放获取终稿 PDF 直链",
           "通过单张原子审批卡（预览 → 批准 → 提交 + 一键撤销）批量写入，完整保留所有 PDF 附件与高亮批注，并自动排除涉密文献与未公开草稿",
+          "同步内置规范词表标签体系（/controlled-tag 批量支持 1–50 篇文献）、零模型文献库标签提取、JSON/YAML/Markdown 导入导出与离线/AI 重复标签原子合并（支持一键撤销）",
         ],
         link: "/zh-CN/guide/library-hygiene",
         linkLabel: "探索预印本正式版本升级 →",
@@ -844,6 +880,40 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaTitle: "Prism 侧边栏 — 上下文栏 Memory 胶囊与跨论文实时召回",
         mediaHint:
           "FedConv 侧边栏对话中箭头指向顶部翠绿 Memory 1 分体胶囊，Prism 在新对话中立即准确召回 Federated Learning 分类的既有项目结论。",
+      },
+      {
+        mediaName: "quick-skill-ribbon",
+        eyebrow: "可编程技能 2.0",
+        title: "彩色快捷技能栏常驻输入框上方，常用工作流一键直达",
+        desc: "将常用内置或自定义 SKILL.md 技能钉选到输入框上方的快捷技能栏——单击即刻运行，Shift+单击附着到草稿，右键原地编辑并支持零 eval() 安全 {{上下文}} 变量与防回溯自动触发。",
+        points: [
+          "支持单行滚动与多行换行两种布局、自定义技能主题色、拖拽/上下排序，以及快捷栏折叠与一键隐藏",
+          "11 个白名单声明式 {{...}} 上下文变量（PDF 划词、批注、选中条目 JSON、笔记选区、脱敏剪贴板、上条回复），零 eval() 且受隐私护栏保护",
+          "右键 / Alt+单击行内打开技能编辑器（⌘S 保存 · ⌘R 保存并运行），支持透明「自动触发」胶囊一键关闭、「单轮隔离」执行与智能上下文回退（笔记选区 → PDF 划词 → 所选批注 → 上条回复）及来源角标",
+          "原生 @clipboard 剪贴板桥接（自动脱敏文本与 PNG/JPEG 图片，支持 @clipboard、+ 附件菜单与 ⌘K）及「已选 N 条批注」快捷胶囊（附可点击 [p. N] 原文跳转）",
+          "支持按配置与单轮调节采样参数（Temperature / Top-P / 最大输出 Token，推理模式自动安全跳过）、输入框单轮隔离切换、自动文本 RAG 排除参考文献（保留附录）及 ⌘K 实时脱敏诊断报告",
+        ],
+        link: "/zh-CN/guide/skills-and-mcp",
+        linkLabel: "探索可编程技能 2.0 →",
+        mediaTitle: "Prism — 常驻输入框上方的快捷技能栏",
+        mediaHint:
+          "展示常驻 Prism 聊天输入框上方的彩色快捷技能栏（总结论文、学术段落翻译、提取实验细节）、展开/折叠按钮、快捷隐藏按钮以及上下文预算条与推理强度选择器。",
+      },
+      {
+        mediaName: "tag-taxonomy",
+        eyebrow: "规范标签体系与治理",
+        title: "用受控词表终结文献库标签混乱，一键批量规范化与合并",
+        desc: "在设置中建立结构化标签维度、同义词映射、严格/灵活模式与单篇标签上限；零 LLM 一键采集现有文献库标签，支持 1–50 篇文献批量 /controlled-tag 审批打标及原子化重复标签清理与撤销。",
+        points: [
+          "按维度组织规范标签（domain/、method/、dataset/、modality/、status/），支持词义说明、同义词别名、单选/多选上限及 JSON / YAML / Markdown 导入导出",
+          "「从文献库采集」标签页零 LLM 离线扫描全库频率条，支持「选中前 25 个未映射」与按 prefix/ 自动分组快速建表",
+          "通过 /controlled-tag 或右键「Prism 快捷动作 ▸ 规范词表自动打标」批量处理 1–50 篇文献，确定性校验 + 分组审批卡片 + 隐私护栏 + 一键原子撤销",
+        ],
+        link: "/zh-CN/guide/library-hygiene",
+        linkLabel: "探索标签体系与治理 →",
+        mediaTitle: "Prism 设置 — 标签体系与卫生管理器",
+        mediaHint:
+          "展示「Prism 设置 → 常规设置 → 标签体系与卫生」，包含严格分类模式、每篇最大标签数、导入/导出、+ 添加维度，以及带频率条与按 prefix/ 自动分组的「从文献库采集」面板。",
       },
       {
         mediaName: "citation-graph",
@@ -985,7 +1055,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaName: "skills-and-approval-card",
         eyebrow: "安全可控自动化",
         title: "可复用 / 技能，所有写入先预览、后审批、可撤销",
-        desc: "运行 20+ 内置 SKILL.md 科研命令或接入外部 MCP 服务——每条 PDF 批注、笔记、元数据修复、标签与分类修改都会行内展示差异并支持原子撤销。",
+        desc: "从彩色快捷技能栏一键运行 31 项内置 SKILL.md 科研命令（支持安全 {{上下文}} 变量、正则自动触发与行内 ⌘S/⌘R 编辑）或接入外部 MCP 服务——每条 PDF 批注、笔记、元数据修复、标签与分类修改都会行内展示差异并支持原子撤销。",
         points: [
           "按工具类型精细配置「询问审批」或「自动执行」",
           "内置免密钥多引擎学术检索（OpenAlex、arXiv、Crossref、PubMed 等）",
@@ -1189,6 +1259,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
           "嚴格確定性核驗（標題相似度 ≥ 0.90 + 作者姓氏重合 + 年份合理性），可展開逐欄位差異並在 Extra 欄位保留 arXiv 溯源紀錄",
           "自動掃描本機 Zotero 庫標出已存在的重複正式發表條目（附附件與標註數量），並提供開放取用終稿 PDF 直連",
           "透過單張原子審批卡（預覽 → 核准 → 套用 + 一鍵復原）批次寫入，完整保留所有 PDF 附件與反白標註，並自動排除涉密文獻與未公開草稿",
+          "同步內建規範詞表標籤體系（/controlled-tag 批次支援 1–50 篇文獻）、零模型文獻庫標籤擷取、JSON/YAML/Markdown 匯入匯出與離線／AI 重複標籤原子合併（支援一鍵復原）",
         ],
         link: "/zh-HK/guide/library-hygiene",
         linkLabel: "探索預印本正式版本升級 →",
@@ -1291,6 +1362,40 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaTitle: "Prism 側邊欄 — 上下文列 Memory 膠囊與跨論文即時召回",
         mediaHint:
           "FedConv 側邊欄對話中箭頭指向頂部翠綠 Memory 1 分體膠囊，Prism 於新對話中即刻準確召回 Federated Learning 分類的既定專案結論。",
+      },
+      {
+        mediaName: "quick-skill-ribbon",
+        eyebrow: "可程式化技能 2.0",
+        title: "彩色快捷技能列常駐輸入框上方，常用工作流一鍵執行",
+        desc: "將常用內建或自訂 SKILL.md 技能釘選至聊天輸入框上方的快捷技能列——點擊立即執行，Shift+點擊附加至草稿，右鍵原地編輯並支援零 eval() 安全 {{上下文}} 變數與防回溯自動觸發。",
+        points: [
+          "支援單行橫向捲動與多行換行佈局、自訂技能主題色、拖曳／箭頭排序，以及快捷列折疊與一鍵隱藏",
+          "11 個白名單宣告式 {{...}} 上下文變數（PDF 劃詞、標註、選取項目 JSON、筆記選區、去敏剪貼簿、上則回覆），零 eval() 且受私隱護欄保護",
+          "右鍵／Alt+點擊行內開啟技能編輯器（⌘S 儲存 · ⌘R 儲存並執行），支援透明「自動觸發」膠囊一鍵移除、「單輪隔離」執行與智慧上下文回退（筆記選區 → PDF 選取 → 所選標註 → 上則回覆）及來源徽章",
+          "原生 @clipboard 剪貼簿橋接（自動遮蔽文字與 PNG/JPEG 圖片，支援 @clipboard、+ 附加選單與 ⌘K）及「已選 N 筆標註」快捷膠囊（附可點擊 [p. N] 原文跳轉）",
+          "支援依設定檔與單輪調整採樣參數（Temperature / Top-P / 最大輸出 Token，推理模式自動安全略過）、輸入框單輪隔離切換、自動文字 RAG 排除參考文獻（保留附錄）及 ⌘K 即時脫敏診斷報告",
+        ],
+        link: "/zh-HK/guide/skills-and-mcp",
+        linkLabel: "探索可程式化技能 2.0 →",
+        mediaTitle: "Prism — 常駐輸入框上方的快捷技能列",
+        mediaHint:
+          "展示常駐 Prism 聊天輸入框上方的彩色快捷技能列（總結論文、翻譯學術段落、擷取實驗細節）、展開／折疊按鈕、快捷隱藏按鈕以及上下文預算列與推理強度選擇器。",
+      },
+      {
+        mediaName: "tag-taxonomy",
+        eyebrow: "規範標籤體系與治理",
+        title: "以受控詞表終結文獻庫標籤雜亂，一鍵批次規範化與合併",
+        desc: "於設定中建立結構化標籤維度、同義詞對應、嚴格／彈性模式與單篇標籤上限；零 LLM 一鍵擷取現有文獻庫標籤，支援 1–50 篇文獻批次 /controlled-tag 核准打標及原子化重複標籤清理與復原。",
+        points: [
+          "按維度組織規範標籤（domain/、method/、dataset/、modality/、status/），支援詞義說明、同義詞別名、單選／多選上限及 JSON / YAML / Markdown 匯入匯出",
+          "「從文獻庫擷取」分頁零 LLM 離線掃描全庫頻率條，支援「選取前 25 個未對應」與按 prefix/ 自動分組快速建表",
+          "透過 /controlled-tag 或右鍵「Prism 快捷動作 ▸ 規範詞表自動打標」批次處理 1–50 篇文獻，確定性校驗 + 分組核准卡片 + 私隱護欄 + 一鍵原子復原",
+        ],
+        link: "/zh-HK/guide/library-hygiene",
+        linkLabel: "探索標籤體系與治理 →",
+        mediaTitle: "Prism 設定 — 標籤體系與衛生管理器",
+        mediaHint:
+          "展示「Prism 設定 → 一般設定 → 標籤體系與衛生」，包含嚴格分類模式、每篇最大標籤數、匯入／匯出、+ 新增維度，以及附頻率條與按 prefix/ 自動分組的「從文獻庫擷取」面板。",
       },
       {
         mediaName: "citation-graph",
@@ -1432,7 +1537,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaName: "skills-and-approval-card",
         eyebrow: "安全可控自動化",
         title: "可重用 / 技能，所有寫入先預覽、後核准、可復原",
-        desc: "執行 20+ 內建 SKILL.md 科研指令或連接外部 MCP 伺服器——每筆 PDF 標註、筆記、中繼資料修復、標籤與分類修改皆會行內預覽並支援原子復原。",
+        desc: "從彩色快捷技能列一鍵執行 31 項內建 SKILL.md 科研指令（支援安全 {{上下文}} 變數、正規式自動觸發與行內 ⌘S/⌘R 編輯）或連接外部 MCP 伺服器——每筆 PDF 標註、筆記、中繼資料修復、標籤與分類修改皆會行內預覽並支援原子復原。",
         points: [
           "按工具類別細緻設定「詢問核准」或「自動執行」",
           "內建免金鑰多引擎學術搜尋（OpenAlex、arXiv、Crossref、PubMed 等）",
@@ -1638,6 +1743,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
           "厳格な決定論的照合（タイトル類似度 ≥ 0.90 + 著者姓一致 + 発行年チェック）と展開可能なフィールド差分表示、Extra 欄への arXiv 来歴保持",
           "Zotero ライブラリ内の重複する正式出版エントリを自動警告（添付ファイル数・注釈数つき）し、OA カメラレディ PDF リンクを提示",
           "1 枚の承認カード（プレビュー → 承認 → 適用 + ワンクリック Undo）で全添付 PDF とハイライトを保持したまま更新し、機密論文と未公開草稿をフェイルクローズ除外",
+          "統制語彙タグタクソノミー（/controlled-tag で 1〜50 件一括分類）、ゼロ LLM タグ収集、JSON/YAML/Markdown 入出力、重複タグのアトミック統合（元に戻す対応）も完備",
         ],
         link: "/ja-JP/guide/library-hygiene",
         linkLabel: "プレプリント昇格検出を見る →",
@@ -1740,6 +1846,40 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaTitle: "Prism サイドバー — Memory ピルとチャット横断リコール",
         mediaHint:
           "FedConv のサイドバーチャットでコンテキストバーの緑色 Memory 1 ピルを示し、Federated Learning コレクションのプロジェクト記憶を即座に回答する様子。",
+      },
+      {
+        mediaName: "quick-skill-ribbon",
+        eyebrow: "プログラマブルスキル 2.0",
+        title: "カラー付きクイックスキルリボンで定番ワークフローを 1 クリック実行",
+        desc: "よく使う組み込み／カスタム SKILL.md を入力欄すぐ上のクイックスキルリボンへピン留め。1 クリック即時実行、Shift+クリックで添付、右クリックでインライン編集でき、eval() 不要の {{コンテキスト}} 変数と安全な正規表現自動トリガーを備えます。",
+        points: [
+          "1 行横スクロールまたは折り返し複数行レイアウト、スキル別カラー、ドラッグ／矢印順並べ替え、ワンクリック折りたたみ・非表示に対応",
+          "11 種のホワイトリスト宣言的 {{...}} 変数（PDF 選択・注釈・選択アイテム JSON・ノート選択・機密マスク済みクリップボード・直前応答）を eval() なしで解決",
+          "右クリック／Alt+クリックでインラインスキルエディター（⌘S 保存・⌘R 保存して実行）、解除可能な自動トリガー、単独ターン実行、スマート文脈フォールバック（ノート選択→PDF 選択→選択注釈→直前回答）と出典バッジを搭載",
+          "ネイティブ @clipboard 連携（機密伏字化済みテキスト＆PNG/JPEG 画像を @clipboard・+ メニュー・⌘K から添付）とクリック可能な [p. N] ジャンプ付き「選択中の注釈 N 件」ピルに対応",
+          "プロファイル別／ターン別のサンプリング制御（Temperature・Top-P・最大出力トークン、推論モード時の自動安全省略）、入力欄の単発モード切替、RAG 参考文献セクション自動除外（付録保持）、⌘K ライブ診断レポートを搭載",
+        ],
+        link: "/ja-JP/guide/skills-and-mcp",
+        linkLabel: "プログラマブルスキル 2.0 を見る →",
+        mediaTitle: "Prism — チャット入力欄上部のクイックスキルリボン",
+        mediaHint:
+          "Prism チャット入力欄のすぐ上に常駐するカラー付きクイックスキルリボン（論文要約・学術翻訳・実験詳細抽出）、展開／非表示ボタン、コンテキスト予算バーと推論強度セレクターを表示。",
+      },
+      {
+        mediaName: "tag-taxonomy",
+        eyebrow: "タグタクソノミー＆衛生管理",
+        title: "統制語彙タクソノミーで Zotero タグの乱立を防ぎ、一括正規化",
+        desc: "構造化ファセット・同義語エイリアス・厳格／柔軟モード・論文あたり最大タグ数を一元管理。ゼロ LLM のライブラリタグ収集で既存タグを即座に体系化し、1〜50 件一括 /controlled-tag とアトミックな重複タグ統合（1 クリック Undo）を実行できます。",
+        points: [
+          "domain/・method/・dataset/・modality/・status/ などのファセットごとに定義・同義語・単一／複数選択上限を設定し、JSON / YAML / Markdown で入出力可能",
+          "「ライブラリから収集」タブがゼロ LLM で全タグの頻度バーをオフライン集計し、「上位 25 件の未登録を選択」や prefix/ 自動グループ化で即座に構築",
+          "/controlled-tag または右クリック「Prism Actions ▸ 統制語彙で自動タグ付け」で 1〜50 件を決定論的に検証し、ファセット別承認カード・プライバシー保護・1 クリック Undo で安全に適用",
+        ],
+        link: "/ja-JP/guide/library-hygiene",
+        linkLabel: "タグタクソノミー＆衛生管理を見る →",
+        mediaTitle: "Prism 設定 — タグタクソノミー＆衛生管理パネル",
+        mediaHint:
+          "Prism 設定 → 一般設定 → タグタクソノミー＆衛生管理画面。厳格モード、最大タグ数、インポート／エクスポート、+ ファセット追加、頻度バーと prefix/ 自動グループ化を備えた「ライブラリから収集」タブを表示。",
       },
       {
         mediaName: "citation-graph",
@@ -1881,7 +2021,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaName: "skills-and-approval-card",
         eyebrow: "安全な自動化",
         title: "再利用可能な / スキルと、プレビュー・承認・Undo",
-        desc: "20 種以上の組み込み SKILL.md ワークフローや外部 MCP ツールを実行。注釈・ノート・メタデータ・タグ・コレクション変更は必ず事前確認でき、1 クリックで Undo 可能です。",
+        desc: "カラー付きクイックスキルリボンから 31 種の組み込み SKILL.md ワークフロー（安全な {{コンテキスト}} 変数・自動トリガー・インライン ⌘S/⌘R 編集対応）や外部 MCP ツールを実行。注釈・ノート・メタデータ・タグ・コレクション変更は必ず事前確認でき、1 クリックで Undo 可能です。",
         points: [
           "ツール種別ごとに「承認を求める」/「自動実行」を個別制御",
           "OpenAlex・arXiv・Crossref・PubMed 等を横断するキー不要の学術検索",
@@ -2087,6 +2227,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
           "결정론적 검증(제목 유사도 ≥ 0.90 + 저자 성씨 일치 + 연도 검증), 펼칠 수 있는 필드별 diff 표시 및 Extra 필드 내 arXiv 출처 보존",
           "Zotero 라이브러리에 이미 존재하는 정식 출판 중복 항목 자동 경고(첨부/주석 수 표시) 및 오픈액세스 최종본 PDF 링크 제공",
           "단일 승인 카드(미리보기 → 승인 → 적용 + 원클릭 실행 취소)로 첨부 PDF와 하이라이트를 100% 보존하며 기밀 논문·미공개 초고는 자동 제외",
+          "통제 어휘 태그 분류체계(/controlled-tag 1–50편 일괄 분류), 제로 LLM 태그 수집, JSON/YAML/Markdown 가져오기·내보내기, 중복 태그 원자적 통합(1클릭 실행 취소)까지 통합 제공",
         ],
         link: "/ko-KR/guide/library-hygiene",
         linkLabel: "프리프린트 업그레이드 감지기 살펴보기 →",
@@ -2189,6 +2330,40 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaTitle: "Prism 사이드바 — 컨텍스트 막대 Memory 배지 및 실시간 회상",
         mediaHint:
           "FedConv 사이드바 채팅에서 상단 에메랄드 Memory 1 배지를 강조하며 Federated Learning 컬렉션의 프로젝트 메모리를 즉시 답변하는 화면.",
+      },
+      {
+        mediaName: "quick-skill-ribbon",
+        eyebrow: "프로그래머블 스킬 2.0",
+        title: "채팅 입력창 위 컬러 퀵 스킬 리본으로 원클릭 실행",
+        desc: "자주 쓰는 내장·사용자 정의 SKILL.md 워크플로를 입력창 바로 위 빠른 스킬 리본에 고정하세요. 클릭으로 즉시 실행, Shift+클릭으로 초안 첨부, 우클릭으로 인라인 편집하며 eval() 없는 안전 {{컨텍스트}} 변수와 ReDoS 안전 자동 트리거를 지원합니다.",
+        points: [
+          "한 줄 가로 스크롤 또는 여러 줄 줄바꿈 레이아웃, 스킬별 포인트 색상, 드래그·화살표 순서 조정 및 접기·숨기기 버튼 제공",
+          "11종 화이트리스트 선언형 {{...}} 변수(PDF 선택, 주석, 선택 항목 JSON, 노트 선택, 비밀 마스킹 클립보드, 직전 응답)를 eval() 없이 프라이버시 가드레일 하에 해석",
+          "우클릭 / Alt+클릭 인라인 스킬 편집기(⌘S 저장 · ⌘R 저장 및 실행), 1클릭 해제 자동 트리거, 단독 턴(Isolated) 실행 및 스마트 컨텍스트 폴백(노트 선택→PDF 선택→선택 주석→직전 응답)과 출처 배지 지원",
+          "네이티브 @clipboard 브리지(민감 정보 마스킹 텍스트 및 PNG/JPEG 이미지를 @clipboard·+ 메뉴·⌘K로 첨부) 및 클릭형 [p. N] PDF 점프를 지원하는 「선택한 주석 N개」 칩 제공",
+          "프로필별·턴별 샘플링 제어(Temperature·Top-P·최대 출력 토큰, 추론 모드 자동 안전 생략), 입력창 단일 턴 격리 토글, 자동 텍스트 RAG 참고문헌 섹션 제외(부록 유지), ⌘K 실시간 마스킹 진단 보고서 지원",
+        ],
+        link: "/ko-KR/guide/skills-and-mcp",
+        linkLabel: "프로그래머블 스킬 2.0 살펴보기 →",
+        mediaTitle: "Prism — 채팅 입력창 위 상시 빠른 스킬 리본",
+        mediaHint:
+          "Prism 채팅 입력창 바로 위에 고정된 컬러 빠른 스킬 리본(논문 요약, 학술 문단 번역, 실험 세부사항 추출), 펼치기/숨기기 컨트롤, 컨텍스트 예산 막대 및 추론 강도 선택기를 표시.",
+      },
+      {
+        mediaName: "tag-taxonomy",
+        eyebrow: "태그 분류체계 및 위생 관리",
+        title: "통제 어휘 태그 체계로 라이브러리 태그 난립을 깔끔하게 정리",
+        desc: "구조화된 태그 패싯, 동의어 별칭, 엄격/유연 모드, 논문당 최대 태그 수를 한곳에서 관리하세요. 제로 LLM 라이브러리 태그 수집으로 기존 태그를 순식간에 구조화하고 1–50편 일괄 /controlled-tag 및 원자적 중복 태그 통합(1클릭 Undo)을 실행할 수 있습니다.",
+        points: [
+          "domain/, method/, dataset/, modality/, status/ 등 패싯별 정의·동의어 별칭·단일/다중 선택 제한을 설정하고 JSON / YAML / Markdown으로 입출력",
+          "「라이브러리에서 수집」 탭이 제로 LLM으로 전체 라이브러리 태그 빈도 막대를 오프라인 스캔하며 상위 25개 미매핑 선택 및 prefix/ 자동 그룹화 제공",
+          "/controlled-tag 또는 우클릭 「Prism Actions ▸ 통제 어휘 자동 태깅」으로 1–50편을 결정론적 검증 + 패싯별 승인 카드 + 프라이버시 가드레일 + 1클릭 Undo로 안전하게 적용",
+        ],
+        link: "/ko-KR/guide/library-hygiene",
+        linkLabel: "태그 분류체계 및 위생 살펴보기 →",
+        mediaTitle: "Prism 설정 — 태그 분류체계 및 위생 관리자",
+        mediaHint:
+          "Prism 설정 → 일반 설정 → 태그 분류체계 및 위생 화면: 엄격 분류 모드, 논문당 최대 태그 수, 가져오기/내보내기, + 패싯 추가 및 빈도 막대와 prefix/ 자동 그룹화가 표시된 「라이브러리에서 수집」 탭.",
       },
       {
         mediaName: "citation-graph",
@@ -2330,7 +2505,7 @@ const COPY: Record<HomeLang, HomeCopy> = {
         mediaName: "skills-and-approval-card",
         eyebrow: "안전한 자동화",
         title: "재사용 가능한 / 스킬과 미리보기 · 승인 · Undo",
-        desc: "20개 이상의 내장 SKILL.md 워크플로와 외부 MCP 서버를 실행하세요. 모든 하이라이트, 노트, 메타데이터, 태그, 컬렉션 수정은 인라인 미리보기와 원자적 실행 취소를 지원합니다.",
+        desc: "색상별 빠른 스킬 리본에서 31가지 내장 SKILL.md 워크플로(안전한 {{컨텍스트}} 변수, 정규식 자동 트리거, 인라인 ⌘S/⌘R 편집 지원)와 외부 MCP 서버를 실행하세요. 모든 하이라이트, 노트, 메타데이터, 태그, 컬렉션 수정은 인라인 미리보기와 원자적 실행 취소를 지원합니다.",
         points: [
           "도구 유형별 「승인 요청」 또는 「자동 실행」 세부 정책",
           "OpenAlex, arXiv, Crossref, PubMed 등을 아우르는 무키 무료 학술 검색",

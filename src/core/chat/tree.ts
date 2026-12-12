@@ -34,6 +34,7 @@ import type {
   ClarificationRequest,
   CodeBridgeReport,
   ContentPart,
+  ContextSourceProvenance,
   ContradictionRadarReport,
   DeepResearchReport,
   GeneratedFileOutput,
@@ -381,6 +382,8 @@ export interface AppendNodeInput {
   attachedQuotes?: AttachedQuoteItem[];
   attachedMentions?: AttachedMentionContext[];
   attachedCommands?: AttachedSlashCommand[];
+  isolated?: boolean;
+  contextSource?: ContextSourceProvenance;
   toolActivities?: ToolActivityRecord[];
   proposals?: ApprovalProposal[];
   clarifications?: ClarificationRequest[];
@@ -431,6 +434,8 @@ export function appendNode(
     attachedQuotes: input.attachedQuotes,
     attachedMentions: input.attachedMentions,
     attachedCommands: input.attachedCommands,
+    ...(input.isolated ? { isolated: true } : {}),
+    ...(input.contextSource ? { contextSource: input.contextSource } : {}),
     toolActivities: input.toolActivities,
     ...(input.proposals && input.proposals.length > 0 ? { proposals: input.proposals } : {}),
     ...(input.clarifications && input.clarifications.length > 0
@@ -576,6 +581,7 @@ export function editUserMessageAsBranch(
     attachedQuotes: options?.attachedQuotes ?? target.attachedQuotes,
     attachedMentions: nextMentions,
     attachedCommands: nextCommands,
+    ...(target.isolated ? { isolated: true } : {}),
     now: options?.now,
   });
   return { session: nextSession, newUserNode: node };
@@ -614,6 +620,7 @@ export function createRegenerateBranch(
     text: "",
     model: options.model,
     reasoningEffort: options.reasoningEffort,
+    ...(target.isolated || parentUserNode.isolated ? { isolated: true } : {}),
     now: options.now,
   });
   return {
@@ -707,9 +714,13 @@ export function appendCompactionCheckpoint(
 const MIN_CONVERSATION_TOKENS_FOR_API_USAGE_COMPACT = 600;
 
 /**
- * Returns the latest non-error assistant turn's total prompt footprint
- * (`inputTokens + outputTokens`) recorded *after* the most recent compaction checkpoint
- * on `activePath`, or `0` if no post-compaction turn has API usage yet.
+ * Returns the latest non-error assistant turn's single-turn persisted context footprint
+ * recorded *after* the most recent compaction checkpoint on `activePath`, or `0` if no
+ * post-compaction turn has reliable single-turn API usage yet.
+ *
+ * Uses `usage.contextTokens` (first-step base prompt + saved reply tokens) so multi-step
+ * agent tool loops (whose cumulative billing `usage.inputTokens` sums 10+ steps into 500k+
+ * tokens even on a 20k context window) never falsely trigger premature auto-compaction.
  */
 export function getLatestPostCompactionUsageTokens(activePath: ChatNode[]): number {
   let lastCompactionIdx = -1;
@@ -724,8 +735,16 @@ export function getLatestPostCompactionUsageTokens(activePath: ChatNode[]): numb
     if (!node || node.kind === "compaction" || node.role !== "assistant" || node.error) {
       continue;
     }
-    if (node.usage && node.usage.inputTokens > 0) {
-      return node.usage.inputTokens + Math.max(0, node.usage.outputTokens ?? 0);
+    if (node.usage) {
+      if (typeof node.usage.contextTokens === "number" && node.usage.contextTokens > 0) {
+        return node.usage.contextTokens;
+      }
+      // Legacy nodes saved before `usage.contextTokens` existed: only trust raw `inputTokens`
+      // when NO tool calls ran on that turn (multi-tool turns stored cumulative billed inputTokens).
+      const hadToolActivities = (node.toolActivities?.length ?? 0) > 0;
+      if (!hadToolActivities && node.usage.inputTokens > 0) {
+        return node.usage.inputTokens + Math.max(0, node.usage.outputTokens ?? 0);
+      }
     }
   }
   return 0;
@@ -735,9 +754,10 @@ export function getLatestPostCompactionUsageTokens(activePath: ChatNode[]): numb
  * Resolves the effective active context token count used to decide auto-compaction:
  * - Always accounts for the same total budget shown in `ContextBudgetBar`
  *   (`implicitPaperTokens + attachedTokens + conversationTokens`).
- * - Also incorporates actual post-compaction API token usage (`inputTokens + outputTokens`)
- *   when real conversation history is substantial (`>= 600` tokens), so native PDFs,
- *   images, and tool outputs trigger compaction before hitting provider limits.
+ * - Also incorporates actual post-compaction single-turn API context usage (`usage.contextTokens`)
+ *   plus any newly attached/unsent turn tokens when real conversation history is substantial
+ *   (`>= 600` tokens), so native PDFs and images trigger compaction accurately without ever
+ *   being inflated by cumulative multi-step tool billing counts.
  */
 export function resolveAutoCompactContextTokens(params: {
   activePath: ChatNode[];
@@ -746,15 +766,14 @@ export function resolveAutoCompactContextTokens(params: {
   attachedTokens?: number;
 }): number {
   const convTokens = Math.max(0, params.conversationTokens);
+  const attached = Math.max(0, params.attachedTokens ?? 0);
   const estimatedTotal =
-    convTokens +
-    Math.max(0, params.implicitPaperTokens ?? 0) +
-    Math.max(0, params.attachedTokens ?? 0);
+    convTokens + Math.max(0, params.implicitPaperTokens ?? 0) + attached;
 
   if (convTokens >= MIN_CONVERSATION_TOKENS_FOR_API_USAGE_COMPACT) {
     const latestApiTokens = getLatestPostCompactionUsageTokens(params.activePath);
-    if (latestApiTokens > estimatedTotal) {
-      return latestApiTokens;
+    if (latestApiTokens > 0) {
+      return Math.max(estimatedTotal, latestApiTokens + attached);
     }
   }
   return estimatedTotal;
@@ -2685,6 +2704,8 @@ export function sanitizeStoreForPersistence(
       if (node.attachedQuotes?.length) rest.attachedQuotes = node.attachedQuotes;
       if (node.attachedMentions?.length) rest.attachedMentions = node.attachedMentions;
       if (node.attachedCommands?.length) rest.attachedCommands = node.attachedCommands;
+      if (node.isolated) rest.isolated = true;
+      if (node.contextSource) rest.contextSource = node.contextSource;
       if (node.model) rest.model = node.model;
 
       cleanNodes[nodeId] = rest;
@@ -2910,6 +2931,7 @@ export function parsePaperChatStore(
                 "note",
                 "collection",
                 "tag",
+                "clipboard",
               ]);
               const parsed: AttachedMentionContext[] = [];
               for (const rawM of nObj.attachedMentions as unknown[]) {
@@ -2939,6 +2961,15 @@ export function parsePaperChatStore(
                     typeof m.estimatedTokens === "number" && Number.isFinite(m.estimatedTokens)
                       ? Math.max(0, Math.round(m.estimatedTokens))
                       : 0,
+                  ...(typeof m.textContent === "string" && m.textContent.trim()
+                    ? { textContent: m.textContent.slice(0, 24_500) }
+                    : {}),
+                  ...(m.secretsRedacted === true ? { secretsRedacted: true } : {}),
+                  ...(typeof m.redactedCount === "number" &&
+                  Number.isFinite(m.redactedCount) &&
+                  m.redactedCount > 0
+                    ? { redactedCount: Math.round(m.redactedCount) }
+                    : {}),
                 });
               }
               return parsed.length > 0 ? parsed : undefined;
@@ -2977,11 +3008,46 @@ export function parsePaperChatStore(
                     typeof c.serverName === "string" && c.serverName.trim()
                       ? c.serverName.trim()
                       : undefined,
+                  ...(typeof c.color === "string" && c.color.trim()
+                    ? { color: c.color.trim() }
+                    : {}),
+                  ...(c.isolated === true ? { isolated: true } : {}),
+                  ...(c.autoTriggered === true ? { autoTriggered: true } : {}),
                 });
               }
               return parsed.length > 0 ? parsed : undefined;
             })()
           : undefined,
+        ...(nObj.isolated === true ? { isolated: true } : {}),
+        ...(nObj.contextSource && typeof nObj.contextSource === "object"
+          ? (() => {
+              const cs = nObj.contextSource as Record<string, unknown>;
+              const validSources = new Set([
+                "note_selection",
+                "pdf_selection",
+                "selected_annotations",
+                "last_reply",
+                "clipboard",
+              ]);
+              if (typeof cs.source !== "string" || !validSources.has(cs.source)) return {};
+              const cleaned: ContextSourceProvenance = {
+                source: cs.source as ContextSourceProvenance["source"],
+                ...(typeof cs.pageNumber === "number" &&
+                Number.isFinite(cs.pageNumber) &&
+                cs.pageNumber > 0
+                  ? { pageNumber: Math.round(cs.pageNumber) }
+                  : {}),
+                ...(typeof cs.count === "number" && Number.isFinite(cs.count) && cs.count > 0
+                  ? { count: Math.round(cs.count) }
+                  : {}),
+                ...(cs.secretsRedacted === true ? { secretsRedacted: true } : {}),
+                ...(typeof cs.preview === "string" && cs.preview.trim()
+                  ? { preview: cs.preview.trim().slice(0, 140) }
+                  : {}),
+              };
+              return { contextSource: cleaned };
+            })()
+          : {}),
         toolActivities: Array.isArray(nObj.toolActivities)
           ? (nObj.toolActivities as ToolActivityRecord[])
           : undefined,

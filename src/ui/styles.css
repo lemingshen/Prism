@@ -10412,6 +10412,8 @@ div[data-type="block-math"].Tiptap-mathematics-render {
 
   .prism-composer-dock > .prism-budget-wrap,
   .prism-composer-dock > .prism-queue-tray,
+  .prism-composer-dock > .prism-skill-ribbon,
+  .prism-composer-dock > .prism-skill-ribbon-collapsed,
   .prism-composer-dock > .prism-composer-box,
   .prism-composer-dock > .prism-error-banner {
     width: 100%;
@@ -24186,4 +24188,1705 @@ mark.prism-inchat-find-mark.is-active {
   :root:not([data-color-scheme="light"]) .prism-auto-compact-cap-btn:hover {
     background: rgba(250, 167, 0, 0.22);
   }
+}
+
+/* ============================================================================
+ * Epic 47: Programmable Skills 2.0 — Quick Skill Ribbon, Color Swatches,
+ * Declarative Variables, Auto-Triggers & Isolated Turn Badges
+ * ========================================================================== */
+
+.prism-skill-ribbon-collapsed {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 2px 3px;
+}
+
+.prism-skill-ribbon-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-card-bg);
+  color: var(--prism-text-secondary);
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.prism-skill-ribbon-expand-btn:hover {
+  background: var(--prism-hover);
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+}
+
+.prism-skill-ribbon {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 1px 5px;
+  min-width: 0;
+}
+
+.prism-skill-ribbon-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.prism-skill-ribbon.is-scroll .prism-skill-ribbon-chips {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 1px 6px 2px 1px;
+  mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 14px), transparent 100%);
+}
+
+.prism-skill-ribbon.is-scroll .prism-skill-ribbon-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.prism-skill-ribbon.is-wrap .prism-skill-ribbon-chips {
+  flex-wrap: wrap;
+}
+
+.prism-skill-ribbon-chip-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-card-bg);
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.prism-skill-ribbon-chip-wrap:hover:not(.is-disabled) {
+  border-color: color-mix(in srgb, var(--prism-skill-accent, var(--prism-accent)) 52%, var(--prism-border));
+  background: color-mix(in srgb, var(--prism-skill-accent, var(--prism-accent)) 10%, var(--prism-card-bg));
+}
+
+.prism-skill-ribbon-chip-wrap.is-disabled {
+  opacity: 0.55;
+}
+
+.prism-skill-ribbon-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px 3px 8px;
+  border: none;
+  background: transparent;
+  color: var(--prism-text);
+  font-size: calc(11px * var(--prism-ui-scale));
+  font-weight: 560;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 999px;
+}
+
+.prism-skill-ribbon-chip:disabled {
+  cursor: default;
+}
+
+.prism-skill-ribbon-dot,
+.prism-skill-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  display: inline-block;
+}
+
+.prism-skill-ribbon-label {
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prism-skill-ribbon-iso-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  border: 1.2px solid var(--prism-muted);
+  flex: 0 0 auto;
+}
+
+.prism-skill-ribbon-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  height: 18px;
+  padding: 0;
+  margin-right: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--prism-muted);
+  cursor: pointer;
+  opacity: 0;
+  overflow: hidden;
+  transition: width 110ms ease, opacity 110ms ease, margin-right 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.prism-skill-ribbon-chip-wrap:hover:not(.is-disabled) .prism-skill-ribbon-edit-btn,
+.prism-skill-ribbon-chip-wrap:focus-within .prism-skill-ribbon-edit-btn {
+  width: 18px;
+  margin-right: 3px;
+  opacity: 1;
+}
+
+.prism-skill-ribbon-edit-btn:hover {
+  color: var(--prism-text);
+  background: var(--prism-hover);
+}
+
+.prism-skill-ribbon-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding-top: 1px;
+}
+
+.prism-skill-ribbon-ctrl-btn {
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--prism-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.prism-skill-ribbon-ctrl-btn:hover {
+  background: var(--prism-hover);
+  border-color: var(--prism-border);
+  color: var(--prism-text);
+}
+
+/* Auto-triggered & Isolated Turn Badges */
+.prism-slash-pill.kind-skill[style*="--prism-skill-accent"] {
+  border-color: color-mix(in srgb, var(--prism-skill-accent) 44%, var(--prism-border));
+  background: color-mix(in srgb, var(--prism-skill-accent) 12%, var(--prism-card-bg));
+}
+
+.prism-slash-pill.is-auto-triggered {
+  border-style: dashed;
+}
+
+.prism-slash-auto-tag {
+  font-size: calc(9px * var(--prism-ui-scale));
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--prism-pane-bg);
+  color: var(--prism-text-secondary);
+  border: 1px solid var(--prism-border);
+  line-height: 1.45;
+}
+
+.prism-isolated-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 600;
+  border: 1px dashed var(--prism-border-strong);
+  background: var(--prism-card-bg);
+  color: var(--prism-text-secondary);
+}
+
+/* Settings -> Skills: Quick Skill Ribbon Card & Enhanced Skill Cards */
+.prism-skill-ribbon-settings-card {
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-skill-ribbon-settings-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-skill-ribbon-layout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--prism-divider);
+}
+
+.prism-skill-ribbon-layout-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-skill-pin-btn.is-pinned {
+  color: var(--prism-accent-text);
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-skill-card.is-pinned-card {
+  border-left: 3px solid var(--prism-skill-accent, var(--prism-accent));
+  padding-left: 12px;
+}
+
+.prism-skill-card .prism-skill-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  justify-content: center;
+  background: color-mix(in srgb, var(--prism-skill-accent, var(--prism-accent)) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--prism-skill-accent, var(--prism-accent)) 28%, transparent);
+}
+
+.prism-skill-card.is-disabled .prism-skill-icon {
+  background: var(--prism-hover);
+  border-color: var(--prism-border);
+}
+
+.prism-skill-card.is-dragging {
+  opacity: 0.45;
+}
+
+.prism-skill-card.is-drag-over {
+  border-color: var(--prism-accent);
+  box-shadow: 0 0 0 2px var(--prism-accent-soft);
+}
+
+.prism-skill-pill.is-pinned {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+  color: var(--prism-accent-text);
+}
+
+.prism-skill-pill.is-isolated {
+  border-style: dashed;
+  color: var(--prism-text-secondary);
+}
+
+.prism-skill-pill.is-autotrigger {
+  background: var(--prism-ok-bg);
+  border-color: var(--prism-ok-border);
+  color: var(--prism-ok);
+}
+
+.prism-skill-pill.is-output {
+  background: var(--prism-surface-muted, var(--prism-card-bg));
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+}
+
+/* Skill Editor Modal Additions (Zero Steady-State Transform) */
+.prism-skill-trig-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.prism-skill-color-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prism-skill-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  padding: 0;
+  cursor: pointer;
+  flex: 0 0 auto;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+  transition: border-color 110ms ease, box-shadow 110ms ease;
+}
+
+.prism-skill-swatch.is-active {
+  border-color: var(--prism-text);
+  box-shadow: 0 0 0 2px var(--prism-pane-bg), 0 0 0 3.5px var(--prism-text);
+}
+
+.prism-skill-hex-input {
+  width: 82px;
+  padding: 4px 7px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+}
+
+.prism-skill-toggles-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+
+.prism-skill-trigger-status {
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 600;
+}
+
+.prism-skill-trigger-status.is-ok {
+  color: var(--prism-ok);
+}
+
+.prism-skill-trigger-status.is-err {
+  color: var(--prism-err, #e11d48);
+}
+
+.prism-input.is-invalid {
+  border-color: var(--prism-err, #e11d48);
+}
+
+.prism-skill-vars-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-card-bg);
+}
+
+.prism-skill-vars-label {
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 600;
+  color: var(--prism-text-secondary);
+}
+
+.prism-skill-vars-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.prism-skill-var-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-pane-bg);
+  color: var(--prism-accent-text);
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  cursor: pointer;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+.prism-skill-var-chip:hover {
+  background: var(--prism-accent-soft);
+  border-color: var(--prism-accent-border);
+}
+
+.prism-skill-var-chip code {
+  font-family: var(--prism-mono-font);
+  font-size: inherit;
+}
+
+.prism-skill-unsafe-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  background: rgba(217, 119, 6, 0.1);
+  color: var(--prism-text);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  line-height: 1.4;
+}
+
+@media (max-width: 560px) {
+  .prism-settings-modal-backdrop:has(.prism-skill-editor-modal) {
+    padding: 10px;
+  }
+
+  .prism-skill-editor-modal {
+    max-height: min(92vh, 760px);
+  }
+
+  .prism-skill-editor-modal .prism-settings-modal-head,
+  .prism-skill-editor-modal .prism-settings-modal-body,
+  .prism-skill-editor-modal .prism-settings-modal-foot {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .prism-skill-editor-modal .prism-eco-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prism-skill-editor-modal .prism-settings-modal-foot-hint {
+    display: none;
+  }
+}
+
+@media (max-width: 440px) {
+  .prism-skill-ribbon-label {
+    max-width: 112px;
+  }
+}
+
+/* ============================================================================
+ * Epic 48 — Controlled-Vocabulary Tag Taxonomy, Approval Card & Tag Hygiene
+ * ============================================================================ */
+
+.prism-input-sm {
+  padding: 5px 8px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  min-height: 28px;
+}
+
+.prism-icon-btn-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.prism-icon-btn-sm.is-danger:hover {
+  color: var(--prism-danger);
+  background: var(--prism-danger-bg);
+}
+
+.prism-taxonomy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prism-taxonomy-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-header-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.prism-taxonomy-stats-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  color: var(--prism-muted);
+  font-size: calc(11px * var(--prism-ui-scale));
+  font-weight: 500;
+}
+
+.prism-taxonomy-stat-pill.is-strict {
+  border-color: var(--prism-ok-border);
+  background: var(--prism-ok-bg);
+  color: #15803d;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-stat-pill.is-strict {
+  color: #4ade80;
+}
+
+.prism-taxonomy-stat-pill.is-flexible {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-taxonomy-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-policy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+}
+
+.prism-taxonomy-strict-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  flex: 1;
+  min-width: 210px;
+}
+
+.prism-taxonomy-strict-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: calc(12px * var(--prism-ui-scale));
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-max-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.prism-taxonomy-max-label {
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  white-space: nowrap;
+}
+
+.prism-taxonomy-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--prism-pane-bg);
+  border: 1px solid var(--prism-border-strong);
+}
+
+.prism-taxonomy-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--prism-muted);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.prism-taxonomy-tab:hover {
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-tab.is-active {
+  background: var(--prism-surface);
+  border-color: var(--prism-border-strong);
+  color: var(--prism-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.prism-taxonomy-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 600;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-tab-badge {
+  color: #fbbf24;
+}
+
+.prism-taxonomy-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prism-taxonomy-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 9px;
+  border: 1px dashed var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+}
+
+.prism-taxonomy-empty-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-facet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-taxonomy-facet-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-border-strong);
+  border-left: 3px solid var(--prism-accent);
+  background: var(--prism-pane-bg);
+}
+
+.prism-taxonomy-facet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prism-taxonomy-facet-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prism-taxonomy-facet-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.prism-taxonomy-facet-name {
+  font-size: calc(12.5px * var(--prism-ui-scale));
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-prefix-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-taxonomy-policy-badge,
+.prism-taxonomy-count-badge {
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-facet-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.prism-taxonomy-facet-desc {
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  line-height: 1.4;
+}
+
+.prism-taxonomy-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.prism-taxonomy-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-surface);
+  font-size: calc(11px * var(--prism-ui-scale));
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-tag-chip-alias {
+  font-size: calc(9.5px * var(--prism-ui-scale));
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  font-weight: 600;
+}
+
+.prism-taxonomy-harvest-toolbar,
+.prism-taxonomy-hygiene-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-search-wrap .prism-input {
+  flex: 1;
+}
+
+.prism-taxonomy-harvest-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-harvest-quick-select {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-harvest-dest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-taxonomy-harvest-dest .prism-field {
+  margin: 0;
+  min-width: 165px;
+}
+
+.prism-taxonomy-harvest-list,
+.prism-taxonomy-unmapped-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 270px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+}
+
+.prism-taxonomy-harvest-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  cursor: pointer;
+}
+
+.prism-taxonomy-harvest-row:hover {
+  background: var(--prism-hover);
+}
+
+.prism-taxonomy-harvest-row.is-in-taxonomy {
+  opacity: 0.78;
+}
+
+.prism-taxonomy-harvest-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-harvest-bar-wrap {
+  width: 68px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--prism-border-strong);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.prism-taxonomy-harvest-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--prism-accent);
+}
+
+.prism-taxonomy-harvest-count {
+  min-width: 26px;
+  text-align: right;
+  font-size: calc(11px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-taxonomy-mini-badge {
+  font-size: calc(9.5px * var(--prism-ui-scale));
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.prism-taxonomy-mini-badge.is-ok {
+  background: var(--prism-ok-bg);
+  color: #15803d;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-mini-badge.is-ok {
+  color: #4ade80;
+}
+
+.prism-taxonomy-hygiene-ai-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-hygiene-ai-group .prism-field {
+  margin: 0;
+  min-width: 132px;
+}
+
+.prism-taxonomy-notice {
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  line-height: 1.4;
+  border: 1px solid var(--prism-border-strong);
+}
+
+.prism-taxonomy-notice.is-ok {
+  border-color: var(--prism-ok-border);
+  background: var(--prism-ok-bg);
+  color: #15803d;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-notice.is-ok {
+  color: #4ade80;
+}
+
+.prism-taxonomy-notice.is-err {
+  border-color: rgba(219, 44, 58, 0.35);
+  background: var(--prism-danger-bg);
+  color: var(--prism-danger);
+}
+
+.prism-taxonomy-notice.is-info {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-taxonomy-undo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-ok-border);
+  background: var(--prism-ok-bg);
+  color: var(--prism-text);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+}
+
+.prism-taxonomy-undo-text {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.prism-taxonomy-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.prism-taxonomy-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.prism-taxonomy-kpi.is-interactive {
+  cursor: pointer;
+}
+
+.prism-taxonomy-kpi.is-interactive:hover {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-hover);
+}
+
+.prism-taxonomy-kpi.is-active {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+}
+
+.prism-taxonomy-kpi-val {
+  font-size: calc(15px * var(--prism-ui-scale));
+  font-weight: 700;
+  color: var(--prism-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-taxonomy-kpi-label {
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  text-align: center;
+}
+
+.prism-taxonomy-subpills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-subpill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  color: var(--prism-muted);
+  font-size: calc(11px * var(--prism-ui-scale));
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.prism-taxonomy-subpill:hover {
+  color: var(--prism-text);
+}
+
+.prism-taxonomy-subpill.is-active {
+  border-color: var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  font-weight: 600;
+}
+
+.prism-taxonomy-hygiene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prism-taxonomy-merge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+  opacity: 0.72;
+  transition: opacity 120ms ease, border-color 120ms ease;
+}
+
+.prism-taxonomy-merge-card.is-selected {
+  opacity: 1;
+  border-color: var(--prism-accent-border);
+}
+
+.prism-taxonomy-merge-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-reason-badge {
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.prism-taxonomy-reason-badge.is-taxonomy_alias {
+  background: rgba(16, 185, 129, 0.14);
+  color: #15803d;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-reason-badge.is-taxonomy_alias {
+  color: #4ade80;
+}
+
+.prism-taxonomy-reason-badge.is-case_punctuation {
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+}
+
+.prism-taxonomy-reason-badge.is-singular_plural {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-reason-badge.is-singular_plural {
+  color: #fbbf24;
+}
+
+.prism-taxonomy-reason-badge.is-ai_semantic {
+  background: rgba(168, 85, 247, 0.15);
+  color: #7e22ce;
+}
+
+:root[data-color-scheme="dark"] .prism-taxonomy-reason-badge.is-ai_semantic {
+  color: #c084fc;
+}
+
+.prism-taxonomy-affected-badge {
+  margin-left: auto;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-merge-flow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-merge-sources {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-merge-src {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(219, 44, 58, 0.1);
+  color: var(--prism-text);
+  font-size: calc(11px * var(--prism-ui-scale));
+}
+
+.prism-taxonomy-merge-src em {
+  font-style: normal;
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-merge-arrow {
+  color: var(--prism-muted);
+  font-weight: 600;
+}
+
+.prism-taxonomy-merge-target {
+  min-width: 150px;
+  max-width: 240px;
+  flex: 1;
+}
+
+.prism-taxonomy-merge-rationale {
+  font-size: calc(11px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-hygiene-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.prism-taxonomy-orphan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+}
+
+.prism-taxonomy-orphan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-surface);
+  font-size: calc(11px * var(--prism-ui-scale));
+  color: var(--prism-text);
+  cursor: pointer;
+}
+
+.prism-taxonomy-orphan-chip.is-selected {
+  border-color: rgba(219, 44, 58, 0.45);
+  background: var(--prism-danger-bg);
+}
+
+.prism-taxonomy-unmapped-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+}
+
+.prism-taxonomy-unmapped-row:hover {
+  background: var(--prism-hover);
+}
+
+.prism-taxonomy-modal {
+  width: min(640px, 94vw);
+  max-height: min(86vh, 720px);
+}
+
+.prism-taxonomy-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.prism-taxonomy-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.prism-taxonomy-color-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-color-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.prism-taxonomy-color-btn.is-selected {
+  border-color: var(--prism-text);
+  box-shadow: 0 0 0 2px var(--prism-pane-bg) inset;
+}
+
+.prism-taxonomy-bulk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prism-taxonomy-bulk-row .prism-input {
+  flex: 1;
+}
+
+.prism-taxonomy-rows-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.prism-taxonomy-tag-rows-header {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.1fr) minmax(110px, 1fr) minmax(130px, 1.3fr) 26px;
+  gap: 6px;
+  padding: 0 2px 4px;
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--prism-muted);
+}
+
+.prism-taxonomy-tag-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.prism-taxonomy-tag-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.1fr) minmax(110px, 1fr) minmax(130px, 1.3fr) 26px;
+  gap: 6px;
+  align-items: center;
+}
+
+.prism-taxonomy-io-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  line-height: 1.45;
+  width: 100%;
+  resize: vertical;
+}
+
+.prism-taxonomy-io-actions,
+.prism-taxonomy-io-import-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-taxonomy-io-import-top .prism-field {
+  margin: 0;
+  min-width: 160px;
+}
+
+/* ── Controlled Auto-Tag Approval Card Facets & Badges (FR-48.2) ──────────── */
+
+.prism-ctag-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 2px 4px;
+}
+
+.prism-ctag-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: calc(10px * var(--prism-ui-scale));
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.prism-ctag-badge.is-canonical {
+  background: var(--prism-ok-bg);
+  color: #15803d;
+}
+
+:root[data-color-scheme="dark"] .prism-ctag-badge.is-canonical {
+  color: #4ade80;
+}
+
+.prism-ctag-badge.is-synonym {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+:root[data-color-scheme="dark"] .prism-ctag-badge.is-synonym {
+  color: #fbbf24;
+}
+
+.prism-ctag-badge.is-new_candidate {
+  background: rgba(168, 85, 247, 0.14);
+  color: #7e22ce;
+  border: 1px dashed rgba(168, 85, 247, 0.42);
+}
+
+:root[data-color-scheme="dark"] .prism-ctag-badge.is-new_candidate {
+  color: #c084fc;
+}
+
+.prism-ctag-paper-count {
+  margin-left: auto;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-ctag-facet-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.prism-ctag-facet-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-pane-bg);
+}
+
+.prism-ctag-facet-group.is-proposed {
+  border-style: dashed;
+  border-color: rgba(168, 85, 247, 0.4);
+}
+
+.prism-ctag-facet-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--prism-muted);
+}
+
+.prism-ctag-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prism-ctag-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 6px;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.prism-ctag-row.is-clickable {
+  cursor: pointer;
+}
+
+.prism-ctag-row.is-clickable:hover {
+  background: var(--prism-hover);
+}
+
+.prism-ctag-row.is-unchecked {
+  opacity: 0.64;
+}
+
+.prism-ctag-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.prism-diff-pill.is-add.is-match-synonym {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.prism-diff-pill.is-add.is-match-new_candidate {
+  border-style: dashed;
+  border-color: rgba(168, 85, 247, 0.45);
+}
+
+.prism-ctag-evidence {
+  padding-left: 22px;
+  font-size: calc(11px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  line-height: 1.38;
+}
+
+.prism-ctag-progress-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--prism-accent-border);
+  background: var(--prism-accent-soft);
+  font-size: calc(11.5px * var(--prism-ui-scale));
+  color: var(--prism-text);
+}
+
+.prism-ctag-progress-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.prism-ctag-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid var(--prism-accent-border);
+  border-top-color: var(--prism-accent);
+  animation: prism-ctag-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes prism-ctag-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.prism-ctag-progress-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-ctag-progress-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--prism-accent-text);
+}
+
+@media (max-width: 560px) {
+  .prism-taxonomy-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .prism-taxonomy-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .prism-taxonomy-tag-rows-header {
+    display: none;
+  }
+
+  .prism-taxonomy-tag-row {
+    grid-template-columns: 1fr 26px;
+  }
+}
+
+/* ==========================================================================
+   Epic 49 — OS Clipboard Bridge, Selected Annotations & Context Provenance
+   ========================================================================== */
+
+.prism-mention-icon.kind-clipboard {
+  background: color-mix(in srgb, #0ea5e9 14%, transparent);
+  color: #0284c7;
+}
+:root[data-theme="dark"] .prism-mention-icon.kind-clipboard {
+  background: color-mix(in srgb, #38bdf8 18%, transparent);
+  color: #38bdf8;
+}
+
+.prism-mention-kind-tag.kind-clipboard {
+  background: color-mix(in srgb, #0ea5e9 14%, transparent);
+  color: #0284c7;
+}
+:root[data-theme="dark"] .prism-mention-kind-tag.kind-clipboard {
+  background: color-mix(in srgb, #38bdf8 16%, transparent);
+  color: #7dd3fc;
+}
+
+.prism-context-pill.kind-clipboard {
+  border-color: color-mix(in srgb, #0ea5e9 34%, var(--prism-border));
+  background: color-mix(in srgb, #0ea5e9 9%, var(--prism-bg-elevated));
+}
+.prism-context-pill.kind-clipboard.is-redacted {
+  border-color: color-mix(in srgb, #d97706 42%, var(--prism-border));
+}
+
+.prism-pill-redacted-badge,
+.prism-pill-redacted-icon {
+  display: inline-flex;
+  align-items: center;
+  color: #d97706;
+  flex-shrink: 0;
+}
+:root[data-theme="dark"] .prism-pill-redacted-badge,
+:root[data-theme="dark"] .prism-pill-redacted-icon {
+  color: #fbbf24;
+}
+
+/* Contextual Selected PDF Annotations quick-inject pill above composer (FR-49.2) */
+.prism-selected-ann-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px 2px 7px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in srgb, #d97706 46%, var(--prism-border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--prism-bg-elevated));
+  color: var(--prism-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+.prism-selected-ann-pill:hover {
+  border-style: solid;
+  border-color: color-mix(in srgb, #d97706 68%, var(--prism-border));
+  background: color-mix(in srgb, #f59e0b 16%, var(--prism-bg-elevated));
+}
+.prism-selected-ann-pill .prism-pill-icon {
+  color: #d97706;
+  flex-shrink: 0;
+}
+:root[data-theme="dark"] .prism-selected-ann-pill .prism-pill-icon {
+  color: #fbbf24;
+}
+.prism-selected-ann-pill .prism-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prism-selected-ann-action {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #d97706 16%, transparent);
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+:root[data-theme="dark"] .prism-selected-ann-action {
+  background: color-mix(in srgb, #fbbf24 18%, transparent);
+  color: #fcd34d;
+}
+
+/* Annotation color swatch dot on context pills & sent user quotes */
+.prism-ann-color-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+}
+.prism-quote-color-dot {
+  margin-top: 4px;
+}
+
+/* Clickable [p. N] jump chip on attached PDF/annotation quotes (FR-49.2) */
+.prism-quote-page-jump {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--prism-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--prism-accent) 12%, transparent);
+  color: var(--prism-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.prism-quote-page-jump:hover {
+  background: color-mix(in srgb, var(--prism-accent) 22%, transparent);
+  border-color: color-mix(in srgb, var(--prism-accent) 55%, transparent);
+}
+
+/* Composer + Attach menu popover (FR-49.1 & FR-49.2) */
+.prism-attach-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.prism-attach-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  min-width: 220px;
+  max-width: min(275px, calc(100vw - 24px));
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-border);
+  background: var(--prism-bg-elevated);
+  box-shadow: var(--prism-shadow-lg, 0 10px 28px rgba(0, 0, 0, 0.22));
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.prism-attach-opt-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Explicit Smart Context Fallback provenance badge on sent user turn (FR-49.3) */
+.prism-context-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--prism-accent) 28%, var(--prism-border));
+  background: color-mix(in srgb, var(--prism-accent) 9%, var(--prism-bg-elevated));
+  color: var(--prism-text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  max-width: 210px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prism-context-source-pill.source-clipboard {
+  border-color: color-mix(in srgb, #0ea5e9 34%, var(--prism-border));
+  background: color-mix(in srgb, #0ea5e9 10%, var(--prism-bg-elevated));
+}
+.prism-context-source-pill.source-selected_annotations {
+  border-color: color-mix(in srgb, #d97706 34%, var(--prism-border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--prism-bg-elevated));
+}
+.prism-context-source-pill.source-note_selection {
+  border-color: color-mix(in srgb, #10b981 34%, var(--prism-border));
+  background: color-mix(in srgb, #10b981 10%, var(--prism-bg-elevated));
 }

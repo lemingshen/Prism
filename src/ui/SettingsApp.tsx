@@ -38,15 +38,18 @@ import {
   type SettingsSearchTabId,
 } from "../core/settingsSearch";
 import { clampMonthlySpendAlertUsd, formatSpendUsd } from "../core/spendTracker";
+import { DEFAULT_TAG_TAXONOMY_CONFIG, sanitizeTagTaxonomyConfig } from "../core/tagTaxonomy";
 import { DEFAULT_TOGGLE_SHORTCUT, normalizeShortcutSpec } from "../core/uiHelpers";
 import {
   BRIDGE_CHANNEL,
   type AgentApprovalPolicyConfig,
   type ConnectionTestResult,
+  type DiagnosticsReportSnapshot,
   type EcosystemStateSnapshot,
   type FeedbackMetaSnapshot,
   type FeedbackSubmitInput,
   type FeedbackSubmitResult,
+  type HarvestedLibraryTag,
   type HostToUiMessage,
   type LibraryCollectionOption,
   type LibraryContextActionsConfig,
@@ -60,9 +63,13 @@ import {
   type SemanticIndexStatus,
   type SendWhileStreamingMode,
   type SettingsBackupImportPreview,
+  type SkillRibbonLayout,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
   type StorageMode,
+  type TagHygieneReport,
+  type TagHygieneUndoSnapshot,
+  type TagTaxonomyConfig,
   type TaskRoutingConfig,
   type ThemeSnapshot,
   type UiToHostMessage,
@@ -85,10 +92,12 @@ import {
   SparklesIcon,
 } from "./components/Icons";
 import { getOfficialDocsUrl } from "../core/updateChecker";
+import { DiagnosticsReportModal } from "./components/DiagnosticsReportModal";
 import { EcosystemSettings } from "./components/EcosystemSettings";
 import { FeedbackPanel } from "./components/FeedbackPanel";
 import { ProviderSettings, type SettingsSectionTab } from "./components/ProviderSettings";
 import { SpendPrivacySettings } from "./components/SpendPrivacySettings";
+import { TagTaxonomyPanel } from "./components/TagTaxonomyPanel";
 import { I18nProvider } from "./i18nContext";
 
 interface WindowWithArgs extends Window {
@@ -175,6 +184,8 @@ export function SettingsApp(): JSX.Element {
   const [autoCompactThresholdPct, setAutoCompactThresholdPct] = useState<number>(
     DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
   );
+  const [skillRibbonVisible, setSkillRibbonVisible] = useState<boolean>(true);
+  const [skillRibbonLayout, setSkillRibbonLayout] = useState<SkillRibbonLayout>("scroll");
   const [enableItemPaneBrief, setEnableItemPaneBrief] = useState<boolean>(true);
   const [autoGenerateBriefOnSelect, setAutoGenerateBriefOnSelect] = useState<boolean>(false);
   const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
@@ -182,6 +193,14 @@ export function SettingsApp(): JSX.Element {
   );
   const [enableProviderNativeTools, setEnableProviderNativeTools] = useState<boolean>(true);
   const [enablePromptCaching, setEnablePromptCaching] = useState<boolean>(true);
+  const [excludeReferencesFromRag, setExcludeReferencesFromRag] = useState<boolean>(true);
+  const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsReportSnapshot | null>(
+    null,
+  );
+  const [showDiagnosticsModal, setShowDiagnosticsModal] = useState<boolean>(false);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState<boolean>(false);
+  const [copiedDiagnosticsReport, setCopiedDiagnosticsReport] = useState<boolean>(false);
+  const pendingCopyDiagnosticsRef = useRef<boolean>(false);
   const [autoTaskRouting, setAutoTaskRouting] = useState<boolean>(true);
   const [researchPersona, setResearchPersona] = useState<ResearchPersonaConfig>(
     DEFAULT_RESEARCH_PERSONA,
@@ -193,6 +212,32 @@ export function SettingsApp(): JSX.Element {
   const [libraryActions, setLibraryActions] = useState<LibraryContextActionsConfig>(
     DEFAULT_LIBRARY_ACTIONS_CONFIG,
   );
+  const [tagTaxonomy, setTagTaxonomy] = useState<TagTaxonomyConfig>(DEFAULT_TAG_TAXONOMY_CONFIG);
+  const [harvestedLibraryTags, setHarvestedLibraryTags] = useState<HarvestedLibraryTag[] | null>(
+    null,
+  );
+  const [harvestLoading, setHarvestLoading] = useState<boolean>(false);
+  const [harvestError, setHarvestError] = useState<string | null>(null);
+  const [tagHygieneReport, setTagHygieneReport] = useState<TagHygieneReport | null>(null);
+  const [hygieneLoading, setHygieneLoading] = useState<boolean>(false);
+  const [hygieneAiLoading, setHygieneAiLoading] = useState<boolean>(false);
+  const [hygieneAiMeta, setHygieneAiMeta] = useState<{
+    mode?: "fast_llm" | "embedding";
+    model?: string;
+    skippedProtected?: number;
+  } | null>(null);
+  const [hygieneError, setHygieneError] = useState<string | null>(null);
+  const [hygieneApplying, setHygieneApplying] = useState<boolean>(false);
+  const [hygieneNotice, setHygieneNotice] = useState<{ ok: boolean; message: string } | null>(null);
+  const [lastTagHygieneUndo, setLastTagHygieneUndo] = useState<TagHygieneUndoSnapshot | null>(null);
+  const [importedTaxonomyFile, setImportedTaxonomyFile] = useState<{
+    token: number;
+    content: string;
+  } | null>(null);
+  const [taxonomyFileNotice, setTaxonomyFileNotice] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
   const [pinnedModels, setPinnedModels] = useState<PinnedModelRoute[]>([]);
   const [openAddLibraryActionToken, setOpenAddLibraryActionToken] = useState<number>(0);
   const [spendDashboard, setSpendDashboard] = useState<SpendDashboardSnapshot | null>(null);
@@ -281,6 +326,10 @@ export function SettingsApp(): JSX.Element {
           if (typeof data.autoCompactThresholdPct === "number") {
             setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
           }
+          setSkillRibbonVisible(data.skillRibbonVisible !== false);
+          if (data.skillRibbonLayout === "wrap" || data.skillRibbonLayout === "scroll") {
+            setSkillRibbonLayout(data.skillRibbonLayout);
+          }
           setEnableItemPaneBrief(data.enableItemPaneBrief !== false);
           setAutoGenerateBriefOnSelect(data.autoGenerateBriefOnSelect === true);
           if (data.sendWhileStreamingMode !== undefined) {
@@ -288,6 +337,7 @@ export function SettingsApp(): JSX.Element {
           }
           setEnableProviderNativeTools(data.enableProviderNativeTools !== false);
           setEnablePromptCaching(data.enablePromptCaching !== false);
+          setExcludeReferencesFromRag(data.excludeReferencesFromRag !== false);
           setAutoTaskRouting(data.autoTaskRouting !== false);
           if (data.researchPersona) {
             setResearchPersona(data.researchPersona);
@@ -306,6 +356,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.libraryActions) {
             setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
+          }
+          if (data.tagTaxonomy) {
+            setTagTaxonomy(sanitizeTagTaxonomyConfig(data.tagTaxonomy));
           }
           if (Array.isArray(data.pinnedModels)) {
             setPinnedModels(data.pinnedModels);
@@ -400,6 +453,12 @@ export function SettingsApp(): JSX.Element {
           if (typeof data.autoCompactThresholdPct === "number") {
             setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
           }
+          if (typeof data.skillRibbonVisible === "boolean") {
+            setSkillRibbonVisible(data.skillRibbonVisible);
+          }
+          if (data.skillRibbonLayout === "wrap" || data.skillRibbonLayout === "scroll") {
+            setSkillRibbonLayout(data.skillRibbonLayout);
+          }
           if (typeof data.enableItemPaneBrief === "boolean") {
             setEnableItemPaneBrief(data.enableItemPaneBrief);
           }
@@ -414,6 +473,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (typeof data.enablePromptCaching === "boolean") {
             setEnablePromptCaching(data.enablePromptCaching);
+          }
+          if (typeof data.excludeReferencesFromRag === "boolean") {
+            setExcludeReferencesFromRag(data.excludeReferencesFromRag);
           }
           if (typeof data.autoTaskRouting === "boolean") {
             setAutoTaskRouting(data.autoTaskRouting);
@@ -435,6 +497,9 @@ export function SettingsApp(): JSX.Element {
           }
           if (data.libraryActions) {
             setLibraryActions(sanitizeLibraryActionsConfig(data.libraryActions));
+          }
+          if (data.tagTaxonomy) {
+            setTagTaxonomy(sanitizeTagTaxonomyConfig(data.tagTaxonomy));
           }
           if (Array.isArray(data.pinnedModels)) {
             setPinnedModels(data.pinnedModels);
@@ -544,6 +609,94 @@ export function SettingsApp(): JSX.Element {
         }
         case "host:updateStatus": {
           setUpdateState(data.state);
+          break;
+        }
+        case "host:diagnosticsReport": {
+          setDiagnosticsReport(data.report);
+          setDiagnosticsLoading(false);
+          if (pendingCopyDiagnosticsRef.current) {
+            pendingCopyDiagnosticsRef.current = false;
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:copyText",
+              text: data.report.markdown,
+            });
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(data.report.markdown).catch(() => {});
+            }
+            setCopiedDiagnosticsReport(true);
+            window.setTimeout(() => setCopiedDiagnosticsReport(false), 1800);
+          }
+          break;
+        }
+        case "host:tagTaxonomyUpdated": {
+          setTagTaxonomy(sanitizeTagTaxonomyConfig(data.config));
+          break;
+        }
+        case "host:libraryTagsHarvested": {
+          setHarvestLoading(false);
+          if (data.ok && data.tags) {
+            setHarvestedLibraryTags(data.tags);
+            setHarvestError(null);
+          } else {
+            setHarvestError(data.error || "Failed to scan library tags.");
+          }
+          break;
+        }
+        case "host:tagHygieneReport": {
+          setHygieneLoading(false);
+          setHygieneAiLoading(false);
+          if (data.report) {
+            setTagHygieneReport(data.report);
+          }
+          if (data.ok) {
+            setHygieneError(null);
+            if (data.aiAssistModel || data.aiAssistMode) {
+              setHygieneAiMeta({
+                mode: data.aiAssistMode,
+                model: data.aiAssistModel,
+                skippedProtected: data.aiSkippedProtectedCount,
+              });
+            }
+          } else {
+            setHygieneError(data.error || "Tag hygiene scan failed.");
+          }
+          break;
+        }
+        case "host:tagHygieneActionResult": {
+          setHygieneApplying(false);
+          if (data.ok) {
+            if (data.action === "undo") {
+              setLastTagHygieneUndo(null);
+              setHygieneNotice({
+                ok: true,
+                message: data.message || "Restored original tags.",
+              });
+            } else {
+              setLastTagHygieneUndo(data.undoSnapshot ?? null);
+              setHygieneNotice(
+                data.message ? { ok: true, message: data.message } : null,
+              );
+            }
+            setHygieneError(null);
+          } else {
+            setHygieneNotice({
+              ok: false,
+              message: data.error || "Tag operation failed.",
+            });
+          }
+          break;
+        }
+        case "host:tagTaxonomyFileResult": {
+          if (data.action === "import" && data.ok && data.content) {
+            setImportedTaxonomyFile({ token: Date.now(), content: data.content });
+            setTaxonomyFileNotice(null);
+          } else if (data.message || data.error) {
+            setTaxonomyFileNotice({
+              ok: data.ok,
+              message: data.message || data.error || "",
+            });
+          }
           break;
         }
         case "host:openSettingsPreset": {
@@ -736,6 +889,27 @@ export function SettingsApp(): JSX.Element {
       channel: BRIDGE_CHANNEL,
       type: "ui:setEnablePromptCaching",
       enabled,
+    });
+  };
+
+  const handleChangeExcludeReferencesFromRag = (enabled: boolean) => {
+    setExcludeReferencesFromRag(enabled);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:setExcludeReferencesFromRag",
+      enabled,
+    });
+  };
+
+  const requestDiagnosticsReport = (copyImmediately = false) => {
+    pendingCopyDiagnosticsRef.current = copyImmediately;
+    setDiagnosticsLoading(true);
+    if (!copyImmediately) {
+      setShowDiagnosticsModal(true);
+    }
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:getDiagnosticsReport",
     });
   };
 
@@ -1453,6 +1627,9 @@ export function SettingsApp(): JSX.Element {
                   enabled,
                 });
               }}
+              onOpenDiagnosticsReport={() => requestDiagnosticsReport(false)}
+              onCopyDiagnosticsReport={() => requestDiagnosticsReport(true)}
+              copiedDiagnosticsReport={copiedDiagnosticsReport}
             />
           ) : activeTab === "usage" ? (
             <SpendPrivacySettings
@@ -1551,12 +1728,44 @@ export function SettingsApp(): JSX.Element {
               onSaveSkill={(skill) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill })
               }
+              onSaveAndRunSkill={(skill) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveAndRunSkill", skill })
+              }
               onDeleteSkill={(skillId) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:deleteSkill", skillId })
               }
               onToggleSkill={(skillId, enabled) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:toggleSkill", skillId, enabled })
               }
+              onToggleSkillPin={(skillId, pinned) =>
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:toggleSkillPin", skillId, pinned })
+              }
+              onReorderSkills={(orderedSkillIds) =>
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:reorderSkills",
+                  orderedSkillIds,
+                })
+              }
+              platform={platform}
+              skillRibbonVisible={skillRibbonVisible}
+              skillRibbonLayout={skillRibbonLayout}
+              onSetSkillRibbonVisible={(visible) => {
+                setSkillRibbonVisible(visible);
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:setSkillRibbonVisible",
+                  visible,
+                });
+              }}
+              onSetSkillRibbonLayout={(layout) => {
+                setSkillRibbonLayout(layout);
+                postToHost({
+                  channel: BRIDGE_CHANNEL,
+                  type: "ui:setSkillRibbonLayout",
+                  layout,
+                });
+              }}
               onImportSkillMarkdown={(markdown) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:importSkillMarkdown", markdown })
               }
@@ -1597,6 +1806,7 @@ export function SettingsApp(): JSX.Element {
             sendWhileStreamingMode={sendWhileStreamingMode}
             enableProviderNativeTools={enableProviderNativeTools}
             enablePromptCaching={enablePromptCaching}
+            excludeReferencesFromRag={excludeReferencesFromRag}
             autoTaskRouting={autoTaskRouting}
             agentApprovalPolicy={agentApprovalPolicy}
             researchPersona={researchPersona}
@@ -1605,6 +1815,92 @@ export function SettingsApp(): JSX.Element {
             uiLocale={uiLocale}
             starterPrompts={starterPrompts}
             libraryActions={libraryActions}
+            tagTaxonomySection={
+              <TagTaxonomyPanel
+                config={tagTaxonomy}
+                harvestedTags={harvestedLibraryTags}
+                harvestLoading={harvestLoading}
+                harvestError={harvestError}
+                hygieneReport={tagHygieneReport}
+                hygieneLoading={hygieneLoading}
+                hygieneAiLoading={hygieneAiLoading}
+                hygieneAiMeta={hygieneAiMeta}
+                hygieneError={hygieneError}
+                hygieneApplying={hygieneApplying}
+                hygieneNotice={hygieneNotice}
+                lastUndoSnapshot={lastTagHygieneUndo}
+                importedFileContent={importedTaxonomyFile}
+                fileNotice={taxonomyFileNotice}
+                onSaveConfig={(next) => {
+                  const clean = sanitizeTagTaxonomyConfig(next);
+                  setTagTaxonomy(clean);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:saveTagTaxonomy",
+                    config: clean,
+                  });
+                }}
+                onHarvestLibraryTags={() => {
+                  setHarvestLoading(true);
+                  setHarvestError(null);
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:harvestLibraryTags" });
+                }}
+                onScanHygiene={() => {
+                  setHygieneLoading(true);
+                  setHygieneError(null);
+                  setHygieneAiMeta(null);
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:scanTagHygiene" });
+                }}
+                onRunAiSynonyms={(mode) => {
+                  setHygieneAiLoading(true);
+                  setHygieneError(null);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:runTagHygieneAiSynonyms",
+                    mode,
+                  });
+                }}
+                onApplyConsolidation={(merges) => {
+                  setHygieneApplying(true);
+                  setHygieneNotice(null);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:applyTagConsolidation",
+                    merges,
+                  });
+                }}
+                onPruneOrphans={(tags) => {
+                  setHygieneApplying(true);
+                  setHygieneNotice(null);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:pruneOrphanTags",
+                    tags,
+                  });
+                }}
+                onUndoConsolidation={(snapshotId) => {
+                  setHygieneApplying(true);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:undoTagConsolidation",
+                    snapshotId,
+                  });
+                }}
+                onExportFile={(format, content) => {
+                  setTaxonomyFileNotice(null);
+                  postToHost({
+                    channel: BRIDGE_CHANNEL,
+                    type: "ui:exportTagTaxonomyFile",
+                    format,
+                    content,
+                  });
+                }}
+                onImportFile={() => {
+                  setTaxonomyFileNotice(null);
+                  postToHost({ channel: BRIDGE_CHANNEL, type: "ui:importTagTaxonomyFile" });
+                }}
+              />
+            }
             pinnedModels={pinnedModels}
             onChangePinnedModels={(next) => {
               setPinnedModels(next);
@@ -1654,6 +1950,7 @@ export function SettingsApp(): JSX.Element {
             onChangeSendWhileStreamingMode={handleChangeSendWhileStreamingMode}
             onChangeEnableProviderNativeTools={handleChangeEnableProviderNativeTools}
             onChangeEnablePromptCaching={handleChangeEnablePromptCaching}
+            onChangeExcludeReferencesFromRag={handleChangeExcludeReferencesFromRag}
             onChangeAgentApprovalPolicy={handleChangeAgentApprovalPolicy}
             onChangeResearchPersona={handleChangeResearchPersona}
             onChangeUiLocale={handleChangeUiLocale}
@@ -1721,6 +2018,19 @@ export function SettingsApp(): JSX.Element {
           )}
         </div>
       </main>
+      <DiagnosticsReportModal
+        open={showDiagnosticsModal}
+        loading={diagnosticsLoading}
+        report={diagnosticsReport}
+        onClose={() => setShowDiagnosticsModal(false)}
+        onRefresh={() => requestDiagnosticsReport(false)}
+        onCopy={(markdown) => {
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:copyText", text: markdown });
+          if (navigator.clipboard?.writeText) {
+            void navigator.clipboard.writeText(markdown).catch(() => {});
+          }
+        }}
+      />
     </div>
     </I18nProvider>
   );

@@ -59,7 +59,10 @@ import {
   type CollectionHierarchyLookupResult,
 } from "./privacyGuardHost";
 import { semanticIndexManager } from "./semanticIndexManager";
+import { resolveSkillTemplateVariables } from "../core/skills";
+import { collectSkillTemplateContext } from "./skillContextResolver";
 import { skillsManager } from "./skillsManager";
+import { tagTaxonomyManager } from "./tagTaxonomyManager";
 
 /**
  * Built-in read-only Zotero tools enabled for all LLMs via FR-1.7 & Epic 4 (FR-4.1 / FR-4.4).
@@ -2366,10 +2369,14 @@ async function runBuiltinZoteroToolBody(
 
   if (call.name === "list_library_taxonomy") {
     const taxonomy = await libraryMutationManager.getLibraryTaxonomy(libraryId);
+    const controlledTaxonomy = tagTaxonomyManager.loadConfig();
     return {
       toolCallId: call.id,
       name: call.name,
-      content: JSON.stringify(taxonomy),
+      content: JSON.stringify({
+        ...taxonomy,
+        ...(controlledTaxonomy.facets.length > 0 ? { controlledTaxonomy } : {}),
+      }),
     };
   }
 
@@ -3073,6 +3080,47 @@ async function runBuiltinZoteroToolBody(
         configuredTargetTranslationLanguage = resolvedLang.promptLanguageName;
       }
     }
+    const personaCfgForSkill = parseResearchPersonaPref(getPref<string>("researchPersona", ""));
+    const resolvedLocaleForSkill =
+      personaCfgForSkill.responseLanguage === "custom" &&
+      personaCfgForSkill.customResponseLanguage?.trim()
+        ? personaCfgForSkill.customResponseLanguage.trim()
+        : personaCfgForSkill.responseLanguage !== "auto"
+          ? personaCfgForSkill.responseLanguage
+          : "en-US";
+    let resolvedInstructions: string;
+    try {
+      const tplCtx = await collectSkillTemplateContext({
+        win,
+        activeSkills: [matched],
+        context,
+        localeLabel: resolvedLocaleForSkill,
+        lastUserText: "",
+        messages: [],
+        attachedQuotes: [],
+      });
+      let blockedByPrivacy = false;
+      if (enforceCloudPrivacy && tplCtx.privacyItemTargets.length > 0) {
+        for (const target of tplCtx.privacyItemTargets) {
+          if (await isItemKeyProtected(target.itemKey)) {
+            blockedByPrivacy = true;
+            break;
+          }
+        }
+      }
+      const safeValues = blockedByPrivacy
+        ? {
+            locale: tplCtx.values.locale,
+            clipboard: tplCtx.values.clipboard,
+          }
+        : tplCtx.values;
+      resolvedInstructions = resolveSkillTemplateVariables(
+        matched.instructions,
+        safeValues,
+      ).text;
+    } catch {
+      resolvedInstructions = matched.instructions;
+    }
     return {
       toolCallId: call.id,
       name: call.name,
@@ -3081,10 +3129,13 @@ async function runBuiltinZoteroToolBody(
         trigger: matched.trigger,
         description: matched.description,
         allowedTools: matched.allowedTools,
+        ...(matched.outputMode && matched.outputMode !== "chat"
+          ? { outputMode: matched.outputMode }
+          : {}),
         ...(configuredTargetTranslationLanguage
           ? { configuredTargetTranslationLanguage }
           : {}),
-        instructions: matched.instructions,
+        instructions: resolvedInstructions,
       }),
     };
   }

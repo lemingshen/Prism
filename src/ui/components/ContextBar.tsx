@@ -12,15 +12,18 @@ import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
 import {
   BookmarkIcon,
+  ClipboardIcon,
   CloseIcon,
   FileTextIcon,
   FolderIcon,
   GitBranchIcon,
   GlobeIcon,
+  HighlighterIcon,
   ImageIcon,
   LanguagesIcon,
   NoteIcon,
   QuoteIcon,
+  ShieldCheckIcon,
   TagIcon,
 } from "./Icons";
 
@@ -451,6 +454,8 @@ interface ContextBudgetBarProps {
   items: AttachedContextItem[];
   implicitTokens?: number;
   conversationTokens: number;
+  /** Optional authoritative single-turn context total (synchronized with auto-compact). */
+  effectiveTotalTokens?: number;
   maxContextTokens: number;
   autoCompactThresholdPct?: number;
   sessionTokens?: number;
@@ -461,12 +466,17 @@ interface ContextBudgetBarProps {
   onCompact: () => void;
   onAbortCompact: () => void;
   onRemove: (id: string) => void;
+  /** Number of currently selected PDF annotations in Zotero Reader not yet attached (FR-49.2) */
+  selectedAnnotationsCount?: number;
+  selectedAnnotationsTooltip?: string;
+  onAttachSelectedAnnotations?: () => void;
 }
 
 export function ContextBudgetBar({
   items,
   implicitTokens = 0,
   conversationTokens,
+  effectiveTotalTokens,
   maxContextTokens,
   autoCompactThresholdPct,
   sessionTokens = 0,
@@ -477,10 +487,14 @@ export function ContextBudgetBar({
   onCompact,
   onAbortCompact,
   onRemove,
+  selectedAnnotationsCount = 0,
+  selectedAnnotationsTooltip,
+  onAttachSelectedAnnotations,
 }: ContextBudgetBarProps): JSX.Element | null {
   const { t } = useI18n();
   if (
     items.length === 0 &&
+    selectedAnnotationsCount === 0 &&
     implicitTokens === 0 &&
     !canCompact &&
     !isCompacting &&
@@ -490,7 +504,10 @@ export function ContextBudgetBar({
   }
 
   const attachedTokens = items.reduce((sum, item) => sum + item.estimatedTokens, 0);
-  const totalTokens = implicitTokens + attachedTokens + conversationTokens;
+  const totalTokens =
+    typeof effectiveTotalTokens === "number" && Number.isFinite(effectiveTotalTokens)
+      ? Math.max(0, Math.round(effectiveTotalTokens))
+      : implicitTokens + attachedTokens + conversationTokens;
   const ratio = maxContextTokens > 0 ? totalTokens / maxContextTokens : 0;
   const progressPct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
   const thresholdPct =
@@ -534,16 +551,49 @@ export function ContextBudgetBar({
         </div>
       )}
 
-      {items.length > 0 && (
+      {(items.length > 0 || (selectedAnnotationsCount > 0 && Boolean(onAttachSelectedAnnotations))) && (
         <div class="prism-pills-row">
+          {selectedAnnotationsCount > 0 && onAttachSelectedAnnotations && (
+            <button
+              type="button"
+              class="prism-selected-ann-pill"
+              title={
+                selectedAnnotationsTooltip ||
+                t("contextBridge.selectedAnnotationsTooltip", {
+                  count: selectedAnnotationsCount,
+                })
+              }
+              onClick={onAttachSelectedAnnotations}
+            >
+              <HighlighterIcon size={11} class="prism-pill-icon" />
+              <span class="prism-pill-label">
+                {selectedAnnotationsCount === 1
+                  ? t("contextBridge.selectedAnnotationSingle")
+                  : t("contextBridge.selectedAnnotationsPlural", {
+                      count: selectedAnnotationsCount,
+                    })}
+              </span>
+              <span class="prism-selected-ann-action">{t("contextBridge.attachAction")}</span>
+            </button>
+          )}
           {items.map((item) => (
             <span
               key={item.id}
-              class={`prism-context-pill kind-${item.kind}`}
+              class={`prism-context-pill kind-${item.kind} ${
+                item.secretsRedacted ? "is-redacted" : ""
+              }`}
               title={item.detail ?? item.label}
             >
-              {item.kind === "selection" ? (
+              {item.kind === "selection" && item.annotationColor ? (
+                <span
+                  class="prism-ann-color-dot"
+                  style={{ backgroundColor: item.annotationColor }}
+                  aria-hidden="true"
+                />
+              ) : item.kind === "selection" ? (
                 <QuoteIcon size={11} class="prism-pill-icon" />
+              ) : item.kind === "clipboard" ? (
+                <ClipboardIcon size={11} class="prism-pill-icon" />
               ) : item.kind === "collection" ? (
                 <FolderIcon size={11} class="prism-pill-icon" />
               ) : item.kind === "tag" ? (
@@ -558,6 +608,15 @@ export function ContextBudgetBar({
                 <FileTextIcon size={11} class="prism-pill-icon" />
               )}
               <span class="prism-pill-label">{item.label}</span>
+              {item.secretsRedacted && (
+                <span
+                  class="prism-pill-redacted-badge"
+                  title={t("clipboard.redactedTooltip")}
+                  aria-label={t("clipboard.redactedBadge")}
+                >
+                  <ShieldCheckIcon size={10} />
+                </span>
+              )}
               {item.estimatedTokens > 0 && (
                 <span class="prism-pill-tokens">~{formatTokenCount(item.estimatedTokens)}</span>
               )}

@@ -14,7 +14,7 @@ import {
   splitReadableTextIntoSectionPages,
   type ExtractedHtmlSectionPage,
 } from "../core/htmlText";
-import type { ReaderDocumentType } from "../core/types";
+import type { ReaderDocumentType, SelectedAnnotationSnapshot } from "../core/types";
 
 export interface PdfJsTextItemRaw {
   str?: string;
@@ -834,4 +834,275 @@ export function findAndFlashDomQuoteInReader(
     }
   }
   return false;
+}
+
+type ZoteroReaderPopupAnnotationCompat = {
+  annotation?: { id?: string | number; key?: string };
+};
+
+type ZoteroReaderSelectedStateCompat = ZoteroReaderCompat & {
+  _state?: {
+    selectedAnnotationIDs?: Array<string | number>;
+    primaryViewState?: { selectedAnnotationIDs?: Array<string | number> };
+    sidebarViewState?: { selectedAnnotationIDs?: Array<string | number> };
+    selectionPopup?: ZoteroReaderPopupAnnotationCompat;
+    annotationPopup?: ZoteroReaderPopupAnnotationCompat;
+  };
+  _primaryView?: {
+    _selectedAnnotationIDs?: Array<string | number>;
+  };
+  _internalReader?: {
+    _state?: {
+      selectedAnnotationIDs?: Array<string | number>;
+      primaryViewState?: { selectedAnnotationIDs?: Array<string | number> };
+      sidebarViewState?: { selectedAnnotationIDs?: Array<string | number> };
+      selectionPopup?: ZoteroReaderPopupAnnotationCompat;
+      annotationPopup?: ZoteroReaderPopupAnnotationCompat;
+    };
+    _primaryView?: {
+      _selectedAnnotationIDs?: Array<string | number>;
+    };
+    _sidebarView?: {
+      _selectedAnnotationIDs?: Array<string | number>;
+    };
+  };
+};
+
+function normalizeSelectedAnnotationType(
+  rawType: unknown,
+): SelectedAnnotationSnapshot["annotationType"] {
+  const lower = String(rawType ?? "").trim().toLowerCase();
+  if (
+    lower === "highlight" ||
+    lower === "underline" ||
+    lower === "note" ||
+    lower === "image" ||
+    lower === "ink" ||
+    lower === "text"
+  ) {
+    return lower;
+  }
+  return "other";
+}
+
+function parseAnnotationPositionSafe(rawPos: unknown): {
+  pageIndex?: number;
+  rects?: number[][];
+} {
+  try {
+    const parsed =
+      typeof rawPos === "string" && rawPos.trim()
+        ? (JSON.parse(rawPos) as { pageIndex?: unknown; rects?: unknown })
+        : rawPos && typeof rawPos === "object"
+          ? (rawPos as { pageIndex?: unknown; rects?: unknown })
+          : null;
+    if (!parsed) return {};
+    const pageIndex =
+      typeof parsed.pageIndex === "number" && Number.isFinite(parsed.pageIndex)
+        ? Math.max(0, Math.floor(parsed.pageIndex))
+        : undefined;
+    const rects: number[][] | undefined = Array.isArray(parsed.rects)
+      ? parsed.rects
+          .filter((r): r is number[] => Array.isArray(r) && r.length >= 4 && r.every((n) => typeof n === "number" && Number.isFinite(n)))
+          .map((r) => [r[0]!, r[1]!, r[2]!, r[3]!])
+      : undefined;
+    return {
+      ...(typeof pageIndex === "number" ? { pageIndex } : {}),
+      ...(rects && rects.length > 0 ? { rects } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Inspects Zotero 7–10 PDF Reader's currently selected annotation(s) (in the PDF canvas or
+ * left annotations sidebar) synchronously without forcing layout reflows (`FR-49.2`).
+ */
+export function getReaderSelectedAnnotations(
+  win: Window | null | undefined,
+  readerOverride?: ZoteroReaderCompat | null,
+  attachmentOverride?: Zotero.Item | null,
+): SelectedAnnotationSnapshot[] {
+  if (typeof Zotero === "undefined") return [];
+  try {
+    let reader = readerOverride ?? null;
+    if (!reader && win) {
+      const zWin = win as Window & {
+        Zotero_Tabs?: { selectedID?: string; _tabs?: Array<{ id: string; type?: string }> };
+      };
+      const tabId = zWin.Zotero_Tabs?.selectedID;
+      const activeTab = zWin.Zotero_Tabs?._tabs?.find((t) => t.id === tabId);
+      if (tabId && activeTab?.type === "reader") {
+        reader = (Zotero.Reader.getByTabID(tabId) as ZoteroReaderCompat | undefined) ?? null;
+      }
+    }
+    if (!reader) return [];
+
+    const rCompat = reader as ZoteroReaderSelectedStateCompat;
+    const selectedKeys = new Set<string>();
+    const selectedIds = new Set<number>();
+
+    const collectRawIds = (arr: unknown) => {
+      if (!arr || typeof (arr as { length?: unknown }).length !== "number") return;
+      const list = arr as ArrayLike<unknown>;
+      const cap = Math.min(list.length, 60);
+      for (let i = 0; i < cap; i += 1) {
+        const entry = list[i];
+        if (typeof entry === "number" && Number.isFinite(entry)) {
+          selectedIds.add(entry);
+        } else if (typeof entry === "string" && entry.trim()) {
+          selectedKeys.add(entry.trim());
+        }
+      }
+    };
+
+    try {
+      collectRawIds(rCompat._internalReader?._state?.selectedAnnotationIDs);
+      collectRawIds(rCompat._internalReader?._state?.primaryViewState?.selectedAnnotationIDs);
+      collectRawIds(rCompat._internalReader?._state?.sidebarViewState?.selectedAnnotationIDs);
+      collectRawIds(rCompat._internalReader?._primaryView?._selectedAnnotationIDs);
+      collectRawIds(rCompat._internalReader?._sidebarView?._selectedAnnotationIDs);
+      collectRawIds(rCompat._state?.selectedAnnotationIDs);
+      collectRawIds(rCompat._state?.primaryViewState?.selectedAnnotationIDs);
+      collectRawIds(rCompat._state?.sidebarViewState?.selectedAnnotationIDs);
+      collectRawIds(rCompat._primaryView?._selectedAnnotationIDs);
+
+      // Also capture a highlight clicked directly on the PDF canvas (annotation popup open)
+      const popupAnns = [
+        rCompat._internalReader?._state?.selectionPopup?.annotation,
+        rCompat._internalReader?._state?.annotationPopup?.annotation,
+        rCompat._state?.selectionPopup?.annotation,
+        rCompat._state?.annotationPopup?.annotation,
+      ];
+      for (const pAnn of popupAnns) {
+        if (!pAnn) continue;
+        if (typeof pAnn.key === "string" && pAnn.key.trim()) selectedKeys.add(pAnn.key.trim());
+        else if (typeof pAnn.id === "string" && pAnn.id.trim()) selectedKeys.add(pAnn.id.trim());
+        else if (typeof pAnn.id === "number" && Number.isFinite(pAnn.id)) selectedIds.add(pAnn.id);
+      }
+    } catch {
+      // Non-fatal Xray state read
+    }
+
+    // Secondary DOM fallback: Zotero Reader left annotations sidebar selected rows
+    if (selectedKeys.size === 0 && selectedIds.size === 0) {
+      const candidateDocs = [rCompat._iframeWindow?.document, rCompat._window?.document];
+      for (const shellDoc of candidateDocs) {
+        if (!shellDoc) continue;
+        try {
+          const selectedEls = shellDoc.querySelectorAll<HTMLElement>(
+            ".annotation.selected[data-annotation-key], .annotation.selected[data-sidebar-annotation-id], .sidebar-annotations-view .annotation.selected[data-annotation-key], [data-annotation-key][aria-selected='true']",
+          );
+          for (let i = 0; i < Math.min(selectedEls.length, 40); i += 1) {
+            const el = selectedEls[i]!;
+            const key =
+              el.getAttribute("data-annotation-key") ||
+              el.getAttribute("data-sidebar-annotation-id") ||
+              "";
+            if (key.trim()) selectedKeys.add(key.trim());
+          }
+          if (selectedKeys.size > 0) break;
+        } catch {
+          // Non-fatal DOM fallback
+        }
+      }
+    }
+
+    if (selectedKeys.size === 0 && selectedIds.size === 0) {
+      return [];
+    }
+
+    let attachment = attachmentOverride ?? null;
+    if (!attachment && typeof reader.itemID === "number") {
+      const rawAtt = Zotero.Items.get(reader.itemID);
+      if (rawAtt && !rawAtt.deleted) {
+        attachment = rawAtt;
+      }
+    }
+    if (!attachment) return [];
+
+    const parentItemKey =
+      attachment.parentItem && !attachment.parentItem.deleted && attachment.parentItem.isRegularItem?.()
+        ? attachment.parentItem.key
+        : attachment.key;
+
+    const getAnnotationsFn = (attachment as Zotero.Item & { getAnnotations?: () => Zotero.Item[] })
+      .getAnnotations;
+    const rawAnnotations =
+      typeof getAnnotationsFn === "function" ? (getAnnotationsFn.call(attachment) ?? []) : [];
+
+    const matched: Zotero.Item[] = [];
+    const seen = new Set<string>();
+    for (const ann of rawAnnotations) {
+      if (!ann || ann.deleted) continue;
+      if (selectedKeys.has(ann.key) || selectedIds.has(ann.id)) {
+        if (!seen.has(ann.key)) {
+          seen.add(ann.key);
+          matched.push(ann);
+        }
+      }
+    }
+
+    // Fallback direct lookup by key/id if getAnnotations() didn't include a freshly created annotation
+    if (matched.length === 0) {
+      const libId = attachment.libraryID ?? Zotero.Libraries.userLibraryID;
+      for (const key of selectedKeys) {
+        if (seen.has(key)) continue;
+        const ann = Zotero.Items.getByLibraryAndKey?.(libId, key);
+        if (ann && !ann.deleted && ann.isAnnotation?.()) {
+          seen.add(ann.key);
+          matched.push(ann);
+        }
+      }
+      for (const id of selectedIds) {
+        const ann = Zotero.Items.get(id);
+        if (ann && !ann.deleted && ann.isAnnotation?.() && !seen.has(ann.key)) {
+          seen.add(ann.key);
+          matched.push(ann);
+        }
+      }
+    }
+
+    matched.sort((a, b) =>
+      String(a.annotationSortIndex ?? "").localeCompare(String(b.annotationSortIndex ?? "")),
+    );
+
+    const out: SelectedAnnotationSnapshot[] = [];
+    for (const ann of matched.slice(0, 30)) {
+      const rawPos = (ann as unknown as { annotationPosition?: unknown }).annotationPosition;
+      const pos = parseAnnotationPositionSafe(rawPos);
+      const rawPageLabel = String(ann.annotationPageLabel ?? "").trim();
+      const parsedLabelNum = /^\d+$/.test(rawPageLabel) ? Number(rawPageLabel) : undefined;
+      const pageNumber =
+        typeof pos.pageIndex === "number"
+          ? pos.pageIndex + 1
+          : parsedLabelNum && parsedLabelNum > 0
+            ? parsedLabelNum
+            : undefined;
+      const annType = normalizeSelectedAnnotationType(
+        (ann as unknown as { annotationType?: unknown }).annotationType,
+      );
+      const text = String(ann.annotationText ?? "").trim();
+      const comment = String(ann.annotationComment ?? "").trim();
+      const color = String(ann.annotationColor ?? "").trim();
+
+      out.push({
+        annotationKey: ann.key,
+        annotationType: annType,
+        text,
+        ...(comment ? { comment } : {}),
+        ...(color ? { color } : {}),
+        ...(rawPageLabel ? { pageLabel: rawPageLabel } : {}),
+        ...(typeof pos.pageIndex === "number" ? { pageIndex: pos.pageIndex } : {}),
+        ...(typeof pageNumber === "number" ? { pageNumber } : {}),
+        ...(pos.rects && pos.rects.length > 0 ? { rects: pos.rects } : {}),
+        itemKey: parentItemKey,
+        attachmentKey: attachment.key,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

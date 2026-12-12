@@ -10,6 +10,11 @@ import {
   sanitizeModelContextWindows,
 } from "../core/providers/catalog";
 import { encodeTaskRouteValue, parseTaskRouteValue } from "../core/providers/routing";
+import {
+  sanitizeMaxOutputTokens,
+  sanitizeTemperature,
+  sanitizeTopP,
+} from "../core/sampling";
 import type {
   ApiWireStyle,
   ModelCapabilityOverrides,
@@ -134,6 +139,9 @@ function sanitizeProfile(raw: LegacyRawProfile): ProviderProfile | null {
       typeof raw.maxContextTokens === "number" && raw.maxContextTokens >= 2048
         ? Math.round(raw.maxContextTokens)
         : undefined,
+    temperature: sanitizeTemperature(raw.temperature),
+    topP: sanitizeTopP(raw.topP),
+    maxOutputTokens: sanitizeMaxOutputTokens(raw.maxOutputTokens),
     customHeaders: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
     reasoningEffortsOverride:
       Array.isArray(raw.reasoningEffortsOverride) && raw.reasoningEffortsOverride.length > 0
@@ -215,6 +223,9 @@ function writeRawProfiles(profiles: ProviderProfile[]): void {
     model: p.model,
     apiKeyRequired: p.apiKeyRequired,
     maxContextTokens: p.maxContextTokens,
+    temperature: sanitizeTemperature(p.temperature),
+    topP: sanitizeTopP(p.topP),
+    maxOutputTokens: sanitizeMaxOutputTokens(p.maxOutputTokens),
     customHeaders: p.customHeaders,
     reasoningEffortsOverride: p.reasoningEffortsOverride,
     capabilitiesOverride: p.capabilitiesOverride,

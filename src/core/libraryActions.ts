@@ -41,6 +41,7 @@ const VALID_KINDS = new Set<LibraryActionKind>([
   "reading_queue",
   "guided_read",
   "reading_path",
+  "controlled_auto_tag",
 ]);
 const VALID_SCOPES = new Set<LibraryActionSelectionScope>(["any", "single", "multi"]);
 
@@ -140,6 +141,29 @@ const BUILTIN_ACTION_SPECS: BuiltinActionSpec[] = [
         "/discover 選択した論文に関連する重要な先行研究・類似研究・最新の後続研究を Zotero ライブラリ内およびオンライン学術データベースから検索し、既存の所蔵論文とインポート可能な外部候補に分けて整理してください。",
       "ko-KR":
         "/discover 선택한 논문과 밀접한 선행 연구·유사 논문·최신 후속 연구를 내 Zotero 라이브러리와 온라인 학술 데이터베이스에서 찾아, 기존 보유 논문과 가져올 수 있는 외부 후보로 구분해 정리해 주세요.",
+    },
+  },
+  {
+    id: "builtin-action-controlled-auto-tag",
+    kind: "controlled_auto_tag",
+    skillId: "builtin-controlled-tag",
+    selectionScope: "any",
+    sendImmediately: true,
+    labels: {
+      "en-US": "Controlled Auto-Tag",
+      "en-GB": "Controlled Auto-Tag",
+      "zh-CN": "规范词表自动打标",
+      "zh-HK": "規範詞表自動標籤",
+      "ja-JP": "統制語彙で自動タグ付け",
+      "ko-KR": "통제 어휘 자동 태그",
+    },
+    prompts: {
+      "en-US": "",
+      "en-GB": "",
+      "zh-CN": "",
+      "zh-HK": "",
+      "ja-JP": "",
+      "ko-KR": "",
     },
   },
   {
@@ -715,7 +739,8 @@ export function sanitizeLibraryAction(raw: unknown, index = 0): LibraryContextAc
     kind === "upgrade_preprints" ||
     kind === "reading_queue" ||
     kind === "guided_read" ||
-    kind === "reading_path"
+    kind === "reading_path" ||
+    kind === "controlled_auto_tag"
       ? ""
       : typeof obj.prompt === "string"
         ? obj.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS)

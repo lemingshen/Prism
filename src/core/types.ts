@@ -95,6 +95,36 @@ export interface ModelCapabilityOverrides {
   isEmbeddingModel?: boolean;
 }
 
+export type SamplingPresetId = "default" | "precise" | "balanced" | "creative";
+
+export interface SamplingParameters {
+  /** Optional sampling temperature override (`0.0 – 2.0`; provider default when unset, FR-50.1) */
+  temperature?: number;
+  /** Optional nucleus sampling top-p override (`0.0 – 1.0`; provider default when unset, FR-50.1) */
+  topP?: number;
+  /** Optional maximum output token limit override (FR-50.1) */
+  maxOutputTokens?: number;
+}
+
+export interface DiagnosticsReportSnapshot {
+  generatedAt: string;
+  markdown: string;
+  summary: {
+    prismVersion: string;
+    zoteroVersion: string;
+    platform: string;
+    providerCount: number;
+    fileCacheEntries: number;
+    fileCacheHits: number;
+    semanticChunks: number;
+    betterNotesInstalled: boolean;
+    activeNoteEditorOpen: boolean;
+    privacyEnabled: boolean;
+    privacyProtectedRulesCount: number;
+    externalMcpEnabledCount: number;
+  };
+}
+
 export interface ProviderProfile {
   id: string;
   name: string;
@@ -105,6 +135,10 @@ export interface ProviderProfile {
   model: string;
   apiKeyRequired?: boolean;
   maxContextTokens?: number;
+  /** Optional per-profile sampling defaults (FR-50.1; omitted when unset to use provider defaults) */
+  temperature?: number;
+  topP?: number;
+  maxOutputTokens?: number;
   customHeaders?: Record<string, string>;
   /** Optional user override for custom/local models */
   reasoningEffortsOverride?: ReasoningEffort[];
@@ -217,7 +251,8 @@ export type LibraryActionKind =
   | "upgrade_preprints"
   | "reading_queue"
   | "guided_read"
-  | "reading_path";
+  | "reading_path"
+  | "controlled_auto_tag";
 
 export type PinnedModelBadge = "local" | "fast" | "reasoning" | "vision";
 
@@ -721,17 +756,32 @@ export interface CitationAnchor {
   matchConfidence?: number;
 }
 
-export type MentionKind = "item" | "pdf" | "snapshot" | "note" | "collection" | "tag";
+export type MentionKind =
+  | "item"
+  | "pdf"
+  | "snapshot"
+  | "note"
+  | "collection"
+  | "tag"
+  | "clipboard";
 
 export interface MentionCandidate {
   id: string;
   kind: MentionKind;
-  /** Zotero itemKey or collectionKey (or tag name for kind="tag") */
+  /** Zotero itemKey or collectionKey (or tag name for kind="tag", or "clipboard" for OS clipboard) */
   key: string;
   libraryID?: number;
   label: string;
   subtitle?: string;
   estimatedTokens: number;
+  /** Optional scrubbed clipboard text payload when `kind === "clipboard"` (FR-49.1) */
+  textContent?: string;
+  /** True when `redactSecrets()` masked credential patterns in clipboard text (FR-49.1) */
+  secretsRedacted?: boolean;
+  /** Count of redacted credential tokens when `secretsRedacted` is true (FR-49.1) */
+  redactedCount?: number;
+  /** True when OS clipboard currently holds a PNG/JPEG image ready to attach (FR-49.1) */
+  hasClipboardImage?: boolean;
 }
 
 export interface AttachedMentionContext {
@@ -742,6 +792,12 @@ export interface AttachedMentionContext {
   label: string;
   subtitle?: string;
   estimatedTokens: number;
+  /** Scrubbed clipboard text payload when `kind === "clipboard"` (FR-49.1) */
+  textContent?: string;
+  /** True when `redactSecrets()` masked credential patterns in clipboard text (FR-49.1) */
+  secretsRedacted?: boolean;
+  /** Count of redacted credential tokens when `secretsRedacted` is true (FR-49.1) */
+  redactedCount?: number;
 }
 
 export interface AttachedExternalFile {
@@ -763,8 +819,66 @@ export interface AttachedQuoteItem {
   itemKey?: string;
   /** Originating assistant ChatNode ID when quoted via the in-chat selection popover (FR-33.2) */
   sourceNodeId?: string;
-  /** Distinguishes PDF Reader highlights from quotes of earlier Prism assistant replies */
-  sourceKind?: "reader" | "assistant";
+  /** Distinguishes PDF Reader selections, selected PDF annotations (FR-49.2), and assistant quotes */
+  sourceKind?: "reader" | "assistant" | "annotation";
+  /** Originating Zotero PDF annotation key when injected from selected annotations (FR-49.2) */
+  annotationKey?: string;
+  /** Zotero annotation highlight hex color (e.g. "#ffd400") */
+  annotationColor?: string;
+  /** Zotero annotation type (`highlight`, `underline`, `note`, etc.) */
+  annotationType?: string;
+  /** Separate margin comment when present alongside quoted highlight text */
+  comment?: string;
+}
+
+export interface SelectedAnnotationSnapshot {
+  annotationKey: string;
+  annotationType: "highlight" | "underline" | "note" | "image" | "ink" | "text" | "other";
+  text: string;
+  comment?: string;
+  color?: string;
+  pageLabel?: string;
+  pageIndex?: number;
+  pageNumber?: number;
+  rects?: number[][];
+  itemKey?: string | null;
+  attachmentKey?: string | null;
+}
+
+export interface ClipboardSnapshot {
+  hasText: boolean;
+  hasImage: boolean;
+  text?: string;
+  previewText?: string;
+  estimatedTokens?: number;
+  secretsRedacted?: boolean;
+  redactedCount?: number;
+  image?: {
+    mimeType: "image/png" | "image/jpeg";
+    dataBase64: string;
+    byteSize: number;
+    name: string;
+  };
+}
+
+export type ContextFallbackSource =
+  | "explicit"
+  | "note_selection"
+  | "pdf_selection"
+  | "selected_annotations"
+  | "last_reply"
+  | "clipboard";
+
+export interface ContextSourceProvenance {
+  source: Exclude<ContextFallbackSource, "explicit">;
+  /** Optional 1-based PDF page number when sourced from PDF selection or selected annotation */
+  pageNumber?: number;
+  /** Optional item count when sourced from selected PDF annotations */
+  count?: number;
+  /** True when secrets were locally redacted (e.g., OS clipboard fallback) */
+  secretsRedacted?: boolean;
+  /** Compact truncated preview snippet for hover tooltips */
+  preview?: string;
 }
 
 export interface AttachedContextItem {
@@ -779,6 +893,7 @@ export interface AttachedContextItem {
     | "snapshot"
     | "note"
     | "tag"
+    | "clipboard"
     | "media"
     | "file";
   key?: string;
@@ -788,7 +903,12 @@ export interface AttachedContextItem {
   pageNumber?: number;
   /** Originating assistant ChatNode ID when quoted from an in-chat assistant reply (FR-33.2) */
   sourceNodeId?: string;
-  sourceKind?: "reader" | "assistant";
+  sourceKind?: "reader" | "assistant" | "annotation";
+  annotationKey?: string;
+  annotationColor?: string;
+  annotationType?: string;
+  comment?: string;
+  secretsRedacted?: boolean;
   estimatedTokens: number;
   removable: boolean;
 }
@@ -848,6 +968,11 @@ export interface TokenUsage {
   cacheReadTokens?: number;
   /** Input tokens written into provider prompt cache (e.g., Anthropic ephemeral cache write, FR-10.4) */
   cacheWriteTokens?: number;
+  /**
+   * Single-turn persisted context window footprint (base prompt + history + saved reply tokens),
+   * distinct from cumulative multi-step billing `inputTokens` across agent tool loops.
+   */
+  contextTokens?: number;
   estimatedCostUsd?: number;
 }
 
@@ -989,6 +1114,29 @@ export interface ProposedMetadataDiff {
   selected?: boolean;
 }
 
+export type ControlledTagMatchKind = "canonical" | "synonym" | "new_candidate";
+
+export interface ProposedControlledTagItem {
+  /** Unique per-tag selectable ID (e.g. `${diffId}::tag::0`) enabling individual per-tag checkboxes */
+  id: string;
+  /** Final tag string to apply to the Zotero item */
+  tag: string;
+  /** Facet ID (or "__proposed__" / "__ungrouped__") for visual facet grouping */
+  facetId?: string;
+  /** Facet display label (e.g., "Method", "Domain", or "Proposed New Tags") */
+  facetLabel?: string;
+  /** Optional facet accent hex color */
+  facetColor?: string;
+  /** Color-coded taxonomy match kind */
+  matchKind: ControlledTagMatchKind;
+  /** Original alias/synonym mapped to `tag` when `matchKind === "synonym"` */
+  mappedFrom?: string;
+  /** 1-line evidence justification grounded in title/abstract/PDF */
+  evidence?: string;
+  /** Whether checked by default (canonical & synonym = true; new_candidate = false) */
+  selected: boolean;
+}
+
 export interface ProposedTagDiff {
   id: string;
   itemKey: string;
@@ -998,6 +1146,8 @@ export interface ProposedTagDiff {
   removeTags: string[];
   reason?: string;
   selected?: boolean;
+  /** Enriched controlled-vocabulary tag suggestions (FR-48.2): facet-grouped with per-tag checkboxes & evidence */
+  controlledTags?: ProposedControlledTagItem[];
 }
 
 export interface ProposedCollectionRef {
@@ -1387,6 +1537,10 @@ export type SkillCategory =
   | "research"
   | "custom";
 
+export type SkillOutputMode = "chat" | "note_insert" | "note_replace";
+
+export type SkillRibbonLayout = "scroll" | "wrap";
+
 export interface PrismSkill {
   id: string;
   name: string;
@@ -1398,6 +1552,22 @@ export interface PrismSkill {
   allowedTools?: string[];
   /** When true (e.g. `/quick`), suppresses tool declarations for fast direct answers. */
   disableTools?: boolean;
+  /** Curated hex accent color for Quick Skill Ribbon & badges (e.g. "#4F46E5") */
+  color?: string;
+  /** Explicit sort rank for Quick Skill Ribbon & Settings list (lower values appear first) */
+  position?: number;
+  /** Pin this skill to the persistent Quick Skill Ribbon above the composer (FR-47.1) */
+  pinnedToRibbon?: boolean;
+  /** Run in isolated single-turn mode omitting prior chat history (FR-47.2) */
+  isolated?: boolean;
+  /** Optional safe keyword list or bounded regex literal (`/pattern/i`) for transparent auto-triggering (FR-47.3) */
+  autoTrigger?: string;
+  /** Target output mode directive (`chat` default; `note_insert` / `note_replace` for note drafting) */
+  outputMode?: SkillOutputMode;
+  /** Enable Smart Context Fallback Cascade when invoked with no explicit text (FR-49.3) */
+  fallbackContext?: boolean;
+  /** Opt-in: allow Smart Context Fallback Cascade to fall back to OS clipboard text (FR-49.3) */
+  fallbackAllowClipboard?: boolean;
   enabled: boolean;
   source: "builtin" | "user";
   updatedAt: number;
@@ -1414,6 +1584,9 @@ export interface SlashCommandCandidate {
   toolName?: string;
   serverId?: string;
   serverName?: string;
+  color?: string;
+  isolated?: boolean;
+  autoTriggered?: boolean;
 }
 
 export interface AttachedSlashCommand {
@@ -1426,6 +1599,9 @@ export interface AttachedSlashCommand {
   toolName?: string;
   serverId?: string;
   serverName?: string;
+  color?: string;
+  isolated?: boolean;
+  autoTriggered?: boolean;
 }
 
 export interface EcosystemStateSnapshot {
@@ -2007,6 +2183,7 @@ export type ProviderErrorCode =
   | "bad_request"
   | "unsupported_modality"
   | "unsupported_reasoning"
+  | "unsupported_sampling"
   | "context_length"
   | "unknown";
 
@@ -2067,6 +2244,10 @@ export interface ChatNode {
   attachedMentions?: AttachedMentionContext[];
   /** Research skills (/skill) or external MCP tools explicitly requested by the user on this turn */
   attachedCommands?: AttachedSlashCommand[];
+  /** Marks a turn executed in isolated single-turn mode (prior chat turns omitted from prompt) */
+  isolated?: boolean;
+  /** Provenance indicator when Smart Context Fallback resolved context automatically (FR-49.3) */
+  contextSource?: ContextSourceProvenance;
   /** Whether the user starred/pinned this turn as a key finding (FR-23.3) */
   pinned?: boolean;
   /** Timestamp of the latest pin/unpin toggle on this turn (for conflict-free cross-device merge) */
@@ -2163,6 +2344,8 @@ export interface ReadingContextSnapshot {
   viewportPassage?: string | null;
   /** Official GitHub or Hugging Face code repository detected synchronously from paper metadata (Epic 34) */
   detectedCodeRepo?: DetectedCodeRepo | null;
+  /** Currently selected PDF annotation(s) inside Zotero PDF Reader (FR-49.2) */
+  selectedAnnotations?: SelectedAnnotationSnapshot[];
 }
 
 export const BRIDGE_CHANNEL = "prism-sidebar-bridge";
@@ -2212,8 +2395,11 @@ export interface ChatStreamRequest {
   scope: ChatScope;
   storeKey?: string;
   sessionId?: string;
+  userNodeId?: string;
   assistantNodeId?: string;
   reasoningEffort?: ReasoningEffort;
+  /** Optional per-turn sampling override (FR-50.1) */
+  sampling?: SamplingParameters;
   includeActivePaper: boolean;
   attachedQuotes: AttachedQuoteItem[];
   attachedMentions?: AttachedMentionContext[];
@@ -2221,6 +2407,8 @@ export interface ChatStreamRequest {
   /** Multi-turn user-uploaded and assistant-generated data files eligible for provider sandbox mounting (FR-14.1 & FR-14.3) */
   sandboxFiles?: SandboxMountCandidate[];
   activeSkillIds?: string[];
+  /** When true, omits prior conversation turns and executes against active context + current turn only */
+  isolated?: boolean;
   preferredToolNames?: string[];
   preferredMcpServerIds?: string[];
   messages: LlmChatMessage[];
@@ -2366,11 +2554,14 @@ export type HostToUiMessage =
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
       autoCompactThresholdPct?: number;
+      skillRibbonVisible?: boolean;
+      skillRibbonLayout?: SkillRibbonLayout;
       enableItemPaneBrief?: boolean;
       autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
+      excludeReferencesFromRag?: boolean;
       autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
       collectionMemory?: CollectionMemoryStore;
@@ -2379,6 +2570,7 @@ export type HostToUiMessage =
       zoteroLocale?: string;
       starterPrompts?: StarterPromptItem[];
       libraryActions?: LibraryContextActionsConfig;
+      tagTaxonomy?: TagTaxonomyConfig;
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
       agentApprovalPolicy?: AgentApprovalPolicyConfig;
@@ -2411,11 +2603,14 @@ export type HostToUiMessage =
       showCostEstimates: boolean;
       autoCompactEnabled?: boolean;
       autoCompactThresholdPct?: number;
+      skillRibbonVisible?: boolean;
+      skillRibbonLayout?: SkillRibbonLayout;
       enableItemPaneBrief?: boolean;
       autoGenerateBriefOnSelect?: boolean;
       sendWhileStreamingMode?: SendWhileStreamingMode;
       enableProviderNativeTools?: boolean;
       enablePromptCaching?: boolean;
+      excludeReferencesFromRag?: boolean;
       autoTaskRouting?: boolean;
       researchPersona?: ResearchPersonaConfig;
       collectionMemory?: CollectionMemoryStore;
@@ -2424,6 +2619,7 @@ export type HostToUiMessage =
       zoteroLocale?: string;
       starterPrompts?: StarterPromptItem[];
       libraryActions?: LibraryContextActionsConfig;
+      tagTaxonomy?: TagTaxonomyConfig;
       monthlySpendAlertUsd?: number;
       privacyGuard?: PrivacyGuardConfig;
       agentApprovalPolicy?: AgentApprovalPolicyConfig;
@@ -2448,6 +2644,11 @@ export type HostToUiMessage =
       channel: typeof BRIDGE_CHANNEL;
       type: "host:feedbackResult";
       result: FeedbackSubmitResult;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:diagnosticsReport";
+      report: DiagnosticsReportSnapshot;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2534,9 +2735,32 @@ export type HostToUiMessage =
       pageNumber: number | null;
       itemKey: string | null;
       attachmentKey: string | null;
+      sourceKind?: "reader" | "assistant" | "annotation";
+      annotationKey?: string;
+      annotationColor?: string;
+      annotationType?: string;
+      comment?: string;
       autoPrompt?: string;
       focusInput?: boolean;
       sendImmediately?: boolean;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:clipboardResult";
+      requestId?: string;
+      mode?: "attach" | "preview";
+      snapshot: ClipboardSnapshot;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:turnContextSource";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      userNodeId: string;
+      contextSource: ContextSourceProvenance;
+      clipboardRedacted?: boolean;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -2552,6 +2776,7 @@ export type HostToUiMessage =
       dataBase64: string;
       name: string;
       caption?: string;
+      annotationKey?: string;
       pdfCropRef?: {
         attachmentKey: string;
         pageIndex: number;
@@ -2671,6 +2896,11 @@ export type HostToUiMessage =
       type: "host:skillBackupResult";
       ok: boolean;
       message: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:runSkill";
+      skillId: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -3078,6 +3308,7 @@ export type HostToUiMessage =
       dataBase64?: string;
       name?: string;
       caption?: string;
+      annotationKey?: string;
       pdfCropRef?: {
         attachmentKey: string;
         pageIndex: number;
@@ -3723,6 +3954,87 @@ export type HostToUiMessage =
       collectionName?: string;
       savedCount?: number;
       message?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:tagTaxonomyUpdated";
+      config: TagTaxonomyConfig;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:libraryTagsHarvested";
+      ok: boolean;
+      libraryID?: number;
+      totalTags?: number;
+      totalApplications?: number;
+      tags?: HarvestedLibraryTag[];
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:tagHygieneReport";
+      ok: boolean;
+      report?: TagHygieneReport;
+      aiAssistMode?: "fast_llm" | "embedding";
+      aiAssistModel?: string;
+      aiSkippedProtectedCount?: number;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:tagHygieneActionResult";
+      ok: boolean;
+      action: "consolidate" | "prune_orphans" | "undo";
+      affectedItemCount?: number;
+      mergedTagCount?: number;
+      undoSnapshot?: TagHygieneUndoSnapshot;
+      message?: string;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:tagTaxonomyFileResult";
+      ok: boolean;
+      action: "import" | "export";
+      format?: TagTaxonomyExportFormat;
+      content?: string;
+      message?: string;
+      error?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:launchControlledAutoTag";
+      itemKeys: string[];
+      libraryID?: number;
+      sourceLabel?: string;
+      mentions?: MentionCandidate[];
+      userInstruction?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:controlledAutoTagProgress";
+      requestId: string;
+      nodeId: string;
+      phase: ControlledAutoTagProgressPhase;
+      completedItems?: number;
+      totalItems?: number;
+      detail?: string;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:controlledAutoTagResult";
+      requestId: string;
+      storeKey: string;
+      sessionId: string;
+      nodeId: string;
+      ok: boolean;
+      proposal?: ApprovalProposal;
+      markdownSummary?: string;
+      modelLabel?: string;
+      usage?: TokenUsage;
+      stats?: ControlledAutoTagRunStats;
+      error?: string;
+      privacyBlocked?: PrivacyBlockedEvent;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -6439,6 +6751,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
         type: "ui:openSettings";
         initialTab?: SettingsTabId;
         newProviderCategory?: ProviderCategory;
+        anchorId?: string;
       }
     | {
         type: "ui:openHistoryWindow";
@@ -6471,11 +6784,15 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setShowCostEstimates"; showCostEstimates: boolean }
     | { type: "ui:setAutoCompactEnabled"; enabled: boolean }
     | { type: "ui:setAutoCompactThresholdPct"; thresholdPct: number }
+    | { type: "ui:setSkillRibbonVisible"; visible: boolean }
+    | { type: "ui:setSkillRibbonLayout"; layout: SkillRibbonLayout }
     | { type: "ui:setEnableItemPaneBrief"; enabled: boolean }
     | { type: "ui:setAutoGenerateBriefOnSelect"; enabled: boolean }
     | { type: "ui:setSendWhileStreamingMode"; mode: SendWhileStreamingMode }
     | { type: "ui:setEnableProviderNativeTools"; enabled: boolean }
     | { type: "ui:setEnablePromptCaching"; enabled: boolean }
+    | { type: "ui:setExcludeReferencesFromRag"; enabled: boolean }
+    | { type: "ui:getDiagnosticsReport" }
     | { type: "ui:setAutoTaskRouting"; enabled: boolean }
     | { type: "ui:setResearchPersona"; persona: ResearchPersonaConfig }
     | { type: "ui:setUiLocale"; uiLocale: UiLocalePreference }
@@ -6496,6 +6813,8 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:pickSettingsBackupFile" }
     | { type: "ui:applySettingsBackup"; rawJson: string }
     | { type: "ui:searchMentions"; requestId: string; query: string }
+    | { type: "ui:readClipboard"; requestId?: string; mode?: "attach" | "preview" }
+    | { type: "ui:attachSelectedAnnotations" }
     | {
         type: "ui:resolveDroppedItems";
         rawData: string;
@@ -6599,8 +6918,11 @@ export type UiToHostMessage = UiBridgeEnvelope &
         userPrompt?: string;
       }
     | { type: "ui:saveSkill"; skill: PrismSkill }
+    | { type: "ui:saveAndRunSkill"; skill: PrismSkill }
     | { type: "ui:deleteSkill"; skillId: string }
     | { type: "ui:toggleSkill"; skillId: string; enabled: boolean }
+    | { type: "ui:toggleSkillPin"; skillId: string; pinned: boolean }
+    | { type: "ui:reorderSkills"; orderedSkillIds: string[] }
     | { type: "ui:importSkillMarkdown"; markdown: string }
     | { type: "ui:backupSkillsToNote" }
     | { type: "ui:restoreSkillsFromNote" }
@@ -7676,6 +7998,61 @@ export type UiToHostMessage = UiBridgeEnvelope &
         collectionKey: string;
         format: CollectionMemoryExportFormat;
       }
+    | {
+        type: "ui:saveTagTaxonomy";
+        config: TagTaxonomyConfig;
+      }
+    | {
+        type: "ui:harvestLibraryTags";
+        libraryID?: number;
+      }
+    | {
+        type: "ui:scanTagHygiene";
+        libraryID?: number;
+      }
+    | {
+        type: "ui:runTagHygieneAiSynonyms";
+        libraryID?: number;
+        mode?: "auto" | "fast_llm" | "embedding";
+      }
+    | {
+        type: "ui:applyTagConsolidation";
+        libraryID?: number;
+        merges: Array<{ sourceTags: string[]; targetTag: string }>;
+      }
+    | {
+        type: "ui:pruneOrphanTags";
+        libraryID?: number;
+        tags: string[];
+      }
+    | {
+        type: "ui:undoTagConsolidation";
+        snapshotId: string;
+      }
+    | {
+        type: "ui:exportTagTaxonomyFile";
+        format: TagTaxonomyExportFormat;
+        content: string;
+      }
+    | {
+        type: "ui:importTagTaxonomyFile";
+      }
+    | {
+        type: "ui:runControlledAutoTag";
+        requestId: string;
+        storeKey: string;
+        sessionId: string;
+        nodeId: string;
+        itemKeys?: string[];
+        libraryID?: number;
+        userInstruction?: string;
+        overrideProviderId?: string;
+        overrideModel?: string;
+      }
+    | {
+        type: "ui:cancelControlledAutoTag";
+        requestId: string;
+      }
   );
 
 // ============================================================================
@@ -7762,4 +8139,117 @@ export interface CollectionMemoryStore {
   globalEnabled: boolean;
   hubs: Record<string, CollectionMemoryHub>;
   updatedAt: number;
+}
+
+// ============================================================================
+// Epic 48 — Controlled-Vocabulary Taxonomy Auto-Tagger & Library Tag Governance
+// ============================================================================
+
+export type TagFacetSelectionMode = "single" | "multi";
+export type TagTaxonomyExportFormat = "json" | "yaml" | "markdown";
+
+export interface TagTaxonomyTagEntry {
+  /** Canonical tag stored in Zotero (e.g., "method/federated-learning" or "survey") */
+  tag: string;
+  /** Optional short definition helping both humans and LLMs disambiguate usage */
+  description?: string;
+  /** Optional aliases / synonyms that map deterministically to this canonical tag */
+  aliases?: string[];
+}
+
+export interface TagTaxonomyFacet {
+  id: string;
+  /** Facet display name (e.g., "Domain", "Method", "Dataset", "Modality", "Status") */
+  name: string;
+  /** Optional hierarchical namespace prefix (e.g., "method/", "domain/") */
+  prefix?: string;
+  /** Optional short description of the facet */
+  description?: string;
+  /** Selection policy: single-select vs. multi-select (up to maxSelections) */
+  selectionMode: TagFacetSelectionMode;
+  /** Max selections per paper when selectionMode === "multi" (1..10, default 3) */
+  maxSelections: number;
+  /** Optional accent color hex token */
+  color?: string;
+  /** Canonical tag entries belonging to this facet */
+  tags: TagTaxonomyTagEntry[];
+}
+
+export interface TagTaxonomyConfig {
+  /** Strict Mode: true = allow ONLY canonical taxonomy tags; false = flag new proposals as unchecked candidates */
+  strictMode: boolean;
+  /** Max total canonical/synonym tags suggested per paper across all facets (1..20, default 6) */
+  maxTagsPerPaper?: number;
+  /** Ordered facet groups */
+  facets: TagTaxonomyFacet[];
+  /** Optional global synonym aliases (alias -> canonical tag) */
+  globalAliases?: Record<string, string>;
+  updatedAt?: number;
+}
+
+export interface HarvestedLibraryTag {
+  name: string;
+  count: number;
+}
+
+export type TagHygieneMergeReason =
+  | "case_punctuation"
+  | "singular_plural"
+  | "taxonomy_alias"
+  | "ai_semantic";
+
+export interface TagHygieneMergeSuggestion {
+  id: string;
+  reason: TagHygieneMergeReason;
+  /** Source library tags that would be renamed/merged into `targetTag` */
+  sourceTags: HarvestedLibraryTag[];
+  /** Proposed canonical target tag */
+  targetTag: string;
+  /** Estimated number of distinct paper-tag updates */
+  affectedItemEstimate: number;
+  /** Confidence 0..1 */
+  confidence: number;
+  /** Human-readable rationale */
+  rationale: string;
+  /** Selected by default in Hygiene review UI */
+  selected?: boolean;
+}
+
+export interface TagHygieneReport {
+  libraryID: number;
+  scannedAt: number;
+  totalTags: number;
+  totalApplications: number;
+  taxonomyTagCount: number;
+  taxonomyCoveragePct: number;
+  mergeSuggestions: TagHygieneMergeSuggestion[];
+  orphanTags: Array<{ name: string; count: number; inTaxonomy: boolean }>;
+  unmappedTags: HarvestedLibraryTag[];
+}
+
+export interface TagHygieneUndoSnapshot {
+  snapshotId: string;
+  libraryID: number;
+  appliedAt: number;
+  description: string;
+  affectedItemCount: number;
+  mergedTagCount: number;
+}
+
+export type ControlledAutoTagProgressPhase =
+  | "preparing"
+  | "extracting"
+  | "classifying"
+  | "validating"
+  | "staging";
+
+export interface ControlledAutoTagRunStats {
+  totalPapers: number;
+  taggedPapers: number;
+  canonicalCount: number;
+  synonymCount: number;
+  newCandidateCount: number;
+  droppedStrictCount: number;
+  skippedProtectedCount: number;
+  usedFallbackLibraryVocabulary: boolean;
 }

@@ -81,6 +81,7 @@ import {
   createTranslator,
   getReasoningEffortHint,
   getReasoningEffortLabel,
+  getLocalizedSkillDisplay,
   resolveUiLocale,
   sanitizeUiLocalePreference,
   type UiLocalePreference,
@@ -99,6 +100,10 @@ import {
   resolveActivePersonaForContext,
   summarizeActivePersonaTooltip,
 } from "../core/persona";
+import {
+  buildAttachedClipboardMention,
+  scrubClipboardText,
+} from "../core/contextFallback";
 import { shouldAutoLaunchWelcome, type TourOverlayPhase } from "../core/onboardingTour";
 import {
   inferPinnedModelBadge,
@@ -157,6 +162,7 @@ import {
   type ChatSyncStatus,
   type CitationAnchor,
   type ContentPart,
+  type ControlledAutoTagProgressPhase,
   type GeneratedFileOutput,
   type GeneratedImageOutput,
   type ContradictionDraftKind,
@@ -208,6 +214,7 @@ import {
   type PaperTriageProgress,
   type PinnedModelBadge,
   type PinnedModelRoute,
+  type PrismSkill,
   type PrivacyBlockedEvent,
   type ProviderCategory,
   type ProviderProfileSummary,
@@ -217,12 +224,16 @@ import {
   type CollectionMemoryDraftInput,
   type CollectionMemoryExportFormat,
   type CollectionMemoryStore,
+  type DiagnosticsReportSnapshot,
   type ResearchPersonaConfig,
+  type SamplingParameters,
+  type SamplingPresetId,
   type SendWhileStreamingMode,
   type SettingsTabId,
   type SideQuestionExchangeTurn,
   type SideQuestionMode,
   type SideQuestionPrivacyBlocked,
+  type SkillRibbonLayout,
   type SlashCommandCandidate,
   type SpendDashboardSnapshot,
   type StarterPromptItem,
@@ -286,7 +297,15 @@ import { ChatSearchDrawer } from "./components/ChatSearchDrawer";
 import { ChatTurnNavigator } from "./components/ChatTurnNavigator";
 import { CodeRepoPanel } from "./components/CodeRepoPanel";
 import { CollectionMemoryDrawer } from "./components/CollectionMemoryDrawer";
+import {
+  checkSamplingBypassedByReasoning,
+  SAMPLING_PRESET_TEMPERATURES,
+  samplingParametersToPresetId,
+  samplingPresetToParameters,
+} from "../core/sampling";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
+import { ComposerTuningPopover } from "./components/ComposerTuningPopover";
+import { DiagnosticsReportModal } from "./components/DiagnosticsReportModal";
 import {
   DeepResearchModal,
   type DeepResearchCollectionOption,
@@ -309,6 +328,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
+  ClipboardIcon,
   CloseIcon,
   CloudCheckIcon,
   CommandIcon,
@@ -317,6 +337,7 @@ import {
   EditIcon,
   ExternalWindowIcon,
   FieldPulseIcon,
+  FileTextIcon,
   GlobeIcon,
   HighlighterIcon,
   HistoryIcon,
@@ -354,7 +375,13 @@ import {
   type DraftMediaAttachment,
   type DropZoteroPayload,
 } from "./components/MarkdownComposer";
+import {
+  formatSkillCategoryBadge,
+  matchAutoTriggerSkills,
+} from "../core/skills";
 import { MessageBubble } from "./components/MessageBubble";
+import { QuickSkillRibbon } from "./components/QuickSkillRibbon";
+import { SkillEditorModal } from "./components/SkillEditorModal";
 import { WelcomeTourOverlay } from "./components/WelcomeTourOverlay";
 import { I18nProvider } from "./i18nContext";
 
@@ -471,6 +498,10 @@ export function App(): JSX.Element {
   const [autoCompactThresholdPct, setAutoCompactThresholdPct] = useState<number>(
     DEFAULT_AUTO_COMPACT_THRESHOLD_PCT,
   );
+  const [skillRibbonVisible, setSkillRibbonVisible] = useState<boolean>(true);
+  const [skillRibbonLayout, setSkillRibbonLayout] = useState<SkillRibbonLayout>("scroll");
+  const [editingRibbonSkill, setEditingRibbonSkill] = useState<PrismSkill | null>(null);
+  const [pendingRunSkillId, setPendingRunSkillId] = useState<string | null>(null);
   const [sendWhileStreamingMode, setSendWhileStreamingMode] = useState<SendWhileStreamingMode>(
     DEFAULT_SEND_WHILE_STREAMING_MODE,
   );
@@ -524,6 +555,15 @@ export function App(): JSX.Element {
   const [showProviderMenu, setShowProviderMenu] = useState(false);
   const [showEffortMenu, setShowEffortMenu] = useState(false);
   const [showSendModeMenu, setShowSendModeMenu] = useState(false);
+  const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [showTuningMenu, setShowTuningMenu] = useState(false);
+  const [samplingPreset, setSamplingPreset] = useState<SamplingPresetId>("default");
+  const [singleTurnIsolated, setSingleTurnIsolated] = useState(false);
+  const [diagnosticsReport, setDiagnosticsReport] = useState<DiagnosticsReportSnapshot | null>(
+    null,
+  );
+  const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [showStudiosMenu, setShowStudiosMenu] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showWebAiMenu, setShowWebAiMenu] = useState(false);
@@ -839,6 +879,34 @@ export function App(): JSX.Element {
     targetStoreKey: string;
     mentions?: AttachedMentionContext[];
   } | null>(null);
+  const [controlledAutoTagProgressByNode, setControlledAutoTagProgressByNode] = useState<
+    Record<
+      string,
+      {
+        requestId: string;
+        phase: ControlledAutoTagProgressPhase;
+        completedItems?: number;
+        totalItems?: number;
+        detail?: string;
+      }
+    >
+  >({});
+  const [pendingControlledAutoTagLaunch, setPendingControlledAutoTagLaunch] = useState<{
+    itemKeys: string[];
+    libraryID?: number;
+    sourceLabel?: string;
+    mentions?: AttachedMentionContext[];
+    userInstruction?: string;
+  } | null>(null);
+  const controlledAutoTagRetryRef = useRef<{
+    requestId: string;
+    storeKey: string;
+    sessionId: string;
+    nodeId: string;
+    itemKeys?: string[];
+    libraryID?: number;
+    userInstruction?: string;
+  } | null>(null);
   const [deepResearchModalOpen, setDeepResearchModalOpen] = useState(false);
   const [deepResearchPreset, setDeepResearchPreset] = useState<DeepResearchLauncherPreset | null>(
     null,
@@ -1030,7 +1098,13 @@ export function App(): JSX.Element {
   const [attachedSelections, setAttachedSelections] = useState<AttachedContextItem[]>([]);
   const [attachedMentions, setAttachedMentions] = useState<AttachedMentionContext[]>([]);
   const [activeSlashCommands, setActiveSlashCommands] = useState<SlashCommandCandidate[]>([]);
+  const activeSlashCommandsRef = useRef<SlashCommandCandidate[]>([]);
+  activeSlashCommandsRef.current = activeSlashCommands;
+  const dismissedAutoSkillIdsRef = useRef<Set<string>>(new Set());
+  const autoTriggerTimerRef = useRef<number | null>(null);
   const [ecosystemState, setEcosystemState] = useState<EcosystemStateSnapshot | null>(null);
+  const ecosystemSkillsRef = useRef<PrismSkill[]>([]);
+  ecosystemSkillsRef.current = ecosystemState?.skills ?? [];
   const [mentionResults, setMentionResults] = useState<MentionCandidate[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const mentionRequestIdRef = useRef<string | null>(null);
@@ -1133,8 +1207,17 @@ export function App(): JSX.Element {
     afterNodeId: string | null;
     tokensBefore: number;
     isAuto?: boolean;
+    pendingSend?: {
+      item: QueuedChatMessage;
+      totalContextBeforeSend: number;
+    };
   } | null>(null);
   const lastAutoCompactLeafRef = useRef<string | null>(null);
+  const effectiveMaxContextRef = useRef<number>(128_000);
+  const commitAndDispatchQueuedMessageRef = useRef<
+    ((item: QueuedChatMessage, options?: { abortActiveStream?: boolean; skipAutoCompact?: boolean }) => boolean) | null
+  >(null);
+  const restorePendingSendRef = useRef<((item: QueuedChatMessage) => void) | null>(null);
 
   const composerFocusRef = useRef<ComposerFocusHandle | null>(null);
   const contextItemKeyRef = useRef<string | undefined>(context.itemKey);
@@ -1204,6 +1287,7 @@ export function App(): JSX.Element {
   const webAiWrapRef = useRef<HTMLDivElement>(null);
   const outlineWrapRef = useRef<HTMLDivElement>(null);
   const sendModeWrapRef = useRef<HTMLDivElement>(null);
+  const attachMenuWrapRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = streamingRequestId !== null;
   const isStreamingRef = useRef<boolean>(isStreaming);
@@ -1613,6 +1697,9 @@ export function App(): JSX.Element {
         requestId: active.requestId,
       });
       compactTargetRef.current = null;
+      if (active.pendingSend) {
+        restorePendingSendRef.current?.(active.pendingSend.item);
+      }
     }
     setCompactingRequestId(null);
   }, []);
@@ -1722,6 +1809,10 @@ export function App(): JSX.Element {
           if (typeof data.autoCompactThresholdPct === "number") {
             setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
           }
+          setSkillRibbonVisible(data.skillRibbonVisible !== false);
+          if (data.skillRibbonLayout === "wrap" || data.skillRibbonLayout === "scroll") {
+            setSkillRibbonLayout(data.skillRibbonLayout);
+          }
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
           }
@@ -1791,6 +1882,12 @@ export function App(): JSX.Element {
           }
           if (typeof data.autoCompactThresholdPct === "number") {
             setAutoCompactThresholdPct(clampAutoCompactThresholdPct(data.autoCompactThresholdPct));
+          }
+          if (typeof data.skillRibbonVisible === "boolean") {
+            setSkillRibbonVisible(data.skillRibbonVisible);
+          }
+          if (data.skillRibbonLayout === "wrap" || data.skillRibbonLayout === "scroll") {
+            setSkillRibbonLayout(data.skillRibbonLayout);
           }
           if (data.sendWhileStreamingMode !== undefined) {
             setSendWhileStreamingMode(sanitizeSendWhileStreamingMode(data.sendWhileStreamingMode));
@@ -2256,10 +2353,25 @@ export function App(): JSX.Element {
           setCompactingRequestId(null);
 
           if (data.aborted) {
+            if (target.pendingSend) {
+              restorePendingSendRef.current?.(target.pendingSend.item);
+            }
             break;
           }
           if (!data.ok || !data.summary) {
-            setCompactError(data.error ?? tr("sidebar.noticeCompactFailed"));
+            const errText = data.error ?? tr("sidebar.noticeCompactFailed");
+            setCompactError(errText);
+            if (target.pendingSend) {
+              if (target.pendingSend.totalContextBeforeSend < effectiveMaxContextRef.current) {
+                showTransientNotice("err", errText);
+                commitAndDispatchQueuedMessageRef.current?.(target.pendingSend.item, {
+                  abortActiveStream: false,
+                  skipAutoCompact: true,
+                });
+              } else {
+                restorePendingSendRef.current?.(target.pendingSend.item);
+              }
+            }
             break;
           }
 
@@ -2268,30 +2380,32 @@ export function App(): JSX.Element {
             typeof data.tokensAfter === "number" && data.tokensAfter > 0
               ? data.tokensAfter
               : estimateTokens(data.summary);
-          setChatStore((prev) => {
-            if (prev.paperItemKey !== target.storeKey) return prev;
-            const sess = prev.sessions[target.sessionId];
-            if (!sess) return prev;
-            const { session: nextSess } = appendCompactionCheckpoint(
-              sess,
-              target.afterNodeId,
-              data.summary ?? "",
-              {
-                tokensBefore: target.tokensBefore,
-                tokensAfter,
-                model: data.model,
-                method: data.method,
-                opaqueCompactionPayload: data.opaqueCompactionPayload,
-              },
-            );
-            const nextStore: PaperChatStore = {
-              ...prev,
-              updatedAt: Date.now(),
-              sessions: { ...prev.sessions, [target.sessionId]: nextSess },
-            };
-            persistStore(nextStore, false);
-            return nextStore;
-          });
+          const curStore = storeRef.current;
+          if (curStore.paperItemKey === target.storeKey) {
+            const sess = curStore.sessions[target.sessionId];
+            if (sess) {
+              const { session: nextSess } = appendCompactionCheckpoint(
+                sess,
+                target.afterNodeId,
+                data.summary ?? "",
+                {
+                  tokensBefore: target.tokensBefore,
+                  tokensAfter,
+                  model: data.model,
+                  method: data.method,
+                  opaqueCompactionPayload: data.opaqueCompactionPayload,
+                },
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: Date.now(),
+                sessions: { ...curStore.sessions, [target.sessionId]: nextSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, false);
+            }
+          }
           {
             const methodLabel =
               data.method === "native-openai"
@@ -2303,6 +2417,12 @@ export function App(): JSX.Element {
               "info",
               `${target.isAuto ? "Auto-compacted" : "Compacted"} conversation ${methodLabel}.`,
             );
+          }
+          if (target.pendingSend) {
+            commitAndDispatchQueuedMessageRef.current?.(target.pendingSend.item, {
+              abortActiveStream: false,
+              skipAutoCompact: true,
+            });
           }
           break;
         }
@@ -2335,15 +2455,25 @@ export function App(): JSX.Element {
           const selectionItem: AttachedContextItem = {
             id: createUuid(),
             kind: "selection",
+            key: data.itemKey ?? undefined,
             label: `${snippetLabel}${pageSuffix}`,
             detail: text,
             text,
             pageNumber: data.pageNumber ?? undefined,
+            ...(data.sourceKind ? { sourceKind: data.sourceKind } : {}),
+            ...(data.annotationKey ? { annotationKey: data.annotationKey } : {}),
+            ...(data.annotationColor ? { annotationColor: data.annotationColor } : {}),
+            ...(data.annotationType ? { annotationType: data.annotationType } : {}),
+            ...(data.comment ? { comment: data.comment } : {}),
             estimatedTokens: estimateTokens(text),
             removable: true,
           };
           setAttachedSelections((prev) => {
-            if (isDuplicateSelection(prev, { text, pageNumber: data.pageNumber ?? undefined })) {
+            if (
+              (data.annotationKey &&
+                prev.some((existing) => existing.annotationKey === data.annotationKey)) ||
+              isDuplicateSelection(prev, { text, pageNumber: data.pageNumber ?? undefined })
+            ) {
               return prev;
             }
             return [...prev, selectionItem];
@@ -2357,6 +2487,90 @@ export function App(): JSX.Element {
             if (data.focusInput !== false) {
               setTimeout(() => composerFocusRef.current?.focus(), 40);
             }
+          }
+          break;
+        }
+        case "host:diagnosticsReport": {
+          setDiagnosticsReport(data.report);
+          setDiagnosticsLoading(false);
+          break;
+        }
+        case "host:clipboardResult": {
+          if (data.mode === "preview") break;
+          const snap = data.snapshot;
+          let attachedAny = false;
+          if (snap.hasText && snap.text) {
+            const scrubbed = scrubClipboardText(snap.text);
+            const anyRedacted = Boolean(snap.secretsRedacted || scrubbed.secretsRedacted);
+            const count = snap.redactedCount ?? scrubbed.redactedCount ?? (anyRedacted ? 1 : 0);
+            const mention = buildAttachedClipboardMention({
+              label: tr("clipboard.mentionLabel"),
+              scrubbed: {
+                ...scrubbed,
+                secretsRedacted: anyRedacted,
+                redactedCount: count,
+              },
+              redactedSuffix: tr("clipboard.redactedBadge"),
+            });
+            setSidebarMode("chat");
+            setAttachedMentions((prev) => [
+              ...prev.filter((m) => m.id !== mention.id),
+              mention,
+            ]);
+            attachedAny = true;
+            if (anyRedacted) {
+              showTransientNotice(
+                "info",
+                tr("clipboard.redactedWarning", { count: Math.max(1, count) }),
+              );
+            }
+          }
+          if (snap.hasImage && snap.image) {
+            const img = snap.image;
+            const att: DraftMediaAttachment = {
+              id: `clip-img-${createUuid().slice(0, 10)}`,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+              dataUrl: `data:${img.mimeType};base64,${img.dataBase64}`,
+              name: img.name || "clipboard-image.png",
+              byteSize: img.byteSize,
+            };
+            setSidebarMode("chat");
+            setDraftImages((prev) => {
+              const unique = deduplicateMediaAttachments(prev, [att]);
+              return unique.length > 0 ? [...prev, ...unique] : prev;
+            });
+            attachedAny = true;
+          }
+          if (!attachedAny) {
+            showTransientNotice("info", tr("clipboard.emptyNotice"));
+          } else {
+            setTimeout(() => composerFocusRef.current?.focus(), 40);
+          }
+          break;
+        }
+        case "host:turnContextSource": {
+          if (data.storeKey !== storeRef.current.paperItemKey) break;
+          const sess = storeRef.current.sessions[data.sessionId];
+          if (!sess || !sess.nodes[data.userNodeId]) break;
+          const nextSess = updateNode(
+            sess,
+            data.userNodeId,
+            (n) => ({
+              ...n,
+              contextSource: data.contextSource,
+              updatedAt: Date.now(),
+            }),
+            false,
+          );
+          const nextStore: PaperChatStore = {
+            ...storeRef.current,
+            sessions: { ...storeRef.current.sessions, [data.sessionId]: nextSess },
+          };
+          setChatStore(nextStore);
+          persistStore(nextStore, false, [], { localOnly: true });
+          if (data.clipboardRedacted) {
+            showTransientNotice("info", tr("clipboard.redactedWarning", { count: 1 }));
           }
           break;
         }
@@ -2379,6 +2593,7 @@ export function App(): JSX.Element {
             dataUrl: `data:${data.mimeType};base64,${data.dataBase64}`,
             name: data.caption || data.name || "PDF Figure",
             byteSize: Math.round((data.dataBase64.length * 3) / 4),
+            ...(data.annotationKey ? { annotationKey: data.annotationKey } : {}),
             pdfCropRef: data.pdfCropRef,
           };
           setDraftImages((prev) => {
@@ -2772,6 +2987,16 @@ export function App(): JSX.Element {
             totalSelected: data.totalSelected,
             cappedAt: data.cappedAt,
           });
+          break;
+        }
+        case "host:runSkill": {
+          setSidebarMode("chat");
+          setShowHistory(false);
+          setShowChatSearch(false);
+          setShowAnnotations(false);
+          setShowExportMenu(false);
+          setShowSendModeMenu(false);
+          setPendingRunSkillId(data.skillId);
           break;
         }
         case "host:runContradictionRadarPreset": {
@@ -3477,6 +3702,82 @@ export function App(): JSX.Element {
             targetStoreKey: data.targetStoreKey || WORKSPACE_STORE_KEY,
             mentions: data.mentions,
           });
+          break;
+        }
+        case "host:launchControlledAutoTag": {
+          setSidebarMode("chat");
+          setPendingControlledAutoTagLaunch({
+            itemKeys: data.itemKeys ?? [],
+            libraryID: data.libraryID,
+            sourceLabel: data.sourceLabel,
+            mentions: data.mentions,
+            userInstruction: data.userInstruction,
+          });
+          break;
+        }
+        case "host:controlledAutoTagProgress": {
+          setControlledAutoTagProgressByNode((prev) => ({
+            ...prev,
+            [data.nodeId]: {
+              requestId: data.requestId,
+              phase: data.phase,
+              completedItems: data.completedItems,
+              totalItems: data.totalItems,
+              detail: data.detail,
+            },
+          }));
+          break;
+        }
+        case "host:controlledAutoTagResult": {
+          setControlledAutoTagProgressByNode((prev) => {
+            if (!prev[data.nodeId]) return prev;
+            const next = { ...prev };
+            delete next[data.nodeId];
+            return next;
+          });
+          if (data.privacyBlocked) {
+            setPrivacyBlocked(data.privacyBlocked);
+          }
+          if (storeRef.current.paperItemKey === data.storeKey) {
+            const curStore = storeRef.current;
+            const sess = curStore.sessions[data.sessionId];
+            if (sess?.nodes[data.nodeId]) {
+              const now = Date.now();
+              const patchedSess = updateNode(
+                sess,
+                data.nodeId,
+                (n) =>
+                  data.ok
+                    ? {
+                        ...n,
+                        parts: data.markdownSummary
+                          ? [{ type: "markdown" as const, text: data.markdownSummary }]
+                          : n.parts,
+                        proposals: data.proposal ? [data.proposal] : n.proposals,
+                        model: data.modelLabel ?? n.model,
+                        usage: data.usage ?? n.usage,
+                        error: undefined,
+                        updatedAt: now,
+                      }
+                    : {
+                        ...n,
+                        error: data.privacyBlocked
+                          ? undefined
+                          : data.error || trRef.current("tagTaxonomy.controlledTagFailed"),
+                        updatedAt: now,
+                      },
+                true,
+              );
+              const nextStore: PaperChatStore = {
+                ...curStore,
+                updatedAt: now,
+                sessions: { ...curStore.sessions, [data.sessionId]: patchedSess },
+              };
+              storeRef.current = nextStore;
+              setChatStore(nextStore);
+              persistStore(nextStore, true);
+            }
+          }
           break;
         }
         case "host:readingPathProgress": {
@@ -5062,6 +5363,7 @@ export function App(): JSX.Element {
         !showProviderMenu &&
         !showEffortMenu &&
         !showSendModeMenu &&
+        !showAttachMenu &&
         !showCommandPalette &&
         !sideQuestionState &&
         !pendingDeleteSession &&
@@ -5113,6 +5415,7 @@ export function App(): JSX.Element {
     showProviderMenu,
     showEffortMenu,
     showSendModeMenu,
+    showAttachMenu,
     showCommandPalette,
     sideQuestionState,
     pendingDeleteSession,
@@ -5527,6 +5830,7 @@ export function App(): JSX.Element {
     : maxContextTokens >= 2048
       ? maxContextTokens
       : 128_000;
+  effectiveMaxContextRef.current = effectiveMaxContext;
 
   const implicitPaperTokens = useMemo(() => {
     if (!includeActivePaper || !context.title) return 0;
@@ -5543,6 +5847,7 @@ export function App(): JSX.Element {
       key: m.key,
       label: m.label.length > 26 ? `${m.label.slice(0, 26).trimEnd()}…` : m.label,
       detail: m.subtitle ? `${m.label} — ${m.subtitle}` : m.label,
+      ...(m.secretsRedacted ? { secretsRedacted: true } : {}),
       estimatedTokens: m.estimatedTokens,
       removable: true,
     }));
@@ -5603,17 +5908,67 @@ export function App(): JSX.Element {
     });
   }, []);
 
-  const handleSelectMention = useCallback((candidate: MentionCandidate) => {
-    setAttachedMentions((prev) =>
-      prev.some((m) => m.id === candidate.id) ? prev : [...prev, candidate],
-    );
+  const handleAttachClipboard = useCallback(() => {
+    setShowAttachMenu(false);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:readClipboard",
+      requestId: createUuid(),
+      mode: "attach",
+    });
   }, []);
+
+  const handleAttachSelectedAnnotations = useCallback(() => {
+    setShowAttachMenu(false);
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:attachSelectedAnnotations",
+    });
+  }, []);
+
+  const unattachedSelectedAnnotations = useMemo(() => {
+    const raw = context.selectedAnnotations ?? [];
+    if (raw.length === 0) return [];
+    const attachedKeys = new Set([
+      ...attachedSelections.map((s) => s.annotationKey),
+      ...draftImages.map((img) => img.annotationKey),
+    ].filter((k): k is string => Boolean(k)));
+    return raw.filter((ann) => !attachedKeys.has(ann.annotationKey));
+  }, [context.selectedAnnotations, attachedSelections, draftImages]);
+
+  const selectedAnnotationsTooltip = useMemo(() => {
+    if (unattachedSelectedAnnotations.length === 0) return undefined;
+    const first = unattachedSelectedAnnotations[0]!;
+    const snippet = (first.text || first.comment || "").replace(/\s+/g, " ").trim();
+    const pagePart = first.pageNumber ? `[p. ${first.pageNumber}] ` : "";
+    const trimmed = snippet.length > 90 ? `${snippet.slice(0, 90).trimEnd()}…` : snippet;
+    return trimmed
+      ? `${pagePart}${trimmed}`
+      : tr("contextBridge.selectedAnnotationsTooltip", {
+          count: unattachedSelectedAnnotations.length,
+        });
+  }, [unattachedSelectedAnnotations, tr]);
+
+  const handleSelectMention = useCallback(
+    (candidate: MentionCandidate) => {
+      if (candidate.kind === "clipboard") {
+        handleAttachClipboard();
+        return;
+      }
+      setAttachedMentions((prev) =>
+        prev.some((m) => m.id === candidate.id) ? prev : [...prev, candidate],
+      );
+    },
+    [handleAttachClipboard],
+  );
 
   const handleSelectSlashCommand = useCallback((cmd: SlashCommandCandidate) => {
     if (cmd.kind !== "skill" && cmd.kind !== "mcp" && cmd.kind !== "tool") return;
-    setActiveSlashCommands((prev) =>
-      prev.some((c) => c.id === cmd.id) ? prev : [...prev, cmd],
-    );
+    setActiveSlashCommands((prev) => {
+      const base =
+        cmd.kind === "skill" ? prev.filter((c) => !c.autoTriggered) : prev;
+      return base.some((c) => c.id === cmd.id) ? base : [...base, { ...cmd, autoTriggered: false }];
+    });
   }, []);
 
   const handleSaveImageToNote = useCallback(
@@ -5964,6 +6319,7 @@ export function App(): JSX.Element {
     (preset?: {
       initialTab?: SettingsTabId;
       newProviderCategory?: ProviderCategory;
+      anchorId?: string;
     }) => {
       setShowProviderMenu(false);
       setShowEffortMenu(false);
@@ -5977,6 +6333,7 @@ export function App(): JSX.Element {
         type: "ui:openSettings",
         initialTab: preset?.initialTab,
         newProviderCategory: preset?.newProviderCategory,
+        anchorId: preset?.anchorId,
       });
     },
     [],
@@ -6598,7 +6955,8 @@ export function App(): JSX.Element {
       !showExportMenu &&
       !showWebAiMenu &&
       !showOutlinePopover &&
-      !showSendModeMenu
+      !showSendModeMenu &&
+      !showAttachMenu
     ) {
       return;
     }
@@ -6649,6 +7007,9 @@ export function App(): JSX.Element {
       if (showSendModeMenu && !sendModeWrapRef.current?.contains(target)) {
         setShowSendModeMenu(false);
       }
+      if (showAttachMenu && !attachMenuWrapRef.current?.contains(target)) {
+        setShowAttachMenu(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || pendingDeleteSession) return;
@@ -6678,6 +7039,9 @@ export function App(): JSX.Element {
       if (showSendModeMenu) {
         setShowSendModeMenu(false);
       }
+      if (showAttachMenu) {
+        setShowAttachMenu(false);
+      }
     };
     document.addEventListener("mousedown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
@@ -6694,6 +7058,7 @@ export function App(): JSX.Element {
     showWebAiMenu,
     showOutlinePopover,
     showSendModeMenu,
+    showAttachMenu,
     pendingDeleteSession,
     renamingSessionId,
   ]);
@@ -6857,6 +7222,10 @@ export function App(): JSX.Element {
         provider?: string;
         model?: string;
       }>,
+      turnOptions?: {
+        isolated?: boolean;
+        sampling?: SamplingParameters;
+      },
     ) => {
       if (!activeProvider) {
         openSettingsWindow();
@@ -6891,6 +7260,16 @@ export function App(): JSX.Element {
       const activeSkillIds = (slashSnapshot ?? [])
         .filter((c) => c.kind === "skill" && c.skillId)
         .map((c) => c.skillId!);
+      const promptLastUserNode = [...promptPath].reverse().find((n) => n.role === "user");
+      const isIsolatedTurn =
+        turnOptions?.isolated === true ||
+        promptLastUserNode?.isolated === true ||
+        (slashSnapshot ?? []).some((c) => c.isolated === true) ||
+        activeSkillIds.some((id) =>
+          ecosystemSkillsRef.current.some((s) => s.id === id && s.isolated === true),
+        );
+      const effectiveTurnSampling =
+        turnOptions?.sampling ?? samplingPresetToParameters(samplingPreset);
       const preferredToolNames = (slashSnapshot ?? [])
         .filter((c) => (c.kind === "mcp" || c.kind === "tool") && c.toolName)
         .map((c) => c.toolName!);
@@ -6906,11 +7285,15 @@ export function App(): JSX.Element {
         ...mediaDataUrlsRef.current,
         ...(extraMediaDataUrls ?? {}),
       };
+      const effectivePromptPath =
+        isIsolatedTurn && promptLastUserNode ? [promptLastUserNode] : promptPath;
       const sandboxFiles = collectBranchSandboxFiles(
-        promptPath,
+        effectivePromptPath,
         mergedMediaDataUrls,
         filesSnapshot,
       );
+
+      const userNodeId = promptLastUserNode?.id;
 
       const chatRequest: ChatStreamRequest = {
         requestId,
@@ -6918,8 +7301,10 @@ export function App(): JSX.Element {
         scope,
         storeKey: storeAfterInsert.paperItemKey,
         sessionId,
+        userNodeId,
         assistantNodeId,
         reasoningEffort: activeReasoningEffort,
+        ...(effectiveTurnSampling ? { sampling: effectiveTurnSampling } : {}),
         includeActivePaper,
         attachedQuotes: quotesSnapshot,
         attachedMentions:
@@ -6927,10 +7312,13 @@ export function App(): JSX.Element {
         attachedFiles: filesSnapshot && filesSnapshot.length > 0 ? filesSnapshot : undefined,
         sandboxFiles: sandboxFiles.length > 0 ? sandboxFiles : undefined,
         activeSkillIds: activeSkillIds.length > 0 ? activeSkillIds : undefined,
+        ...(isIsolatedTurn ? { isolated: true } : {}),
         preferredToolNames: preferredToolNames.length > 0 ? preferredToolNames : undefined,
         preferredMcpServerIds:
           preferredMcpServerIds.length > 0 ? preferredMcpServerIds : undefined,
-        messages: buildLlmHistoryFromPath(promptPath, mediaResolver, { allowOpaqueCompaction }),
+        messages: buildLlmHistoryFromPath(effectivePromptPath, mediaResolver, {
+          allowOpaqueCompaction,
+        }),
       };
 
       lastDispatchedChatRef.current = {
@@ -6952,6 +7340,7 @@ export function App(): JSX.Element {
       includeActivePaper,
       openSettingsWindow,
       persistStore,
+      samplingPreset,
       scope,
     ],
   );
@@ -7013,6 +7402,11 @@ export function App(): JSX.Element {
 
   const clearComposerDraft = useCallback(() => {
     promptRecallIndexRef.current = -1;
+    dismissedAutoSkillIdsRef.current.clear();
+    if (autoTriggerTimerRef.current !== null) {
+      window.clearTimeout(autoTriggerTimerRef.current);
+      autoTriggerTimerRef.current = null;
+    }
     setComposerText("");
     setDraftImages([]);
     setDraftFiles([]);
@@ -7046,6 +7440,10 @@ export function App(): JSX.Element {
           itemKey: item.sourceKind === "assistant" ? undefined : item.key,
           ...(item.sourceNodeId ? { sourceNodeId: item.sourceNodeId } : {}),
           ...(item.sourceKind ? { sourceKind: item.sourceKind } : {}),
+          ...(item.annotationKey ? { annotationKey: item.annotationKey } : {}),
+          ...(item.annotationColor ? { annotationColor: item.annotationColor } : {}),
+          ...(item.annotationType ? { annotationType: item.annotationType } : {}),
+          ...(item.comment ? { comment: item.comment } : {}),
         }));
     const mentionsSnapshot =
       overrides?.mentions ?? (overrideText !== undefined ? [] : attachedMentions);
@@ -7063,6 +7461,9 @@ export function App(): JSX.Element {
         toolName: c.toolName,
         serverId: c.serverId,
         serverName: c.serverName,
+        ...(c.color ? { color: c.color } : {}),
+        ...(c.isolated ? { isolated: true } : {}),
+        ...(c.autoTriggered ? { autoTriggered: true } : {}),
       });
     }
     if (rawText && ecosystemState?.slashCommands?.length) {
@@ -7088,6 +7489,8 @@ export function App(): JSX.Element {
                 toolName: cand.toolName,
                 serverId: cand.serverId,
                 serverName: cand.serverName,
+                ...(cand.color ? { color: cand.color } : {}),
+                ...(cand.isolated ? { isolated: true } : {}),
               });
             }
           }
@@ -7095,13 +7498,15 @@ export function App(): JSX.Element {
       }
     }
     const commandsSnapshot = Array.from(slashMap.values());
+    const hasClipboardMention = mentionsSnapshot.some((m) => m.kind === "clipboard");
 
     if (
       !rawText &&
       imagesToSend.length === 0 &&
       filesToSend.length === 0 &&
       quotesSnapshot.length === 0 &&
-      commandsSnapshot.length === 0
+      commandsSnapshot.length === 0 &&
+      !hasClipboardMention
     ) {
       return null;
     }
@@ -7114,7 +7519,9 @@ export function App(): JSX.Element {
           ? "Please explain the attached excerpt."
           : commandsSnapshot.length > 0
             ? `Run ${commandsSnapshot.map((c) => c.trigger).join(" ")}`
-            : "");
+            : hasClipboardMention
+              ? "Please analyze or explain the attached clipboard content."
+              : "");
 
     return {
       id: createUuid(),
@@ -7129,12 +7536,58 @@ export function App(): JSX.Element {
       attachedCommands: commandsSnapshot,
       images: imagesToSend,
       files: filesToSend,
+      ...(singleTurnIsolated ? { isolated: true } : {}),
+      ...(samplingPreset !== "default"
+        ? { sampling: samplingPresetToParameters(samplingPreset) }
+        : {}),
       createdAt: Date.now(),
     };
   };
 
+  const restorePendingSendToComposer = useCallback(
+    (item: QueuedChatMessage) => {
+      const composerEmpty =
+        !getComposerText().trim() &&
+        draftImages.length === 0 &&
+        draftFiles.length === 0 &&
+        attachedSelections.length === 0 &&
+        attachedMentions.length === 0 &&
+        activeSlashCommands.length === 0;
+      if (composerEmpty) {
+        setComposerText(item.rawText, { focusEnd: true });
+        if (item.images.length > 0) setDraftImages(item.images);
+        if (item.files.length > 0) setDraftFiles(item.files);
+        if (item.selections.length > 0) setAttachedSelections(item.selections);
+        if (item.mentions.length > 0) setAttachedMentions(item.mentions);
+        if (item.slashCommands.length > 0) setActiveSlashCommands(item.slashCommands);
+        if (item.isolated) setSingleTurnIsolated(true);
+        if (item.sampling) setSamplingPreset(samplingParametersToPresetId(item.sampling));
+        return;
+      }
+      setMessageQueues((prev) => {
+        const queued = enqueueSessionMessage(prev, item);
+        const paused = pauseSessionQueue(queued, item.storeKey, item.sessionId, "stopped");
+        messageQueuesRef.current = paused;
+        return paused;
+      });
+    },
+    [
+      activeSlashCommands.length,
+      attachedMentions.length,
+      attachedSelections.length,
+      draftFiles.length,
+      draftImages.length,
+      getComposerText,
+      setComposerText,
+    ],
+  );
+  restorePendingSendRef.current = restorePendingSendToComposer;
+
   const commitAndDispatchQueuedMessage = useCallback(
-    (item: QueuedChatMessage, options?: { abortActiveStream?: boolean }): boolean => {
+    (
+      item: QueuedChatMessage,
+      options?: { abortActiveStream?: boolean; skipAutoCompact?: boolean },
+    ): boolean => {
       if (!activeProvider) {
         openSettingsWindow();
         return false;
@@ -7181,6 +7634,87 @@ export function App(): JSX.Element {
         (baseStore.activeSessionId ? baseStore.sessions[baseStore.activeSessionId] : undefined);
       if (!targetSession) {
         return false;
+      }
+
+      const isIsolatedTurn =
+        item.isolated === true ||
+        item.attachedCommands.some(
+          (c) =>
+            c.isolated === true ||
+            (c.skillId &&
+              ecosystemSkillsRef.current.some((s) => s.id === c.skillId && s.isolated === true)),
+        );
+
+      // Auto-compact runs strictly right after the user sends a new message (pre-flight before
+      // dispatching to the model) — never mid-reasoning and never unsolicited while reading/idle.
+      if (!isIsolatedTurn && !options?.skipAutoCompact && autoCompactEnabled && !compactTargetRef.current) {
+        const preSendPath = getActivePath(targetSession);
+        const lastPreSendNode = preSendPath[preSendPath.length - 1];
+        const compactableHistory =
+          lastPreSendNode && lastPreSendNode.kind !== "compaction"
+            ? buildLlmHistoryFromPath(preSendPath, undefined, { allowOpaqueCompaction: false })
+            : [];
+        if (
+          lastPreSendNode &&
+          lastPreSendNode.kind !== "compaction" &&
+          compactableHistory.length >= 2 &&
+          lastAutoCompactLeafRef.current !== lastPreSendNode.id
+        ) {
+          const preSendConvTokens = estimateActivePathTokens(preSendPath);
+          const newTurnEstimatedTokens =
+            estimateTokens(item.displayText || item.rawText) +
+            item.mentions.reduce((s, m) => s + m.estimatedTokens, 0) +
+            item.files.reduce((s, f) => s + f.estimatedTokens, 0) +
+            item.selections.reduce((s, q) => s + q.estimatedTokens, 0) +
+            item.images.length * 850;
+          const projectedContextTokens = resolveAutoCompactContextTokens({
+            activePath: preSendPath,
+            conversationTokens: preSendConvTokens,
+            implicitPaperTokens,
+            attachedTokens: newTurnEstimatedTokens,
+          });
+          const thresholdRatio = clampAutoCompactThresholdPct(autoCompactThresholdPct) / 100;
+          if (
+            shouldAutoCompactBranch(
+              preSendPath,
+              projectedContextTokens,
+              effectiveMaxContext,
+              thresholdRatio,
+            )
+          ) {
+            if (options?.abortActiveStream) {
+              storeRef.current = baseStore;
+              setChatStore(baseStore);
+            }
+            lastAutoCompactLeafRef.current = lastPreSendNode.id;
+            setCompactError(null);
+            const compactReqId = createUuid();
+            compactTargetRef.current = {
+              requestId: compactReqId,
+              storeKey: baseStore.paperItemKey,
+              sessionId: targetSession.id,
+              afterNodeId: lastPreSendNode.id,
+              tokensBefore: preSendConvTokens,
+              isAuto: true,
+              pendingSend: {
+                item,
+                totalContextBeforeSend: projectedContextTokens,
+              },
+            };
+            setCompactingRequestId(compactReqId);
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:compactContext",
+              request: {
+                requestId: compactReqId,
+                providerId: activeProvider.id,
+                messages: compactableHistory,
+                maxContextTokens: effectiveMaxContext,
+              },
+            });
+            return true;
+          }
+        }
       }
 
       const userParts: ContentPart[] = [];
@@ -7308,6 +7842,7 @@ export function App(): JSX.Element {
         attachedQuotes: item.quotes.length > 0 ? item.quotes : undefined,
         attachedMentions: item.mentions.length > 0 ? item.mentions : undefined,
         attachedCommands: item.attachedCommands.length > 0 ? item.attachedCommands : undefined,
+        ...(isIsolatedTurn ? { isolated: true } : {}),
         now,
       });
       const promptPath = getPathToNode(sessWithUser, userNode.id);
@@ -7318,6 +7853,7 @@ export function App(): JSX.Element {
         text: "",
         model: activeProvider.model,
         reasoningEffort: activeReasoningEffort,
+        ...(isIsolatedTurn ? { isolated: true } : {}),
         now: now + 1,
       });
 
@@ -7350,17 +7886,26 @@ export function App(): JSX.Element {
         item.attachedCommands,
         item.files,
         pendingUserMedia.length > 0 ? pendingUserMedia : undefined,
+        {
+          isolated: isIsolatedTurn,
+          sampling: item.sampling,
+        },
       );
       return true;
     },
     [
       activeProvider,
       activeReasoningEffort,
+      autoCompactEnabled,
+      autoCompactThresholdPct,
       dispatchStreamForAssistantNode,
+      effectiveMaxContext,
       engageAutoFollow,
+      implicitPaperTokens,
       openSettingsWindow,
     ],
   );
+  commitAndDispatchQueuedMessageRef.current = commitAndDispatchQueuedMessage;
 
   const handleSend = (
     overrideText?: string,
@@ -7575,6 +8120,34 @@ export function App(): JSX.Element {
         collectionKey: mentionedCol?.key,
         libraryID: mentionedCol?.libraryID ?? context.libraryID ?? undefined,
         sourceLabel: mentionedCol?.label,
+        attachedMentionsOverride: mentionList,
+        overrideSessionId: sendOptions?.overrideSessionId,
+      });
+      return;
+    }
+
+    // Intercept `/controlled-tag` skill to run Controlled-Vocabulary Auto-Tagging (Epic 48)
+    const hasControlledTagSlashChip = activeCmdsForIntercept.some(
+      (c) =>
+        c.trigger.toLowerCase() === "/controlled-tag" ||
+        c.skillId === "builtin-controlled-tag",
+    );
+    if (hasControlledTagSlashChip || /^\/controlled-tag(?:\s|$)/i.test(rawSubmitText)) {
+      if (overrideText === undefined) {
+        clearComposerDraft();
+      }
+      const mentionList = sendOptions?.overrideMentions ?? attachedMentions;
+      const mentionedItemKeys = mentionList
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const userGuidance = rawSubmitText.replace(/^\/controlled-tag\b\s*/i, "").trim() || undefined;
+      startControlledAutoTagTurn({
+        itemKeys: mentionedItemKeys.length > 0 ? mentionedItemKeys : undefined,
+        libraryID:
+          mentionList.find((m) => m.kind === "item" && m.libraryID)?.libraryID ??
+          context.libraryID ??
+          undefined,
+        userInstruction: userGuidance,
         attachedMentionsOverride: mentionList,
         overrideSessionId: sendOptions?.overrideSessionId,
       });
@@ -8030,6 +8603,12 @@ export function App(): JSX.Element {
     setAttachedSelections(removed.selections);
     setAttachedMentions(removed.mentions);
     setActiveSlashCommands(removed.slashCommands);
+    if (removed.isolated) {
+      setSingleTurnIsolated(true);
+    }
+    if (removed.sampling) {
+      setSamplingPreset(samplingParametersToPresetId(removed.sampling));
+    }
   };
 
   const handleMoveQueuedItemUp = (itemId: string) => {
@@ -10017,6 +10596,154 @@ export function App(): JSX.Element {
     });
   }, [chatStore.paperItemKey, pendingReadingPathLaunch, startReadingPathTurn, storeReady]);
 
+  const startControlledAutoTagTurn = useCallback(
+    (opts: {
+      itemKeys?: string[];
+      libraryID?: number;
+      sourceLabel?: string;
+      userInstruction?: string;
+      attachedMentionsOverride?: AttachedMentionContext[];
+      overrideSessionId?: string;
+    }) => {
+      const curStore = storeRef.current;
+      const targetSess =
+        (opts.overrideSessionId ? curStore.sessions[opts.overrideSessionId] : null) ??
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      if (!activeProvider) {
+        openSettingsWindow();
+        showTransientNotice("err", tr("host.noActiveProviderError"));
+        return;
+      }
+
+      setSidebarMode("chat");
+      const now = Date.now();
+      const targetKeys =
+        opts.itemKeys && opts.itemKeys.length > 0
+          ? opts.itemKeys
+          : context.itemKey
+            ? [context.itemKey]
+            : [];
+      const userPromptText =
+        opts.userInstruction?.trim() ||
+        (opts.sourceLabel
+          ? tr("tagTaxonomy.defaultPromptForSource", { source: opts.sourceLabel })
+          : tr("tagTaxonomy.defaultPrompt"));
+      const slashCmd: AttachedSlashCommand = {
+        id: "skill:builtin-controlled-tag",
+        kind: "skill",
+        skillId: "builtin-controlled-tag",
+        trigger: "/controlled-tag",
+        label: tr("skills.builtin.controlled-tag.name"),
+        color: "#0ea5e9",
+      };
+      const baseMentions = opts.attachedMentionsOverride ?? attachedMentions;
+      const userAdded = appendNode(targetSess, {
+        parentId: targetSess.activeLeafId,
+        role: "user",
+        parts: [{ type: "markdown", text: userPromptText }],
+        ...(baseMentions.length > 0 ? { attachedMentions: [...baseMentions] } : {}),
+        attachedCommands: [slashCmd],
+        now,
+      });
+      const assistantAdded = appendNode(userAdded.session, {
+        parentId: userAdded.node.id,
+        role: "assistant",
+        parts: [{ type: "markdown", text: "" }],
+        model: `${activeProvider.name} · ${activeProvider.model}`,
+        now: now + 1,
+      });
+      const finalSess =
+        !targetSess.title ||
+        targetSess.title === "New Chat" ||
+        Object.keys(targetSess.nodes).length === 0
+          ? {
+              ...assistantAdded.session,
+              title: tr("tagTaxonomy.sessionTitle"),
+            }
+          : assistantAdded.session;
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        activeSessionId: finalSess.id,
+        updatedAt: now + 1,
+        sessions: { ...curStore.sessions, [finalSess.id]: finalSess },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+
+      const requestId = createUuid();
+      controlledAutoTagRetryRef.current = {
+        requestId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        nodeId: assistantAdded.node.id,
+        ...(targetKeys.length > 0 ? { itemKeys: targetKeys } : {}),
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        userInstruction: opts.userInstruction,
+      };
+      setControlledAutoTagProgressByNode((prev) => ({
+        ...prev,
+        [assistantAdded.node.id]: {
+          requestId,
+          phase: "preparing",
+          completedItems: 0,
+          totalItems: targetKeys.length || undefined,
+        },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runControlledAutoTag",
+        requestId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: finalSess.id,
+        nodeId: assistantAdded.node.id,
+        ...(targetKeys.length > 0 ? { itemKeys: targetKeys } : {}),
+        libraryID: opts.libraryID ?? context.libraryID ?? undefined,
+        userInstruction: opts.userInstruction,
+      });
+    },
+    [
+      activeProvider,
+      attachedMentions,
+      context.itemKey,
+      context.libraryID,
+      openSettingsWindow,
+      persistStore,
+      showTransientNotice,
+      tr,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pendingControlledAutoTagLaunch || !storeReady) return;
+    const preset = pendingControlledAutoTagLaunch;
+    setPendingControlledAutoTagLaunch(null);
+    startControlledAutoTagTurn({
+      itemKeys: preset.itemKeys,
+      libraryID: preset.libraryID,
+      sourceLabel: preset.sourceLabel,
+      userInstruction: preset.userInstruction,
+      attachedMentionsOverride: preset.mentions,
+    });
+  }, [pendingControlledAutoTagLaunch, startControlledAutoTagTurn, storeReady]);
+
+  const handleCancelControlledAutoTag = useCallback((requestId: string, nodeId: string) => {
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:cancelControlledAutoTag",
+      requestId,
+    });
+    setControlledAutoTagProgressByNode((prev) => {
+      if (!prev[nodeId]) return prev;
+      const next = { ...prev };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+
   const handleCancelReadingPath = useCallback((requestId: string, nodeId: string) => {
     postToHost({
       channel: BRIDGE_CHANNEL,
@@ -11597,6 +12324,8 @@ export function App(): JSX.Element {
                 toolName: cand.toolName,
                 serverId: cand.serverId,
                 serverName: cand.serverName,
+                ...(cand.color ? { color: cand.color } : {}),
+                ...(cand.isolated ? { isolated: true } : {}),
               });
             }
           }
@@ -11754,6 +12483,61 @@ export function App(): JSX.Element {
         itemKey: targetItemKey,
         libraryID: mentionedItem?.libraryID ?? context.libraryID ?? undefined,
         focusHint,
+      });
+      return;
+    }
+
+    const isEditedControlledTag =
+      editedCmds.some(
+        (c) =>
+          c.skillId === "builtin-controlled-tag" ||
+          c.trigger.toLowerCase() === "/controlled-tag",
+      ) || /^\/controlled-tag(?:\s|$)/i.test(finalText);
+    if (isEditedControlledTag) {
+      persistStore(nextStore, false);
+      const editedMentions = edited.newUserNode.attachedMentions ?? [];
+      const mentionedKeys = editedMentions
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const userGuidance = finalText.replace(/^\/controlled-tag\b\s*/i, "").trim() || undefined;
+      const reqId = createUuid();
+      controlledAutoTagRetryRef.current = {
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        ...(mentionedKeys.length > 0
+          ? { itemKeys: mentionedKeys }
+          : context.itemKey
+            ? { itemKeys: [context.itemKey] }
+            : {}),
+        libraryID:
+          editedMentions.find((m) => m.kind === "item" && m.libraryID)?.libraryID ??
+          context.libraryID ??
+          undefined,
+        userInstruction: userGuidance,
+      };
+      setControlledAutoTagProgressByNode((prev) => ({
+        ...prev,
+        [assistantNode.id]: { requestId: reqId, phase: "preparing" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runControlledAutoTag",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: sessWithAssistant.id,
+        nodeId: assistantNode.id,
+        ...(mentionedKeys.length > 0
+          ? { itemKeys: mentionedKeys }
+          : context.itemKey
+            ? { itemKeys: [context.itemKey] }
+            : {}),
+        libraryID:
+          editedMentions.find((m) => m.kind === "item" && m.libraryID)?.libraryID ??
+          context.libraryID ??
+          undefined,
+        userInstruction: userGuidance,
       });
       return;
     }
@@ -12050,6 +12834,56 @@ export function App(): JSX.Element {
         itemKey: targetItemKey,
         libraryID: targetLibId,
         focusHint,
+      });
+      return;
+    }
+
+    const isControlledTagTurn = parentCmds.some(
+      (c) =>
+        c.skillId === "builtin-controlled-tag" ||
+        c.trigger.toLowerCase() === "/controlled-tag",
+    );
+    if (isControlledTagTurn) {
+      persistStore(nextStore, false);
+      const mentionedKeys = (regen.parentUserNode.attachedMentions ?? [])
+        .filter((m) => m.kind === "item" && m.key)
+        .map((m) => m.key);
+      const userGuidance =
+        parentUserText && parentUserText !== tr("tagTaxonomy.defaultPrompt")
+          ? parentUserText.replace(/^\/controlled-tag\b\s*/i, "").trim() || undefined
+          : undefined;
+      const reqId = createUuid();
+      controlledAutoTagRetryRef.current = {
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        ...(mentionedKeys.length > 0
+          ? { itemKeys: mentionedKeys }
+          : context.itemKey
+            ? { itemKeys: [context.itemKey] }
+            : {}),
+        libraryID: context.libraryID ?? undefined,
+        userInstruction: userGuidance,
+      };
+      setControlledAutoTagProgressByNode((prev) => ({
+        ...prev,
+        [regen.newAssistantNode.id]: { requestId: reqId, phase: "preparing" },
+      }));
+      postToHost({
+        channel: BRIDGE_CHANNEL,
+        type: "ui:runControlledAutoTag",
+        requestId: reqId,
+        storeKey: nextStore.paperItemKey,
+        sessionId: regen.session.id,
+        nodeId: regen.newAssistantNode.id,
+        ...(mentionedKeys.length > 0
+          ? { itemKeys: mentionedKeys }
+          : context.itemKey
+            ? { itemKeys: [context.itemKey] }
+            : {}),
+        libraryID: context.libraryID ?? undefined,
+        userInstruction: userGuidance,
       });
       return;
     }
@@ -12687,73 +13521,13 @@ export function App(): JSX.Element {
     [activePath, conversationTokens, implicitPaperTokens, attachedContextTokens],
   );
 
-  // Automatically compact long conversation branches when approaching context budget (prioritizing native API compaction)
-  useEffect(() => {
-    if (
-      !autoCompactEnabled ||
-      isStreaming ||
-      isCompacting ||
-      !activeSession ||
-      !activeProvider ||
-      !canCompact
-    ) {
-      return;
-    }
-    const lastNode = activePath[activePath.length - 1];
-    if (!lastNode || lastNode.role !== "assistant" || lastNode.error) {
-      return;
-    }
-    if (lastAutoCompactLeafRef.current === lastNode.id) {
-      return;
-    }
-    const autoCompactThresholdRatio = clampAutoCompactThresholdPct(autoCompactThresholdPct) / 100;
-    if (
-      !shouldAutoCompactBranch(
-        activePath,
-        autoCompactContextTokens,
-        effectiveMaxContext,
-        autoCompactThresholdRatio,
-      )
-    ) {
-      return;
-    }
-    lastAutoCompactLeafRef.current = lastNode.id;
-    handleCompactContext(true);
-  }, [
-    activePath,
-    activeProvider,
-    activeSession,
-    autoCompactContextTokens,
-    autoCompactEnabled,
-    autoCompactThresholdPct,
-    canCompact,
-    effectiveMaxContext,
-    handleCompactContext,
-    isCompacting,
-    isStreaming,
-  ]);
-
-  // Auto-dispatch the next queued user message once the active reply (and any auto-compaction) finishes cleanly
+  // Auto-dispatch the next queued user message once the active reply finishes cleanly.
+  // Pre-send auto-compaction is checked inside `commitAndDispatchQueuedMessage` right before dispatching.
   useEffect(() => {
     const headId = activeSessionQueue.items[0]?.id ?? null;
     if (headId !== autoDrainInFlightRef.current) {
       autoDrainInFlightRef.current = null;
     }
-    const lastNode = activePath[activePath.length - 1];
-    const shouldDeferForAutoCompact = Boolean(
-      autoCompactEnabled &&
-        canCompact &&
-        lastNode &&
-        lastNode.role === "assistant" &&
-        !lastNode.error &&
-        lastAutoCompactLeafRef.current !== lastNode.id &&
-        shouldAutoCompactBranch(
-          activePath,
-          autoCompactContextTokens,
-          effectiveMaxContext,
-          clampAutoCompactThresholdPct(autoCompactThresholdPct) / 100,
-        ),
-    );
     if (
       !canAutoDrainSessionQueue({
         queueState: activeSessionQueue,
@@ -12762,7 +13536,7 @@ export function App(): JSX.Element {
         storeReady,
         hasActiveProvider: Boolean(activeProvider),
         hasActiveSession: Boolean(activeSession),
-        shouldDeferForAutoCompact,
+        shouldDeferForAutoCompact: false,
       })
     ) {
       return;
@@ -12785,17 +13559,11 @@ export function App(): JSX.Element {
     setMessageQueues(nextQueues);
     commitAndDispatchQueuedMessage(item, { abortActiveStream: false });
   }, [
-    activePath,
     activeProvider,
     activeSession,
     activeSessionQueue,
-    autoCompactContextTokens,
-    autoCompactEnabled,
-    autoCompactThresholdPct,
-    canCompact,
     chatStore.paperItemKey,
     commitAndDispatchQueuedMessage,
-    effectiveMaxContext,
     isCompacting,
     isStreaming,
     storeReady,
@@ -12911,6 +13679,40 @@ export function App(): JSX.Element {
       setPrivacyBlocked(null);
 
       if (!blocked) return;
+
+      // Retry blocked Controlled Auto-Tag turn on the newly chosen local provider
+      if (
+        blocked.requestId &&
+        controlledAutoTagRetryRef.current &&
+        controlledAutoTagRetryRef.current.requestId === blocked.requestId
+      ) {
+        const savedTag = controlledAutoTagRetryRef.current;
+        const retryReqId = createUuid();
+        controlledAutoTagRetryRef.current = { ...savedTag, requestId: retryReqId };
+        setControlledAutoTagProgressByNode((prev) => ({
+          ...prev,
+          [savedTag.nodeId]: {
+            requestId: retryReqId,
+            phase: "preparing",
+            completedItems: 0,
+            totalItems: savedTag.itemKeys?.length,
+          },
+        }));
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:runControlledAutoTag",
+          requestId: retryReqId,
+          storeKey: savedTag.storeKey,
+          sessionId: savedTag.sessionId,
+          nodeId: savedTag.nodeId,
+          ...(savedTag.itemKeys?.length ? { itemKeys: savedTag.itemKeys } : {}),
+          libraryID: savedTag.libraryID,
+          userInstruction: savedTag.userInstruction,
+          overrideProviderId: localProvider.id,
+          overrideModel: localProvider.model,
+        });
+        return;
+      }
 
       if (blocked.operation === "chat" && lastDispatchedChatRef.current) {
         const saved = lastDispatchedChatRef.current;
@@ -13041,7 +13843,15 @@ export function App(): JSX.Element {
   }, []);
 
   const handleJumpToCitation = useCallback((citation: CitationAnchor) => {
-    postToHost({ channel: BRIDGE_CHANNEL, type: "ui:jumpToCitation", citation });
+    const resolvedItemKey = citation.itemKey || contextItemKeyRef.current || "";
+    postToHost({
+      channel: BRIDGE_CHANNEL,
+      type: "ui:jumpToCitation",
+      citation:
+        resolvedItemKey !== citation.itemKey
+          ? { ...citation, itemKey: resolvedItemKey }
+          : citation,
+    });
   }, []);
 
   const handleOpenMessageImage = useCallback(
@@ -13152,8 +13962,108 @@ export function App(): JSX.Element {
     [activePath],
   );
 
+  const localizedSlashCommands = useMemo(() => {
+    const raw = ecosystemState?.slashCommands ?? [];
+    const byId = new Map((ecosystemState?.skills ?? []).map((s) => [s.id, s]));
+    return raw.map((cmd) => {
+      if (cmd.kind !== "skill" || !cmd.skillId) return cmd;
+      const skill = byId.get(cmd.skillId);
+      if (!skill) return cmd;
+      const display = getLocalizedSkillDisplay(skill, resolvedLocale);
+      return {
+        ...cmd,
+        label: display.name,
+        description: display.description,
+      };
+    });
+  }, [ecosystemState?.slashCommands, ecosystemState?.skills, resolvedLocale]);
+
+  const buildSlashCandidateFromSkill = useCallback(
+    (skill: PrismSkill, autoTriggered = false): SlashCommandCandidate => {
+      const display = getLocalizedSkillDisplay(skill, resolvedLocale);
+      return {
+        id: `skill:${skill.id}`,
+        kind: "skill",
+        trigger: skill.trigger,
+        label: display.name,
+        description: display.description,
+        badge: formatSkillCategoryBadge(skill),
+        skillId: skill.id,
+        ...(skill.color ? { color: skill.color } : {}),
+        ...(skill.isolated ? { isolated: true } : {}),
+        ...(autoTriggered ? { autoTriggered: true } : {}),
+      };
+    },
+    [resolvedLocale],
+  );
+
+  const handleRunRibbonSkill = useCallback(
+    (skill: PrismSkill, options?: { attachOnly?: boolean }) => {
+      const cmd = buildSlashCandidateFromSkill(skill, false);
+      if (options?.attachOnly) {
+        handleSelectSlashCommand(cmd);
+        composerFocusRef.current?.focus();
+        return;
+      }
+      const mergedCmds = [
+        ...activeSlashCommandsRef.current.filter((c) => !c.autoTriggered && c.id !== cmd.id),
+        cmd,
+      ];
+      handleSend(undefined, undefined, { overrideSlashCommands: mergedCmds });
+    },
+    [buildSlashCandidateFromSkill, handleSelectSlashCommand, handleSend],
+  );
+
+  useEffect(() => {
+    if (!pendingRunSkillId || !activeSession) return;
+    const skill = (ecosystemState?.skills ?? []).find((s) => s.id === pendingRunSkillId);
+    if (!skill) return;
+    setPendingRunSkillId(null);
+    handleRunRibbonSkill(skill);
+  }, [pendingRunSkillId, ecosystemState?.skills, activeSession, handleRunRibbonSkill]);
+
   const handleComposerUserEdit = useCallback(() => {
     promptRecallIndexRef.current = -1;
+    if (autoTriggerTimerRef.current !== null) {
+      window.clearTimeout(autoTriggerTimerRef.current);
+    }
+    autoTriggerTimerRef.current = window.setTimeout(() => {
+      autoTriggerTimerRef.current = null;
+      const text = getComposerText();
+      const currentCmds = activeSlashCommandsRef.current;
+      const hasManualSkill = currentCmds.some((c) => c.kind === "skill" && !c.autoTriggered);
+      if (hasManualSkill) {
+        if (currentCmds.some((c) => c.autoTriggered)) {
+          setActiveSlashCommands((prev) => prev.filter((c) => !c.autoTriggered));
+        }
+        return;
+      }
+      const matches = matchAutoTriggerSkills(
+        text,
+        ecosystemSkillsRef.current,
+        dismissedAutoSkillIdsRef.current,
+      );
+      const topMatch = matches[0] ?? null;
+      setActiveSlashCommands((prev) => {
+        const existingAuto = prev.find((c) => c.autoTriggered);
+        if (!topMatch) {
+          return existingAuto ? prev.filter((c) => !c.autoTriggered) : prev;
+        }
+        if (existingAuto?.skillId === topMatch.id) {
+          return prev;
+        }
+        const withoutAuto = prev.filter((c) => !c.autoTriggered);
+        return [...withoutAuto, buildSlashCandidateFromSkill(topMatch, true)];
+      });
+    }, 100);
+  }, [buildSlashCandidateFromSkill, getComposerText]);
+
+  useEffect(() => {
+    return () => {
+      if (autoTriggerTimerRef.current !== null) {
+        window.clearTimeout(autoTriggerTimerRef.current);
+      }
+    };
   }, []);
 
   // Prompt Recall (FR-13.4): ArrowUp when composer is empty recalls previous sent prompts
@@ -13206,7 +14116,8 @@ export function App(): JSX.Element {
     draftImages.length > 0 ||
     draftFiles.length > 0 ||
     attachedSelections.length > 0 ||
-    activeSlashCommands.length > 0;
+    activeSlashCommands.length > 0 ||
+    attachedMentions.some((m) => m.kind === "clipboard");
   const canSubmitDraft = hasDraftPayload && Boolean(activeProvider) && !isCompacting;
 
   const activeProviderReady = Boolean(
@@ -14030,12 +14941,61 @@ export function App(): JSX.Element {
         payload: { kind: "run_reading_path" },
       },
       {
+        id: "act:controlled-auto-tag",
+        category: "actions",
+        title: tr("tagTaxonomy.cmdPaletteTagTitle"),
+        subtitle: tr("tagTaxonomy.cmdPaletteTagSub"),
+        badge: "/controlled-tag",
+        keywords: ["tag", "tags", "taxonomy", "controlled", "auto-tag", "facet", "synonym", "vocabulary", "标签", "词表", "タグ", "태그"],
+        payload: { kind: "run_controlled_auto_tag" },
+      },
+      {
+        id: "act:attach-clipboard",
+        category: "actions",
+        title: tr("clipboard.cmdPaletteTitle"),
+        subtitle: tr("clipboard.cmdPaletteSub"),
+        badge: "@clipboard",
+        keywords: ["clipboard", "paste", "clip", "image", "text", "剪贴板", "剪貼簿", "クリップボード", "클립보드"],
+        payload: { kind: "attach_clipboard" },
+      },
+      {
+        id: "set:tag-taxonomy",
+        category: "settings",
+        title: tr("tagTaxonomy.cmdPaletteManagerTitle"),
+        subtitle: tr("tagTaxonomy.cmdPaletteManagerSub"),
+        keywords: ["tag", "taxonomy", "hygiene", "harvest", "synonym", "merge", "clean", "controlled", "yaml", "json", "标签", "词表", "治理", "タグ", "태그"],
+        payload: { kind: "open_settings", tab: "general", anchorId: "general-tag-taxonomy" },
+      },
+      {
         id: "act:collection-memory",
         category: "actions",
         title: tr("memory.hubTitle"),
         subtitle: tr("memory.hubSubtitle"),
         keywords: ["memory", "knowledge", "hub", "project", "collection", "findings", "glossary", "hypotheses", "记忆", "知识库", "記憶", "知識庫", "メモリ", "메모리"],
         payload: { kind: "open_collection_memory" },
+      },
+      {
+        id: "act:diagnostics-report",
+        category: "actions",
+        title: tr("diagnostics.cmdPaletteTitle"),
+        subtitle: tr("diagnostics.cmdPaletteSub"),
+        keywords: [
+          "diagnostics",
+          "report",
+          "/report",
+          "status",
+          "config",
+          "troubleshoot",
+          "debug",
+          "cache",
+          "better notes",
+          "诊断",
+          "报告",
+          "診斷",
+          "診断",
+          "진단",
+        ],
+        payload: { kind: "open_diagnostics_report" },
       },
       {
         id: "act:math-audit",
@@ -14146,7 +15106,7 @@ export function App(): JSX.Element {
     );
 
     // 2. Research Skills, custom SKILL.md commands & External MCP servers (studio tools live in Actions above)
-    for (const cmd of filterSlashPickerCommands(ecosystemState?.slashCommands ?? [])) {
+    for (const cmd of filterSlashPickerCommands(localizedSlashCommands)) {
       list.push({
         id: `skill:${cmd.id}`,
         category: "skills",
@@ -14250,7 +15210,7 @@ export function App(): JSX.Element {
     chatProviders,
     context.itemKey,
     context.title,
-    ecosystemState?.slashCommands,
+    localizedSlashCommands,
     getPinnedBadgeLabel,
     modelsByProvider,
     pinnedOutlineItems.length,
@@ -14363,8 +15323,32 @@ export function App(): JSX.Element {
           });
           return;
         }
+        case "run_controlled_auto_tag": {
+          const mentionedKeys = attachedMentions
+            .filter((m) => m.kind === "item" && m.key)
+            .map((m) => m.key);
+          startControlledAutoTagTurn({
+            itemKeys: mentionedKeys.length > 0 ? mentionedKeys : undefined,
+            libraryID:
+              attachedMentions.find((m) => m.kind === "item" && m.libraryID)?.libraryID ??
+              context.libraryID ??
+              undefined,
+            attachedMentionsOverride: attachedMentions,
+          });
+          return;
+        }
+        case "attach_clipboard": {
+          handleAttachClipboard();
+          return;
+        }
         case "open_collection_memory": {
           handleOpenCollectionMemory();
+          return;
+        }
+        case "open_diagnostics_report": {
+          setDiagnosticsLoading(true);
+          setShowDiagnosticsModal(true);
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getDiagnosticsReport" });
           return;
         }
         case "run_paper_diff": {
@@ -14466,7 +15450,9 @@ export function App(): JSX.Element {
           openHistoryWindow();
           return;
         case "open_settings":
-          openSettingsWindow(p.tab ? { initialTab: p.tab } : undefined);
+          openSettingsWindow(
+            p.tab || p.anchorId ? { initialTab: p.tab, anchorId: p.anchorId } : undefined,
+          );
           return;
         case "run_skill":
           if (p.command.skillId === "builtin-highlights-outline") {
@@ -14513,6 +15499,7 @@ export function App(): JSX.Element {
     },
     [
       activeProvider,
+      handleAttachClipboard,
       handleOpenCollectionMemory,
       context.collectionKey,
       context.collectionName,
@@ -14547,6 +15534,7 @@ export function App(): JSX.Element {
       toggleBilingualReader,
       toggleCodeRepoPanel,
       context.detectedCodeRepo?.url,
+      startControlledAutoTagTurn,
     ],
   );
 
@@ -15640,7 +16628,7 @@ export function App(): JSX.Element {
             initialTargetLang={bilingualInitialTargetLang}
             initialPageNumber={bilingualInitialPage}
             activeRequestSig={bilingualActiveSig}
-            chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0}
+            chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0 || Object.keys(controlledAutoTagProgressByNode).length > 0}
             onClose={() => setSidebarMode("chat")}
             onRequestTranslatePage={handleRequestBilingualPage}
             onUpdateConfig={handleUpdateBilingualConfig}
@@ -15708,7 +16696,7 @@ export function App(): JSX.Element {
           progress={activeCodeRepoEntry?.progress ?? null}
           error={activeCodeRepoEntry?.error ?? null}
           privacyBlocked={activeCodeRepoEntry?.privacyBlocked ?? null}
-          chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0}
+          chatStreamingInBackground={Boolean(streamingRequestId) || Object.keys(paperDiffProgressByNode).length > 0 || Object.keys(researchGapsProgressByNode).length > 0 || Object.keys(preprintUpgradeProgressByNode).length > 0 || Object.keys(readingQueueProgressByNode).length > 0 || Object.keys(guidedReadProgressByNode).length > 0 || Object.keys(readingPathProgressByNode).length > 0 || Object.keys(controlledAutoTagProgressByNode).length > 0}
           onClose={() => setSidebarMode("chat")}
           onAnalyze={(opts) =>
             runCodeRepoPanelAnalysis({
@@ -16104,7 +17092,7 @@ export function App(): JSX.Element {
                     mentionCandidates={node.role === "user" ? mentionResults : undefined}
                     mentionLoading={node.role === "user" ? mentionLoading : false}
                     onSearchMentions={node.role === "user" ? handleSearchMentions : undefined}
-                    slashCommands={node.role === "user" ? ecosystemState?.slashCommands : undefined}
+                    slashCommands={node.role === "user" ? localizedSlashCommands : undefined}
                     onRegenerate={node.role === "assistant" ? handleRegenerateStable : undefined}
                     onOpenSettings={handleOpenSettingsStable}
                     onCompactContext={canCompact ? handleCompactContextManual : undefined}
@@ -16370,6 +17358,35 @@ export function App(): JSX.Element {
                       node.role === "assistant" ? handleDeepResearchSendToCanvas : undefined
                     }
                   />
+                  {controlledAutoTagProgressByNode[node.id] && (
+                    <div class="prism-ctag-progress-card">
+                      <div class="prism-ctag-progress-left">
+                        <span class="prism-ctag-spinner" aria-hidden="true" />
+                        <span class="prism-ctag-progress-text">
+                          {controlledAutoTagProgressByNode[node.id]!.detail ||
+                            tr("tagTaxonomy.progressDefault")}
+                        </span>
+                        {controlledAutoTagProgressByNode[node.id]!.totalItems ? (
+                          <span class="prism-ctag-progress-count">
+                            {controlledAutoTagProgressByNode[node.id]!.completedItems ?? 0}/
+                            {controlledAutoTagProgressByNode[node.id]!.totalItems}
+                          </span>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        class="prism-btn-mini"
+                        onClick={() =>
+                          handleCancelControlledAutoTag(
+                            controlledAutoTagProgressByNode[node.id]!.requestId,
+                            node.id,
+                          )
+                        }
+                      >
+                        {tr("common.cancel")}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -16519,6 +17536,7 @@ export function App(): JSX.Element {
           items={contextItems}
           implicitTokens={implicitPaperTokens}
           conversationTokens={conversationTokens}
+          effectiveTotalTokens={autoCompactContextTokens}
           maxContextTokens={effectiveMaxContext}
           autoCompactThresholdPct={autoCompactEnabled ? autoCompactThresholdPct : undefined}
           sessionTokens={sessionTotals.tokens}
@@ -16529,6 +17547,9 @@ export function App(): JSX.Element {
           onCompact={() => handleCompactContext(false)}
           onAbortCompact={abortCompacting}
           onRemove={handleRemoveContextItem}
+          selectedAnnotationsCount={unattachedSelectedAnnotations.length}
+          selectedAnnotationsTooltip={selectedAnnotationsTooltip}
+          onAttachSelectedAnnotations={handleAttachSelectedAnnotations}
         />
 
         {activeSessionQueue.items.length > 0 && (
@@ -16591,8 +17612,18 @@ export function App(): JSX.Element {
                       <span class="prism-queue-item-text" title={item.rawText || item.displayText}>
                         {previewText || tr("queue.attachmentsOnlyFallback")}
                       </span>
-                      {summary.totalCount > 0 && (
+                      {(summary.totalCount > 0 || item.isolated || item.sampling) && (
                         <span class="prism-queue-item-meta">
+                          {item.isolated && (
+                            <span class="prism-queue-meta-chip">
+                              {tr("isolated.composerPill")}
+                            </span>
+                          )}
+                          {typeof item.sampling?.temperature === "number" && (
+                            <span class="prism-queue-meta-chip">
+                              T={item.sampling.temperature}
+                            </span>
+                          )}
                           {summary.commandsCount > 0 && (
                             <span class="prism-queue-meta-chip">
                               {item.attachedCommands.map((c) => c.trigger).slice(0, 2).join(" ")}
@@ -16673,6 +17704,31 @@ export function App(): JSX.Element {
           </section>
         )}
 
+        <QuickSkillRibbon
+          skills={ecosystemState?.skills ?? []}
+          visible={skillRibbonVisible}
+          layout={skillRibbonLayout}
+          disabled={!activeProvider || isCompacting}
+          onRunSkill={handleRunRibbonSkill}
+          onEditSkill={(skill) => setEditingRibbonSkill(skill)}
+          onToggleVisible={(nextVisible) => {
+            setSkillRibbonVisible(nextVisible);
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:setSkillRibbonVisible",
+              visible: nextVisible,
+            });
+          }}
+          onToggleLayout={(nextLayout) => {
+            setSkillRibbonLayout(nextLayout);
+            postToHost({
+              channel: BRIDGE_CHANNEL,
+              type: "ui:setSkillRibbonLayout",
+              layout: nextLayout,
+            });
+          }}
+        />
+
         <div
           class={`prism-composer-box ${isSidebarDragOver ? "is-drag-over" : ""}`}
           data-tour-id="composer"
@@ -16682,12 +17738,78 @@ export function App(): JSX.Element {
               {tr("sidebar.dropOverlay")}
             </div>
           )}
-          {activeSlashCommands.length > 0 && (
+          {(activeSlashCommands.length > 0 ||
+            singleTurnIsolated ||
+            samplingPreset !== "default") && (
             <div class="prism-slash-pills-bar">
+              {singleTurnIsolated && (
+                <span
+                  class="prism-composer-mode-pill is-isolated"
+                  title={tr("isolated.toggleDesc")}
+                >
+                  <span class="prism-composer-mode-dot" aria-hidden="true" />
+                  <span>{tr("isolated.composerPill")}</span>
+                  <button
+                    type="button"
+                    class="prism-pill-remove"
+                    title={tr("composer.removeItem", { name: tr("isolated.composerPill") })}
+                    onClick={() => setSingleTurnIsolated(false)}
+                  >
+                    <CloseIcon size={9} />
+                  </button>
+                </span>
+              )}
+              {samplingPreset !== "default" && (() => {
+                const samplingBypassed = Boolean(
+                  activeProvider &&
+                    checkSamplingBypassedByReasoning({
+                      profile: activeProvider,
+                      capabilities: activeProvider.capabilities,
+                      reasoningEffort: activeReasoningEffort,
+                      apiStyle: activeProvider.apiStyle,
+                    }).bypassed,
+                );
+                const presetTitle =
+                  samplingPreset === "precise"
+                    ? tr("sampling.presetPrecise")
+                    : samplingPreset === "balanced"
+                      ? tr("sampling.presetBalanced")
+                      : tr("sampling.presetCreative");
+                const tempVal = SAMPLING_PRESET_TEMPERATURES[samplingPreset].toFixed(1);
+                return (
+                  <span
+                    class={`prism-composer-mode-pill ${samplingBypassed ? "is-bypassed" : ""}`}
+                    title={
+                      samplingBypassed
+                        ? tr("sampling.bypassedByReasoningTooltip")
+                        : `${presetTitle} (${tempVal})`
+                    }
+                  >
+                    <span>
+                      {presetTitle} {tempVal}
+                    </span>
+                    <button
+                      type="button"
+                      class="prism-pill-remove"
+                      title={tr("composer.removeItem", { name: presetTitle })}
+                      onClick={() => setSamplingPreset("default")}
+                    >
+                      <CloseIcon size={9} />
+                    </button>
+                  </span>
+                );
+              })()}
               {activeSlashCommands.map((cmd) => (
                 <span
                   key={cmd.id}
-                  class={`prism-slash-pill kind-${cmd.kind}`}
+                  class={`prism-slash-pill kind-${cmd.kind} ${
+                    cmd.autoTriggered ? "is-auto-triggered" : ""
+                  }`}
+                  style={
+                    cmd.kind === "skill" && cmd.color
+                      ? ({ "--prism-skill-accent": cmd.color } as Record<string, string>)
+                      : undefined
+                  }
                   title={
                     cmd.kind === "mcp"
                       ? cmd.toolName
@@ -16696,7 +17818,17 @@ export function App(): JSX.Element {
                       : `${cmd.label} (${cmd.trigger})`
                   }
                 >
-                  {cmd.kind === "mcp" ? <GlobeIcon size={10} /> : <SparklesIcon size={10} />}
+                  {cmd.kind === "mcp" ? (
+                    <GlobeIcon size={10} />
+                  ) : cmd.color ? (
+                    <span
+                      class="prism-skill-color-dot"
+                      style={{ backgroundColor: cmd.color }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <SparklesIcon size={10} />
+                  )}
                   <span>
                     {cmd.kind === "mcp"
                       ? cmd.toolName
@@ -16706,13 +17838,19 @@ export function App(): JSX.Element {
                         : `MCP · ${cmd.serverName ?? cmd.label}`
                       : cmd.trigger}
                   </span>
+                  {cmd.autoTriggered && (
+                    <span class="prism-slash-auto-tag">{tr("skills.autoAttachedPill")}</span>
+                  )}
                   <button
                     type="button"
                     class="prism-pill-remove"
                     title={tr("composer.removeItem", { name: cmd.trigger })}
-                    onClick={() =>
-                      setActiveSlashCommands((prev) => prev.filter((c) => c.id !== cmd.id))
-                    }
+                    onClick={() => {
+                      if (cmd.autoTriggered && cmd.skillId) {
+                        dismissedAutoSkillIdsRef.current.add(cmd.skillId);
+                      }
+                      setActiveSlashCommands((prev) => prev.filter((c) => c.id !== cmd.id));
+                    }}
                   >
                     <CloseIcon size={9} />
                   </button>
@@ -16734,7 +17872,7 @@ export function App(): JSX.Element {
             mentionLoading={mentionLoading}
             onSearchMentions={handleSearchMentions}
             onSelectMention={handleSelectMention}
-            slashCommands={ecosystemState?.slashCommands}
+            slashCommands={localizedSlashCommands}
             onSelectSlashCommand={handleSelectSlashCommand}
             onDropTextContext={handleDropTextContext}
             onDropZoteroData={handleDropZoteroData}
@@ -16744,11 +17882,15 @@ export function App(): JSX.Element {
             onUserEdit={handleComposerUserEdit}
             onSubmit={(opts) => handleSend(undefined, undefined, opts)}
             onEscape={
-              showSendModeMenu
-                ? () => setShowSendModeMenu(false)
-                : isStreaming
-                  ? stopStreaming
-                  : undefined
+              showTuningMenu
+                ? () => setShowTuningMenu(false)
+                : showAttachMenu
+                  ? () => setShowAttachMenu(false)
+                  : showSendModeMenu
+                    ? () => setShowSendModeMenu(false)
+                    : isStreaming
+                      ? stopStreaming
+                      : undefined
             }
             onRecallPrompt={handleRecallPrompt}
             onAddImages={(items) =>
@@ -16820,6 +17962,8 @@ export function App(): JSX.Element {
                     } else {
                       setShowEffortMenu(false);
                       setShowSendModeMenu(false);
+                      setShowAttachMenu(false);
+                      setShowTuningMenu(false);
                       setShowProviderMenu((v) => !v);
                     }
                   }}
@@ -16981,6 +18125,8 @@ export function App(): JSX.Element {
                     onClick={() => {
                       setShowProviderMenu(false);
                       setShowSendModeMenu(false);
+                      setShowAttachMenu(false);
+                      setShowTuningMenu(false);
                       setShowEffortMenu((v) => !v);
                     }}
                   >
@@ -17067,16 +18213,110 @@ export function App(): JSX.Element {
                   <CropIcon size={13} />
                 </button>
               )}
-              <button
-                type="button"
-                class={`prism-composer-tool-btn ${draftImages.length > 0 || draftFiles.length > 0 ? "is-active" : ""}`}
-                title={tr("sidebar.attachFilesTooltip")}
-                aria-label={tr("sidebar.attachFilesAria")}
+              <div ref={attachMenuWrapRef} class="prism-attach-menu-wrap">
+                <button
+                  type="button"
+                  class={`prism-composer-tool-btn ${
+                    showAttachMenu || draftImages.length > 0 || draftFiles.length > 0
+                      ? "is-active"
+                      : ""
+                  }`}
+                  title={tr("sidebar.attachFilesTooltip")}
+                  aria-label={tr("sidebar.attachFilesAria")}
+                  aria-haspopup="menu"
+                  aria-expanded={showAttachMenu}
+                  disabled={isCompacting}
+                  onClick={() => {
+                    setShowProviderMenu(false);
+                    setShowEffortMenu(false);
+                    setShowSendModeMenu(false);
+                    setShowTuningMenu(false);
+                    setShowAttachMenu((v) => !v);
+                  }}
+                >
+                  <PlusIcon size={13} />
+                </button>
+                {showAttachMenu && (
+                  <div
+                    class="prism-attach-popover"
+                    role="menu"
+                    aria-label={tr("sidebar.attachFilesAria")}
+                  >
+                    <button
+                      type="button"
+                      class="prism-popover-option"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowAttachMenu(false);
+                        externalFileInputRef.current?.click();
+                      }}
+                    >
+                      <span class="prism-popover-opt-name prism-attach-opt-row">
+                        <FileTextIcon size={12} />
+                        <span>{tr("contextBridge.attachFilesOption")}</span>
+                      </span>
+                      <span class="prism-popover-opt-model">
+                        {tr("contextBridge.attachFilesOptionDesc")}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="prism-popover-option"
+                      role="menuitem"
+                      onClick={handleAttachClipboard}
+                    >
+                      <span class="prism-popover-opt-name prism-attach-opt-row">
+                        <ClipboardIcon size={12} />
+                        <span>{tr("clipboard.attachOption")}</span>
+                      </span>
+                      <span class="prism-popover-opt-model">
+                        {tr("clipboard.attachOptionDesc")}
+                      </span>
+                    </button>
+                    {unattachedSelectedAnnotations.length > 0 && (
+                      <button
+                        type="button"
+                        class="prism-popover-option"
+                        role="menuitem"
+                        onClick={handleAttachSelectedAnnotations}
+                      >
+                        <span class="prism-popover-opt-name prism-attach-opt-row">
+                          <HighlighterIcon size={12} />
+                          <span>
+                            {unattachedSelectedAnnotations.length === 1
+                              ? tr("contextBridge.attachSelectedAnnotationOption")
+                              : tr("contextBridge.attachSelectedAnnotationsOption", {
+                                  count: unattachedSelectedAnnotations.length,
+                                })}
+                          </span>
+                        </span>
+                        <span class="prism-popover-opt-model">
+                          {selectedAnnotationsTooltip ?? tr("contextBridge.attachSelectedDesc")}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <ComposerTuningPopover
+                open={showTuningMenu}
                 disabled={isCompacting}
-                onClick={() => externalFileInputRef.current?.click()}
-              >
-                <PlusIcon size={13} />
-              </button>
+                activeProvider={activeProvider}
+                activeReasoningEffort={activeReasoningEffort}
+                samplingPreset={samplingPreset}
+                singleTurnIsolated={singleTurnIsolated}
+                onToggleOpen={() => {
+                  setShowProviderMenu(false);
+                  setShowEffortMenu(false);
+                  setShowSendModeMenu(false);
+                  setShowAttachMenu(false);
+                  setShowTuningMenu((v) => !v);
+                }}
+                onClose={() => setShowTuningMenu(false)}
+                onChangeSamplingPreset={(preset) => setSamplingPreset(preset)}
+                onToggleSingleTurnIsolated={(enabled) => setSingleTurnIsolated(enabled)}
+                onOpenProviderSettings={() => openSettingsWindow({ initialTab: "providers" })}
+              />
               {isStreaming && (
                 <button
                   type="button"
@@ -17141,6 +18381,7 @@ export function App(): JSX.Element {
                     onClick={() => {
                       setShowProviderMenu(false);
                       setShowEffortMenu(false);
+                      setShowAttachMenu(false);
                       setShowSendModeMenu((v) => !v);
                     }}
                   >
@@ -17329,6 +18570,19 @@ export function App(): JSX.Element {
         onSelect={handleSelectCommandPaletteItem}
       />
 
+      <DiagnosticsReportModal
+        open={showDiagnosticsModal}
+        loading={diagnosticsLoading}
+        report={diagnosticsReport}
+        onClose={() => setShowDiagnosticsModal(false)}
+        onRefresh={() => {
+          setDiagnosticsLoading(true);
+          postToHost({ channel: BRIDGE_CHANNEL, type: "ui:getDiagnosticsReport" });
+        }}
+        onCopy={(markdown) => handleCopy(markdown)}
+        onOpenFeedback={() => openSettingsWindow({ initialTab: "feedback" })}
+      />
+
       <CollectionMemoryDrawer
         open={memoryDrawerOpen}
         store={collectionMemory}
@@ -17389,6 +18643,22 @@ export function App(): JSX.Element {
         onRequestPlan={handleRequestDeepResearchPlan}
         onLaunchRun={startDeepResearchTurn}
       />
+
+      {editingRibbonSkill && (
+        <SkillEditorModal
+          skill={editingRibbonSkill}
+          platform={platform}
+          onClose={() => setEditingRibbonSkill(null)}
+          onSave={(saved) => {
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveSkill", skill: saved });
+            setEditingRibbonSkill(null);
+          }}
+          onSaveAndRun={(saved) => {
+            setEditingRibbonSkill(null);
+            postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveAndRunSkill", skill: saved });
+          }}
+        />
+      )}
 
       <WelcomeTourOverlay
         phase={tourPhase}

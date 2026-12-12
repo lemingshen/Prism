@@ -1,6 +1,6 @@
 ---
 title: 研究技能、代理工具、學術搜尋與 MCP
-description: 完整查閱全部 25 項內建 / 技能、編寫可攜式 SKILL.md 工作流程、以「預覽→批准→寫入+復原」掌控 26 項內建 Zotero 工具、免金鑰搜尋及雙向 MCP 設定。
+description: 完整查閱全部 31 項內建 / 技能、快捷技能列、安全宣告式上下文變數與自動觸發規則、可攜式 SKILL.md 規範、26 項內建 Zotero 工具的「預覽→批准→寫入+復原」、免金鑰搜尋及雙向 MCP 設定。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,14 +9,15 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的 `/` 工作流程、免 API 金鑰搜尋開放學術資料庫、提出可安全復原的 Zotero 文獻庫修改建議，並支援雙向 **Model Context Protocol（MCP）**。
 
-## 1. 全部 25 項內建 `/` 技能完整目錄
+## 1. 全部 31 項內建 `/` 技能完整目錄
 
-在 Prism 輸入框輸入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認）。全部 25 項內建技能均可在 **Prism 設定 → 研究技能** 搜尋、按分類篩選、編輯或逐項開關。
+在 Prism 輸入框輸入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可瀏覽並呼叫任何技能（使用 `↑` / `↓` 並按 `Enter` 或 `Tab` 確認），或直接點擊輸入框上方常駐的彩色 **快捷技能列（Quick Skill Ribbon）**。全部 31 項內建技能均可在 **Prism 設定 → 研究技能** 搜尋、按分類篩選、釘選、排序、編輯或逐項開關。
 
-### 精讀理解（9 項技能）
+### 精讀理解（10 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/summarize` | 總結論文（Summarize Paper） | 附頁碼引用的結構化概覽（研究問題、假設、方法、量化結果、局限性與引用建議） |
+| `/experiment-details` | 實驗細節擷取（Extract Experiment Details） | 結構化擷取資料集、切分、預處理、基線對照、超參數、運算成本、統計檢定及評估指標，並附可點擊 `[N]` 頁碼引用 |
 | `/compare` | 對比多篇論文（Compare Papers） | 針對 2 篇或以上附加文獻產出橫向對比表，並歸納共識、分歧與研究空白 |
 | `/explain` | 解釋段落、公式或圖表（Explain Passage, Equation, or Figure） | 深入淺出拆解晦澀原文、LaTeX 公式或圖表（視覺圖表會自動呼叫 `view_paper_pages`） |
 | `/xray` | 公式與圖表 X-Ray 透視鏡 | 互動式 KaTeX 符號拆解（跨前文頁面溯源並核驗 `[p. N]` 跳轉）、圖表編號互動錨點、視覺預覽分欄展開與一鍵 Python 模擬 |
@@ -26,37 +27,42 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 | `/translate` | 學術段落翻譯（Translate Academic Passage） | 按獨立設定的翻譯目標語言進行忠實學術翻譯，完整保留公式與專業術語 |
 | `/polish` | 學術潤飾與編修（Translate & Polish Academic Prose） | 潤飾或翻譯論文手稿文字，同時絕不削弱或曲解原有科學論斷 |
 
-### 批註標記（3 項技能）
+### 批註標記（4 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/annotate-guide` | 五色 PDF 精讀導讀標註（Color-Coded PDF Study Guide） | 建立 8–20 處互不重疊的 5 色原生 PDF 重點標記（`yellow` 研究問題、`blue` 方法、`green` 結果、`red` 局限、`purple` 核心定義） |
 | `/annotate` | 目標式 PDF 標註（Targeted PDF Annotations） | 依你的自訂準則定位原文段落，建議建立附帶批註與標籤的重點標記或底線 |
 | `/find-annotations` | 搜尋與綜合批註（Search & Synthesize Highlights） | 跨單篇文獻、分類資料夾或整個文獻庫檢索並綜合已儲存的重點標記、底線、區域截圖與批註 |
+| `/analyze-annotations` | 批註綜合分析（Analyze PDF Annotations） | 聚類、綜合並批判性檢視選取（或全部）PDF 重點標示及頁邊批註，輸出附 `[p. N]` 跳轉連結的結構化重點 |
 
-### 學術寫作（7 項技能）
+### 學術寫作（8 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/highlights-outline` | 高亮批註生成研究大綱（Highlights to Research Outline） | 按研究主題聚類你已儲存的 Zotero PDF 高亮、底線與頁邊批註，標註觀點分歧，並保留可點擊的 `zotero://open-pdf/...` 跳轉連結 |
 | `/lit-review` | 文獻綜述撰寫（Literature Review Synthesis） | 按主題脈絡撰寫文獻綜述，整合共識、爭議與研究空白並附可點擊內文引用 |
+| `/related-work-draft` | 相關研究起草（Draft Related Work） | 按主題綜合 1–N 篇選取或關聯文獻，撰寫可投稿級別的引言 / 相關研究段落並附 `\cite{citekey}` / `[Author, Year]` 引用 |
 | `/extract-table` | 擷取對比表格（Extract Comparison Table） | 直接在對話中建構每格附帶頁碼引用的證據連結 Markdown 對比矩陣 |
 | `/create-note` | 建立附引用 Zotero 筆記（Create Cited Zotero Note） | 起草並建議建立附頁碼引用與 LaTeX 公式的結構化子筆記或獨立 Zotero 筆記 |
 | `/edit-note` | 編輯筆記以提升清晰度與結構（Edit Note for Clarity & Structure） | 以差異對比（Diff）方式對現有 Zotero 筆記提出精準修訂，保留原筆調與既有引用 |
 | `/check-citations` | 稽核並強化筆記引用（Audit & Strengthen Note Citations） | 對照文獻庫內的 PDF 全文核查 Zotero 筆記中的論述，並以 Diff 形式建議補入更強的文獻依據 |
 | `/review-note` | 審閱筆記並提供意見（Review & Give Feedback on Note） | **唯讀模式**建設性評審，指出缺乏佐證的論點、邏輯缺口與遺漏的反方論據 |
 
-### 整理歸類（4 項技能）
+### 整理歸類（6 項技能）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
+| `/controlled-tag` | 規範詞表自動標籤（Controlled Auto-Tag） | 依據自訂分面標籤詞表為 1–50 篇文獻精準加標籤，支援同義詞對映、依據說明與逐標籤原子審批復原（[文獻庫整理與標籤治理指南](./library-hygiene)） |
 | `/auto-tag` | 自動標籤（Auto-Tag Papers） | 建議 2–5 個風格一致的標籤，優先沿用現有 Zotero 標籤詞表以避免標籤膨脹 |
 | `/tag-methodology` | 按研究方法分類標籤（Tag by Methodology） | 嚴格按照 **11 個預設封閉式方法學標籤分類體系**（`qualitative`、`quantitative`、`mixed-methods`、`experimental`、`survey`、`ethnography`、`computational`、`systems`、`benchmark`、`meta-analysis`、`theoretical`）——或你的自訂覆寫清單——為論文分類標籤 |
 | `/sort-collections` | 歸入分類資料夾（Sort Papers into Collections） | 推薦最適合的現有 Zotero 分類資料夾、附上分類理由並建立歸檔建議 |
 | `/tidy-up` | 稽核與清理中繼資料／標籤（Audit & Clean Metadata/Tags） | 檢查缺失 DOI、期刊會議、摘要、雜亂標籤及未分類項目（明確保留 `Extra` 中的 Better BibTeX `Citation Key:`／`tex.*` 行） |
+| `/journal-venue` | 期刊與會議概覽（Journal & Venue Profile） | 彙整目前或選取項目的發表載體、年份、同行評審與預印本狀態及研究定位 |
 
-### 研究探索與極速直答（2 項技能 + 17 項內建工具指令）
+### 研究探索與極速直答（3 項技能 + 17 項內建工具指令）
 | 指令 | 技能名稱 | 功能說明 |
 | --- | --- | --- |
 | `/discover` | 線上探索相關研究（Discover Related Research Online） | 搜尋開放學術資料庫以發掘相關或奠基性論文、自動與 Zotero 去重並提供一鍵匯入開放取用（OA）PDF |
 | `/quick` | 無工具極速直答（Quick Direct Answer (No Tools)） | 啟用 **`無工具快速模式`**（`disableTools: true`，跳過文獻庫及聯網工具迴圈，以最快速度直接回應） |
+| `/ask-clipboard` | 解讀剪貼簿（Ask About Clipboard） | 讀取目前系統剪貼簿文字（於本機自動遮蔽 API 金鑰與權杖），結合目前論文進行解答、解釋、翻譯或除錯 |
 | `/graph` | 引文與相關文獻圖譜 *（內建工具指令）* | 開啟互動式引文與相關文獻圖譜視窗，自動以 `@` 引用、目前閱讀文獻或目前分類資料夾作為種子 |
 | `/contradictions` | 共識與矛盾雷達 *（內建工具指令）* | 針對 2–30 篇論文（來自 `@` 引用、文獻庫多選或分類資料夾）產出經逐字核驗的直接矛盾、條件分歧與達成共識卡片，附頁碼引用與段落起草功能 |
 | `/ocr` | 視覺 OCR *（內建工具指令）* | 針對掃描版或公式密集的 PDF 頁面啟動支援斷點續傳的視覺 OCR，寫入本機 Markdown + LaTeX 快取並將可選取的 Unicode 文字層嵌入 PDF |
@@ -79,38 +85,72 @@ Prism 是原生常駐 Zotero 內的全能研究代理：它能執行可重用的
 在對話輸入框或訊息編輯框中輸入 **`/`** 時，選單**僅顯示已啟用的研究技能（Skills）與外部 MCP 伺服器**，保持介面俐落清晰。內建工作台與功能指令（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`、`/diff`、`/research-gaps`、`/upgrade-preprints`、`/reading-queue`、`/guide-read`、`/reading-path`）仍可透過頂部 **`工作台 ▾`**、上下文欄膠囊、**`⌘K` / `Ctrl+K`** 指令面板、文獻庫右鍵 **`Prism Actions ▸`** 或直接輸入指令啟動。
 :::
 
-## 2. 編寫、編輯與備份自訂 `SKILL.md` 檔案
+## 2. 快捷技能列、安全宣告式模板與 `SKILL.md` 編寫
 
+### 常駐彩色快捷技能列（Quick Skill Ribbon）
+在對話輸入框上方常駐顯示最常用的技能——即使在進行中的多輪對話裡也能一鍵觸發：
+- **釘選、配色與排序：** 在 **Prism 設定 → 研究技能** 中點擊圖釘即可釘選到快捷列，自選精選強調色（或 `#RRGGBB`），拖曳卡片或以 `↑`/`↓` 調整 `position` 順序，並於 **`單行橫向捲動`**（預設）與 **`多行自動換行`** 之間切換（亦可在快捷列右側一鍵折疊/展開）。
+- **一鍵執行與行內編輯：** 點擊快捷列標籤即可直接於目前上下文執行（按住 **`Shift+點擊`** 僅附加至輸入框）；**右鍵點擊**、**`Alt+點擊`** 或點擊懸停編輯圖示即可直接開啟置中技能編輯視窗，支援 **`⌘S` / `Ctrl+S` 儲存**與 **`⌘R` / `Ctrl+R` 儲存並立即執行**。
+
+<DocScreenshot
+  name="quick-skill-ribbon"
+  title="Prism — 常駐輸入框上方的快捷技能列"
+  caption="常駐聊天輸入框正上方的彩色一鍵技能膠囊（總結論文、翻譯學術段落、擷取實驗細節），右側配有展開／佈局切換與快捷隱藏按鈕，上方銜接上下文預算列與壓縮按鈕。"
+/>
+
+### 安全宣告式上下文變數（零 `eval()`）
+Prism 在送出請求前由宿主安全解析 11 個白名單宣告式 `{{變數}}` 佔位符（支援預設回退 `{{變數 | 預設文字}}`），**絕不執行任意 JavaScript（嚴格停用 `eval`、`new Function` 與 `${...}`）**：
+- `{{user_input}}` — 使用者與技能一併輸入的文字
+- `{{locale}}` — 目前解析的 Prism 回覆語言或介面語言
+- `{{active_paper_meta}}` — 目前論文的精簡書目中繼資料
+- `{{pdf_selection}}` — Zotero PDF 閱讀器中目前選取的文字或附加摘錄
+- `{{selected_annotations}}` / `{{all_annotations}}` — 目前選取或全部 PDF 重點標示及批註
+- `{{selected_items_json}}` — Zotero 文獻庫目前選取項目的結構化 JSON *（送往雲端前必經本機私隱護欄檢查）*
+- `{{note_selection}}` / `{{note_before_cursor}}` — 目前 Better Notes / 內建筆記編輯器中的選取文字或游標前正文 *（同樣受本機私隱護欄保護）*
+- `{{clipboard}}` — 系統剪貼簿文字 *（送出前於本機自動遮蔽 API 金鑰與權杖）*
+- `{{last_reply}}` — 目前對話分支中的上一則助手回覆
+
+### 透明自動觸發與單輪隔離模式
+- **關鍵詞與安全正規式 `autoTrigger`：** 可為任何技能設定逗號分隔關鍵詞或安全正規式（如 `/^(相關研究|draft related work)/i`），儲存前自動驗證 ReDoS 安全。草稿符合條件（且未手動附加其他技能）時會透明附加帶 **`自動`** 徽標的膠囊並支援一鍵 `×` 移除。
+- **單輪隔離模式（`isolated: true`）：** 啟用後僅攜帶系統提示、目前上下文與本輪問題執行（忽略歷史對話），並於對話流中標註 **`單輪隔離`** 徽標。
+- **智慧上下文回退級聯（`fallbackContext: true`）：** 內建工具技能（`/translate`、`/polish`、`/explain`、`/ask-clipboard`）及開啟**智慧上下文回退**的自訂技能在未輸入文字直接執行時，依確定性順序自動解析目標文字：**明確輸入／引文 → 目前筆記選區 → 目前 PDF 選取文字 → 所選 PDF 標註 → 上則助手回覆** *（僅於顯式啟用 `fallbackAllowClipboard: true` 時回退至系統剪貼簿）*。所有來源皆經本機私隱護欄檢查，並於已發送訊息顯示來源徽標（**`來自筆記選區`**、**`來自 PDF 選取文字 · 第 N 頁`**、**`來自所選標註`**、**`來自上則回覆`**、**`來自剪貼簿`**）。
+
+### 管理與備份 `SKILL.md` 檔案
 前往 **Prism 設定 → 研究技能** 管理你的工作流程庫：
 - **搜尋與分類篩選膠囊：** 支援按名稱、`/指令`、描述或建議工具即時搜尋，並透過附帶即時數量的分類膠囊切換檢視（`全部`、`精讀理解`、`批註標記`、`學術寫作`、`整理歸類`、`研究探索`、`自訂`）。
-- **編輯任何技能（包含內建技能）：** 連按兩下任何技能卡片（或點擊**編輯**）即可自訂執行指令、建議工具或 **`無工具快速模式`** 開關（只有刪除操作限於自訂技能；內建技能亦可乾淨停用）。
+- **編輯任何技能（包含內建技能）：** 連按兩下任何技能卡片（或點擊**編輯**）即可自訂指令、安全 `{{...}}` 變數、配色、釘選、排序、自動觸發、單輪隔離、輸出模式（`chat` / `note_insert` / `note_replace`）、建議工具或 **`無工具快速模式`** 開關。
 - **匯入、匯出與同步：** 點擊 **`匯入 SKILL.md`**（貼上 Markdown 或 **`選擇 .md 檔案…`**）、於任何卡片點擊 **`匯出 SKILL.md`**，或透過 **`備份至筆記`** / **`還原`** 經由獨立 Zotero 筆記跨裝置同步自訂技能。
 
 <DocScreenshot
   name="skills"
   title="設定 — 研究技能管理員"
-  caption="集中瀏覽、搜尋、篩選、開關與編輯各項研究技能，並支援匯入／匯出 SKILL.md 或備份至 Zotero 筆記。"
+  caption="集中瀏覽、搜尋、篩選、釘選排序、開關與編輯各項研究技能，並支援匯入／匯出 SKILL.md 或備份至 Zotero 筆記。"
 />
 
 ### 可攜式 `SKILL.md` 格式
 ```markdown
 ---
-name: 基金申請價值評估
-trigger: grant-check
-description: 評估此論文如何支撐基金研究目標，並建議建立摘要筆記。
+name: Related Work Synthesizer
+trigger: /related-work-custom
+description: Draft cohesive related-work paragraphs from selected papers.
 category: write
-allowed-tools: [read_paper_pages, search_library_papers, create_note]
+color: "#4F46E5"
+position: 3
+pinnedToRibbon: true
+isolated: false
+autoTrigger: "/^(撰寫相關研究|draft related work)/i"
+outputMode: chat
+allowed-tools: [get_active_paper_metadata, read_paper_pages, create_note]
 disable-tools: false
 enabled: true
 ---
 
-請針對 NIH／NSF 基金申請書寫作角度分析目前論文：
-1. 擷取 2–3 項適合寫入 Specific Aims 開篇段落的量化數據（附頁碼引用）。
-2. 指出我們的申請書所針對的方法學缺口。
-3. 建議建立一篇子 Zotero 筆記，整理上述核心論點。
+Synthesize the selected papers into 2–3 thematic paragraphs:
+{{selected_items_json | 使用目前論文及 @ 提及之文獻。}}
+Focus: {{user_input | 按主題歸納方法差異與尚待解決之研究空白。}}
 ```
 
-支援的 Frontmatter 欄位包括：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（支援 `[a, b]`、多行 YAML `- a` 或逗號分隔）、`disable-tools`（布林值；設為 `tools: []` 亦可啟用無工具快速模式）以及 `enabled`（布林值）。
+支援的 Frontmatter 欄位包括：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`color`（`#RRGGBB`）、`position`（整數排序）、`pinnedToRibbon`（布林值）、`isolated`（布林值）、`autoTrigger`（關鍵詞或安全 `/regex/flags`）、`outputMode`（`chat | note_insert | note_replace`）、`fallbackContext`（布林值）、`fallbackAllowClipboard`（布林值）、`allowed-tools`（支援 `[a, b]`、多行 YAML `- a` 或逗號分隔）、`disable-tools`（布林值；設為 `tools: []` 亦可啟用無工具快速模式）以及 `enabled`（布林值）。
 
 ## 3. 內建 Zotero 代理工具（`預覽 → 批准 → 寫入` + 一鍵復原）
 

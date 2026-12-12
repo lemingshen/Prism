@@ -64,11 +64,16 @@ Prism 绝不内置过时的硬编码模型列表。**获取模型列表**会按�
 - **OpenAI：** 直接映射至 `o1` / `o3` / `o4` 及 `GPT-5+` 推理模型的 `reasoning.effort` 参数。
 - **Claude：** 在 Claude 4.6/5+ 模型上启用**自适应思考**（`output_config.effort`，自动将 `max_tokens` 扩展至最高 `64k`）；在 Claude 3.7 / 4 模型上使用精准校准的思考 Token 预算（`1,024 – 32,768` tokens）。
 - **Google Gemini：** 在 Gemini 3/4+ 上使用 `thinkingLevel`（附带 `includeThoughts: true`）；在 Gemini 2.5 上使用 `thinkingBudget`（`0 – 24,576` tokens）。
-- **DeepSeek / OpenRouter / 自定义：** 自动适配原生推理参数，或应用你的自定义思考深度覆写配置。
+- **DeepSeek / OpenRouter / OpenAI 兼容与自定义：** 自动为 **DeepSeek**（`deepseek-flash`、`deepseek-v4-pro`、`deepseek-chat`、`deepseek-reasoner`，通过 `reasoning_effort` 与 `thinking` 模式控制）、**OpenRouter**（`reasoning.effort`）、**xAI Grok**、**通义千问 Qwen / QwQ**、**月之暗面 Kimi**、**智谱 GLM**、**MiniMax**、**Mistral Magistral**、**豆包 Doubao Seed**、**OpenAI `gpt-oss`** 及各类 OpenAI/Claude 兼容反代网关开启可选思考深度；若反代不支持某参数会自动无感降级自愈，也可在 **设置 → API 服务商 → 高级选项** 手动覆写。
+
+### 采样参数控制（`Temperature`、`Top-P`、`最大输出 Token`）与服务商感知安全护栏
+- **服务商配置级默认值：** 在 **设置 → API 服务商 → 高级选项** 中，可按需配置 **`温度 Temperature (0.0 – 2.0)`**、**`核采样 Top-P (0.0 – 1.0)`** 与 **`最大输出 Token`**（留空即使用服务商默认值，且会在零密钥安全配置备份中完整保留）。
+- **单轮快捷预设：** 点击侧边栏输入框工具栏中的 **滑块图标**，无需修改服务商配置即可按单轮切换 **回复风格** 预设——**`默认`**、**`严谨 (0.1)`**、**`均衡 (0.7)`** 或 **`发散 (1.0)`**。
+- **服务商感知推理安全护栏与透明自动重试：** 当当前模型处于禁止或拒绝采样参数覆盖的思考/推理模式时（包括 **Anthropic** 扩展/自适应思考、**OpenAI** `o` 系列 / `GPT-5+` 推理模型、**DeepSeek** 思考模式、**Google Gemini** 思考模式，以及 **OpenRouter** 上对应的推理模型家族），Prism 会自动跳过 `temperature` 与 `top_p`（同时保留 `maxOutputTokens` 生效），并在参数调节浮窗中展示清晰的状态提示。此外，Anthropic 的参数互斥规则（`temperature` 与 `top_p` 不可同时传入）以及 `[0, 1]` 取值范围也会自动强制执行；若仍有第三方中转网关以 HTTP `400` 拒绝某项采样参数，Prism 会将其自动归类为 `unsupported_sampling` 并剥离被拒字段后无感重试。
 
 ### 同对话无缝切换、能力自愈与可靠性保障
 - **对话中途跨模型/跨服务商无缝切换：** 你可以在**同一段对话中**随时在 OpenAI、Claude、Gemini、DeepSeek 与 Ollama 之间自由切换。Prism 会自动将纯文本模型不支持的图片/SVG 降级为文本描述，并在切至非 OpenAI 服务商时自动绕过 OpenAI 专属的加密压缩块，确保完整历史顺畅延续而不会触发 HTTP `400` 报错。
-- **自动能力自愈降级：** 若第三方反代网关或 API 档位拒绝某项原生服务端工具、外部 MCP Schema、`cache_control`、`prompt_cache_key`、`reasoning.summary` 或 Gemini 显式缓存，Prism 会精准剥离被拒字段并无感重试，同时完好保留全部内置 Zotero 工具。
+- **自动能力自愈与思考后空输出恢复：** 若第三方反代网关或 API 档位拒绝某项原生服务端工具、外部 MCP Schema、`cache_control`、`prompt_cache_key`、`reasoning.summary`、`reasoning_effort` 或 Gemini 显式缓存，Prism 会精准剥离被拒字段并无感重试，同时完好保留全部内置 Zotero 工具。此外，若前沿推理模型在思考或多步工具调用结束后未输出可见正文，Prism 会自动触发渐进式汇总恢复（自动降低推理强度并在必要时回退为纯文本汇总），避免出现空白回复。
 - **流式断流保护：** 云端 SSE 流在连续 **`180s`** 未收到任何字节时自动判定为静默断流并提示重试；本地模型端点则关闭空闲超时，避免慢速本地推理模型被提前中断。
 
 ## 3. 操作系统级加密的本地密钥存储
@@ -103,13 +108,13 @@ Prism 绝不内置过时的硬编码模型列表。**获取模型列表**会按�
 
 ## 5. 自动 PDF 投递模式与官方内置服务端工具
 
-- **模型官方内置服务端工具与沙盒文件挂载：** 可在 **Prism 设置 → 通用设置 → 智能体与费用控制** 中切换 **`默认启用模型官方内置联网与代码工具`** *（默认开启）*，统一控制 OpenAI / Claude / Gemini 原生服务端联网搜索、网页读取、代码执行与图像生成工具的启用状态。在 OpenAI 或 Claude 上开启该项时，附加及前序生成的数据文件（单个 `<= 15 MB`，最多 `10` 个，缓存 `45 分钟`）会自动挂载至远端沙盒，让 Python/Bash 直接读取原始 CSV、Excel、Parquet 或 ZIP 文件。
+- **模型官方内置服务端工具与沙盒文件挂载：** 可在 **Prism 设置 → 通用设置 → 智能体与费用控制** 中切换 **`默认启用模型官方内置联网与代码工具`** *（默认开启）*，统一控制 OpenAI / Claude / Gemini 原生服务端联网搜索、网页读取、代码执行与图像生成工具的启用状态。在 OpenAI 或 Claude 上开启该项时，附加及前序生成的数据文件（单个 `<= 15 MB`，最多 `10` 个，按 SHA-256 持久化缓存在本地并与 PDF 上传共享去重）会自动挂载至远端沙盒，让 Python/Bash 直接读取原始 CSV、Excel、Parquet 或 ZIP 文件。
 - **自动 PDF 投递层级（无需手动切换）：**
   1. **原生 PDF 直传（官方 Claude、OpenAI、Gemini，以及 `自定义 / 本地` 下的 Claude 协议反代）：**
-     - 通过服务商 Files API 一次性上传原始 PDF 并在多轮追问中复用文件句柄：
-       - **Claude 与 Claude 协议反代：** 最高支持 **`32 MB`** 且 **`100` 页**（缓存 `23h`；若反代网关不支持 `/v1/files`，自动优雅回退至 `<= 24 MB` 内联原始 PDF）。
-       - **OpenAI：** 最高支持 **`48 MB`**（缓存 `23h`；内联回退上限 `<= 24 MB`）。
-       - **Gemini：** 通过断点续传最高支持 **`50 MB`**（缓存 `44h`；内联回退上限 `<= 18 MB`）。
+     - 通过服务商 Files API 仅上传原始 PDF **一次**，并将基于内容 SHA-256 的 `file_id` / `fileUri` 持久化保存在本机（`prism-cache/provider-files.v1.json`），跨对话轮次、跨会话、关闭窗口及重启 Zotero 均自动复用，不再重复上传（仅在远端被手动删除或过期时自动恢复重传）：
+       - **Claude 与 Claude 协议反代：** 最高支持 **`32 MB`** 且 **`100` 页**（持久复用直至远端删除；若反代网关不支持 `/v1/files`，自动优雅回退至 `<= 24 MB` 内联原始 PDF）。
+       - **OpenAI：** 最高支持 **`48 MB`**（持久复用直至远端删除；内联回退上限 `<= 24 MB`）。
+       - **Gemini：** 通过断点续传最高支持 **`50 MB`**（按服务端 `48h` 保留期自动复用；内联回退上限 `<= 18 MB`）。
   2. **结构化 Markdown / 文本回退（OpenAI 兼容格式的 `自定义 / 本地`、本地大模型、超大 PDF）：**
      - 在本地将 PDF 转换为结构化 Markdown（`<= 45 MB`），并在需要时优雅回退至本地视觉 OCR 缓存（如有）、Zotero 实时 PDF.js 文本层、网页快照 DOM、`.zotero-ft-cache` 及书目元数据。
   3. **自动视觉 OCR 与按需页面视觉渲染（`/ocr`、`view_paper_pages` 与框选图表提问）：**

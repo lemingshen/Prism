@@ -10,6 +10,11 @@ import type { EvidenceSource } from "../core/citations";
 import { extractHtmlDocumentPages } from "../core/htmlText";
 import { buildCollectionPaths, getDescendantCollectionKeys } from "../core/libraryMutations";
 import { convertPdfBytesToMarkdownPages } from "../core/pdf2mdAdapter";
+import {
+  detectReferencesSectionBoundary,
+  filterReferencesFromPages,
+  queryExplicitlyTargetsReferences,
+} from "../core/pdfReferencesFilter";
 import type {
   AttachedMentionContext,
   ChatScope,
@@ -35,6 +40,8 @@ import {
   type ZoteroReaderCompat,
 } from "./readerAccess";
 import { ensurePdfJsSandboxGlobals } from "./unpdfCompat";
+
+export { detectReferencesSectionBoundary, filterReferencesFromPages };
 
 export type PdfExtractionSource =
   | "vision_ocr"
@@ -1130,6 +1137,8 @@ export async function buildTurnEvidenceCatalog(
     userQuery: string;
     /** Active provider base URL used to enforce Local-Only Privacy Guardrails on library/tag scans */
     providerBaseUrl?: string;
+    /** When true (default for automatic text-fallback RAG), strips trailing References/Bibliography sections while keeping explicit `read_paper_pages` intact (FR-50.3). */
+    excludeReferencesFromRag?: boolean;
   },
 ): Promise<{
   sources: EvidenceSource[];
@@ -1369,17 +1378,30 @@ export async function buildTurnEvidenceCatalog(
       crossPaper ? { skipPdf2Md: true, maxPages: 16 } : undefined,
     );
 
+    let ragBundle: ExtractedPaperBundle = bundle;
+    if (options.excludeReferencesFromRag && bundle.pages.length > 0) {
+      const { pages: filteredPages, boundary } = filterReferencesFromPages(bundle.pages, {
+        enabled: true,
+      });
+      if (boundary.detected && !queryExplicitlyTargetsReferences(options.userQuery, boundary)) {
+        ragBundle = {
+          ...bundle,
+          pages: filteredPages,
+        };
+      }
+    }
+
     let chosenPages: ExtractedPaperPage[];
-    if (!crossPaper && bundle.pages.length > 0) {
-      const totalChars = bundle.pages.reduce((sum, p) => sum + Math.min(p.text.length, 12000), 0);
-      if (totalChars <= singlePaperCharBudget && bundle.pages.length <= pagesPerPaper) {
+    if (!crossPaper && ragBundle.pages.length > 0) {
+      const totalChars = ragBundle.pages.reduce((sum, p) => sum + Math.min(p.text.length, 12000), 0);
+      if (totalChars <= singlePaperCharBudget && ragBundle.pages.length <= pagesPerPaper) {
         // Entire paper fits cleanly in context — present EVERY page in order (Page 1..N)!
-        chosenPages = [...bundle.pages];
+        chosenPages = [...ragBundle.pages];
       } else {
         // Very large book/thesis: pack as many priority pages as fit within the character budget
-        const prioritized = selectRelevantPagesFromBundle(bundle, options.userQuery, {
+        const prioritized = selectRelevantPagesFromBundle(ragBundle, options.userQuery, {
           currentPage: isActivePaper ? options.context.currentPage : null,
-          maxPages: Math.min(pagesPerPaper, bundle.pages.length),
+          maxPages: Math.min(pagesPerPaper, ragBundle.pages.length),
         });
         const packed: ExtractedPaperPage[] = [];
         let usedChars = 0;
@@ -1392,7 +1414,7 @@ export async function buildTurnEvidenceCatalog(
         chosenPages = packed.sort((a, b) => a.pageNumber - b.pageNumber);
       }
     } else {
-      chosenPages = selectRelevantPagesFromBundle(bundle, options.userQuery, {
+      chosenPages = selectRelevantPagesFromBundle(ragBundle, options.userQuery, {
         currentPage: isActivePaper ? options.context.currentPage : null,
         maxPages: pagesPerPaper,
       });

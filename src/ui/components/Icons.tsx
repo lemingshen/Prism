@@ -470,6 +470,20 @@ export function DownloadIcon({ size = 14, class: className }: IconProps): JSX.El
   );
 }
 
+export function UploadIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <path
+        d="M8 10.2V2.8M8 2.8L5 5.8M8 2.8L11 5.8M3 12.8H13"
+        stroke="currentColor"
+        stroke-width="1.45"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function CloudCheckIcon({ size = 13, class: className }: IconProps): JSX.Element {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
@@ -1361,6 +1375,35 @@ export function AlertTriangleIcon({ size = 14, class: className }: IconProps): J
       />
       <path d="M8 6.2V9.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
       <circle cx="8" cy="11.3" r="0.75" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function ClipboardIcon({ size = 14, class: className }: IconProps): JSX.Element {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" class={className}>
+      <rect
+        x="5.25"
+        y="1.75"
+        width="5.5"
+        height="2.5"
+        rx="0.9"
+        stroke="currentColor"
+        stroke-width="1.25"
+      />
+      <path
+        d="M5.25 3H3.8C3.08 3 2.5 3.58 2.5 4.3V12.7C2.5 13.42 3.08 14 3.8 14H12.2C12.92 14 13.5 13.42 13.5 12.7V4.3C13.5 3.58 12.92 3 12.2 3H10.75"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M5.25 7.5H10.75M5.25 10.25H8.8"
+        stroke="currentColor"
+        stroke-width="1.25"
+        stroke-linecap="round"
+      />
     </svg>
   );
 }

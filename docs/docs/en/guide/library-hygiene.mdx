@@ -1,6 +1,6 @@
 ---
-title: Preprint Venue Upgrades & Smart Reading Queue
-description: Upgrade arXiv/bioRxiv/medRxiv/SSRN preprints to verified peer-reviewed venues with zero LLM calls and atomic Undo (/upgrade-preprints), and prioritize unread collections locally with Tier 1 Semantic Centroids, citation velocity, and PDF reading-time estimates (/reading-queue).
+title: Library Hygiene, Tag Taxonomy & Reading Queue
+description: Upgrade arXiv/bioRxiv/medRxiv/SSRN preprints to verified peer-reviewed venues with zero LLM calls (/upgrade-preprints), prioritize unread collections locally (/reading-queue), and enforce controlled-vocabulary tag taxonomies & synonym consolidation (/controlled-tag) with atomic Undo.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -89,3 +89,34 @@ Every paper in the collection is ranked transparently using four additive signal
 
 - **Never Leaks Protected Items or Unpublished Drafts:** Before any external Crossref, OpenAlex, or Semantic Scholar HTTP call, Prism evaluates every item fail-closed against your [Local-Only Privacy Guardrail](./privacy-and-sync) rules (protected tags and collections, including nested subcollections) and strictly excludes **unpublished drafts without public identifiers** (no DOI, no arXiv ID, no public preprint URL). Excluded counts are shown transparently on the card.
 - **Persistent & Sync-Safe:** Both `PreprintUpgradeCard` and `ReadingQueueCard` reports persist in `PaperChatStore`, sync conflict-free across devices via Zotero Sync, appear in the Chat Outline, support Markdown export, and can be regenerated cleanly into sibling branches even without an AI provider configured.
+
+---
+
+## 4. Controlled-Vocabulary Tag Taxonomy (`/controlled-tag`) & Tag Hygiene
+
+<DocScreenshot
+  name="tag-taxonomy"
+  title="Prism Settings — Tag Taxonomy & Hygiene Manager"
+  caption="Configure structured tag facets, Strict vs. Flexible Mode, Max tags / paper, JSON/YAML/Markdown Import & Export, Zero-LLM Library Tag Harvesting with frequency bars and prefix/ auto-grouping, and atomic Tag Hygiene synonym consolidation."
+/>
+
+Large Zotero libraries quickly suffer from tag sprawl (`deep-learning`, `Deep Learning`, `deep_learning`, `FL`, `FedAvg`, single-use typos). Prism upgrades auto-tagging into a disciplined **Controlled-Vocabulary Taxonomy & Tag Governance** system:
+
+### Library Tag Taxonomy Manager
+Open **Prism Settings → General Settings → Tag Taxonomy & Hygiene** (or press **`⌘K` / `Ctrl+K`** → **Tag Taxonomy & Hygiene Manager**):
+- **Structured Facet Groups:** Organize canonical tags into optional hierarchical namespaces (e.g., `domain/`, `method/`, `dataset/`, `modality/`, `status/`), each with allowed tags, short disambiguation definitions, synonym/alias mappings (`FL`, `FedAvg` → `method/federated-learning`), and per-facet **`Single-select`** vs. **`Multi-select (max N)`** policies.
+- **Strict Mode vs. Flexible Mode:** Toggle **`Strict Taxonomy Mode`** to allow *only* canonical taxonomy tags, or leave it off to surface out-of-taxonomy suggestions as **unchecked** *Proposed New Tags* for explicit review.
+- **Zero-LLM Library Tag Harvesting:** Click **Harvest Library** to scan your entire Zotero library offline (zero LLM tokens), ranked by frequency, and auto-group existing `prefix/tag` namespaces into facets in seconds (or load the 5-facet Academic Starter template).
+- **JSON / YAML / Markdown Import & Export + Backup:** Share or version-control your taxonomy in **JSON**, **YAML**, or **Markdown** with merge or replace modes; your taxonomy also round-trips cleanly inside Prism's **Secret-Free Settings Backup**.
+
+### Controlled Auto-Tagging (`/controlled-tag` & `Prism Actions ▸ Controlled Auto-Tag`)
+Launch **`/controlled-tag`** in chat (or from the Quick Skill Ribbon / `⌘K`), or right-click **`1–50` selected papers** in Zotero Library → **`Prism Actions ▸ Controlled Auto-Tag`**:
+- Routes through Prism's **Fast / Cheap** model route (falling back to your active chat model) while enforcing **fail-closed Local-Only Privacy Guardrails** per item (automatically routing protected items to a local provider or skipping/blocking cleanly if none is configured).
+- Deterministically validates every model suggestion in pure TypeScript (`validateControlledTagAssignments`): mapping configured synonyms, enforcing per-facet single/multi limits, and gating new tags behind Strict Mode.
+- Stages a facet-grouped **Batch Tag Approval Card** with color-coded badges (**`Canonical Match`**, **`Mapped from Synonym`**, **`New Candidate — Unchecked`**), 1-line grounded evidence per tag, per-paper and per-tag checkboxes, and **atomic commit + 1-click Undo**.
+
+### Offline Tag Hygiene & Synonym Consolidation (+ Optional AI Assist)
+Switch to the **Tag Hygiene** tab inside **Tag Taxonomy & Hygiene** to audit your library offline (zero LLM calls):
+- Detects **configured taxonomy aliases** still present in your library, **case & punctuation variants** (`deep-learning` / `Deep Learning` / `deep_learning`), **singular/plural duplicates** (`transformer` / `transformers`, `matrix` / `matrices`), **single-use orphan tags (`1×`)**, and **unmapped tags** outside your canonical taxonomy (with 1-click **Promote to Taxonomy**).
+- Optionally run **AI Semantic Synonyms** using either your configured **local/Embedding model** (cosine clustering) or **Fast LLM** (automatically excluding Privacy-Guardrail-protected tag names on cloud routes).
+- Previews exact affected item counts, lets you customize each target tag, and executes all renames/merges or orphan prunes inside an atomic Zotero transaction with **1-click full Undo**.

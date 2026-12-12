@@ -50,6 +50,7 @@ export interface DraftMediaAttachment {
   dataUrl: string;
   name: string;
   byteSize: number;
+  annotationKey?: string;
   pdfCropRef?: {
     attachmentKey: string;
     pageIndex: number;

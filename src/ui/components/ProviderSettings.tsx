@@ -83,6 +83,18 @@ import {
 } from "../../core/providers/catalog";
 import { formatSpendUsd } from "../../core/spendTracker";
 import {
+  checkSamplingBypassedByReasoning,
+  SAMPLING_MAX_OUTPUT_MAX,
+  SAMPLING_MAX_OUTPUT_MIN,
+  SAMPLING_TEMPERATURE_MAX,
+  SAMPLING_TEMPERATURE_MIN,
+  SAMPLING_TOP_P_MAX,
+  SAMPLING_TOP_P_MIN,
+  sanitizeMaxOutputTokens,
+  sanitizeTemperature,
+  sanitizeTopP,
+} from "../../core/sampling";
+import {
   collectActiveModelsForRouting,
   encodeTaskRouteValue,
   parseTaskRouteValue,
@@ -182,6 +194,7 @@ interface ProviderSettingsProps {
   sendWhileStreamingMode?: SendWhileStreamingMode;
   enableProviderNativeTools?: boolean;
   enablePromptCaching?: boolean;
+  excludeReferencesFromRag?: boolean;
   autoTaskRouting?: boolean;
   agentApprovalPolicy?: AgentApprovalPolicyConfig;
   researchPersona?: ResearchPersonaConfig;
@@ -190,6 +203,7 @@ interface ProviderSettingsProps {
   uiLocale?: UiLocalePreference;
   starterPrompts?: StarterPromptItem[];
   libraryActions?: LibraryContextActionsConfig;
+  tagTaxonomySection?: JSX.Element;
   pinnedModels?: PinnedModelRoute[];
   onChangePinnedModels?: (next: PinnedModelRoute[]) => void;
   openAddLibraryActionToken?: number;
@@ -227,6 +241,7 @@ interface ProviderSettingsProps {
   onChangeSendWhileStreamingMode?: (mode: SendWhileStreamingMode) => void;
   onChangeEnableProviderNativeTools?: (enabled: boolean) => void;
   onChangeEnablePromptCaching?: (enabled: boolean) => void;
+  onChangeExcludeReferencesFromRag?: (enabled: boolean) => void;
   onChangeAgentApprovalPolicy?: (policy: AgentApprovalPolicyConfig) => void;
   onChangeResearchPersona?: (persona: ResearchPersonaConfig) => void;
   onChangeUiLocale?: (uiLocale: UiLocalePreference) => void;
@@ -300,6 +315,9 @@ interface EditorDraft {
   clearSavedKey: boolean;
   hasExistingKey: boolean;
   maxContextTokens: string;
+  temperature: string;
+  topP: string;
+  maxOutputTokens: string;
   headersText: string;
   useCustomReasoning: boolean;
   reasoningEffortsOverride: ReasoningEffort[];
@@ -358,6 +376,9 @@ function createDraftFromCategory(category: ProviderCategory): EditorDraft {
     clearSavedKey: false,
     hasExistingKey: false,
     maxContextTokens: "",
+    temperature: "",
+    topP: "",
+    maxOutputTokens: "",
     headersText: "",
     useCustomReasoning: false,
     reasoningEffortsOverride: ["off", "low", "medium", "high"],
@@ -398,6 +419,11 @@ function createDraftFromProfile(profile: ProviderProfileSummary): EditorDraft {
       typeof profile.maxContextTokens === "number" && profile.maxContextTokens >= 2048
         ? String(profile.maxContextTokens)
         : "",
+    temperature:
+      typeof profile.temperature === "number" ? String(profile.temperature) : "",
+    topP: typeof profile.topP === "number" ? String(profile.topP) : "",
+    maxOutputTokens:
+      typeof profile.maxOutputTokens === "number" ? String(profile.maxOutputTokens) : "",
     headersText: serializeHeaders(profile.customHeaders),
     useCustomReasoning: Boolean(profile.reasoningEffortsOverride?.length),
     reasoningEffortsOverride: profile.reasoningEffortsOverride ?? ["off", "low", "medium", "high"],
@@ -412,6 +438,9 @@ function createDraftFromProfile(profile: ProviderProfileSummary): EditorDraft {
     showAdvanced: Boolean(
       profile.customHeaders ||
         profile.reasoningEffortsOverride?.length ||
+        typeof profile.temperature === "number" ||
+        typeof profile.topP === "number" ||
+        typeof profile.maxOutputTokens === "number" ||
         (override && Object.keys(override).length > 0),
     ),
   };
@@ -462,6 +491,9 @@ function draftToSaveInput(
       draft.maxContextTokens.trim() && Number(draft.maxContextTokens) >= 2048
         ? Math.round(Number(draft.maxContextTokens))
         : undefined,
+    temperature: sanitizeTemperature(draft.temperature),
+    topP: sanitizeTopP(draft.topP),
+    maxOutputTokens: sanitizeMaxOutputTokens(draft.maxOutputTokens),
     customHeaders: parseHeaders(draft.headersText),
     reasoningEffortsOverride:
       draft.useCustomReasoning && draft.reasoningEffortsOverride.length > 0
@@ -530,6 +562,8 @@ export function ProviderSettings({
   onChangeEnableProviderNativeTools,
   enablePromptCaching = true,
   onChangeEnablePromptCaching,
+  excludeReferencesFromRag = true,
+  onChangeExcludeReferencesFromRag,
   autoTaskRouting = true,
   agentApprovalPolicy = DEFAULT_AGENT_APPROVAL_POLICY,
   onChangeAgentApprovalPolicy,
@@ -539,6 +573,7 @@ export function ProviderSettings({
   uiLocale = "auto",
   starterPrompts = [],
   libraryActions = DEFAULT_LIBRARY_ACTIONS_CONFIG,
+  tagTaxonomySection,
   pinnedModels = [],
   onChangePinnedModels,
   openAddLibraryActionToken = 0,
@@ -715,7 +750,8 @@ export function ProviderSettings({
       libraryActionDraft.kind === "upgrade_preprints" ||
       libraryActionDraft.kind === "reading_queue" ||
       libraryActionDraft.kind === "guided_read" ||
-      libraryActionDraft.kind === "reading_path"
+      libraryActionDraft.kind === "reading_path" ||
+      libraryActionDraft.kind === "controlled_auto_tag"
         ? ""
         : libraryActionDraft.prompt.trim().slice(0, MAX_LIBRARY_ACTION_PROMPT_CHARS);
     if (!cleanLabel) return;
@@ -1637,9 +1673,10 @@ export function ProviderSettings({
                         })}
                       </span>
                     )}
-                    {resolvedCaps.thinkingStrategy === "deepseek-reasoner" && (
-                      <span class="prism-cap-pill is-on">{tr("providers.reasoningTrace")}</span>
-                    )}
+                    {resolvedCaps.reasoningEfforts.length === 0 &&
+                      resolvedCaps.thinkingStrategy === "deepseek-reasoner" && (
+                        <span class="prism-cap-pill is-on">{tr("providers.reasoningTrace")}</span>
+                      )}
                   </>
                 )}
               </div>
@@ -1681,6 +1718,85 @@ export function ProviderSettings({
                     })}
                   </span>
                 </label>
+
+                <div class="prism-sampling-block" data-setting-id="providers-sampling">
+                  <div class="prism-sampling-grid">
+                    <label class="prism-field">
+                      <span class="prism-field-label">{tr("providers.samplingTemperature")}</span>
+                      <input
+                        type="number"
+                        min={SAMPLING_TEMPERATURE_MIN}
+                        max={SAMPLING_TEMPERATURE_MAX}
+                        step={0.1}
+                        class="prism-input"
+                        placeholder={tr("providers.samplingDefaultPh")}
+                        value={draft.temperature}
+                        onInput={(e) =>
+                          setDraft({
+                            ...draft,
+                            temperature: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </label>
+                    <label class="prism-field">
+                      <span class="prism-field-label">{tr("providers.samplingTopP")}</span>
+                      <input
+                        type="number"
+                        min={SAMPLING_TOP_P_MIN}
+                        max={SAMPLING_TOP_P_MAX}
+                        step={0.05}
+                        class="prism-input"
+                        placeholder={tr("providers.samplingDefaultPh")}
+                        value={draft.topP}
+                        onInput={(e) =>
+                          setDraft({
+                            ...draft,
+                            topP: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </label>
+                    <label class="prism-field">
+                      <span class="prism-field-label">{tr("providers.samplingMaxOutput")}</span>
+                      <input
+                        type="number"
+                        min={SAMPLING_MAX_OUTPUT_MIN}
+                        max={SAMPLING_MAX_OUTPUT_MAX}
+                        step={256}
+                        class="prism-input"
+                        placeholder={tr("providers.samplingDefaultPh")}
+                        value={draft.maxOutputTokens}
+                        onInput={(e) =>
+                          setDraft({
+                            ...draft,
+                            maxOutputTokens: (e.currentTarget as HTMLInputElement).value,
+                          })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <span class="prism-field-hint">{tr("providers.samplingHint")}</span>
+                  {(() => {
+                    const effectiveApiStyle = resolveApiStyle(draft.category, draft.apiStyle);
+                    const defaultEffort = resolvedCaps.defaultReasoningEffort;
+                    const bypassed = checkSamplingBypassedByReasoning({
+                      profile: {
+                        category: draft.category,
+                        model: draft.model,
+                        baseUrl: draft.baseUrl,
+                      },
+                      capabilities: resolvedCaps,
+                      reasoningEffort: defaultEffort,
+                      apiStyle: effectiveApiStyle,
+                    }).bypassed;
+                    return bypassed && (draft.temperature.trim() || draft.topP.trim()) ? (
+                      <div class="prism-tuning-bypass-note">
+                        {tr("sampling.bypassedByReasoningNotice")}
+                      </div>
+                    ) : null;
+                  })()}
+                </div>
 
                 {draft.category === "other" && (
                   <label class="prism-checkbox-row">
@@ -2097,9 +2213,30 @@ export function ProviderSettings({
                                 })}
                               </span>
                             )}
-                            {p.capabilities.thinkingStrategy === "deepseek-reasoner" && (
-                              <span class="prism-cap-pill is-on">
-                                {tr("providers.reasoningTrace")}
+                            {p.capabilities.reasoningEfforts.length === 0 &&
+                              p.capabilities.thinkingStrategy === "deepseek-reasoner" && (
+                                <span class="prism-cap-pill is-on">
+                                  {tr("providers.reasoningTrace")}
+                                </span>
+                              )}
+                            {(typeof p.temperature === "number" ||
+                              typeof p.topP === "number" ||
+                              typeof p.maxOutputTokens === "number") && (
+                              <span
+                                class="prism-cap-pill"
+                                title={tr("providers.samplingHint")}
+                              >
+                                {[
+                                  typeof p.temperature === "number"
+                                    ? `T=${p.temperature}`
+                                    : null,
+                                  typeof p.topP === "number" ? `P=${p.topP}` : null,
+                                  typeof p.maxOutputTokens === "number"
+                                    ? `Max ${formatTokenCount(p.maxOutputTokens)}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
                               </span>
                             )}
                           </>
@@ -3388,6 +3525,10 @@ export function ProviderSettings({
                               <span class="prism-lib-action-badge is-matrix">
                                 {tr("settings.libraryActionsBadgeReadingPath")}
                               </span>
+                            ) : action.kind === "controlled_auto_tag" ? (
+                              <span class="prism-lib-action-badge is-matrix">
+                                {tr("settings.libraryActionsBadgeControlledTag")}
+                              </span>
                             ) : (
                               linkedSkill && (
                                 <code class="prism-lib-action-skill-code">
@@ -3449,7 +3590,9 @@ export function ProviderSettings({
                                                           ? tr("settings.libraryActionsGuidedReadDesc")
                                                           : action.kind === "reading_path"
                                                             ? tr("settings.libraryActionsReadingPathDesc")
-                                                            : action.prompt}
+                                                            : action.kind === "controlled_auto_tag"
+                                                              ? tr("settings.libraryActionsControlledTagDesc")
+                                                              : action.prompt}
                           </div>
                         </div>
 
@@ -3500,6 +3643,8 @@ export function ProviderSettings({
               )}
             </div>
           </div>
+
+          {tagTaxonomySection}
 
           <div class="prism-settings-section" data-setting-id="general-backup">
             <div class="prism-section-label">{tr("settings.backupSection")}</div>
@@ -4148,6 +4293,25 @@ export function ProviderSettings({
                       checked={enablePromptCaching}
                       onChange={(e) =>
                         onChangeEnablePromptCaching?.((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span class="prism-toggle-track" aria-hidden="true" />
+                  </span>
+                </label>
+
+                <label class="prism-switch-row" data-setting-id="general-exclude-references-rag">
+                  <span class="prism-switch-copy">
+                    <span class="prism-switch-title">{tr("settings.excludeReferencesRagTitle")}</span>
+                    <span class="prism-switch-desc">{tr("settings.excludeReferencesRagDesc")}</span>
+                  </span>
+                  <span class="prism-toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={excludeReferencesFromRag}
+                      onChange={(e) =>
+                        onChangeExcludeReferencesFromRag?.(
+                          (e.currentTarget as HTMLInputElement).checked,
+                        )
                       }
                     />
                     <span class="prism-toggle-track" aria-hidden="true" />
@@ -4891,6 +5055,10 @@ export function ProviderSettings({
                               value: "reading_path",
                               label: tr("settings.libraryActionsTypeReadingPath"),
                             },
+                            {
+                              value: "controlled_auto_tag",
+                              label: tr("settings.libraryActionsTypeControlledTag"),
+                            },
                           ]}
                           onChange={(val) =>
                             setLibraryActionDraft({
@@ -4928,7 +5096,9 @@ export function ProviderSettings({
                                                               ? "guided_read"
                                                               : val === "reading_path"
                                                                 ? "reading_path"
-                                                                : "prompt",
+                                                                : val === "controlled_auto_tag"
+                                                                  ? "controlled_auto_tag"
+                                                                  : "prompt",
                             })
                           }
                         />

@@ -82,6 +82,11 @@ export function SlashPicker({
                 class={`prism-mention-icon ${
                   item.kind === "mcp" ? "kind-slash-mcp" : "kind-slash-skill"
                 }`}
+                style={
+                  item.kind === "skill" && item.color
+                    ? { color: item.color }
+                    : undefined
+                }
               >
                 {item.kind === "mcp" ? (
                   <GlobeIcon size={12} />

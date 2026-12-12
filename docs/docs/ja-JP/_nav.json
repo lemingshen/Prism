@@ -19,6 +19,15 @@
   },
   {
     "text": "☕ 支援する",
-    "link": "https://buymeacoffee.com/lemingshen"
+    "items": [
+      {
+        "text": "☕ Buy Me a Coffee",
+        "link": "https://buymeacoffee.com/lemingshen"
+      },
+      {
+        "text": "⚡ Aifadian (爱发电)",
+        "link": "https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link"
+      }
+    ]
   }
 ]

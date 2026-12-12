@@ -3,6 +3,7 @@ import { installUiErrorTrap, PrismErrorBoundary } from "./installUiErrorTrap";
 import { SettingsApp } from "./SettingsApp";
 import "./styles.css";
 import "./fieldPulseSidebar.css";
+import "./epic50.css";
 
 installUiErrorTrap("settings");
 

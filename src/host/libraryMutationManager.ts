@@ -47,6 +47,7 @@ import type {
   CitationAnchor,
   MetadataFieldChange,
   ProposedCollectionDiff,
+  ProposedControlledTagItem,
   ProposedFileAttachment,
   ProposedImportCollectionTarget,
   ProposedMcpToolCall,
@@ -1937,12 +1938,14 @@ class LibraryMutationManager {
    * Phase 1 (`propose()`): `manage_tags` (`FR-7.1` & `FR-7.2`).
    */
   public async proposeManageTags(input: {
+    title?: string;
     summary?: string;
     libraryID?: number;
     changes: Array<{
       itemKey: string;
       addTags?: string[];
       removeTags?: string[];
+      controlledTags?: ProposedControlledTagItem[];
       reason?: string;
     }>;
   }): Promise<{ proposal?: ApprovalProposal; error?: string }> {
@@ -1951,8 +1954,9 @@ class LibraryMutationManager {
     const diffs: ProposedTagDiff[] = [];
     let readOnlyCount = 0;
     let missingCount = 0;
+    const maxBatch = 50;
 
-    for (const spec of input.changes.slice(0, 30)) {
+    for (const spec of input.changes.slice(0, maxBatch)) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, spec.itemKey);
       if (!item || item.deleted || isInternalItem(item)) {
         missingCount += 1;
@@ -1965,18 +1969,59 @@ class LibraryMutationManager {
       const existingTags = (item.getTags?.() ?? [])
         .map((t) => t.tag)
         .filter((t) => Boolean(t) && !t.startsWith("_ai_"));
-      const effective = computeEffectiveTagChanges(existingTags, spec.addTags, spec.removeTags);
-      if (effective.addTags.length === 0 && effective.removeTags.length === 0) continue;
+      const existingLower = new Set(existingTags.map((t) => t.toLowerCase()));
+
+      const rawAddTags =
+        spec.controlledTags && spec.controlledTags.length > 0
+          ? spec.controlledTags.map((ct) => ct.tag)
+          : spec.addTags;
+      const effective = computeEffectiveTagChanges(existingTags, rawAddTags, spec.removeTags);
+
+      let filteredControlled: ProposedControlledTagItem[] | undefined;
+      if (spec.controlledTags && spec.controlledTags.length > 0) {
+        const seenLower = new Set<string>();
+        filteredControlled = spec.controlledTags.filter((ct) => {
+          const low = ct.tag.trim().toLowerCase();
+          if (!low || low.startsWith("_ai_") || existingLower.has(low) || seenLower.has(low)) {
+            return false;
+          }
+          seenLower.add(low);
+          return true;
+        });
+      }
+
+      if (
+        effective.addTags.length === 0 &&
+        effective.removeTags.length === 0 &&
+        (!filteredControlled || filteredControlled.length === 0)
+      ) {
+        continue;
+      }
+
+      const diffId = `tag-${createUuid().slice(0, 10)}`;
+      const normalizedControlled = filteredControlled?.map((ct, idx) => ({
+        ...ct,
+        id: ct.id || `${diffId}::ct::${idx}`,
+      }));
 
       diffs.push({
-        id: `tag-${createUuid().slice(0, 10)}`,
+        id: diffId,
         itemKey: item.key,
         paperTitle: String(item.getField?.("title") ?? "Untitled").trim(),
         existingTags,
-        addTags: effective.addTags,
+        addTags:
+          normalizedControlled && normalizedControlled.length > 0
+            ? normalizedControlled.map((ct) => ct.tag)
+            : effective.addTags,
         removeTags: effective.removeTags,
         reason: spec.reason?.trim() || undefined,
-        selected: true,
+        selected:
+          normalizedControlled && normalizedControlled.length > 0
+            ? normalizedControlled.some((ct) => ct.selected !== false)
+            : true,
+        ...(normalizedControlled && normalizedControlled.length > 0
+          ? { controlledTags: normalizedControlled }
+          : {}),
       });
     }
 
@@ -1984,7 +2029,7 @@ class LibraryMutationManager {
       if (readOnlyCount > 0) {
         return { error: "This Zotero library or item is read-only and cannot be modified." };
       }
-      if (missingCount > 0 && missingCount === input.changes.slice(0, 30).length) {
+      if (missingCount > 0 && missingCount === input.changes.slice(0, maxBatch).length) {
         return { error: "Target Zotero item(s) could not be found in the active library." };
       }
       return { error: "All requested tags are already in the desired state." };
@@ -1994,7 +2039,9 @@ class LibraryMutationManager {
     const proposal: ApprovalProposal = {
       id: `prop-${createUuid().slice(0, 12)}`,
       kind: "manage_tags",
-      title: `Update Tags (${diffs.length} ${diffs.length === 1 ? "paper" : "papers"})`,
+      title:
+        input.title?.trim() ||
+        `Update Tags (${diffs.length} ${diffs.length === 1 ? "paper" : "papers"})`,
       summary:
         input.summary?.trim() ||
         `Apply tag additions/removals across ${diffs.length} Zotero item${diffs.length === 1 ? "" : "s"}.`,
@@ -3058,23 +3105,67 @@ class LibraryMutationManager {
       }
 
       if (existing.kind === "manage_tags") {
-        const targets = (existing.tagDiffs ?? []).filter((d) =>
-          selectedSet ? selectedSet.has(d.id) : d.selected !== false,
-        );
-        if (targets.length === 0) {
-          return this.failPending(existing, "Select at least one paper before approving.");
+        // Resolve effective per-paper addTags/removeTags supporting both paper-level IDs
+        // and fine-grained per-tag IDs (`diff.controlledTags[].id`) for FR-48.2.
+        const resolvedTargets: Array<{
+          diff: ProposedTagDiff;
+          addTags: string[];
+          removeTags: string[];
+          selectedTagIds: Set<string>;
+        }> = [];
+
+        for (const diff of existing.tagDiffs ?? []) {
+          if (diff.controlledTags && diff.controlledTags.length > 0) {
+            const matchedControlledIds = selectedSet
+              ? diff.controlledTags.filter((ct) => selectedSet.has(ct.id)).map((ct) => ct.id)
+              : diff.controlledTags.filter((ct) => ct.selected !== false).map((ct) => ct.id);
+            const fallbackPaperSelected =
+              selectedSet && matchedControlledIds.length === 0 && selectedSet.has(diff.id);
+            const activeControlled = fallbackPaperSelected
+              ? diff.controlledTags.filter((ct) => ct.selected !== false)
+              : diff.controlledTags.filter((ct) =>
+                  selectedSet ? selectedSet.has(ct.id) : ct.selected !== false,
+                );
+            const activeAdds = activeControlled.map((ct) => ct.tag);
+            const activeRemoves =
+              selectedSet && !selectedSet.has(diff.id) && activeAdds.length === 0
+                ? []
+                : diff.removeTags;
+            if (activeAdds.length > 0 || activeRemoves.length > 0) {
+              resolvedTargets.push({
+                diff,
+                addTags: activeAdds,
+                removeTags: activeRemoves,
+                selectedTagIds: new Set(activeControlled.map((ct) => ct.id)),
+              });
+            }
+          } else {
+            const isSelected = selectedSet ? selectedSet.has(diff.id) : diff.selected !== false;
+            if (isSelected && (diff.addTags.length > 0 || diff.removeTags.length > 0)) {
+              resolvedTargets.push({
+                diff,
+                addTags: diff.addTags,
+                removeTags: diff.removeTags,
+                selectedTagIds: new Set(),
+              });
+            }
+          }
+        }
+
+        if (resolvedTargets.length === 0) {
+          return this.failPending(existing, "Select at least one tag or paper before approving.");
         }
 
         const undoItems: Array<{ itemKey: string; addedTags: string[]; removedTags: string[] }> = [];
-        const allAddedTags = targets.flatMap((diff) => diff.addTags);
+        const allAddedTags = resolvedTargets.flatMap((entry) => entry.addTags);
         let readOnlyHit = false;
 
         await runTransactionWithTagRetry(allAddedTags, async () => {
           undoItems.length = 0;
           readOnlyHit = false;
-          for (const diff of targets) {
+          for (const target of resolvedTargets) {
             // Re-fetch fresh Zotero.Item inside retry closure so rolled-back mutations never linger
-            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, diff.itemKey);
+            const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, target.diff.itemKey);
             if (!item || item.deleted) continue;
             if (isItemReadOnly(item)) {
               readOnlyHit = true;
@@ -3086,13 +3177,13 @@ class LibraryMutationManager {
             }
             const added: string[] = [];
             const removed: string[] = [];
-            for (const t of diff.addTags) {
+            for (const t of target.addTags) {
               if (!item.hasTag?.(t) && !existingTagMap.has(t.toLowerCase())) {
                 item.addTag(t);
                 added.push(t);
               }
             }
-            for (const t of diff.removeTags) {
+            for (const t of target.removeTags) {
               const exactToRemove = item.hasTag?.(t)
                 ? t
                 : existingTagMap.get(t.toLowerCase());
@@ -3117,16 +3208,39 @@ class LibraryMutationManager {
           );
         }
 
+        const selectedIdsByDiffId = new Map(
+          resolvedTargets.map((rt) => [rt.diff.id, rt.selectedTagIds]),
+        );
+        const hasControlledTags = (existing.tagDiffs ?? []).some(
+          (d) => (d.controlledTags?.length ?? 0) > 0,
+        );
+        const appliedCount = hasControlledTags
+          ? undoItems.reduce((sum, u) => sum + u.addedTags.length + u.removedTags.length, 0)
+          : undoItems.length;
+
         return this.storeUpdated({
           ...existing,
           libraryID,
           status: "committed",
-          tagDiffs: (existing.tagDiffs ?? []).map((d) => ({
-            ...d,
-            selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
-          })),
+          tagDiffs: (existing.tagDiffs ?? []).map((d) => {
+            if (d.controlledTags && d.controlledTags.length > 0) {
+              const chosen = selectedIdsByDiffId.get(d.id) ?? new Set<string>();
+              return {
+                ...d,
+                selected: chosen.size > 0,
+                controlledTags: d.controlledTags.map((ct) => ({
+                  ...ct,
+                  selected: chosen.has(ct.id),
+                })),
+              };
+            }
+            return {
+              ...d,
+              selected: selectedSet ? selectedSet.has(d.id) : d.selected !== false,
+            };
+          }),
           undoSnapshot: { kind: "manage_tags", items: undoItems },
-          appliedCount: undoItems.length,
+          appliedCount,
           error: undefined,
           updatedAt: Date.now(),
         });

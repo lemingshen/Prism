@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildNativePdfCitationPrompt,
   extractStructuredCitations,
@@ -14,8 +14,13 @@ import {
   buildMultipartFormData,
   clearUploadedFileCache,
   computeAdaptiveFilesApiTimeoutMs,
+  configureUploadedFileCachePersistence,
+  evictUploadedFileByRemoteId,
   MAX_TIMEOUT_INLINE_FALLBACK_BYTES,
   prepareProviderPdfDocument,
+  prepareProviderSandboxFiles,
+  resetUploadedFileMemoryCacheForTesting,
+  type PersistedRemoteFileSnapshot,
 } from "../../src/core/providers/fileUpload";
 import type { ProviderProfile } from "../../src/core/types";
 
@@ -55,7 +60,9 @@ function buildMinimalTwoPagePdf(page1Text: string, page2Text: string): Uint8Arra
 }
 
 afterEach(() => {
+  configureUploadedFileCachePersistence(null);
   clearUploadedFileCache();
+  vi.useRealTimers();
 });
 
 describe("Native PDF upload capabilities & wire serialization", () => {
@@ -697,5 +704,347 @@ describe("Off-the-shelf @opendocsg/pdf2md processor for non-native-PDF providers
     expect(gem25Parts).toHaveLength(2);
     expect(gem25Parts[0]).toHaveProperty("functionResponse");
     expect(gem25Parts[1]).toEqual({ inlineData: { mimeType: "image/jpeg", data: "AAAA" } });
+  });
+});
+
+describe("Persistent SHA-256 provider file cache & zero-duplicate uploads", () => {
+  const CLAUDE_PROFILE: ProviderProfile = {
+    id: "claude-main",
+    name: "Claude",
+    category: "claude",
+    apiStyle: "claude",
+    baseUrl: "https://api.anthropic.com/v1",
+    model: "claude-sonnet-4-6",
+  };
+
+  const OPENAI_PROFILE: ProviderProfile = {
+    id: "openai-main",
+    name: "OpenAI",
+    category: "openai",
+    apiStyle: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-5.4",
+  };
+
+  it("reuses Anthropic and OpenAI file_ids across hours/days, mtimeMs drift, profile switches, attachment keys, and PDF+sandbox mounts without re-uploading", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-10T10:00:00Z"));
+
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4 persistent-paper-bytes");
+    let claudeUploads = 0;
+
+    // 1. Initial upload on Claude Sonnet
+    const r1 = await prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-account-A",
+      strategy: "claude-files",
+      attachmentKey: "ZOTERO_ATT_1",
+      filename: "Paper.pdf",
+      title: "Paper",
+      bytes: pdfBytes,
+      mtimeMs: 1_700_000_000_000,
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        return new Response(JSON.stringify({ id: `file_ant_${claudeUploads}` }), { status: 200 });
+      },
+    });
+    expect(claudeUploads).toBe(1);
+    expect(r1?.prepared.fileId).toBe("file_ant_1");
+    expect(r1?.cacheHit).toBe(false);
+
+    // 2. Advance 3 hours + shift mtimeMs (e.g. Zotero File Sync / Google Drive touch) -> 0 uploads
+    vi.advanceTimersByTime(3 * 60 * 60_000);
+    const r2 = await prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-account-A",
+      strategy: "claude-files",
+      attachmentKey: "ZOTERO_ATT_1",
+      filename: "Paper.pdf",
+      bytes: pdfBytes,
+      mtimeMs: 1_700_099_999_999,
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        throw new Error("Should reuse cached file_id even after 3 hours and mtimeMs drift");
+      },
+    });
+    expect(claudeUploads).toBe(1);
+    expect(r2?.prepared.fileId).toBe("file_ant_1");
+    expect(r2?.cacheHit).toBe(true);
+
+    // 3. Advance 5 days + different profileId / model + dropped/history attachmentKey (same API key) -> 0 uploads
+    vi.advanceTimersByTime(5 * 24 * 60 * 60_000);
+    const r3 = await prepareProviderPdfDocument({
+      profile: { ...CLAUDE_PROFILE, id: "claude-opus-profile", model: "claude-opus-4-6" },
+      apiKey: "sk-ant-account-A",
+      strategy: "claude-files",
+      attachmentKey: "hist-pdf-Paper.pdf:31",
+      filename: "Paper.pdf",
+      bytes: pdfBytes,
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        throw new Error("Should reuse cached file_id after 5 days across models & attachment keys");
+      },
+    });
+    expect(claudeUploads).toBe(1);
+    expect(r3?.prepared.fileId).toBe("file_ant_1");
+    expect(r3?.cacheHit).toBe(true);
+
+    // 4. Mounting the exact same PDF into Claude Code Execution sandbox reuses the SAME file_id -> 0 uploads
+    const sandboxRes = await prepareProviderSandboxFiles({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-account-A",
+      provider: "anthropic",
+      files: [{ assetId: "a1", filename: "Paper.pdf", mimeType: "application/pdf", bytes: pdfBytes }],
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        throw new Error("Sandbox mount must reuse already-uploaded Anthropic file_id");
+      },
+    });
+    expect(claudeUploads).toBe(1);
+    expect(sandboxRes.mounted).toHaveLength(1);
+    expect(sandboxRes.mounted[0]?.fileId).toBe("file_ant_1");
+    expect(sandboxRes.mounted[0]?.cacheHit).toBe(true);
+
+    // 5. Different API key (account B) is strictly isolated and uploads its own file_id
+    const rAccountB = await prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-account-B",
+      strategy: "claude-files",
+      attachmentKey: "ZOTERO_ATT_1",
+      filename: "Paper.pdf",
+      bytes: pdfBytes,
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        return new Response(JSON.stringify({ id: "file_ant_acct_B" }), { status: 200 });
+      },
+    });
+    expect(claudeUploads).toBe(2);
+    expect(rAccountB?.prepared.fileId).toBe("file_ant_acct_B");
+    expect(rAccountB?.cacheHit).toBe(false);
+
+    // 6. Real byte edit (e.g., Vision OCR embedding text layer) produces a new SHA-256 and uploads updated PDF
+    const ocrPdfBytes = new TextEncoder().encode("%PDF-1.4 persistent-paper-bytes+OCR-layer");
+    const rOcr = await prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-account-A",
+      strategy: "claude-files",
+      attachmentKey: "ZOTERO_ATT_1",
+      filename: "Paper.pdf",
+      bytes: ocrPdfBytes,
+      fetchImpl: async () => {
+        claudeUploads += 1;
+        return new Response(JSON.stringify({ id: "file_ant_ocr_v2" }), { status: 200 });
+      },
+    });
+    expect(claudeUploads).toBe(3);
+    expect(rOcr?.prepared.fileId).toBe("file_ant_ocr_v2");
+  });
+
+  it("persists remote file_ids across Zotero restarts via persistence adapter and evicts surgically by remote ID", async () => {
+    let persistedOnDisk: PersistedRemoteFileSnapshot | null = null;
+    configureUploadedFileCachePersistence({
+      load: async () => (persistedOnDisk ? JSON.parse(JSON.stringify(persistedOnDisk)) : null),
+      save: (snap) => {
+        persistedOnDisk = JSON.parse(JSON.stringify(snap));
+      },
+      clear: () => {
+        persistedOnDisk = null;
+      },
+    });
+
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4 restart-safe-bytes");
+    let uploads = 0;
+
+    const first = await prepareProviderPdfDocument({
+      profile: OPENAI_PROFILE,
+      apiKey: "sk-oai-secret",
+      strategy: "openai-files",
+      attachmentKey: "ATT_RESTART",
+      filename: "Survey.pdf",
+      bytes: pdfBytes,
+      fetchImpl: async () => {
+        uploads += 1;
+        return new Response(JSON.stringify({ id: `file-oai-${uploads}` }), { status: 200 });
+      },
+    });
+    expect(uploads).toBe(1);
+    expect(first?.prepared.fileId).toBe("file-oai-1");
+    expect(persistedOnDisk).not.toBeNull();
+    // Ensure zero raw API keys or base64 PDF blobs are ever persisted to disk
+    const serializedDisk = JSON.stringify(persistedOnDisk);
+    expect(serializedDisk).not.toContain("sk-oai-secret");
+    expect(serializedDisk).not.toContain("dataBase64");
+
+    // Simulate full Zotero restart (wipe RAM cache completely, keep disk file intact)
+    resetUploadedFileMemoryCacheForTesting();
+
+    const afterRestart = await prepareProviderPdfDocument({
+      profile: OPENAI_PROFILE,
+      apiKey: "sk-oai-secret",
+      strategy: "openai-files",
+      attachmentKey: "ATT_RESTART",
+      filename: "Survey.pdf",
+      bytes: pdfBytes,
+      fetchImpl: async () => {
+        uploads += 1;
+        throw new Error("Must hydrate persisted file_id from disk instead of re-uploading");
+      },
+    });
+    expect(uploads).toBe(1);
+    expect(afterRestart?.prepared.fileId).toBe("file-oai-1");
+    expect(afterRestart?.cacheHit).toBe(true);
+
+    // Surgical eviction when the user manually deleted the remote file on OpenAI Dashboard
+    expect(evictUploadedFileByRemoteId("file-oai-1")).toBe(1);
+    resetUploadedFileMemoryCacheForTesting();
+
+    const afterEvict = await prepareProviderPdfDocument({
+      profile: OPENAI_PROFILE,
+      apiKey: "sk-oai-secret",
+      strategy: "openai-files",
+      attachmentKey: "ATT_RESTART",
+      filename: "Survey.pdf",
+      bytes: pdfBytes,
+      fetchImpl: async () => {
+        uploads += 1;
+        return new Response(JSON.stringify({ id: "file-oai-rebuilt" }), { status: 200 });
+      },
+    });
+    expect(uploads).toBe(2);
+    expect(afterEvict?.prepared.fileId).toBe("file-oai-rebuilt");
+  });
+
+  it("deduplicates concurrent in-flight uploads of the same PDF and honors Gemini server expirationTime", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-10T10:00:00Z"));
+
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4 concurrent-bytes");
+    let concurrentCalls = 0;
+    let firstFetchStarted!: () => void;
+    const uploadStarted = new Promise<void>((resolve) => {
+      firstFetchStarted = resolve;
+    });
+    let releaseUpload!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseUpload = resolve;
+    });
+    const sharedFetch = async () => {
+      concurrentCalls += 1;
+      const callNum = concurrentCalls;
+      if (callNum === 1) firstFetchStarted();
+      await gate;
+      return new Response(JSON.stringify({ id: `file_ant_call_${callNum}` }), { status: 200 });
+    };
+
+    const p1 = prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-concurrent",
+      strategy: "claude-files",
+      attachmentKey: "ATT_C1",
+      filename: "Concurrent.pdf",
+      bytes: pdfBytes,
+      fetchImpl: sharedFetch,
+    });
+    const p2 = prepareProviderPdfDocument({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-concurrent",
+      strategy: "claude-files",
+      attachmentKey: "ext-concurrent",
+      filename: "Concurrent.pdf",
+      bytes: pdfBytes,
+      fetchImpl: sharedFetch,
+    });
+    const p3 = prepareProviderSandboxFiles({
+      profile: CLAUDE_PROFILE,
+      apiKey: "sk-ant-concurrent",
+      provider: "anthropic",
+      files: [{ assetId: "s1", filename: "Concurrent.pdf", mimeType: "application/pdf", bytes: pdfBytes }],
+      fetchImpl: sharedFetch,
+    });
+
+    // Wait for the first uploader to enter fetch and let sibling SHA-256 microtasks join it
+    await uploadStarted;
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseUpload();
+    const [res1, res2, res3] = await Promise.all([p1, p2, p3]);
+    expect(concurrentCalls).toBe(1);
+    expect(res1?.prepared.fileId).toBe("file_ant_call_1");
+    expect(res2?.prepared.fileId).toBe("file_ant_call_1");
+    expect(res3.mounted[0]?.fileId).toBe("file_ant_call_1");
+
+    // Gemini expirationTime awareness (reuses for 47h, re-uploads once server 48h window nears expiry)
+    const geminiProfile: ProviderProfile = {
+      id: "gem-exp",
+      name: "Gemini",
+      category: "google",
+      apiStyle: "google",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      model: "gemini-3.8-flash",
+    };
+    let gemUploadStarts = 0;
+    const gemFetch = async (url: string) => {
+      if (url.includes("/upload/v1beta/files")) {
+        gemUploadStarts += 1;
+        return new Response("", {
+          status: 200,
+          headers: { "x-goog-upload-url": `https://generativelanguage.googleapis.com/upload/s/${gemUploadStarts}` },
+        });
+      }
+      const expireIso = new Date(Date.now() + 48 * 60 * 60_000).toISOString();
+      return new Response(
+        JSON.stringify({
+          file: {
+            name: `files/gem${gemUploadStarts}`,
+            uri: `https://generativelanguage.googleapis.com/v1beta/files/gem${gemUploadStarts}`,
+            state: "ACTIVE",
+            expirationTime: expireIso,
+          },
+        }),
+        { status: 200 },
+      );
+    };
+
+    const g1 = await prepareProviderPdfDocument({
+      profile: geminiProfile,
+      apiKey: "AIza-gem",
+      strategy: "gemini-files",
+      attachmentKey: "ATT_GEM_EXP",
+      filename: "GemPaper.pdf",
+      bytes: pdfBytes,
+      fetchImpl: gemFetch,
+    });
+    expect(gemUploadStarts).toBe(1);
+    expect(g1?.prepared.fileUri).toContain("files/gem1");
+
+    // 40 hours later: still cached (0 uploads)
+    vi.advanceTimersByTime(40 * 60 * 60_000);
+    const g2 = await prepareProviderPdfDocument({
+      profile: geminiProfile,
+      apiKey: "AIza-gem",
+      strategy: "gemini-files",
+      attachmentKey: "ATT_GEM_EXP",
+      filename: "GemPaper.pdf",
+      bytes: pdfBytes,
+      fetchImpl: gemFetch,
+    });
+    expect(gemUploadStarts).toBe(1);
+    expect(g2?.prepared.fileUri).toContain("files/gem1");
+    expect(g2?.cacheHit).toBe(true);
+
+    // 8 more hours later (48h elapsed -> past 15m safety margin): re-uploads cleanly
+    vi.advanceTimersByTime(8 * 60 * 60_000);
+    const g3 = await prepareProviderPdfDocument({
+      profile: geminiProfile,
+      apiKey: "AIza-gem",
+      strategy: "gemini-files",
+      attachmentKey: "ATT_GEM_EXP",
+      filename: "GemPaper.pdf",
+      bytes: pdfBytes,
+      fetchImpl: gemFetch,
+    });
+    expect(gemUploadStarts).toBe(2);
+    expect(g3?.prepared.fileUri).toContain("files/gem2");
+    expect(g3?.cacheHit).toBe(false);
   });
 });

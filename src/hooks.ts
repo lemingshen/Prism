@@ -51,6 +51,7 @@ import {
 } from "./host/pdfCropCapture";
 import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { pdfOcrManager } from "./host/pdfOcrManager";
+import { providerFileCacheManager } from "./host/providerFileCacheManager";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 import { skillsManager } from "./host/skillsManager";
@@ -535,6 +536,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
   const pluginID = info.id || PLUGIN_ID;
   addon.data.info = info;
   errorReporterHost.init();
+  providerFileCacheManager.init();
   logger.debug(`Starting ${PLUGIN_NAME} v${info.version} (${__env__})`);
 
   try {
@@ -1408,11 +1410,20 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             attachment?.parentItem?.getField?.("title") ?? attachment?.getField?.("title") ?? "",
           ).trim();
           const pageIdx = annotation.position?.pageIndex;
+          const rawAnnCompat = annotation as typeof annotation & {
+            color?: string;
+            type?: string;
+          };
           return {
             text: annText,
             pageNumber: typeof pageIdx === "number" ? pageIdx + 1 : null,
             itemKey: parentKey,
             attachmentKey: attachment?.key ?? null,
+            sourceKind: "annotation" as const,
+            annotationKey: annotation.key || undefined,
+            annotationColor: rawAnnCompat.color || undefined,
+            annotationType: rawAnnCompat.type || undefined,
+            comment: annotation.comment?.trim() || undefined,
             paperTitle: paperTitle || undefined,
           };
         };
@@ -1539,8 +1550,32 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       if (ids.length === 0) return;
       const locale = getHostResolvedLocale();
 
+      const resolveAnnotationPageNumber = (annItem: Zotero.Item): number | null => {
+        try {
+          const rawPos = (annItem as unknown as { annotationPosition?: unknown }).annotationPosition;
+          const parsedPos =
+            typeof rawPos === "string" && rawPos.trim()
+              ? (JSON.parse(rawPos) as { pageIndex?: unknown })
+              : rawPos && typeof rawPos === "object"
+                ? (rawPos as { pageIndex?: unknown })
+                : null;
+          if (typeof parsedPos?.pageIndex === "number" && Number.isFinite(parsedPos.pageIndex)) {
+            return Math.max(1, Math.floor(parsedPos.pageIndex) + 1);
+          }
+        } catch {
+          // Fall back to page label
+        }
+        const labelNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
+        return Number.isFinite(labelNum) && labelNum > 0 ? labelNum : null;
+      };
+
+      const askSelectedLabel =
+        ids.length > 1
+          ? t(locale, "host.readerAskSelectedAnnotationsPlural", { count: ids.length })
+          : t(locale, "host.readerAskSelectedAnnotation");
+
       event.append({
-        label: t(locale, "host.readerAddAnnotation"),
+        label: askSelectedLabel,
         onCommand: () => {
           void (async () => {
             const host = getActiveSidebarHost();
@@ -1548,7 +1583,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const att = rawAtt || null;
             const libId = att?.libraryID ?? Zotero.Libraries.userLibraryID;
-            for (const key of ids.slice(0, 5)) {
+            for (const key of ids.slice(0, 15)) {
               const annItem = await Zotero.Items.getByLibraryAndKeyAsync(libId, key);
               if (!annItem || annItem.deleted) continue;
               const annType = String(
@@ -1582,12 +1617,17 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                 annItem.annotationComment,
               );
               if (text) {
-                const pageNum = Number.parseInt(String(annItem.annotationPageLabel ?? ""), 10);
                 host.attachSelectionAndOpen({
                   text,
-                  pageNumber: Number.isFinite(pageNum) && pageNum > 0 ? pageNum : null,
+                  pageNumber: resolveAnnotationPageNumber(annItem),
                   itemKey: att?.parentItem?.key ?? att?.key ?? null,
                   attachmentKey: att?.key ?? null,
+                  sourceKind: "annotation",
+                  annotationKey: annItem.key,
+                  annotationColor: String(annItem.annotationColor ?? "").trim() || undefined,
+                  annotationType: annType || undefined,
+                  comment: String(annItem.annotationComment ?? "").trim() || undefined,
+                  focusInput: true,
                 });
               }
             }
@@ -1882,6 +1922,7 @@ function onShutdown(): void {
   itemPaneBriefSection.unregister();
   addon.data.itemPaneBriefSectionId = null;
   paperBriefManager.destroy();
+  providerFileCacheManager.flushAndDestroy();
   errorReporterHost.destroy();
 
   for (const entry of addon.data.readerEventHandlers) {

@@ -1,6 +1,6 @@
 ---
 title: 科研技能、智能体工具、学术检索与双向 MCP
-description: 完整收录全部 25 项内置 / 科研技能、可移植 SKILL.md 编写规范、26 项内置 Zotero 工具的「预览 → 审批 → 执行 + 撤销」安全机制、免密钥学术检索以及双向 MCP 配置。
+description: 完整收录全部 31 项内置 / 科研技能、快捷技能栏、安全声明式上下文变量与自动触发规则、可移植 SKILL.md 规范、26 项内置 Zotero 工具的「预览 → 审批 → 执行 + 撤销」安全机制、免密钥学术检索以及双向 MCP 配置。
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,14 +9,15 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键调用可复用的 `/` 科研工作流、免 API 密钥检索开放学术数据库、以可原子化撤销的安全方式整理你的文献库，并全面支持双向 **模型上下文协议（MCP）**。
 
-## 1. 全部 25 项内置 `/` 科研技能完整目录
+## 1. 全部 31 项内置 `/` 科研技能完整目录
 
-在 Prism 对话输入框中输入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可浏览并启动任意技能（使用 `↑` / `↓` 与 `Enter` 或 `Tab` 选取）。全部 25 项内置技能均可在 **Prism 设置 → 科研技能** 中按关键词搜索、按分类筛选、编辑微调或单独开关。
+在 Prism 对话输入框中输入 **`/`**（或按下 **`⌘K` / `Ctrl+K`**）即可浏览并启动任意技能（使用 `↑` / `↓` 与 `Enter` 或 `Tab` 选取），或直接在输入框上方常驻的彩色 **快捷技能栏（Quick Skill Ribbon）** 一键触发。全部 31 项内置技能均可在 **Prism 设置 → 科研技能** 中按关键词搜索、按分类筛选、固定、排序、编辑微调或单独开关。
 
-### 精读理解（9 项技能）
+### 精读理解（10 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper（论文结构化总结） | 生成带可点击页码引用的结构化总览（研究问题、核心假设、方法、定量结果、局限性与引用建议） |
+| `/experiment-details` | Extract Experiment Details（实验细节提取） | 结构化提取数据集、划分、预处理、基线对照、超参数、算力开销、统计检验与评估指标，并附可点击 `[N]` 页码引用 |
 | `/compare` | Compare Papers（多篇论文对比） | 围绕 2 篇及以上已附加文献生成横向对比表，并梳理共识、分歧与研究空白 |
 | `/explain` | Explain Passage, Equation, or Figure（段落/公式/图表精解） | 通俗透彻地拆解晦涩段落、LaTeX 公式或视觉图表（遇到视觉图表时自动调用 `view_paper_pages`） |
 | `/xray` | 公式与图表 X-Ray 透视镜 | 交互式 KaTeX 符号拆解（跨前文页面溯源并经核验 `[p. N]` 跳转）、图表编号交互锚点、视觉预览分栏展开与一键 Python 模拟 |
@@ -26,37 +27,42 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 | `/translate` | Translate Academic Passage（学术段落精准翻译） | 按照独立的「翻译目标语言」提供忠实学术译文，严格保留数学公式与专业术语 |
 | `/polish` | Translate & Polish Academic Prose（学术文稿翻译与润色） | 对手稿草稿进行母语级学术润色或互译，确保不削弱或曲解原有科学论断 |
 
-### 批注高亮（3 项技能）
+### 批注高亮（4 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/annotate-guide` | Color-Coded PDF Study Guide（五色 PDF 精读高亮导图） | 预生成 8–20 条互不重叠的五色原生 PDF 高亮（`yellow` 研究问题、`blue` 方法、`green` 结果、`red` 局限、`purple` 关键定义） |
 | `/annotate` | Targeted PDF Annotations（按条件定向批注） | 按你指定的筛选条件定位目标段落，并生成附批注与标签的高亮或下划线提案 |
 | `/find-annotations` | Search & Synthesize Highlights（检索与汇总批注） | 跨单篇论文、分类或全库检索并归纳你已保存的高亮、下划线、框选截图与批注评论 |
+| `/analyze-annotations` | Analyze PDF Annotations（批注综合分析） | 聚类、综合并批判性梳理当前选中（或全部）PDF 高亮与页边批注，输出带 `[p. N]` 跳转链接的结构化要点 |
 
-### 学术写作（7 项技能）
+### 学术写作（8 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/highlights-outline` | Highlights to Research Outline（高亮批注生成研究大纲） | 按主题聚类你保存的 Zotero PDF 高亮、下划线与页边批注，标出观点矛盾，并保留可点击的 `zotero://open-pdf/...` 跳转链接 |
 | `/lit-review` | Literature Review Synthesis（主题式文献综述） | 按主题梳理多篇文献的共识、分歧与未解空白，附带可点击页码引用 |
+| `/related-work-draft` | Draft Related Work（相关工作起草） | 按主题综合 1–N 篇选中或关联文献，撰写可投稿级别的引言 / 相关工作段落并附带 `\cite{citekey}` / `[Author, Year]` 引用 |
 | `/extract-table` | Extract Comparison Table（提取对比表格） | 在对话中直接构建证据溯源的 Markdown 对比矩阵，每个单元格标注页码引用 |
 | `/create-note` | Create Cited Zotero Note（生成带引用 Zotero 笔记） | 起草并提议创建包含可点击引用与 LaTeX 公式的结构化子笔记或独立笔记 |
 | `/edit-note` | Edit Note for Clarity & Structure（润色与重构已有笔记） | 对现有 Zotero 笔记提出精准的局部差异（diff）修订方案，保留原作者风格与引文 |
 | `/check-citations` | Audit & Strengthen Note Citations（核查并补强笔记引用） | 对照你文献库中的 PDF 原文逐条核查笔记论断，并提议更可靠的引文修订补丁 |
 | `/review-note` | Review & Give Feedback on Note（笔记审阅与改进建议） | **纯只读**建设性审阅，指出缺少依据的论断、逻辑漏洞与遗漏的反方视角 |
 
-### 整理归档（4 项技能）
+### 整理归档（6 项技能）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
+| `/controlled-tag` | Controlled Auto-Tag（规范词表自动打标） | 依据自定义分面标签词表为 1–50 篇文献精准打标，支持同义词映射、逐标签依据说明与原子审批撤销（[文献库整理与标签治理指南](./library-hygiene)） |
 | `/auto-tag` | Auto-Tag Papers（智能打标签） | 优先复用你现有的 Zotero 标签词表，提议 2–5 个高区分度标签以防标签膨胀 |
 | `/tag-methodology` | Tag by Methodology（按研究方法学分类打标） | 严格依据 **11 个封闭式默认方法学标签**（`qualitative`、`quantitative`、`mixed-methods`、`experimental`、`survey`、`ethnography`、`computational`、`systems`、`benchmark`、`meta-analysis`、`theoretical`）或你的自定义清单归类打标 |
 | `/sort-collections` | Sort Papers into Collections（智能归入分类文件夹） | 结合理由推荐最匹配的现有 Zotero 分类，并生成分类调整审批卡片 |
 | `/tidy-up` | Audit & Clean Metadata/Tags（元数据与标签体检清理） | 核查缺失的 DOI、期刊/会议、摘要、杂乱标签与未归档条目（严格保留 `Extra` 中的 Better BibTeX `Citation Key:` 与 `tex.*` 字段） |
+| `/journal-venue` | Journal & Venue Profile（期刊与会议画像） | 汇总当前或选中条目的发表载体、年份、同行评审与预印本状态及研究领域定位 |
 
-### 科研发现与极速通道（2 项技能 + 17 项内置工具指令）
+### 科研发现与极速通道（3 项技能 + 17 项内置工具指令）
 | 斜杠指令 | 技能名称 | 核心功能 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online（在线发现相关研究） | 检索开放学术数据库中的相关/奠基性文献，与 Zotero 现有库自动去重并提供一键开放获取导入 |
 | `/quick` | Quick Direct Answer (No Tools)（无工具极速直答） | 启用 `无工具极速模式`（`disableTools: true`），跳过全部文献库与联网工具循环，以最快速度直接作答 |
+| `/ask-clipboard` | Ask About Clipboard（解读剪贴板） | 读取系统剪贴板文本（已在本地自动脱敏 API 密钥与令牌），结合当前论文进行解答、解释、翻译或排错 |
 | `/graph` | 引文与相关文献图谱 *（内置工具指令）* | 以 `@` 引用的文献/分类、当前活跃论文或当前分类为种子，打开交互式引文与相关文献图谱窗口 |
 | `/contradictions` | 共识与矛盾雷达 *（内置工具指令）* | 跨 2–30 篇论文（支持 `@` 引用、文献库多选或分类文件夹）综合提炼带逐字核验页码引用的直接矛盾、条件分歧与达成共识卡片，并支持一键起草学术段落 |
 | `/ocr` | 视觉 OCR *（内置工具指令）* | 针对扫描版或公式密集的 PDF 页面启动可断点续跑的视觉 OCR，缓存为本地 Markdown + LaTeX 并将可选 Unicode 文本层嵌入 PDF |
@@ -79,38 +85,72 @@ Prism 是原生运行在 Zotero 内部的完整科研智能体：它支持一键
 在聊天输入框或消息编辑框中输入 **`/`** 时，弹窗**仅展示已启用的科研技能（Skills）与外部 MCP 服务器**，保持菜单清爽专注。内置工作台与特色工具（`/graph`、`/contradictions`、`/ocr`、`/benchmark`、`/audit-numbers`、`/toy-repro`、`/code-bridge`、`/pulse`、`/canvas`、`/deep-research`、`/bilingual-read`、`/diff`、`/research-gaps`、`/upgrade-preprints`、`/reading-queue`、`/guide-read`、`/reading-path`）仍可通过顶部 **`工作台 ▾`**、上下文栏胶囊、**`⌘K` / `Ctrl+K`** 命令面板、文献库右键 **`Prism Actions ▸`** 或手动输入指令直接调用。
 :::
 
-## 2. 编写、编辑与备份自定义 `SKILL.md` 技能文件
+## 2. 快捷技能栏、安全声明式模板与 `SKILL.md` 编写
 
+### 常驻彩色快捷技能栏（Quick Skill Ribbon）
+在对话输入框上方常驻显示你最常用的技能——即使在多轮进行中的对话里也能一键调用：
+- **固定、配色与排序：** 在 **Prism 设置 → 科研技能** 中点击任意技能卡片上的图钉按钮固定到快捷栏，挑选内置强调色（或自定义 `#RRGGBB`），通过拖拽卡片或 `↑`/`↓` 按钮精确设定 `position` 顺序，并在 **`单行横向滚动`**（默认）与 **`多行自动换行`** 之间随时切换（也可在快捷栏右侧一键折叠/展开）。
+- **一键运行与行内编辑：** 单击快捷栏标签即可直接针对当前上下文运行（按住 **`Shift+单击`** 仅附加到输入框以便继续补充指令）；**右键点击**、**`Alt+单击`** 或点击悬停铅笔按钮可直接弹出居中的技能编辑弹窗，支持 **`⌘S` / `Ctrl+S` 保存**与 **`⌘R` / `Ctrl+R` 保存并立即运行**。
+
+<DocScreenshot
+  name="quick-skill-ribbon"
+  title="Prism — 常驻输入框上方的快捷技能栏"
+  caption="常驻聊天输入框正上方的彩色一键技能胶囊（总结论文、学术段落翻译、提取实验细节），右侧配备展开/布局切换与快捷隐藏按钮，上方衔接上下文预算条与压缩按钮。"
+/>
+
+### 安全声明式上下文变量（零 `eval()`）
+Prism 在发送请求前由宿主安全解析 11 个白名单声明式 `{{变量}}` 占位符（支持回退默认值 `{{变量 | 默认文案}}`），**绝不执行任意 JavaScript（严格禁用 `eval`、`new Function` 与 `${...}`）**：
+- `{{user_input}}` — 用户与技能一同输入的补充文本
+- `{{locale}}` — 当前解析的 Prism 回复语言或界面语言
+- `{{active_paper_meta}}` — 当前论文的精简书目元数据（标题、作者、年份、期刊/会议、citekey、DOI、摘要）
+- `{{pdf_selection}}` — Zotero PDF 阅读器当前划选文本或附加摘录
+- `{{selected_annotations}}` / `{{all_annotations}}` — 当前选中或全部 PDF 高亮与页边批注
+- `{{selected_items_json}}` — Zotero 文献库当前选中条目的结构化 JSON 元数据 *（在调用云端模型前严格经过纯本地隐私护栏检查）*
+- `{{note_selection}}` / `{{note_before_cursor}}` — 当前 Better Notes / 内置笔记编辑器中的选中文本或光标前正文 *（同样受纯本地隐私护栏保护）*
+- `{{clipboard}}` — 系统剪贴板文本 *（在发送前于本地自动脱敏 API 密钥与令牌）*
+- `{{last_reply}}` — 当前对话分支中的上一条助手回复
+
+### 透明自动触发与单轮隔离模式
+- **关键词与安全正则 `autoTrigger`：** 可为任意技能配置逗号分隔关键词或受限正则（如 `/^(写一段综述|related work)/i`），保存前自动执行 ReDoS 灾难性回溯校验。当输入文本匹配（且未手动附加其他技能）时，输入框将透明附加带 **`自动`** 徽标的技能胶囊，支持一键 `×` 取消。
+- **单轮隔离模式（`isolated: true`）：** 开启后，该技能仅携带系统提示、当前上下文与本轮问题运行（忽略历史对话以省 Token 降噪），并仍将问答记录在对话流中并标注 **`单轮隔离`** 徽标。
+- **智能上下文回退级联（`fallbackContext: true`）：** 内置工具技能（`/translate`、`/polish`、`/explain`、`/ask-clipboard`）以及开启**智能上下文回退**的自定义技能在未输入文本直接运行时，按确定性优先级自动解析目标上下文：**显式输入/引文 → 当前笔记选区 → 当前 PDF 划词 → 所选 PDF 批注 → 上条助手回复** *（仅当显式开启 `fallbackAllowClipboard: true` 时回退至系统剪贴板）*。所有来源均严格经过纯本地隐私护栏检查，并在已发消息上标注透明来源徽标（**`源自笔记选区`**、**`源自 PDF 划词 · 第 N 页`**、**`源自所选批注`**、**`源自上条回复`**、**`源自剪贴板`**）。
+
+### 管理与同步自定义 `SKILL.md` 文件
 打开 **Prism 设置 → 科研技能** 全面管理你的科研技能库：
 - **实时搜索与分类筛选胶囊：** 按名称、`/指令`、简介或推荐工具实时检索，并通过带数量统计的分类胶囊快速切换（`全部`、`精读理解`、`批注高亮`、`学术写作`、`整理归档`、`科研发现`、`自定义`）。
-- **支持编辑全部技能（含内置技能）：** 双击任意技能卡片（或点击 **编辑**）即可自定义执行指令、推荐工具列表或 **`无工具极速模式`** 开关（仅删除操作限定于自定义技能；内置技能也可随时干净禁用）。
+- **支持编辑全部技能（含内置技能）：** 双击任意技能卡片（或点击 **编辑**）即可自定义指令、安全 `{{...}}` 变量、配色、固定状态、排序、自动触发、单轮隔离、输出模式（`chat` / `note_insert` / `note_replace`）、推荐工具列表或 **`无工具极速模式`** 开关。
 - **导入、导出与跨设备同步：** 点击 **`导入 SKILL.md`**（支持直接粘贴 Markdown 或 **`选择 .md 文件…`**），在任意卡片上点击导出为 `SKILL.md`，或使用 **`备份到笔记`** / **`从笔记恢复`** 通过独立 Zotero 笔记跨设备同步技能库。
 
 <DocScreenshot
   name="skills"
   title="设置 — 科研技能管理器"
-  caption="浏览、搜索、按分类筛选、启用或编辑全部科研技能，导入导出 SKILL.md 文件或一键备份至 Zotero 笔记。"
+  caption="浏览、搜索、按分类筛选、固定排序、启用或编辑全部科研技能，导入导出 SKILL.md 文件或一键备份至 Zotero 笔记。"
 />
 
 ### 可移植 `SKILL.md` 文件规范
 ```markdown
 ---
-name: Grant Significance Check
-trigger: grant-check
-description: Evaluate how this paper supports a grant aim and stage a summary note.
+name: Related Work Synthesizer
+trigger: /related-work-custom
+description: Draft cohesive related-work paragraphs from selected papers.
 category: write
-allowed-tools: [read_paper_pages, search_library_papers, create_note]
+color: "#4F46E5"
+position: 3
+pinnedToRibbon: true
+isolated: false
+autoTrigger: "/^(写一段综述|draft related work)/i"
+outputMode: chat
+allowed-tools: [get_active_paper_metadata, read_paper_pages, create_note]
 disable-tools: false
 enabled: true
 ---
 
-Analyze the active paper specifically for NIH/NSF grant writing:
-1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
-2. Identify methodological gaps our proposal addresses.
-3. Offer to create a child Zotero note summarizing these talking points.
+Synthesize the selected papers into 2–3 thematic paragraphs:
+{{selected_items_json | 使用当前论文及 @ 提及的文献。}}
+Focus: {{user_input | 按主题梳理核心方法对比与未解研究空白。}}
 ```
 
-支持的 YAML Frontmatter 字段：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`allowed-tools`（支持 `[a, b]`、多行 YAML `- a` 或逗号分隔）、`disable-tools`（布尔值；设置 `tools: []` 同样开启无工具极速模式）以及 `enabled`（布尔值）。
+支持的 YAML Frontmatter 字段：`name`（或 `title`）、`trigger`（或 `slash` / `command`）、`description`、`category`（`reading | annotate | write | organize | research | custom`）、`color`（`#RRGGBB`）、`position`（整数排序）、`pinnedToRibbon`（布尔值）、`isolated`（布尔值）、`autoTrigger`（关键词或安全 `/regex/flags`）、`outputMode`（`chat | note_insert | note_replace`）、`fallbackContext`（布尔值）、`fallbackAllowClipboard`（布尔值）、`allowed-tools`（支持 `[a, b]`、多行 YAML `- a` 或逗号分隔）、`disable-tools`（布尔值；设置 `tools: []` 同样开启无工具极速模式）以及 `enabled`（布尔值）。
 
 ## 3. 内置 Zotero 智能体工具（`预览 → 审批 → 执行` + 原子撤销）
 

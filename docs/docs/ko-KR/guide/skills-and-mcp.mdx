@@ -1,6 +1,6 @@
 ---
 title: 연구 스킬, 에이전트 도구, 학술 검색 및 MCP
-description: 25가지 내장 / 스킬 전체 목록, 이식 가능한 SKILL.md 작성법, 미리보기/승인/실행 취소가 지원되는 26가지 내장 Zotero 도구, 무키 학술 검색 및 양방향 MCP 설정을 안내합니다.
+description: 31가지 내장 / 스킬 전체 목록, 빠른 스킬 리본, 안전한 선언형 컨텍스트 변수와 자동 트리거, 이식 가능한 SKILL.md 작성법, 미리보기/승인/실행 취소가 지원되는 26가지 내장 Zotero 도구, 무키 학술 검색 및 양방향 MCP 설정을 안내합니다.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,14 +9,15 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism은 Zotero 안에 통합된 완전한 연구 에이전트입니다. 재사용 가능한 `/` 워크플로우를 실행하고, API 키 없이 오픈 학술 색인을 검색하며, 실행 취소 가능한 안전한 Zotero 라이브러리 편집을 제안하고, **Model Context Protocol(MCP)**을 양방향으로 지원합니다.
 
-## 1. 내장 `/` 스킬 25종 전체 디렉터리
+## 1. 내장 `/` 스킬 31종 전체 디렉터리
 
-Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면 모든 스킬을 탐색하고 실행할 수 있습니다(`↑` / `↓` 후 `Enter` 또는 `Tab`). 25가지 내장 스킬은 **Prism 설정 → 연구 스킬**에서 검색하거나 카테고리별로 필터링하고, 편집하거나 개별적으로 켜고 끌 수 있습니다.
+Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 눌러 모든 스킬을 실행하거나, 입력창 위에 상시 표시되는 색상별 **빠른 스킬 리본(Quick Skill Ribbon)**에서 원클릭으로 실행할 수 있습니다. 31가지 내장 스킬은 **Prism 설정 → 연구 스킬**에서 검색·카테고리 필터·고정·순서 변경·편집·개별 활성 전환을 지원합니다.
 
-### 읽기 (9종)
+### 읽기 (10종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper (논문 요약) | 연구 질문, 가설, 방법론, 정량 결과, 한계점, 인용 가이드를 인용 근거와 함께 구조화 요약 |
+| `/experiment-details` | Extract Experiment Details (실험 세부정보 추출) | 데이터셋, 분할, 전처리, 베이스라인, 하이퍼파라미터, 연산 자원, 통계 검정 및 평가 지표를 클릭 가능한 `[N]` PDF 인용과 함께 구조화 추출 |
 | `/compare` | Compare Papers (논문 비교) | 첨부된 논문 2편 이상의 비교표와 합의점, 모순점, 미해결 연구 공백 종합 |
 | `/explain` | Explain Passage, Equation, or Figure (구절·수식·그림 설명) | 난해한 본문, LaTeX 수식 또는 그림을 직관적으로 해설(시각 차트는 `view_paper_pages` 활용) |
 | `/xray` | 수식·그림 X-Ray 렌즈 | 검증된 `[p. N]` PDF 점프가 연결된 대화형 KaTeX 기호 인스펙터, 번호가 매겨진 그림 핀, 시각 미리보기 확장 및 원클릭 Python 시뮬레이션 |
@@ -26,37 +27,42 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 | `/translate` | Translate Academic Passage (학술 구절 번역) | 수식과 전문 용어를 보존하며 독립 설정된 번역 대상 언어로 충실하게 학술 번역 |
 | `/polish` | Translate & Polish Academic Prose (학술 문장 교정 및 번역) | 과학적 주장을 약화하거나 왜곡하지 않으면서 원고 초안을 다듬거나 번역 |
 
-### 주석 (3종)
+### 주석 (4종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/annotate-guide` | Color-Coded PDF Study Guide (색상별 PDF 학습 가이드) | 겹치지 않는 5가지 색상 네이티브 PDF 하이라이트 8–20개 제안(`yellow` 질문, `blue` 방법, `green` 결과, `red` 한계, `purple` 정의) |
 | `/annotate` | Targeted PDF Annotations (맞춤형 PDF 주석) | 사용자 지정 기준에 맞는 구절을 찾아 메모와 태그가 달린 하이라이트 또는 밑줄 제안 |
 | `/find-annotations` | Search & Synthesize Highlights (하이라이트 검색 및 종합) | 논문, 컬렉션 또는 라이브러리 전체의 저장된 하이라이트, 밑줄, 이미지 캡처, 메모를 검색·종합 |
+| `/analyze-annotations` | Analyze PDF Annotations (주석 종합 분석) | 선택한(또는 전체) PDF 하이라이트와 여백 메모를 주제별로 클러스터링·비평해 클릭 가능한 `[p. N]` 링크와 함께 정리 |
 
-### 작성 (7종)
+### 작성 (8종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/highlights-outline` | Highlights to Research Outline (하이라이트로 연구 개요 생성) | 저장된 Zotero PDF 하이라이트, 밑줄, 여백 메모를 주제별로 묶고 모순점을 표시하며 클릭 가능한 `zotero://open-pdf/...` 링크를 유지 |
 | `/lit-review` | Literature Review Synthesis (문헌 고찰 종합) | 합의점, 충돌점, 연구 공백을 클릭 가능한 인용과 함께 주제별 문헌 리뷰로 종합 |
+| `/related-work-draft` | Draft Related Work (관련 연구 초안) | 선택하거나 첨부한 1–N편의 논문을 주제별로 통합해 `\cite{citekey}` / `[Author, Year]` 인용이 포함된 서론·관련 연구 문단 작성 |
 | `/extract-table` | Extract Comparison Table (비교표 추출) | 셀마다 페이지 인용이 달린 근거 연결 Markdown 비교 매트릭스를 채팅에 바로 생성 |
 | `/create-note` | Create Cited Zotero Note (인용 Zotero 노트 작성) | 인용과 LaTeX 수식이 포함된 구조화 하위 또는 독립 Zotero 노트 초안 작성 및 제안 |
 | `/edit-note` | Edit Note for Clarity & Structure (노트 명료화 및 구조 편집) | 기존 Zotero 노트의 어조와 인용을 유지하면서 diff 검토 기반의 정밀 수정 제안 |
 | `/check-citations` | Audit & Strengthen Note Citations (노트 인용 감사 및 보강) | Zotero 노트 속 주장을 라이브러리 PDF와 대조 검증하고 더 탄탄한 출처로 diff 수정 제안 |
 | `/review-note` | Review & Give Feedback on Note (노트 리뷰 및 피드백) | 근거 없는 주장, 논리 공백, 누락된 반론을 짚어 주는 **읽기 전용** 건설적 비평 |
 
-### 정리 (4종)
+### 정리 (6종)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
+| `/controlled-tag` | Controlled Auto-Tag (통제 어휘 자동 태그) | 패싯별 태그 분류체계에 따라 1–50편의 논문에 동의어 매핑·1줄 근거·태그별 체크박스 승인 카드와 1클릭 실행 취소로 정밀 태그 지정([라이브러리 정리 및 태그 분류체계 가이드](./library-hygiene)) |
 | `/auto-tag` | Auto-Tag Papers (자동 태그 지정) | 태그 난립을 막기 위해 기존 Zotero 태그 어휘를 우선 재사용해 일관된 태그 2–5개 제안 |
 | `/tag-methodology` | Tag by Methodology (방법론 태그 분류) | **11개 태그의 닫힌 기본 분류 체계**(`qualitative`, `quantitative`, `mixed-methods`, `experimental`, `survey`, `ethnography`, `computational`, `systems`, `benchmark`, `meta-analysis`, `theoretical`) 또는 사용자 지정 목록에 따라 논문을 엄격히 분류 |
 | `/sort-collections` | Sort Papers into Collections (컬렉션 분류) | 기존 Zotero 컬렉션 중 가장 적합한 위치를 근거와 함께 추천하고 배정 제안 |
 | `/tidy-up` | Audit & Clean Metadata/Tags (메타데이터/태그 감사 및 정리) | 누락된 DOI, 학회/저널, 초록, 지저분한 태그, 미분류 항목을 점검(`Extra`의 Better BibTeX `Citation Key:` / `tex.*` 줄은 보존) |
+| `/journal-venue` | Journal & Venue Profile (저널·학회 프로필) | 활성 또는 선택 항목의 학회/저널 메타데이터, 출판 연도, 동료 심사 여부(프리프린트 구분) 및 연구 포지셔닝 요약 |
 
-### 연구 및 빠른 응답 (2종 + 17개 내장 도구 명령)
+### 연구 및 빠른 응답 (3종 + 17개 내장 도구 명령)
 | 명령어 | 이름 | 설명 |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online (온라인 관련 연구 탐색) | 오픈 학술 DB에서 관련·기초 논문을 검색하고 Zotero와 중복 제거 후 원클릭 OA 가져오기 제공 |
 | `/quick` | Quick Direct Answer (도구 없음 빠른 답변) | **`도구 없음 빠른 모드`**(`disableTools: true`)로 모든 라이브러리/웹 도구 루프를 건너뛰어 최고 속도로 즉시 답변 |
+| `/ask-clipboard` | Ask About Clipboard (클립보드 질문) | 현재 OS 클립보드 텍스트(로컬에서 API 키·토큰 자동 마스킹)를 읽어 활성 논문/라이브러리 맥락에서 설명·번역·분석 |
 | `/graph` | 인용 및 관련 논문 그래프 *(내장 도구 명령)* | `@` 멘션, 현재 논문 또는 활성 컬렉션을 시드로 인터랙티브 인용 및 관련 논문 그래프 창 열기 |
 | `/contradictions` | 모순·합의 레이더 *(내장 도구 명령)* | 2–30편의 논문(`@` 멘션, 라이브러리 다중 선택 또는 컬렉션)을 페이지 인용과 원고 초안 작성이 포함된 검증된 직접 모순·조건부 차이·합의 카드로 종합 분석 |
 | `/ocr` | Vision OCR *(내장 도구 명령)* | 스캔본 또는 수식이 많은 PDF 페이지에서 이어서 재개 가능한 Vision OCR을 실행해 로컬 Markdown + LaTeX 캐시에 저장하고 선택 가능한 Unicode 텍스트 레이어를 PDF에 삽입 |
@@ -79,38 +85,72 @@ Prism 입력창에 **`/`**를 입력하거나 **`⌘K` / `Ctrl+K`**를 누르면
 채팅 입력창이나 메시지 편집창에서 **`/`**를 입력하면 메뉴가 깔끔하게 유지되도록 **활성화된 스킬(Skills)과 외부 MCP 서버만** 표시됩니다. 내장 스튜디오·도구 명령(`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`, `/deep-research`, `/bilingual-read`, `/diff`, `/research-gaps`, `/upgrade-preprints`, `/reading-queue`, `/guide-read`, `/reading-path`)은 **`스튜디오 ▾`** 메뉴, 컨텍스트 막대 배지, **`⌘K` / `Ctrl+K`** 명령 팔레트, 라이브러리 우클릭 **`Prism Actions ▸`**, 또는 직접 입력으로 계속 실행할 수 있습니다.
 :::
 
-## 2. 사용자 지정 `SKILL.md` 작성, 편집 및 백업
+## 2. 빠른 스킬 리본, 안전한 선언형 템플릿 및 `SKILL.md` 작성
 
+### 상시 색상별 빠른 스킬 리본(Quick Skill Ribbon)
+자주 쓰는 스킬을 채팅 입력창 바로 위에 고정해 진행 중인 대화에서도 원클릭으로 실행할 수 있습니다:
+- **고정, 색상 및 정렬:** **Prism 설정 → 연구 스킬**에서 핀 아이콘으로 고정하고, 강조 색상(`#RRGGBB`)을 지정하며, 카드 드래그나 `↑`/`↓` 버튼으로 `position` 순서를 설정할 수 있습니다. 레이아웃은 **`한 줄 가로 스크롤`**(기본값)과 **`여러 줄 자동 줄바꿈`** 중 선택할 수 있습니다.
+- **원클릭 실행 및 인라인 편집:** 리본 칩을 클릭하면 즉시 실행되며(**`Shift+클릭`**은 입력창에 첨부), **우클릭**·**`Alt+클릭`**·호버 편집 아이콘으로 대화 화면에서 바로 중앙 스킬 편집 모달을 열어 **`⌘S` / `Ctrl+S` 저장** 및 **`⌘R` / `Ctrl+R` 저장 후 즉시 실행**을 지원합니다.
+
+<DocScreenshot
+  name="quick-skill-ribbon"
+  title="Prism — 채팅 입력창 위 상시 빠른 스킬 리본"
+  caption="채팅 입력창 바로 위에 고정된 색상별 원클릭 스킬 칩(논문 요약, 학술 문단 번역, 실험 세부사항 추출), 펼치기/레이아웃 전환 및 빠른 숨기기 버튼, 컨텍스트 예산 막대와 추론 강도 선택기."
+/>
+
+### 안전한 선언형 컨텍스트 변수 (`eval()` 미사용)
+Prism은 요청 직전에 호스트에서 11개의 허용된 선언형 `{{변수}}` 플레이스홀더(`{{변수 | 기본 문구}}` 지원)만 안전하게 치환하며, **임의 JavaScript 실행(`eval` / `new Function` / `${...}`)을 엄격히 차단합니다**:
+- `{{user_input}}` — 스킬과 함께 사용자가 입력한 텍스트
+- `{{locale}}` — 적용된 Prism 응답 언어 또는 UI 로케일
+- `{{active_paper_meta}}` — 현재 논문의 핵심 서지 메타데이터
+- `{{pdf_selection}}` — Zotero PDF 리더의 현재 선택 텍스트 또는 첨부 인용
+- `{{selected_annotations}}` / `{{all_annotations}}` — 선택한(또는 전체) PDF 하이라이트 및 메모
+- `{{selected_items_json}}` — Zotero 라이브러리에서 선택한 항목의 구조화된 JSON *(클라우드 전송 전 Fail-Closed 개인정보 가드레일 검사 적용)*
+- `{{note_selection}}` / `{{note_before_cursor}}` — 활성 Better Notes / Zotero 노트 편집기의 선택 텍스트 또는 커서 앞 본문 *(개인정보 가드레일 적용)*
+- `{{clipboard}}` — OS 클립보드 텍스트 *(전송 전 로컬에서 API 키·토큰 자동 마스킹)*
+- `{{last_reply}}` — 현재 대화 분기의 직전 어시스턴트 응답
+
+### 투명한 자동 트리거 및 단일 턴 격리 모드
+- **키워드 및 안전 정규식 `autoTrigger`:** 쉼표 구분 키워드 또는 ReDoS 검증을 통과한 `/regex/i` 규칙을 설정할 수 있습니다. 입력이 일치하면 **`자동`** 배지가 달린 스킬 칩이 투명하게 첨부되며 `×`로 즉시 해제할 수 있습니다.
+- **단일 턴 격리 모드 (`isolated: true`):** 이전 대화 기록을 프롬프트에서 제외하고 현재 컨텍스트와 이번 질문만으로 실행하되, 스레드에는 **`단일 턴`** 배지와 함께 깔끔하게 기록합니다.
+- **스마트 컨텍스트 폴백 캐스케이드 (`fallbackContext: true`):** 내장 유틸리티 스킬(`/translate`, `/polish`, `/explain`, `/ask-clipboard`) 및 **스마트 컨텍스트 폴백**을 켠 사용자 스킬은 별도 입력 없이 실행할 때 **명시적 입력/인용 → 노트 선택 → PDF 선택 → 선택한 PDF 주석 → 직전 응답** *(단, OS 클립보드는 `fallbackAllowClipboard: true`인 경우에만)* 순으로 대상 텍스트를 결정론적으로 찾습니다. 모든 소스는 개인정보 가드레일 검증을 거치며 전송된 메시지에 **`노트 선택 영역에서`**, **`PDF 선택 텍스트에서 · p. N`**, **`선택한 주석에서`**, **`직전 응답에서`**, **`클립보드에서`** 출처 배지를 명확히 표시합니다.
+
+### 사용자 지정 `SKILL.md` 관리 및 백업
 **Prism 설정 → 연구 스킬**에서 워크플로우 라이브러리를 관리할 수 있습니다:
-- **검색 및 카테고리 필터 칩:** 이름, `/명령어`, 설명 또는 허용 도구로 검색하고, 실시간 개수가 표시되는 카테고리 칩(`전체`, `읽기`, `주석`, `작성`, `정리`, `연구`, `사용자 지정`)으로 필터링합니다.
-- **내장 스킬을 포함한 모든 스킬 편집:** 아무 스킬 카드나 더블클릭(또는 **편집** 클릭)하여 지침, 권장 도구 또는 **`도구 없음 빠른 모드`** 토글을 자유롭게 수정할 수 있습니다(삭제는 사용자 지정 스킬에만 제한되며, 내장 스킬은 깔끔하게 비활성화할 수 있습니다).
-- **가져오기, 내보내기 및 동기화:** **`SKILL.md 가져오기`**(Markdown 붙여넣기 또는 **`.md 파일 선택…`**), 각 카드의 **`SKILL.md 내보내기`**, 또는 독립 Zotero 노트를 통한 **`노트에 백업`** / **`복원`**으로 사용자 스킬을 동기화합니다.
+- **검색 및 카테고리 필터 칩:** 이름, `/명령어`, 설명 또는 허용 도구로 검색하고 실시간 개수가 표시되는 카테고리 칩으로 필터링합니다.
+- **내장 스킬을 포함한 모든 스킬 편집:** 아무 스킬 카드나 더블클릭(또는 **편집**)하여 지침, `{{...}}` 변수, 색상, 리본 고정, 순서, 자동 트리거, 단일 턴 모드, 출력 모드(`chat` / `note_insert` / `note_replace`), 권장 도구 또는 **`도구 없음 빠른 모드`**를 자유롭게 수정할 수 있습니다.
+- **가져오기, 내보내기 및 동기화:** **`SKILL.md 가져오기`**, 각 카드의 **`SKILL.md 내보내기`**, 독립 Zotero 노트를 통한 **`노트에 백업`** / **`복원`**을 지원합니다.
 
 <DocScreenshot
   name="skills"
   title="설정 — 연구 스킬 관리자"
-  caption="SKILL.md 워크플로우를 탐색·검색·필터링·활성화 전환·편집·가져오기/내보내기하거나 사용자 지정 스킬을 Zotero 노트에 백업합니다."
+  caption="SKILL.md 워크플로우를 탐색·검색·필터링·고정 정렬·편집·가져오기/내보내기하거나 사용자 지정 스킬을 Zotero 노트에 백업합니다."
 />
 
 ### 이식 가능한 `SKILL.md` 형식
 ```markdown
 ---
-name: Grant Significance Check
-trigger: grant-check
-description: Evaluate how this paper supports a grant aim and stage a summary note.
+name: Related Work Synthesizer
+trigger: /related-work-custom
+description: Draft cohesive related-work paragraphs from selected papers.
 category: write
-allowed-tools: [read_paper_pages, search_library_papers, create_note]
+color: "#4F46E5"
+position: 3
+pinnedToRibbon: true
+isolated: false
+autoTrigger: "/^(draft related work|관련 연구 초안)/i"
+outputMode: chat
+allowed-tools: [get_active_paper_metadata, read_paper_pages, create_note]
 disable-tools: false
 enabled: true
 ---
 
-Analyze the active paper specifically for NIH/NSF grant writing:
-1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
-2. Identify methodological gaps our proposal addresses.
-3. Offer to create a child Zotero note summarizing these talking points.
+Synthesize the selected papers into 2–3 thematic paragraphs:
+{{selected_items_json | Use the active paper and attached @mentions.}}
+Focus: {{user_input | Highlight contrasting methods and open research gaps.}}
 ```
 
-지원하는 프런트매터 필드: `name`(또는 `title`), `trigger`(또는 `slash` / `command`), `description`, `category`(`reading | annotate | write | organize | research | custom`), `allowed-tools`(`[a, b]`, 여러 줄 YAML `- a` 또는 쉼표 구분), `disable-tools`(불리언; `tools: []` 설정 시에도 도구 없음 빠른 모드 활성화), `enabled`(불리언).
+지원하는 프런트매터 필드: `name`(또는 `title`), `trigger`(또는 `slash` / `command`), `description`, `category`(`reading | annotate | write | organize | research | custom`), `color`(`#RRGGBB`), `position`(정수 순서), `pinnedToRibbon`(불리언), `isolated`(불리언), `autoTrigger`(키워드 또는 안전한 `/regex/flags`), `outputMode`(`chat | note_insert | note_replace`), `fallbackContext`(불리언), `fallbackAllowClipboard`(불리언), `allowed-tools`, `disable-tools`, `enabled`.
 
 ## 3. 내장 Zotero 에이전트 도구 (`미리보기 → 승인 → 적용` + 실행 취소)
 

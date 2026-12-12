@@ -42,10 +42,13 @@ export type CommandPalettePayload =
   | { kind: "run_reading_queue" }
   | { kind: "run_guided_read" }
   | { kind: "run_reading_path" }
+  | { kind: "run_controlled_auto_tag" }
+  | { kind: "attach_clipboard" }
   | { kind: "open_collection_memory" }
+  | { kind: "open_diagnostics_report" }
   | { kind: "open_all_history" }
   | { kind: "open_outline" }
-  | { kind: "open_settings"; tab?: SettingsTabId }
+  | { kind: "open_settings"; tab?: SettingsTabId; anchorId?: string }
   | { kind: "run_skill"; command: SlashCommandCandidate }
   | { kind: "switch_model"; providerId: string; model: string }
   | { kind: "set_effort"; effort: ReasoningEffort }

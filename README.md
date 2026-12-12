@@ -36,6 +36,9 @@
   <a href="https://buymeacoffee.com/lemingshen">
     <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=000000" alt="Buy Me a Coffee" />
   </a>
+  <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link">
+    <img src="https://img.shields.io/badge/Aifadian_%E7%88%B1%E5%8F%91%E7%94%B5-Support-946CE6?style=flat-square" alt="Aifadian 爱发电" />
+  </a>
 </p>
 
 <p>
@@ -47,7 +50,7 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/lemingshen/Prism/issues"><strong>💬 Feedback & Issues</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-support-prism"><strong>☕ Buy Me a Coffee</strong></a>
+  <a href="#-support-prism"><strong>☕ Support Prism</strong></a>
 </p>
 
 <p>
@@ -178,6 +181,18 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <img src="docs/docs/public/images/quick-skill-ribbon.png" alt="Persistent Color-Coded Quick Skill Ribbon Docked Above the Prism Chat Composer" width="100%" />
+      <p><strong>⚡ Quick Skill Ribbon &amp; Programmable Skills 2.0</strong><br />
+      Pin any of <strong>31 built-in &amp; custom <code>SKILL.md</code></strong> workflows into a color-coded ribbon directly above the chat composer (visible even during long active threads in single-row scroll or wrapped multi-row layouts) — click to run immediately, <code>Shift+Click</code> to attach, or right-click/<code>Alt+Click</code> for inline <code>⌘S</code>/<code>⌘R</code> editing with zero-<code>eval</code> <code>&#123;&#123;context&#125;&#125;</code> variables, ReDoS-safe regex auto-triggers, and isolated single-turn mode.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/docs/public/images/tag-taxonomy.png" alt="Settings Tag Taxonomy and Hygiene Manager with Strict Mode and Zero-LLM Library Tag Harvesting" width="100%" />
+      <p><strong>🏷️ Controlled-Vocabulary Tag Taxonomy &amp; Hygiene (<code>/controlled-tag</code>)</strong><br />
+      Eliminate tag sprawl in <strong>Settings → General → Tag Taxonomy &amp; Hygiene</strong> — define structured facet groups (<code>domain/</code>, <code>method/</code>, <code>dataset/</code>, …), synonym aliases, <strong>Strict vs. Flexible Mode</strong>, and <strong>Max tags / paper</strong>, bootstrap in seconds via <strong>Zero-LLM Library Tag Harvesting</strong> (with frequency bars &amp; <code>Auto-group by prefix/</code>) or JSON/YAML/Markdown import/export, run batch <code>/controlled-tag</code> on 1–50 papers, and consolidate duplicate library tags atomically with 1-click <strong>Undo</strong>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <img src="docs/docs/public/images/citation-graph.png" alt="Interactive Citation and Related-Work Graph Window" width="100%" />
       <p><strong>🕸️ Interactive Citation &amp; Related-Work Graph</strong><br />
       Explore both <strong>References (what a paper cites)</strong> and <strong>Cited By (papers citing it)</strong> plus co-citation clusters across <strong>OpenAlex + Crossref + OpenCitations + Semantic Scholar</strong> (or 100% offline Local Library mode) on an offline <strong>Cytoscape.js</strong> canvas with <strong>Citation Flow</strong> (Dagre), <strong>Force Cluster</strong> (<code>d3-force</code>), and <strong>Timeline</strong> layouts, split Inspector sections, and 1-click OA import.</p>
@@ -228,7 +243,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/library-prism-actions.png" alt="Library Prism Actions Right-Click Menu" width="100%" />
       <p><strong>⚡ One-Click Library <code>Prism Actions ▸</code> &amp; Paper Triage</strong><br />
-      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Create Presentation Slides</em>, <em>Build SOTA Benchmark Explorer</em>, <em>Audit Paper Math &amp; Tables</em>, <em>Toy Reproduction Lab (.ipynb)</em>, <em>Explore Official Code Repo</em>, <em>Triage Selected Papers</em> (1–20 imports in one unified Approval Card), <em>Highlights to Research Outline</em>, <em>Open Citation Graph</em>, <em>Find Consensus &amp; Contradictions</em>, <em>Compare Papers</em>, <em>Auto-Tag</em>, <em>Fix Metadata</em>, or run custom workflows.</p>
+      Right-click any paper or multi-selection to <em>Summarize</em>, <em>Create Presentation Slides</em>, <em>Build SOTA Benchmark Explorer</em>, <em>Audit Paper Math &amp; Tables</em>, <em>Toy Reproduction Lab (.ipynb)</em>, <em>Explore Official Code Repo</em>, <em>Triage Selected Papers</em> (1–20 imports in one unified Approval Card), <em>Highlights to Research Outline</em>, <em>Open Citation Graph</em>, <em>Find Consensus &amp; Contradictions</em>, <em>Compare Papers</em>, <em>Controlled Auto-Tag</em>, <em>Auto-Tag</em>, <em>Fix Metadata</em>, or run custom workflows.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/approval-card.png" alt="Preview Approve Commit Approval Card" width="100%" />
@@ -311,7 +326,7 @@
   <tr>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/skills.png" alt="Reusable Slash Skills" width="100%" />
-      <p><strong>Reusable <code>/</code> Skills</strong> — Built-in & custom <code>SKILL.md</code> research workflows (<code>/summarize</code>, <code>/translate</code>, <code>/peer-review</code>, <code>/lit-review</code>, and more).</p>
+      <p><strong>Programmable Skills 2.0 &amp; Quick Skill Ribbon</strong> — 31 built-in &amp; custom <code>SKILL.md</code> workflows pinned to a color-coded ribbon above the composer, with inline <code>⌘S</code>/<code>⌘R</code> editing, zero-<code>eval</code> <code>&#123;&#123;context&#125;&#125;</code> variables, safe regex auto-triggers, and isolated single-turn mode.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/configure-local-remote-MCP.png" alt="Built-in and External MCP Integration" width="100%" />
@@ -358,7 +373,7 @@
 ### 🧠 Multi-Provider BYOK, Routing & Caching
 - **Any Model You Want & Pinned Quick-Switch Strip:** Official **OpenAI**, **Anthropic Claude**, **Google Gemini**, **DeepSeek**, **OpenRouter**, custom OpenAI/Claude-compatible endpoints, plus offline **Ollama**, **LM Studio**, and **vLLM** — with flexible per-provider model curation and up to **4 starred favorite routes** rendered as 1-click quick-switch pills (`Local`, `Fast`, `Deep`, `Vision`) directly in the composer footer.
 - **Provider-Native Prompt Caching:** Automatic Anthropic `cache_control` breakpoints, OpenAI deterministic prefix layout + `prompt_cache_key`, and Google Gemini implicit & explicit PDF context caching — slashing repeat reading costs by up to 80–90%.
-- **Adjustable Auto-Compact Threshold & Live Price Hints:** Tune when automatic context compaction triggers (`10%–95%`, default `82%`) via slider or quick presets (`15%`, `25%`, `50%`, `70%`, `82%`) in **Settings → General → Guardrails**, complete with live per-model cost hints (peak input/turn with and without prompt caching, estimated compaction call cost reflecting any routed **Fast / Cheap** model, `$0` local-model guidance, and a 1-click **`Cap at ~200k`** shortcut when high thresholds exceed 200k tokens on large-context cloud models) plus a live threshold tick marker right on the sidebar Context Bar.
+- **Adjustable Auto-Compact Threshold & Live Price Hints:** Tune when automatic context compaction triggers (`10%–95%`, default `82%`) via slider or quick presets (`15%`, `25%`, `50%`, `70%`, `82%`) in **Settings → General → Guardrails**, complete with live per-model cost hints (peak input/turn with and without prompt caching, estimated compaction call cost reflecting any routed **Fast / Cheap** model, `$0` local-model guidance, and a 1-click **`Cap at ~200k`** shortcut when high thresholds exceed 200k tokens on large-context cloud models) plus a live threshold tick marker right on the sidebar Context Bar. Auto-compaction measures true single-turn context footprint (never inflated by multi-step tool billing totals) and executes **strictly when you send a new message** — never while the agent is reasoning or idle.
 - **Native Code Execution, Sandbox Mounting & File Cards:** Run Python/Bash directly inside OpenAI, Claude, and Gemini sandboxes with automatic mounting of uploaded CSV, Excel, Parquet, or ZIP datasets — rendering collapsible code & console output, inline plots, and downloadable file cards with one-click **`Save to Zotero`** (via `Preview → Approve → Commit` + Undo).
 - **Free Zero-Key Academic Search:** Built-in discovery across **OpenAlex**, **arXiv**, **Crossref**, **Semantic Scholar**, **PubMed**, **Wikipedia**, and **DuckDuckGo** (plus optional Tavily / Brave / SearXNG BYOK).
 - **Queued, Concurrent & Resilient Streaming:** Queue follow-up prompts while Prism streams (reorder, edit, pause, or send immediately) or switch to *Send Now* mode. Non-blocking async loading and coalesced stream updates keep Zotero smooth across rapid paper switches and concurrent multi-chat streams, with automatic recovery from transient mid-stream connection drops.
@@ -378,6 +393,10 @@
 - **In-Chat Selection Popover ("Quote", "Explain" & "Side Question") & PDF Reader "Explain":** Highlight any sentence, code snippet, or KaTeX equation inside an assistant reply to pop up a sleek floating bar with **`Quote`** (attaches a removable quoted-reply chip to the main composer, preserved across Edit & Regenerate, with clean LaTeX extraction), **`Explain`** (immediately streams an easy-to-understand, high-level, intuitive explanation with plain-language analogies inside an isolated drawer without cluttering the main thread), and **`Side Question`** (opens an isolated **Agent Mode** mini-drawer with full Prism agent capabilities — PDF reading/inspection, Zotero library & web/academic search, Code Execution & plots, external MCP servers, live reasoning & tool-call traces, inline Approval & Clarification Cards, clickable `[N]` PDF & `[↗]` web citations, **`Save to Memory`**, expandable drawer height, fail-closed Privacy Guardrails, and 1-click **`Continue in Main Chat`** promotion preserving all agent artifacts). The same 1-click **`Explain`** action also appears right alongside **`Ask Prism`** whenever you highlight text or click a saved highlight in Zotero PDF Reader.
 - **Batch "Paper Triage" Workflow & Collection Highlights → Research Outline (`/highlights-outline`):** Right-click `1–20` newly imported papers → **`Prism Actions ▸ Triage Selected Papers`** to audit missing Crossref/arXiv metadata, flag scanned PDFs for Vision OCR, generate missing Prism Briefs, and suggest consistent tags & collections—consolidated into **one unified atomic `Preview → Approve → Commit` + Undo card** with per-item Privacy Guardrails. Right-click any collection or run **`/highlights-outline`** to cluster your own saved Zotero PDF highlights, underlines, and margin comments thematically, flag contradictions between highlights, and preserve clickable `zotero://open-pdf/...` links directly into Zotero Reader.
 - **Paper-to-Slides & Journal Club Studio:** Click the dedicated **Presentation** button in the sidebar top bar (or launch via `⌘K`, Library right-click **`Prism Actions ▸ Create Presentation Slides`**, **Contradiction Radar**, or **Extraction Matrix**) to convert 1–5 Zotero papers into publication-grade 16:9 presentations (`5-Min Group Meeting`, `15-Min Conference Talk`, or `Journal Club Critical Review`) across 3 curated editorial themes (*Academic Clean*, *Minimal Dark*, *Conference Indigo*). Powered by Prism's **Deep Studio Agent** multi-pass workflow (adaptive **high reasoning** + warm prompt caching across **Narrative Storyboard Planning → Multimodal Visual Figure Inspection → Grounded Slide Execution → Editorial Self-Critique & Surgical Refinement**, with a live Agent Step Timeline, streaming reasoning trace, and an inspectable **`Agent Plan & Self-Critique`** modal on the `Design XX/100` badge; plus a streamlined `Fast Draft` option). Includes an embedded **multi-turn Deck Studio Agent chat** inside the studio window (revise single or all slides, add/reorder/delete slides, switch layouts or themes, or audit numbers against the paper with live reasoning, clickable changed-slide chips, and per-turn **Undo**). Automatically recognizes and tightly crops figures & tables offline using a multi-signal PDF geometry + column/caption layout + canvas ink engine, pairs every slide with clickable `[p. N]` PDF jump badges, speaker notes, and Present Mode (`N` presenter notes), and exports **100% offline** to native editable **PowerPoint (`.pptx`)** (with native editable **Office Math OMML** display & inline equations), compilable **LaTeX Beamer (`.tex` / `.zip` bundle)**, **Marp / Reveal.js (`.md`)**, or atomic **`Save Deck to Zotero`** (with Undo & fail-closed Privacy Guardrails).
+- **Programmable Skills 2.0 — Quick Skill Ribbon, Safe Zero-`eval` Templates & Auto-Triggers:** Pin color-coded skills to a collapsible **Quick Skill Ribbon** directly above the chat composer (visible during active chats in **Scrollable single-row** or **Wrapped multi-row** layouts, with drag/arrow `position` ordering in **Settings → Skills**). Click any chip to run immediately (`Shift+Click` to attach), or **right-click / `Alt+Click` / hover edit** to open the centered Skill Editor modal inline with **`⌘S` / `Ctrl+S` (Save)** and **`⌘R` / `Ctrl+R` (Save & Run)**. Author portable `SKILL.md` frontmatter (`color`, `position`, `pinnedToRibbon`, `isolated`, `autoTrigger`, `outputMode`, `fallbackContext`, `fallbackAllowClipboard`) and 11 safe declarative `{{...}}` context variables (`{{user_input}}`, `{{locale}}`, `{{active_paper_meta}}`, `{{pdf_selection}}`, `{{selected_annotations}}`, `{{all_annotations}}`, `{{selected_items_json}}`, `{{note_selection}}`, `{{note_before_cursor}}`, secret-scrubbed `{{clipboard}}`, `{{last_reply}}`) with **zero `eval()`** and fail-closed Privacy Guardrails. Configure safe ReDoS-guarded keyword or `/regex/i` **`autoTrigger`** rules for transparent, 1-click-dismissible auto-attachment, toggle **`isolated`** single-turn execution to omit prior history, and use **31 built-in skills** including **`/controlled-tag`**, **`/related-work-draft`**, **`/experiment-details`**, **`/ask-clipboard`**, **`/journal-venue`**, and **`/analyze-annotations`**.
+- **Native OS Clipboard (`@clipboard`), Selected PDF Annotations Bridge & Smart Context Fallback:** Type **`@clipboard`** in the `@` mention picker, choose **`Attach OS Clipboard`** in the composer `+` menu, or press **`⌘K` → Attach OS Clipboard** to ingest live OS clipboard plain text (automatically scrubbed via `redactSecrets()` with a clear credential-redaction warning & `Clipboard · ~N tok` chip) and/or PNG/JPEG images directly into chat. Selecting 1+ highlights or comments in Zotero PDF Reader (canvas or left annotations sidebar) immediately surfaces a contextual **`N Selected Annotation(s) · Attach`** pill above the composer (and **`Ask Prism about selected annotation(s)`** in Reader's right-click menu) that injects those exact highlights with color swatches and clickable **`[p. N]`** Zotero Reader jumps. Utility skills (`/translate`, `/polish`, `/explain`, `/ask-clipboard`, and custom `fallbackContext: true` skills) run with no typed text deterministically fall back across **Note Selection → PDF Selection → Selected PDF Annotations → Last Assistant Reply** *(→ OS Clipboard only when explicitly enabled)* under fail-closed Privacy Guardrails, stamping an explicit provenance pill (**`From PDF Selection`**, **`From Note Selection`**, **`From Selected Annotations`**, **`From Last Reply`**, **`From Clipboard`**) on the sent user message.
+- **Sampling Controls (`temperature`, `top_p`, `maxOutputTokens`), Isolated Single-Turn Mode, Smart RAG Reference Filtering & Live Diagnostics Report:** Configure optional per-profile **`Temperature` (`0.0–2.0`)**, **`Top-P` (`0.0–1.0`)**, and **`Max output tokens`** under **Settings → API Providers → Advanced** (default: *Provider default*), or click the **Sliders** button in the composer toolbar for per-turn **Response Style** presets (*Default*, *Precise `0.1`*, *Balanced `0.7`*, *Creative `1.0`*) and an opt-in **`Single-turn` (Ask without history)** toggle that omits prior chat turns while recording the exchange cleanly with an **`Isolated`** badge (preserved across Edit & Regenerate). Provider-aware safety guards automatically omit `temperature`/`top_p` whenever active Reasoning Effort forbids sampling overrides (Anthropic thinking, OpenAI `o`-series / GPT-5+ reasoning, DeepSeek thinking, Gemini thinking) and transparently retry without any rejected parameter. Enable **`Exclude References section from automatic text RAG`** in **Settings → General** *(default: on)* to keep trailing References/Bibliography noise out of text-fallback extraction & semantic chunking while preserving Appendices and keeping full References access for explicit `read_paper_pages` and Citation Graph calls. Launch **`View / Copy Diagnostics Report`** anytime via **`⌘K`** or **Settings → Feedback** to inspect or copy a **100% secret-redacted** Markdown report covering versions, provider capabilities & sampling, task routing, persistent file cache hits, Better Notes / Note Editor status, Semantic Index, MCP statuses, and Privacy Guardrail rule counts.
+- **Controlled-Vocabulary Tag Taxonomy (`/controlled-tag`) & Library Tag Hygiene:** Stop tag sprawl across large Zotero libraries. Manage structured tag facets (`domain/`, `method/`, `dataset/`, `modality/`, `status/`) with tag definitions, synonym aliases (`FL`, `FedAvg` → `method/federated-learning`), **`Single-select`** vs. **`Multi-select (max N)`** limits, and **`Strict Mode`** inside **Settings → General → Tag Taxonomy & Hygiene** (or `⌘K`). Bootstrap a canonical taxonomy in seconds via **1-click Zero-LLM Library Tag Harvesting** or **JSON / YAML / Markdown** import/export (included in Secret-Free Settings Backup). Run **`/controlled-tag`** in chat or **`Prism Actions ▸ Controlled Auto-Tag`** on `1–50` selected items using your Fast/Cheap model route with deterministic pure-TS validation (`validateControlledTagAssignments`), reviewing facet-grouped **`Canonical Match`**, **`Mapped from Synonym`**, and unchecked **`New Candidate`** pills with 1-line evidence justifications, per-item/per-tag checkboxes, fail-closed Privacy Guardrails, and atomic 1-click Undo. Use the built-in **Tag Hygiene & Synonym Consolidation** scanner (offline case/punctuation variants, singular/plural duplicates, taxonomy aliases, single-use orphans, unmapped tags + optional Fast-LLM or local Embedding semantic pass) to preview affected item counts and merge/prune tags atomically with 1-click Undo.
 - **Rich `@` Mentions, `/` Skills & MCP Picker, MCP Quick Templates & "Send to Web AI" Handoff:** Type `@` to attach papers, collections, notes, tags, or annotations; type `/` in the composer or edit box for a clean picker listing **enabled Skills (`SKILL.md`) and External MCP servers** (while built-in studio/feature commands like `/bilingual-read`, `/diff`, `/research-gaps`, `/upgrade-preprints`, `/reading-queue`, `/guide-read`, `/reading-path`, `/deep-research`, `/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, and `/canvas` stay available via `Studios ▾`, `⌘K`, Library right-click, or direct typing). Pre-fill external MCP servers from **9 Quick Templates** (Notion, Linear, Figma, Sentry, Cloudflare, Atlassian, TickTick, GitHub, Filesystem/Obsidian) with **OAuth 2.1 + PKCE browser sign-in**, **1-click in-chat OAuth reconnect + auto-retry**, and **Smart Deferred MCP Tool Loading (`load_mcp_tools`)** for large tool catalogs. Connect subscription desktop clients (**Claude Desktop**, **Claude Code**, **Cursor**, **OpenAI Codex**, **Gemini CLI**) via 5-tab Inbound MCP snippets, or hand off papers/passages straight to **ChatGPT / Claude / Gemini** in your default browser (with optional PDF reveal in Finder/Explorer and strict Privacy Guardrail enforcement).
 - **Hybrid Zotero + Web Autonomous Deep Research (`/deep-research`):** Launch via **`Studios ▾` → Deep Research**, Collection right-click (**`Run Deep Research on Collection in Prism`**), Library right-click (**`Prism Actions ▸ Run Deep Research (/deep-research)`**), `⌘K`, or typing `/deep-research [topic]`. Configure search scope (**`Zotero Library Only (100% Private)`**, **`Selected Collection(s) + Open Academic Web`**, or **`Entire Library + Open Academic Web`**) and output format (**Technical Literature Survey**, **Method Comparison Report**, or **Grant Background Brief**), with an optional **editable 4–7 sub-question Research Plan** before execution. Runs cooperatively across **Tier 1 + Tier 2 Semantic Index** (with native Zotero fallback), page-by-page local PDF reading, zero-key academic APIs (**OpenAlex, arXiv, Semantic Scholar, PubMed, Crossref**), and 1 targeted gap-check follow-up round with prompt-cache reuse, deterministic disk checkpoints (`prism-cache/deep-research/`), and non-blocking **`Stop & Keep Partial Ledger`** cancellation. Outputs a persistent **Deep Research Card** with **Report** (clickable green `[N]` Zotero PDF badges + circular link-chain web source chips), filterable **Evidence Ledger**, **Discovered Papers** with **1-Click Batch Import** (`Preview → Approve → Commit` + Undo, including OA PDFs), exports to **Overleaf LaTeX / Cited `.bib` / Obsidian / Word `.docx` / `.md` / Zotero Note**, **`Send to Research Canvas`** handoff, and strict fail-closed **Privacy Guardrails** (locking protected runs to local LLM + `Zotero Library Only` with zero outbound web queries).
 - **Live SOTA & Pareto Benchmark Explorer (`/benchmark`):** Turn **1–40 Zotero papers** (via **Tools → Open Prism Benchmark Explorer**, sidebar toolbar, `⌘K`, `/benchmark`, Library/Collection right-click, or **1-click zero-LLM `Plot Benchmark Frontier`** directly from any **Research Extraction Matrix**) into interactive, zero-CDN **SOTA Timeline** (monotonic step frontier), **2D Pareto Trade-Off Scatter** (accuracy vs. parameters / latency / FLOPs / VRAM with Log X/Y across all 4 optimization directions), and **Grouped Method Comparison** (Bar & Box-and-Whisker) charts. Automatically harmonizes mixed units (`%` vs `0..1`, `7B`/`700M`/`125K`, `ms`/`s`/`µs`, `TFLOPs`/`GFLOPs`, `GB`/`MB`), flags comparability caveats (`unit_ambiguity`, `mixed_splits`, `low_confidence`), lets you **click any point to jump straight to the exact source PDF table page**, enforces fail-closed **Privacy Guardrails**, and exports 100% offline to **SVG**, **High-DPI PNG**, **CSV**, **Python Matplotlib (`.py`)**, **LaTeX PGFPlots (`.tex`)**, or atomic **`Save to Zotero`** (`.svg`/`.csv` with Undo).
@@ -409,7 +428,7 @@
 | **Anthropic Claude** | ✅ `cache_control` | ✅ Native PDF + Images + Code Exec & Sandbox | ✅ | ☁️ Direct BYOK |
 | **OpenAI** | ✅ Prefix + Cache Key | ✅ PDF + Images + Code Exec & Sandbox | ✅ | ☁️ Direct BYOK |
 | **Google Gemini** | ✅ Implicit & Explicit | ✅ Native PDF + Images + Code Exec | ✅ | ☁️ Direct BYOK |
-| **DeepSeek / OpenRouter / Gateways** | ✅ Provider-supported | ✅ Model-dependent | ✅ | ☁️ Direct BYOK |
+| **DeepSeek / OpenRouter / Gateways** | ✅ Full `reasoning_effort` (DeepSeek, xAI Grok, Qwen, Kimi, GLM, MiniMax, OpenRouter & custom) | ✅ Model-dependent | ✅ | ☁️ Direct BYOK |
 | **Ollama / LM Studio / vLLM** | ✅ Local KV cache | ✅ Vision models (incl. Local OCR) | ✅ | 🏠 **100% Offline** |
 
 ---
@@ -487,21 +506,38 @@ npm run dev          # Launch Zotero dev sandbox with hot reload
 <div align="center">
 
 **Prism** is 100% free, open-source (MIT), zero-telemetry, and independently built for Zotero researchers.  
-If Prism saves you hours of reading, synthesizing, and writing, you can support ongoing development by buying me a coffee!
+If Prism saves you hours of reading, synthesizing, and writing, you can support ongoing development via **Buy Me a Coffee** or **Aifadian (爱发电)**!
 
 <p>
   <a href="https://buymeacoffee.com/lemingshen">
     <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-buymeacoffee.com%2Flemingshen-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000" alt="Buy Me a Coffee — buymeacoffee.com/lemingshen" />
   </a>
-</p>
-
-<p>
-  <a href="https://buymeacoffee.com/lemingshen">
-    <img src="docs/docs/public/images/buy-me-a-coffee.png" alt="Buy Me a Coffee QR Code (buymeacoffee.com/lemingshen)" width="180" />
+  &nbsp;
+  <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link">
+    <img src="https://img.shields.io/badge/Aifadian_%E7%88%B1%E5%8F%91%E7%94%B5-afdian.com%2Fa%2Fjamesleming-946CE6?style=for-the-badge" alt="Aifadian 爱发电 — afdian.com/a/jamesleming" />
   </a>
 </p>
 
-<p><sub>Scan the QR code or visit <a href="https://buymeacoffee.com/lemingshen"><strong>buymeacoffee.com/lemingshen</strong></a></sub></p>
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://buymeacoffee.com/lemingshen">
+        <img src="docs/docs/public/images/buy-me-a-coffee.png" alt="Buy Me a Coffee QR Code (buymeacoffee.com/lemingshen)" width="170" />
+      </a>
+      <br />
+      <sub><strong>☕ Buy Me a Coffee</strong></sub>
+    </td>
+    <td align="center">
+      <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link">
+        <img src="docs/docs/public/images/aifadian.png" alt="Aifadian 爱发电 QR Code (afdian.com/a/jamesleming)" width="170" />
+      </a>
+      <br />
+      <sub><strong>⚡ Aifadian (爱发电)</strong></sub>
+    </td>
+  </tr>
+</table>
+
+<p><sub>Scan either QR code or visit <a href="https://buymeacoffee.com/lemingshen"><strong>buymeacoffee.com/lemingshen</strong></a> · <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link"><strong>afdian.com/a/jamesleming (爱发电)</strong></a></sub></p>
 
 </div>
 
@@ -511,7 +547,7 @@ If Prism saves you hours of reading, synthesizing, and writing, you can support 
 
 If **Prism** makes reading and writing research faster, consider giving the repo a ⭐ on GitHub!
 
-[📖 Read the Full Guide](https://lemingshen.github.io/Prism/) · [⬇ Download Latest Release](https://github.com/lemingshen/Prism/releases/latest) · [🐛 Report an Issue](https://github.com/lemingshen/Prism/issues) · [☕ Buy Me a Coffee](https://buymeacoffee.com/lemingshen)
+[📖 Read the Full Guide](https://lemingshen.github.io/Prism/) · [⬇ Download Latest Release](https://github.com/lemingshen/Prism/releases/latest) · [🐛 Report an Issue](https://github.com/lemingshen/Prism/issues) · [☕ Buy Me a Coffee](https://buymeacoffee.com/lemingshen) · [⚡ Aifadian / 爱发电](https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link)
 
 MIT License © [lemingshen](./LICENSE)
 

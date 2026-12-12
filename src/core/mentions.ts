@@ -90,6 +90,7 @@ export function fuzzyScore(target: string, rawQuery: string): number {
 
 const KIND_PRIORITY: Record<MentionKind, number> = {
   item: 6,
+  clipboard: 5,
   pdf: 5,
   note: 4,
   collection: 3,

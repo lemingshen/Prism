@@ -918,6 +918,22 @@ export function resolveModelCapabilities(
       (/claude-3-7/.test(m) ||
         /claude-(?:opus|sonnet|haiku)-4(?:[-.]|$)/.test(m) ||
         /claude-4/.test(m));
+    const isDeepSeekClaudeCompat =
+      category === "other" &&
+      !isAdaptive &&
+      !isManualThinking &&
+      (url.includes("deepseek") || /(?:^|\/)deepseek/.test(m));
+    const isDeepSeekClaudeReasonerOnly =
+      isDeepSeekClaudeCompat &&
+      (m.includes("reasoner") || /(?:^|[-_/.:])r1(?:$|[-_/.:])/.test(m));
+    const isOtherClaudeCompatReasoning =
+      category === "other" &&
+      !isAdaptive &&
+      !isManualThinking &&
+      !isDeepSeekClaudeCompat &&
+      /(?:kimi-?k(?:2\.[5-9]|2-thinking|[3-9])|glm-?(?:4\.[5-9]|[5-9]|z1)|minimax-?m[1-9]|qwen-?[3-9]|qwq|(?:^|[-_/:])(?:thinking|reasoner|reasoning|r1)(?:$|[-_/:.]))/.test(
+        m,
+      );
     const isOpus = m.includes("opus");
     const isFable = m.includes("fable") || m.includes("mythos");
     const isHaiku = m.includes("haiku");
@@ -944,11 +960,12 @@ export function resolveModelCapabilities(
       pdfUploadStrategy: "claude-files",
       nativeServerTools: claudeNativeTools,
       isEmbeddingModel: false,
-      thinkingStrategy: isAdaptive
-        ? "anthropic-adaptive"
-        : isManualThinking
-          ? "anthropic-budget"
-          : "none",
+      thinkingStrategy:
+        isAdaptive || isDeepSeekClaudeCompat || isOtherClaudeCompatReasoning
+          ? "anthropic-adaptive"
+          : isManualThinking
+            ? "anthropic-budget"
+            : "none",
       reasoningEfforts: isAlwaysOnThinking
         ? ["low", "medium", "high", "xhigh", "max"]
         : isGen5Plus
@@ -961,12 +978,24 @@ export function resolveModelCapabilities(
               : ["off", "low", "medium", "high"]
             : isManualThinking
               ? ["off", "low", "medium", "high"]
-              : [],
+              : isDeepSeekClaudeCompat
+                ? isDeepSeekClaudeReasonerOnly
+                  ? ["low", "high", "max"]
+                  : ["off", "low", "high", "max"]
+                : isOtherClaudeCompatReasoning
+                  ? ["off", "low", "medium", "high"]
+                  : [],
       defaultReasoningEffort: isAdaptive || isManualThinking
         ? isGen5Plus && !isOpus && !isHaiku && !isFable
           ? "high"
           : "medium"
-        : undefined,
+        : isDeepSeekClaudeCompat
+          ? /(?:^|\/)deepseek-chat(?:$|[-_:])/.test(m)
+            ? "off"
+            : "high"
+          : isOtherClaudeCompatReasoning
+            ? "medium"
+            : undefined,
       inputCostPer1M: isGen5Plus
         ? isOpus
           ? 4
@@ -1136,19 +1165,40 @@ export function resolveModelCapabilities(
           : 10,
     };
   } else {
-    // category === "other" with apiStyle === "openai" (DeepSeek, OpenRouter, Ollama, Groq, custom)
-    const isDeepSeek = url.includes("deepseek") || m.startsWith("deepseek");
+    // category === "other" with apiStyle === "openai" (DeepSeek, OpenRouter, xAI, Qwen, Kimi, GLM, MiniMax, Groq, Ollama, custom)
     const isOpenRouter = url.includes("openrouter");
-    const isDeepSeekReasoner = isDeepSeek && (m.includes("reasoner") || m.includes("r1"));
+    const isDeepSeek =
+      !isOpenRouter && (url.includes("deepseek") || /(?:^|\/)deepseek/.test(m));
+    const isDeepSeekReasonerOnly =
+      isDeepSeek && (m.includes("reasoner") || /(?:^|[-_/.:])r1(?:$|[-_/.:])/.test(m));
+    const isDeepSeekLegacyChat = isDeepSeek && /(?:^|\/)deepseek-chat(?:$|[-_:])/.test(m);
+
+    const isImageOther = isDedicatedImageGenerationModel(m) || m.includes("image");
+    const isNonToolOther =
+      isImageOther ||
+      /(?:^|[-/])(?:whisper|tts|dall-e|imagen|moderation|babbage|davinci|ada-002|transcribe|sora)/i.test(
+        m,
+      );
+
+    const isDeepSeekReasoningCapable = isDeepSeek && !isNonToolOther;
     const isOpenRouterReasoning =
       isOpenRouter &&
-      /(?:claude-(?:3-7|[4-9])|gpt-[5-9]|\/o[134]|gemini-(?:2\.5|[3-9])|deepseek-r1|reasoner|qwq|qwen3)/.test(
+      !isNonToolOther &&
+      /(?:claude-(?:3[.-]7|[4-9])|claude-(?:opus|sonnet|haiku|fable|mythos)-(?:3[.-]7|[4-9])|gpt-[5-9]|(?:^|\/)o[134](?:$|[-.])|gpt-oss|gemini-(?:2\.5|[3-9])|deepseek-(?:r1|reasoner|v3\.[1-9]|v[4-9]|flash|vlash|chat)|grok-(?:3-mini|[4-9])|qwq|qwen-?[3-9]|qwen-?(?:plus|max|flash|long)|kimi-?k(?:2\.[5-9]|2-thinking|[3-9])|glm-?(?:4\.[5-9]|[5-9]|z1)|minimax-?m[1-9]|magistral|doubao-?seed|seed-?thinking|(?:^|[-_/:])(?:r1|thinking|reasoner|reasoning)(?:$|[-_/:.]))/.test(
         m,
       );
     const isGenericReasoning =
       !isDeepSeek &&
       !isOpenRouter &&
-      /(?:^gpt-[5-9]|^o[134](?:$|[-.])|r1|qwq|qwen3|thinking|reasoner)/.test(m);
+      !isNonToolOther &&
+      /(?:(?:^|\/)(?:gpt-[5-9]|o[134](?:$|[-.])|gpt-oss|claude-(?:3[.-]7|[4-9])|claude-(?:opus|sonnet|haiku|fable|mythos)-(?:3[.-]7|[4-9])|gemini-(?:2\.5|[3-9])|grok-(?:3-mini|[4-9])|qwq|qwen-?[3-9]|qwen-?(?:plus|max|flash)|kimi-?k(?:2\.[5-9]|2-thinking|[3-9])|glm-?(?:4\.[5-9]|[5-9]|z1)|minimax-?m[1-9]|magistral|doubao-?seed|seed-?thinking)|(?:^|[-_/:])(?:r1|thinking|reasoner|reasoning|cot)(?:$|[-_/:.]))/.test(
+        m,
+      );
+    const isGenericExtendedEffort =
+      isGenericReasoning &&
+      /(?:^|\/)(?:gpt-[6-9]|gpt-5\.[6-9]|claude-(?:opus|sonnet|fable|mythos)-[5-9]|claude-[5-9])/.test(
+        m,
+      );
 
     const inferredOtherContextWindow = inferModelFamilyContextWindow(m, {
       category,
@@ -1157,13 +1207,6 @@ export function resolveModelCapabilities(
     });
     const isDeepSeekVision =
       isDeepSeek && /(?:^|[-_/.])(?:flash|vlash|vl\d*|vision)(?:$|[-_/.0-9])/.test(m);
-
-    const isImageOther = isDedicatedImageGenerationModel(m) || m.includes("image");
-    const isNonToolOther =
-      isImageOther ||
-      /(?:^|[-/])(?:whisper|tts|dall-e|imagen|moderation|babbage|davinci|ada-002|transcribe|sora)/i.test(
-        m,
-      );
 
     caps = {
       contextWindow: inferredOtherContextWindow,
@@ -1174,20 +1217,33 @@ export function resolveModelCapabilities(
       pdfUploadStrategy: "none",
       nativeServerTools: [],
       isEmbeddingModel: false,
-      thinkingStrategy: isDeepSeekReasoner
+      thinkingStrategy: isDeepSeekReasoningCapable
         ? "deepseek-reasoner"
         : isOpenRouterReasoning
           ? "openrouter-reasoning"
           : isGenericReasoning
             ? "openai-effort"
             : "none",
-      reasoningEfforts: isOpenRouterReasoning || isGenericReasoning
-        ? ["off", "low", "medium", "high"]
-        : [],
-      defaultReasoningEffort:
-        isOpenRouterReasoning || isGenericReasoning ? "medium" : undefined,
-      inputCostPer1M: isDeepSeek ? (isDeepSeekReasoner ? 0.55 : 0.27) : undefined,
-      outputCostPer1M: isDeepSeek ? (isDeepSeekReasoner ? 2.19 : 1.1) : undefined,
+      reasoningEfforts: isDeepSeekReasoningCapable
+        ? isDeepSeekReasonerOnly
+          ? ["low", "high", "max"]
+          : ["off", "low", "high", "max"]
+        : isOpenRouterReasoning
+          ? ["off", "low", "medium", "high", "xhigh"]
+          : isGenericExtendedEffort
+            ? ["off", "low", "medium", "high", "xhigh", "max"]
+            : isGenericReasoning
+              ? ["off", "low", "medium", "high"]
+              : [],
+      defaultReasoningEffort: isDeepSeekReasoningCapable
+        ? isDeepSeekLegacyChat
+          ? "off"
+          : "high"
+        : isOpenRouterReasoning || isGenericReasoning
+          ? "medium"
+          : undefined,
+      inputCostPer1M: isDeepSeek ? (isDeepSeekReasonerOnly ? 0.55 : 0.27) : undefined,
+      outputCostPer1M: isDeepSeek ? (isDeepSeekReasonerOnly ? 2.19 : 1.1) : undefined,
     };
   }
 
@@ -1223,7 +1279,7 @@ export function resolveModelCapabilities(
 
   if (reasoningEffortsOverride && reasoningEffortsOverride.length > 0) {
     const fallbackStrategy =
-      caps.thinkingStrategy !== "none" && caps.thinkingStrategy !== "deepseek-reasoner"
+      caps.thinkingStrategy !== "none"
         ? caps.thinkingStrategy
         : apiStyle === "claude"
           ? "anthropic-adaptive"
@@ -1231,7 +1287,9 @@ export function resolveModelCapabilities(
             ? "gemini-level"
             : url.includes("openrouter")
               ? "openrouter-reasoning"
-              : "openai-effort";
+              : url.includes("deepseek") || /(?:^|\/)deepseek/.test(m)
+                ? "deepseek-reasoner"
+                : "openai-effort";
     caps = {
       ...caps,
       thinkingStrategy: fallbackStrategy,

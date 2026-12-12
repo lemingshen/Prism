@@ -2,7 +2,7 @@
 name: zotero-prism-release
 description: >-
   Guides bumping, verifying, tagging, and publishing new Prism (zotero-prism) plugin
-  releases, multilingual update.json changelogs, and 5-locale VitePress docs on GitHub.
+  releases, multilingual update.json changelogs, and 5-locale Rspress docs on GitHub.
   Use when the user asks to cut a release, publish a new plugin version, or deploy docs.
 ---
 
@@ -30,11 +30,11 @@ npm run check && node -e '
 '
 ```
 
-If docs were modified, also verify the VitePress build across all 5 locales (`npm --prefix docs run build`) and ensure embedded walkthrough `<video>` elements omit `controls` (`autoplay loop muted playsinline`).
+If docs were modified, also verify the Rspress build across all 5 locales (`npm --prefix docs run build`) and ensure embedded walkthrough `<video>` elements omit `controls` (`autoplay loop muted playsinline`).
 
 ## 3. Stage Selectively, Tag & Push
 
-- **Never** stage `.env`, `media/`, or `graphify-out/`.
+- **Never** stage `.env`, `media/`, `graphify-out/`, or local planning/reference notes (`requirements.md`, `zotero_gpt_functionalities_documentation.md`).
 - Stage intended tracked files, commit cleanly, create tag `vX.Y.Z` matching `package.json`, and push both `main` and the tag:
 
 ```bash

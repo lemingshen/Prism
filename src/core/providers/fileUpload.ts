@@ -34,9 +34,39 @@ export interface PreparedProviderPdf {
   cacheControl?: boolean;
 }
 
-interface CachedProviderFile {
+export type RemoteFileBucket = "anthropic-files" | "openai-user_data" | "gemini-files";
+
+export interface PersistedRemoteFileEntry {
+  cacheKey: string;
+  bucket: RemoteFileBucket;
+  method: "claude-files" | "openai-files" | "gemini-files";
+  fileId?: string;
+  fileUri?: string;
+  filename: string;
+  mimeType: string;
+  byteLength: number;
+  sha256: string;
+  createdAt: number;
+  lastUsedAt: number;
+  /** `null` means persistent on provider servers until explicitly deleted (Anthropic & OpenAI). */
+  expiresAt: number | null;
+}
+
+export interface PersistedRemoteFileSnapshot {
+  version: 1;
+  entries: PersistedRemoteFileEntry[];
+}
+
+export interface UploadedFileCachePersistence {
+  load(): Promise<PersistedRemoteFileSnapshot | null>;
+  save(snapshot: PersistedRemoteFileSnapshot): void;
+  clear?(): void;
+}
+
+interface CachedInlinePdf {
   prepared: PreparedProviderPdf;
   expiresAt: number;
+  fallbackReason?: string;
 }
 
 interface FilesApiUnavailableEntry {
@@ -55,18 +85,44 @@ export interface PreparedSandboxFile {
   cacheHit: boolean;
 }
 
-interface CachedSandboxFile {
-  fileId: string;
-  filename: string;
-  mimeType: string;
-  byteSize: number;
-  provider: "anthropic" | "openai";
-  expiresAt: number;
+interface InFlightRemoteUpload {
+  promise: Promise<FilesApiAttemptResult>;
+  waiters: number;
+  controller: AbortController | null;
 }
 
-const uploadedFileCache = new Map<string, CachedProviderFile>();
-const sandboxUploadedFileCache = new Map<string, CachedSandboxFile>();
+/**
+ * Unified content-addressed cache of server-uploaded remote file references (`file_id` / `fileUri`),
+ * shared across active paper PDFs, dropped/historical PDFs, and Code Execution / Code Interpreter
+ * sandbox mounts, and persisted device-locally across sessions & Zotero restarts.
+ */
+const remoteFileCache = new Map<string, PersistedRemoteFileEntry>();
+/** RAM-only cache for inline base64 PDF fallbacks (proxies without `/v1/files`); never persisted to disk. */
+const inlinePdfCache = new Map<string, CachedInlinePdf>();
 const filesApiUnavailableCache = new Map<string, FilesApiUnavailableEntry>();
+const inFlightRemoteUploads = new Map<string, InFlightRemoteUpload>();
+const apiKeyScopeCache = new Map<string, string>();
+const attachmentFingerprintSha256Cache = new Map<string, string>();
+
+let persistenceAdapter: UploadedFileCachePersistence | null = null;
+let persistedCacheHydrated = false;
+let hydratePromise: Promise<void> | null = null;
+let fastSha256Fn: ((bytes: Uint8Array) => Promise<string> | string) | null = null;
+let remoteFileCacheSessionHits = 0;
+let remoteFileCacheSessionUploads = 0;
+
+export function getRemoteFileCacheStats(): {
+  persistedEntries: number;
+  sessionHits: number;
+  sessionUploads: number;
+} {
+  pruneRemoteFileCache();
+  return {
+    persistedEntries: remoteFileCache.size,
+    sessionHits: remoteFileCacheSessionHits,
+    sessionUploads: remoteFileCacheSessionUploads,
+  };
+}
 
 /** Default per-request ceiling for Provider Files API uploads before falling back. */
 export const DEFAULT_FILES_API_TIMEOUT_MS = 15_000;
@@ -81,7 +137,11 @@ export const MAX_ADAPTIVE_FILES_API_TIMEOUT_MS = 45_000;
 export const MAX_TIMEOUT_INLINE_FALLBACK_BYTES = Math.round(1.5 * 1024 * 1024);
 export const SANDBOX_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
 export const SANDBOX_UPLOAD_MAX_FILES = 10;
-const SANDBOX_CACHE_TTL_MS = 45 * 60_000;
+export const MAX_PERSISTED_REMOTE_FILES = 500;
+export const GEMINI_FILES_DEFAULT_TTL_MS = 46 * 60 * 60_000;
+const GEMINI_FILES_EXPIRY_SAFETY_MARGIN_MS = 15 * 60_000;
+const INLINE_FALLBACK_CACHE_TTL_MS = 30 * 60_000;
+const LAST_USED_TOUCH_PERSIST_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_GEMINI_POLL_TIMEOUT_MS = 6_000;
 const DEFAULT_GEMINI_POLL_TOTAL_BUDGET_MS = 10_000;
 const FILES_API_NEGATIVE_CACHE_TTL_MS = 20 * 60_000;
@@ -123,18 +183,242 @@ const MAX_INLINE_BYTES_BY_STRATEGY: Record<Exclude<PdfUploadStrategy, "none">, n
   "gemini-files": 18 * 1024 * 1024,
 };
 
-export function clearUploadedFileCache(): void {
-  uploadedFileCache.clear();
-  sandboxUploadedFileCache.clear();
+function isRemoteEntryValid(entry: PersistedRemoteFileEntry, now = Date.now()): boolean {
+  if (!entry.fileId && !entry.fileUri) return false;
+  return entry.expiresAt === null || entry.expiresAt > now;
+}
+
+function pruneRemoteFileCache(now = Date.now()): void {
+  for (const [k, entry] of remoteFileCache.entries()) {
+    if (!isRemoteEntryValid(entry, now)) {
+      remoteFileCache.delete(k);
+    }
+  }
+  if (remoteFileCache.size <= MAX_PERSISTED_REMOTE_FILES) return;
+  const sorted = Array.from(remoteFileCache.values()).sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+  remoteFileCache.clear();
+  for (const entry of sorted.slice(0, MAX_PERSISTED_REMOTE_FILES)) {
+    remoteFileCache.set(entry.cacheKey, entry);
+  }
+}
+
+export function exportPersistedRemoteFileSnapshot(now = Date.now()): PersistedRemoteFileSnapshot {
+  pruneRemoteFileCache(now);
+  const entries = Array.from(remoteFileCache.values())
+    .filter((entry) => isRemoteEntryValid(entry, now))
+    .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+    .slice(0, MAX_PERSISTED_REMOTE_FILES)
+    .map((entry) => ({ ...entry }));
+  return { version: 1, entries };
+}
+
+export function parsePersistedRemoteFileSnapshot(
+  raw: unknown,
+  now = Date.now(),
+): PersistedRemoteFileSnapshot {
+  if (!raw || typeof raw !== "object") {
+    return { version: 1, entries: [] };
+  }
+  const rawEntries = (raw as { entries?: unknown }).entries;
+  if (!Array.isArray(rawEntries)) {
+    return { version: 1, entries: [] };
+  }
+  const validBuckets = new Set<RemoteFileBucket>([
+    "anthropic-files",
+    "openai-user_data",
+    "gemini-files",
+  ]);
+  const validMethods = new Set<PersistedRemoteFileEntry["method"]>([
+    "claude-files",
+    "openai-files",
+    "gemini-files",
+  ]);
+  const deduped = new Map<string, PersistedRemoteFileEntry>();
+  for (const item of rawEntries) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<PersistedRemoteFileEntry>;
+    const cacheKey = typeof obj.cacheKey === "string" ? obj.cacheKey.trim() : "";
+    const bucket = obj.bucket;
+    const method = obj.method;
+    const fileId = typeof obj.fileId === "string" && obj.fileId.trim() ? obj.fileId.trim() : undefined;
+    const fileUri =
+      typeof obj.fileUri === "string" && obj.fileUri.trim() ? obj.fileUri.trim() : undefined;
+    const sha256 = typeof obj.sha256 === "string" ? obj.sha256.trim() : "";
+    if (
+      !cacheKey ||
+      !bucket ||
+      !validBuckets.has(bucket) ||
+      !method ||
+      !validMethods.has(method) ||
+      (!fileId && !fileUri) ||
+      !sha256
+    ) {
+      continue;
+    }
+    const expiresAt =
+      obj.expiresAt === null
+        ? null
+        : typeof obj.expiresAt === "number" && Number.isFinite(obj.expiresAt)
+          ? obj.expiresAt
+          : null;
+    if (expiresAt !== null && expiresAt <= now) {
+      continue;
+    }
+    const createdAt =
+      typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : now;
+    const lastUsedAt =
+      typeof obj.lastUsedAt === "number" && Number.isFinite(obj.lastUsedAt)
+        ? obj.lastUsedAt
+        : createdAt;
+    const entry: PersistedRemoteFileEntry = {
+      cacheKey,
+      bucket,
+      method,
+      ...(fileId ? { fileId } : {}),
+      ...(fileUri ? { fileUri } : {}),
+      filename: typeof obj.filename === "string" && obj.filename.trim() ? obj.filename.trim() : "paper.pdf",
+      mimeType:
+        typeof obj.mimeType === "string" && obj.mimeType.trim()
+          ? obj.mimeType.trim()
+          : "application/pdf",
+      byteLength:
+        typeof obj.byteLength === "number" && Number.isFinite(obj.byteLength) && obj.byteLength > 0
+          ? Math.round(obj.byteLength)
+          : 0,
+      sha256,
+      createdAt,
+      lastUsedAt,
+      expiresAt,
+    };
+    const existing = deduped.get(cacheKey);
+    if (!existing || entry.lastUsedAt > existing.lastUsedAt) {
+      deduped.set(cacheKey, entry);
+    }
+  }
+  const entries = Array.from(deduped.values())
+    .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+    .slice(0, MAX_PERSISTED_REMOTE_FILES);
+  return { version: 1, entries };
+}
+
+function persistRemoteFileCache(): void {
+  if (!persistenceAdapter) return;
+  try {
+    persistenceAdapter.save(exportPersistedRemoteFileSnapshot());
+  } catch {
+    // Non-fatal local cache persistence failure
+  }
+}
+
+async function ensurePersistedCacheHydrated(): Promise<void> {
+  if (persistedCacheHydrated || !persistenceAdapter) {
+    persistedCacheHydrated = true;
+    return;
+  }
+  if (hydratePromise) {
+    await hydratePromise;
+    return;
+  }
+  const adapter = persistenceAdapter;
+  hydratePromise = (async () => {
+    try {
+      const loaded = await adapter.load();
+      if (loaded) {
+        const sanitized = parsePersistedRemoteFileSnapshot(loaded);
+        for (const entry of sanitized.entries) {
+          const existing = remoteFileCache.get(entry.cacheKey);
+          if (!existing || entry.lastUsedAt > existing.lastUsedAt) {
+            remoteFileCache.set(entry.cacheKey, entry);
+          }
+        }
+        pruneRemoteFileCache();
+      }
+    } catch {
+      // Non-fatal hydration failure; continue with live cache
+    } finally {
+      persistedCacheHydrated = true;
+      hydratePromise = null;
+    }
+  })();
+  await hydratePromise;
+}
+
+/**
+ * Registers an optional host-side persistence adapter (e.g., `<ZoteroProfile>/prism-cache/provider-files.v1.json`)
+ * so uploaded provider `file_id` / `fileUri` mappings survive Zotero restarts, window closes, and multi-hour sessions.
+ */
+export function configureUploadedFileCachePersistence(
+  adapter: UploadedFileCachePersistence | null,
+): void {
+  persistenceAdapter = adapter;
+  persistedCacheHydrated = false;
+  hydratePromise = null;
+  remoteFileCacheSessionHits = 0;
+  remoteFileCacheSessionUploads = 0;
+}
+
+/**
+ * Registers an optional native fast SHA-256 implementation (e.g., Gecko `Ci.nsICryptoHash`)
+ * so hashing multi-megabyte PDFs avoids pure-JS fallback overhead.
+ */
+export function configureFastSha256(
+  fn: ((bytes: Uint8Array) => Promise<string> | string) | null,
+): void {
+  fastSha256Fn = fn;
+}
+
+/**
+ * Clears only in-memory caches and marks persisted state as unhydrated (useful in unit tests
+ * to simulate a fresh Zotero restart against the same disk persistence adapter).
+ */
+export function resetUploadedFileMemoryCacheForTesting(): void {
+  remoteFileCache.clear();
+  inlinePdfCache.clear();
   filesApiUnavailableCache.clear();
+  inFlightRemoteUploads.clear();
+  apiKeyScopeCache.clear();
+  attachmentFingerprintSha256Cache.clear();
+  persistedCacheHydrated = false;
+  hydratePromise = null;
+  remoteFileCacheSessionHits = 0;
+  remoteFileCacheSessionUploads = 0;
+}
+
+export function clearUploadedFileCache(): void {
+  resetUploadedFileMemoryCacheForTesting();
+  try {
+    persistenceAdapter?.clear?.();
+  } catch {
+    // Non-fatal clear error
+  }
 }
 
 export function evictUploadedFileCache(cacheKey: string): void {
-  uploadedFileCache.delete(cacheKey);
+  const removedRemote = remoteFileCache.delete(cacheKey);
+  inlinePdfCache.delete(cacheKey);
+  if (removedRemote) {
+    persistRemoteFileCache();
+  }
+}
+
+export function evictUploadedFileByRemoteId(remoteId: string): number {
+  const target = remoteId.trim();
+  if (!target) return 0;
+  let removed = 0;
+  for (const [key, entry] of remoteFileCache.entries()) {
+    if (entry.fileId === target || entry.fileUri === target) {
+      remoteFileCache.delete(key);
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    persistRemoteFileCache();
+  }
+  return removed;
 }
 
 export function evictSandboxUploadedFileCache(cacheKey: string): void {
-  sandboxUploadedFileCache.delete(cacheKey);
+  evictUploadedFileCache(cacheKey);
 }
 
 function buildFilesApiEndpointKey(
@@ -206,7 +490,71 @@ function createLinkedTimeout(
 
 interface FilesApiAttemptResult {
   ref: string | null;
+  expiresAt?: number | null;
   unavailableReason?: string;
+}
+
+function strategyToRemoteBucket(strategy: Exclude<PdfUploadStrategy, "none">): RemoteFileBucket {
+  if (strategy === "claude-files") return "anthropic-files";
+  if (strategy === "openai-files") return "openai-user_data";
+  return "gemini-files";
+}
+
+function strategyToMethod(
+  strategy: Exclude<PdfUploadStrategy, "none">,
+): PersistedRemoteFileEntry["method"] {
+  return strategy;
+}
+
+async function computeApiKeyScope(apiKey: string): Promise<string> {
+  const trimmed = apiKey.trim();
+  if (!trimmed) return "anon";
+  const cached = apiKeyScopeCache.get(trimmed);
+  if (cached) return cached;
+  const digest = await computeBytesSha256Hex(new TextEncoder().encode(trimmed));
+  const scope = digest.slice(0, 12);
+  if (apiKeyScopeCache.size >= 64) {
+    const oldest = apiKeyScopeCache.keys().next().value;
+    if (oldest !== undefined) apiKeyScopeCache.delete(oldest);
+  }
+  apiKeyScopeCache.set(trimmed, scope);
+  return scope;
+}
+
+async function resolvePdfBytesSha256(
+  bytes: Uint8Array,
+  attachmentKey?: string,
+  mtimeMs?: number,
+): Promise<string> {
+  const canMemoize =
+    Boolean(attachmentKey) &&
+    typeof mtimeMs === "number" &&
+    mtimeMs > 0 &&
+    !attachmentKey!.startsWith("ext-") &&
+    !attachmentKey!.startsWith("hist-pdf-");
+  const fpKey = canMemoize ? `${attachmentKey}|${bytes.byteLength}|${mtimeMs}` : "";
+  if (fpKey) {
+    const memo = attachmentFingerprintSha256Cache.get(fpKey);
+    if (memo) return memo;
+  }
+  const sha256 = await computeBytesSha256Hex(bytes);
+  if (fpKey) {
+    if (attachmentFingerprintSha256Cache.size >= 200) {
+      const oldest = attachmentFingerprintSha256Cache.keys().next().value;
+      if (oldest !== undefined) attachmentFingerprintSha256Cache.delete(oldest);
+    }
+    attachmentFingerprintSha256Cache.set(fpKey, sha256);
+  }
+  return sha256;
+}
+
+export function buildRemoteFileCacheKey(input: {
+  baseUrl: string;
+  apiKeyScope: string;
+  bucket: RemoteFileBucket;
+  sha256: string;
+}): string {
+  return `v2|${input.baseUrl}|${input.apiKeyScope}|${input.bucket}|${input.sha256}`;
 }
 
 export function buildPdfUploadCacheKey(input: {
@@ -218,6 +566,107 @@ export function buildPdfUploadCacheKey(input: {
   mtimeMs?: number;
 }): string {
   return `${input.profileId}|${input.baseUrl}|${input.strategy}|${input.attachmentKey}|${input.byteLength}|${input.mtimeMs ?? 0}`;
+}
+
+function makeAbortError(): Error {
+  try {
+    return new DOMException("Aborted", "AbortError");
+  } catch {
+    const err = new Error("Aborted");
+    err.name = "AbortError";
+    return err;
+  }
+}
+
+/**
+ * Deduplicates concurrent identical remote file uploads so parallel turns or simultaneous PDF +
+ * sandbox preparations never issue duplicate `POST /files` requests for the exact same bytes.
+ * Respects individual caller `AbortSignal`s without cancelling other concurrent waiters.
+ */
+async function runDeduplicatedRemoteUpload(options: {
+  cacheKey: string;
+  forceReupload?: boolean;
+  signal?: AbortSignal;
+  abortControllerCtor?: typeof AbortController;
+  run: (sharedSignal?: AbortSignal) => Promise<FilesApiAttemptResult>;
+}): Promise<FilesApiAttemptResult> {
+  if (options.signal?.aborted) {
+    throw makeAbortError();
+  }
+
+  let entry = !options.forceReupload ? inFlightRemoteUploads.get(options.cacheKey) : undefined;
+  if (!entry) {
+    const Ctor =
+      options.abortControllerCtor ??
+      (typeof AbortController === "function" ? AbortController : undefined);
+    const controller = Ctor ? new Ctor() : null;
+    const createdEntry: InFlightRemoteUpload = {
+      promise: Promise.resolve({ ref: null }),
+      waiters: 0,
+      controller,
+    };
+    const sharedPromise = Promise.resolve()
+      .then(() => options.run(controller?.signal))
+      .finally(() => {
+        if (inFlightRemoteUploads.get(options.cacheKey) === createdEntry) {
+          inFlightRemoteUploads.delete(options.cacheKey);
+        }
+      });
+    createdEntry.promise = sharedPromise;
+    if (!options.forceReupload) {
+      inFlightRemoteUploads.set(options.cacheKey, createdEntry);
+    }
+    entry = createdEntry;
+  }
+
+  const activeEntry = entry;
+  activeEntry.waiters += 1;
+
+  if (!options.signal) {
+    try {
+      return await activeEntry.promise;
+    } finally {
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+    }
+  }
+
+  return new Promise<FilesApiAttemptResult>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+      if (activeEntry.waiters === 0 && activeEntry.controller) {
+        try {
+          activeEntry.controller.abort();
+        } catch {
+          // Ignore cross-compartment abort error
+        }
+      }
+      reject(makeAbortError());
+    };
+    if (options.signal!.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal!.addEventListener("abort", onAbort, { once: true });
+    activeEntry.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener("abort", onAbort);
+        activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+        resolve(value);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener("abort", onAbort);
+        activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+        reject(err);
+      },
+    );
+  });
 }
 
 export function encodeUint8ArrayToBase64(bytes: Uint8Array): string {
@@ -574,10 +1023,11 @@ async function uploadToGeminiFiles(options: {
   }
 
   const uploaded = (await uploadRes.json().catch(() => null)) as {
-    file?: { uri?: string; name?: string; state?: string };
+    file?: { uri?: string; name?: string; state?: string; expirationTime?: string };
     uri?: string;
     name?: string;
     state?: string;
+    expirationTime?: string;
   } | null;
   const fileObj = uploaded?.file ?? uploaded;
   const fileUri = typeof fileObj?.uri === "string" ? fileObj.uri.trim() : "";
@@ -585,6 +1035,15 @@ async function uploadToGeminiFiles(options: {
   if (!fileUri) {
     return { ref: null };
   }
+
+  let parsedExpiresAt: number | null = null;
+  if (typeof fileObj?.expirationTime === "string" && fileObj.expirationTime.trim()) {
+    const parsedMs = Date.parse(fileObj.expirationTime.trim());
+    if (Number.isFinite(parsedMs) && parsedMs > Date.now() + GEMINI_FILES_EXPIRY_SAFETY_MARGIN_MS) {
+      parsedExpiresAt = parsedMs - GEMINI_FILES_EXPIRY_SAFETY_MARGIN_MS;
+    }
+  }
+  const effectiveExpiresAt = parsedExpiresAt ?? Date.now() + GEMINI_FILES_DEFAULT_TTL_MS;
 
   // Wait briefly if Gemini reports `PROCESSING` before using the file URI (strictly bounded)
   if (fileObj?.state === "PROCESSING" && fileName) {
@@ -620,12 +1079,14 @@ async function uploadToGeminiFiles(options: {
     }
   }
 
-  return { ref: fileUri };
+  return { ref: fileUri, expiresAt: effectiveExpiresAt };
 }
 
 /**
  * Ensures a raw PDF binary is uploaded (or prepared as inline raw PDF fallback) for the
- * target provider's native document interface, reusing cached file IDs/URIs across turns.
+ * target provider's native document interface, reusing content-addressed (SHA-256) cached
+ * file IDs/URIs across turns, sessions, windows, and Zotero restarts so the provider server
+ * never accumulates duplicate copies of the same PDF.
  * Applies strict per-upload timeouts and negative endpoint caching so unresponsive or
  * unsupported `/v1/files` proxies fall back immediately to native inline PDF delivery.
  * Returns `null` when the PDF exceeds provider limits or cannot be delivered natively.
@@ -665,25 +1126,74 @@ export async function prepareProviderPdfDocument(options: {
     return null;
   }
 
-  const baseUrl = normalizeBaseUrl(options.profile.baseUrl, options.profile.category);
-  const cacheKey = buildPdfUploadCacheKey({
-    profileId: options.profile.id,
-    baseUrl,
-    strategy,
-    attachmentKey: options.attachmentKey,
-    byteLength: bytes.byteLength,
-    mtimeMs: options.mtimeMs,
-  });
+  await ensurePersistedCacheHydrated();
 
+  const baseUrl = normalizeBaseUrl(options.profile.baseUrl, options.profile.category);
+  const safeFilename = sanitizeUploadFilename(options.filename);
+  const bucket = strategyToRemoteBucket(strategy);
+  const [sha256, apiKeyScope] = await Promise.all([
+    resolvePdfBytesSha256(bytes, options.attachmentKey, options.mtimeMs),
+    computeApiKeyScope(options.apiKey),
+  ]);
+  const cacheKey = buildRemoteFileCacheKey({
+    baseUrl,
+    apiKeyScope,
+    bucket,
+    sha256,
+  });
+  const inlineCacheKey = `${options.profile.id}|${baseUrl}|${strategy}|${options.attachmentKey}|${sha256}`;
+
+  const now = Date.now();
   if (!options.forceReupload) {
-    const cached = uploadedFileCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return { prepared: cached.prepared, cacheKey, cacheHit: true, uploadDurationMs: 0 };
+    const cachedRemote = remoteFileCache.get(cacheKey);
+    if (cachedRemote && isRemoteEntryValid(cachedRemote, now)) {
+      remoteFileCacheSessionHits += 1;
+      if (now - cachedRemote.lastUsedAt >= LAST_USED_TOUCH_PERSIST_INTERVAL_MS) {
+        cachedRemote.lastUsedAt = now;
+        persistRemoteFileCache();
+      } else {
+        cachedRemote.lastUsedAt = now;
+      }
+      const prepared: PreparedProviderPdf =
+        strategy === "claude-files"
+          ? {
+              filename: safeFilename,
+              title: options.title,
+              fileId: cachedRemote.fileId,
+              method: "claude-files",
+              cacheControl: true,
+            }
+          : strategy === "openai-files"
+            ? {
+                filename: safeFilename,
+                title: options.title,
+                fileId: cachedRemote.fileId,
+                method: "openai-files",
+              }
+            : {
+                filename: safeFilename,
+                title: options.title,
+                fileUri: cachedRemote.fileUri,
+                method: "gemini-files",
+              };
+      return { prepared, cacheKey, cacheHit: true, uploadDurationMs: 0 };
+    }
+
+    const cachedInline = inlinePdfCache.get(inlineCacheKey);
+    if (cachedInline && cachedInline.expiresAt > now) {
+      return {
+        prepared: cachedInline.prepared,
+        cacheKey: inlineCacheKey,
+        cacheHit: true,
+        uploadDurationMs: 0,
+        ...(cachedInline.fallbackReason
+          ? { filesApiFallbackReason: cachedInline.fallbackReason }
+          : {}),
+      };
     }
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const safeFilename = sanitizeUploadFilename(options.filename);
   const timeoutMs = options.uploadTimeoutMs ?? computeAdaptiveFilesApiTimeoutMs(bytes.byteLength);
   const endpointKey = buildFilesApiEndpointKey(options.profile.id, baseUrl, strategy);
   const negEntry = !options.forceReupload ? filesApiUnavailableCache.get(endpointKey) : undefined;
@@ -694,99 +1204,114 @@ export async function prepareProviderPdfDocument(options: {
   let timedOutOnUpload = Boolean(skipFilesApi && negEntry?.reason.startsWith("timeout"));
   const uploadStartedAt = Date.now();
 
-  // 1. Primary path: Provider's official Files API (upload once, reference by file_id / fileUri)
+  // 1. Primary path: Provider's official Files API (upload once per SHA-256 + account, reuse forever on Anthropic/OpenAI or 46h on Gemini)
   if (!skipFilesApi) {
     options.onFilesApiAttemptStart?.();
     try {
-      let attempt: FilesApiAttemptResult = { ref: null };
-      if (strategy === "claude-files") {
-        attempt = await uploadToAnthropicFiles({
-          baseUrl,
-          apiKey: options.apiKey,
-          customHeaders: options.profile.customHeaders,
-          filename: safeFilename,
-          bytes,
-          fetchImpl,
-          signal: options.signal,
-          timeoutMs,
-          abortControllerCtor: options.abortControllerCtor,
-        });
-        if (attempt.ref) {
-          filesApiUnavailableCache.delete(endpointKey);
-          const prepared: PreparedProviderPdf = {
+      const attempt = await runDeduplicatedRemoteUpload({
+        cacheKey,
+        forceReupload: options.forceReupload,
+        signal: options.signal,
+        abortControllerCtor: options.abortControllerCtor,
+        run: async (sharedSignal) => {
+          if (strategy === "claude-files") {
+            return uploadToAnthropicFiles({
+              baseUrl,
+              apiKey: options.apiKey,
+              customHeaders: options.profile.customHeaders,
+              filename: safeFilename,
+              bytes,
+              fetchImpl,
+              signal: sharedSignal,
+              timeoutMs,
+              abortControllerCtor: options.abortControllerCtor,
+            });
+          }
+          if (strategy === "openai-files") {
+            return uploadToOpenAiFiles({
+              baseUrl,
+              apiKey: options.apiKey,
+              customHeaders: options.profile.customHeaders,
+              filename: safeFilename,
+              bytes,
+              fetchImpl,
+              signal: sharedSignal,
+              timeoutMs,
+              abortControllerCtor: options.abortControllerCtor,
+            });
+          }
+          return uploadToGeminiFiles({
+            baseUrl,
+            apiKey: options.apiKey,
+            customHeaders: options.profile.customHeaders,
             filename: safeFilename,
             title: options.title,
-            fileId: attempt.ref,
-            method: "claude-files",
-            cacheControl: true,
-          };
-          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
-          return {
-            prepared,
-            cacheKey,
-            cacheHit: false,
-            uploadDurationMs: Date.now() - uploadStartedAt,
-          };
-        }
-      } else if (strategy === "openai-files") {
-        attempt = await uploadToOpenAiFiles({
-          baseUrl,
-          apiKey: options.apiKey,
-          customHeaders: options.profile.customHeaders,
+            bytes,
+            fetchImpl,
+            signal: sharedSignal,
+            timeoutMs,
+            abortControllerCtor: options.abortControllerCtor,
+          });
+        },
+      });
+
+      if (attempt.ref) {
+        filesApiUnavailableCache.delete(endpointKey);
+        const savedAt = Date.now();
+        // Anthropic and OpenAI retain uploaded files persistently until deleted (`expiresAt = null`);
+        // Gemini expires files after 48h (use server `expirationTime` minus safety margin, or 46h).
+        const expiresAt =
+          strategy === "gemini-files"
+            ? (attempt.expiresAt ?? savedAt + GEMINI_FILES_DEFAULT_TTL_MS)
+            : null;
+        const remoteEntry: PersistedRemoteFileEntry = {
+          cacheKey,
+          bucket,
+          method: strategyToMethod(strategy),
+          ...(strategy === "gemini-files" ? { fileUri: attempt.ref } : { fileId: attempt.ref }),
           filename: safeFilename,
-          bytes,
-          fetchImpl,
-          signal: options.signal,
-          timeoutMs,
-          abortControllerCtor: options.abortControllerCtor,
-        });
-        if (attempt.ref) {
-          filesApiUnavailableCache.delete(endpointKey);
-          const prepared: PreparedProviderPdf = {
-            filename: safeFilename,
-            title: options.title,
-            fileId: attempt.ref,
-            method: "openai-files",
-          };
-          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 23 * 60 * 60_000 });
-          return {
-            prepared,
-            cacheKey,
-            cacheHit: false,
-            uploadDurationMs: Date.now() - uploadStartedAt,
-          };
-        }
-      } else if (strategy === "gemini-files") {
-        attempt = await uploadToGeminiFiles({
-          baseUrl,
-          apiKey: options.apiKey,
-          customHeaders: options.profile.customHeaders,
-          filename: safeFilename,
-          title: options.title,
-          bytes,
-          fetchImpl,
-          signal: options.signal,
-          timeoutMs,
-          abortControllerCtor: options.abortControllerCtor,
-        });
-        if (attempt.ref) {
-          filesApiUnavailableCache.delete(endpointKey);
-          const prepared: PreparedProviderPdf = {
-            filename: safeFilename,
-            title: options.title,
-            fileUri: attempt.ref,
-            method: "gemini-files",
-          };
-          // Gemini Files API retains files for 48 hours; cache for 44 hours
-          uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 44 * 60 * 60_000 });
-          return {
-            prepared,
-            cacheKey,
-            cacheHit: false,
-            uploadDurationMs: Date.now() - uploadStartedAt,
-          };
-        }
+          mimeType: "application/pdf",
+          byteLength: bytes.byteLength,
+          sha256,
+          createdAt: savedAt,
+          lastUsedAt: savedAt,
+          expiresAt,
+        };
+        remoteFileCache.set(cacheKey, remoteEntry);
+        remoteFileCacheSessionUploads += 1;
+        pruneRemoteFileCache(savedAt);
+        persistRemoteFileCache();
+
+        const prepared: PreparedProviderPdf =
+          strategy === "claude-files"
+            ? {
+                filename: safeFilename,
+                title: options.title,
+                fileId: attempt.ref,
+                method: "claude-files",
+                cacheControl: true,
+              }
+            : strategy === "openai-files"
+              ? {
+                  filename: safeFilename,
+                  title: options.title,
+                  fileId: attempt.ref,
+                  method: "openai-files",
+                }
+              : {
+                  filename: safeFilename,
+                  title: options.title,
+                  fileUri: attempt.ref,
+                  method: "gemini-files",
+                };
+        return {
+          prepared,
+          cacheKey,
+          cacheHit: false,
+          uploadDurationMs: Date.now() - uploadStartedAt,
+        };
       }
+
       if (attempt.unavailableReason) {
         fallbackReason = attempt.unavailableReason;
         const isTimeout = attempt.unavailableReason.startsWith("timeout");
@@ -842,11 +1367,15 @@ export async function prepareProviderPdfDocument(options: {
               dataBase64,
               method: "gemini-inline",
             };
-    // Cache inline base64 briefly (30 min) so follow-up turns avoid re-reading/re-encoding the file
-    uploadedFileCache.set(cacheKey, { prepared, expiresAt: Date.now() + 30 * 60_000 });
+    // Cache inline base64 briefly in RAM only (30 min; never written to disk)
+    inlinePdfCache.set(inlineCacheKey, {
+      prepared,
+      expiresAt: Date.now() + INLINE_FALLBACK_CACHE_TTL_MS,
+      fallbackReason,
+    });
     return {
       prepared,
-      cacheKey,
+      cacheKey: inlineCacheKey,
       cacheHit: false,
       uploadDurationMs: Date.now() - uploadStartedAt,
       filesApiFallbackReason: fallbackReason,
@@ -1481,10 +2010,20 @@ function sha256FallbackHex(bytes: Uint8Array): string {
 }
 
 /**
- * Computes a lowercase hex SHA-256 digest of raw file bytes using Web Crypto when available,
- * with a pure-TS SHA-256 fallback for Gecko sandboxes without `crypto.subtle`.
+ * Computes a lowercase hex SHA-256 digest of raw file bytes using an optional native fast hasher
+ * (e.g., Gecko `nsICryptoHash`) or Web Crypto when available, with a pure-TS SHA-256 fallback.
  */
 export async function computeBytesSha256Hex(bytes: Uint8Array): Promise<string> {
+  if (fastSha256Fn) {
+    try {
+      const fast = await fastSha256Fn(bytes);
+      if (typeof fast === "string" && fast.length === 64) {
+        return fast.toLowerCase();
+      }
+    } catch {
+      // Fall through to Web Crypto / pure-TS fallback
+    }
+  }
   try {
     const subtle = typeof globalThis !== "undefined" ? globalThis.crypto?.subtle : undefined;
     if (subtle && typeof subtle.digest === "function") {
@@ -1632,6 +2171,8 @@ export async function prepareProviderSandboxFiles(options: {
     return { mounted: [], skippedOversized: [] };
   }
 
+  await ensurePersistedCacheHydrated();
+
   const baseUrl = normalizeBaseUrl(profile.baseUrl, profile.category);
   const endpointKey = `${profile.id}|${baseUrl}|sandbox-${provider}`;
   const now = Date.now();
@@ -1644,7 +2185,10 @@ export async function prepareProviderSandboxFiles(options: {
     };
   }
 
-  const purpose = provider === "openai" ? "user_data" : "container_upload";
+  const bucket: RemoteFileBucket =
+    provider === "anthropic" ? "anthropic-files" : "openai-user_data";
+  const remoteMethod: PersistedRemoteFileEntry["method"] =
+    provider === "anthropic" ? "claude-files" : "openai-files";
   const skippedOversized: string[] = [];
   const eligible: Array<{
     assetId: string;
@@ -1667,7 +2211,10 @@ export async function prepareProviderSandboxFiles(options: {
     return { mounted: [], skippedOversized };
   }
 
-  // Compute SHA-256 digests first so cache hits never trigger `onUploadStart` unnecessarily
+  const apiKeyScope = await computeApiKeyScope(apiKey);
+
+  // Compute SHA-256 digests first so cache hits (including PDFs already uploaded via
+  // `prepareProviderPdfDocument`) never trigger `onUploadStart` or duplicate uploads.
   const preparedSlots: Array<PreparedSandboxFile | null> = new Array(eligible.length).fill(null);
   const pendingUploads: Array<{
     index: number;
@@ -1675,21 +2222,27 @@ export async function prepareProviderSandboxFiles(options: {
     filename: string;
     mimeType: string;
     bytes: Uint8Array;
+    sha256: string;
     cacheKey: string;
   }> = [];
+  let touchedPersisted = false;
 
   for (let i = 0; i < eligible.length; i += 1) {
     const f = eligible[i]!;
     const sha256 = await computeBytesSha256Hex(f.bytes);
-    const cacheKey = buildSandboxUploadCacheKey({
-      profileId: profile.id,
+    const cacheKey = buildRemoteFileCacheKey({
       baseUrl,
-      provider,
+      apiKeyScope,
+      bucket,
       sha256,
-      purpose,
     });
-    const cached = !forceReupload ? sandboxUploadedFileCache.get(cacheKey) : undefined;
-    if (cached && cached.expiresAt > now) {
+    const cached = !forceReupload ? remoteFileCache.get(cacheKey) : undefined;
+    if (cached && cached.fileId && isRemoteEntryValid(cached, now)) {
+      remoteFileCacheSessionHits += 1;
+      if (now - cached.lastUsedAt >= LAST_USED_TOUCH_PERSIST_INTERVAL_MS) {
+        touchedPersisted = true;
+      }
+      cached.lastUsedAt = now;
       preparedSlots[i] = {
         assetId: f.assetId,
         filename: f.filename,
@@ -1707,9 +2260,14 @@ export async function prepareProviderSandboxFiles(options: {
         filename: f.filename,
         mimeType: f.mimeType,
         bytes: f.bytes,
+        sha256,
         cacheKey,
       });
     }
+  }
+
+  if (touchedPersisted) {
+    persistRemoteFileCache();
   }
 
   let endpointUnavailableReason: string | undefined;
@@ -1718,35 +2276,58 @@ export async function prepareProviderSandboxFiles(options: {
     const results = await Promise.all(
       pendingUploads.map(async (item) => {
         if (signal?.aborted) return { item, res: { ref: null } as FilesApiAttemptResult };
-        const res = await uploadGeneralSandboxFileToProvider({
-          provider,
-          baseUrl,
-          apiKey,
-          customHeaders: profile.customHeaders,
-          filename: item.filename,
-          mimeType: item.mimeType,
-          bytes: item.bytes,
-          fetchImpl,
-          signal,
-          timeoutMs,
-          abortControllerCtor,
-        });
-        return { item, res };
+        try {
+          const res = await runDeduplicatedRemoteUpload({
+            cacheKey: item.cacheKey,
+            forceReupload,
+            signal,
+            abortControllerCtor,
+            run: (sharedSignal) =>
+              uploadGeneralSandboxFileToProvider({
+                provider,
+                baseUrl,
+                apiKey,
+                customHeaders: profile.customHeaders,
+                filename: item.filename,
+                mimeType: item.mimeType,
+                bytes: item.bytes,
+                fetchImpl,
+                signal: sharedSignal,
+                timeoutMs,
+                abortControllerCtor,
+              }),
+          });
+          return { item, res };
+        } catch (err) {
+          if (signal?.aborted) {
+            return { item, res: { ref: null } as FilesApiAttemptResult };
+          }
+          throw err;
+        }
       }),
     );
 
     let allFailedUnavailable = true;
+    let uploadedAny = false;
+    const savedAt = Date.now();
     for (const { item, res } of results) {
       if (res.ref) {
         allFailedUnavailable = false;
-        sandboxUploadedFileCache.set(item.cacheKey, {
+        uploadedAny = true;
+        remoteFileCache.set(item.cacheKey, {
+          cacheKey: item.cacheKey,
+          bucket,
+          method: remoteMethod,
           fileId: res.ref,
-          filename: item.filename,
-          mimeType: item.mimeType,
-          byteSize: item.bytes.byteLength,
-          provider,
-          expiresAt: Date.now() + SANDBOX_CACHE_TTL_MS,
+          filename: sanitizeGeneralUploadFilename(item.filename),
+          mimeType: item.mimeType.trim() || "application/octet-stream",
+          byteLength: item.bytes.byteLength,
+          sha256: item.sha256,
+          createdAt: savedAt,
+          lastUsedAt: savedAt,
+          expiresAt: null,
         });
+        remoteFileCacheSessionUploads += 1;
         preparedSlots[item.index] = {
           assetId: item.assetId,
           filename: item.filename,
@@ -1762,6 +2343,11 @@ export async function prepareProviderSandboxFiles(options: {
       } else {
         allFailedUnavailable = false;
       }
+    }
+
+    if (uploadedAny) {
+      pruneRemoteFileCache(savedAt);
+      persistRemoteFileCache();
     }
 
     if (allFailedUnavailable && endpointUnavailableReason) {

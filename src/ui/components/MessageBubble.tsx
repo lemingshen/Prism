@@ -73,6 +73,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClipboardIcon,
   CloseIcon,
   CodeIcon,
   CompassGapIcon,
@@ -1743,6 +1744,9 @@ function MessageBubbleImpl({
   };
 
   const handleSelectEditMention = (candidate: MentionCandidate) => {
+    if (candidate.kind === "clipboard" && !candidate.textContent?.trim()) {
+      return;
+    }
     setEditMentions((prev) =>
       prev.some((m) => m.id === candidate.id) ? prev : [...prev, candidate],
     );
@@ -1970,15 +1974,39 @@ function MessageBubbleImpl({
   if (node.role === "user") {
     const hasCommands = Boolean(node.attachedCommands && node.attachedCommands.length > 0);
     const hasMentions = Boolean(node.attachedMentions && node.attachedMentions.length > 0);
+    const isIsolatedNode = Boolean(node.isolated);
+    const contextSource = node.contextSource;
+    const contextSourceLabel = contextSource
+      ? contextSource.source === "note_selection"
+        ? t("contextBridge.fromNoteSelection")
+        : contextSource.source === "pdf_selection"
+          ? contextSource.pageNumber
+            ? t("contextBridge.fromPdfSelectionPage", { page: contextSource.pageNumber })
+            : t("contextBridge.fromPdfSelection")
+          : contextSource.source === "selected_annotations"
+            ? contextSource.count && contextSource.count > 1
+              ? t("contextBridge.fromSelectedAnnotationsPlural", { count: contextSource.count })
+              : t("contextBridge.fromSelectedAnnotation")
+            : contextSource.source === "last_reply"
+              ? t("contextBridge.fromLastReply")
+              : t("contextBridge.fromClipboard")
+      : null;
     const hasEditChips = editCommands.length > 0 || editMentions.length > 0;
     return (
       <article class="prism-msg prism-msg-user">
-        {!isEditing && (hasCommands || hasMentions) && (
+        {!isEditing && (hasCommands || hasMentions || isIsolatedNode || Boolean(contextSourceLabel)) && (
           <div class="prism-user-mentions">
             {node.attachedCommands?.map((cmd) => (
               <span
                 key={cmd.id}
-                class={`prism-slash-pill prism-user-command-pill kind-${cmd.kind}`}
+                class={`prism-slash-pill prism-user-command-pill kind-${cmd.kind} ${
+                  cmd.autoTriggered ? "is-auto-triggered" : ""
+                }`}
+                style={
+                  cmd.kind === "skill" && cmd.color
+                    ? ({ "--prism-skill-accent": cmd.color } as Record<string, string>)
+                    : undefined
+                }
                 title={
                   cmd.kind === "mcp"
                     ? cmd.toolName
@@ -1987,7 +2015,17 @@ function MessageBubbleImpl({
                     : `${cmd.label}${cmd.badge ? ` · ${cmd.badge}` : ""} (${cmd.trigger})`
                 }
               >
-                {cmd.kind === "mcp" ? <GlobeIcon size={10} /> : <SparklesIcon size={10} />}
+                {cmd.kind === "mcp" ? (
+                  <GlobeIcon size={10} />
+                ) : cmd.color ? (
+                  <span
+                    class="prism-skill-color-dot"
+                    style={{ backgroundColor: cmd.color }}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <SparklesIcon size={10} />
+                )}
                 <span class="prism-pill-label">
                   {cmd.kind === "mcp"
                     ? cmd.toolName
@@ -1997,15 +2035,49 @@ function MessageBubbleImpl({
                       : `MCP · ${cmd.serverName ?? cmd.label}`
                     : cmd.trigger}
                 </span>
+                {cmd.autoTriggered && (
+                  <span class="prism-slash-auto-tag">{t("skills.autoAttachedPill")}</span>
+                )}
               </span>
             ))}
+            {isIsolatedNode && (
+              <span class="prism-isolated-pill" title={t("skills.isolatedToggle")}>
+                {t("skills.isolatedBadge")}
+              </span>
+            )}
+            {contextSourceLabel && contextSource && (
+              <span
+                class={`prism-context-source-pill source-${contextSource.source}`}
+                title={
+                  contextSource.preview
+                    ? `${contextSourceLabel}: ${contextSource.preview}`
+                    : contextSourceLabel
+                }
+              >
+                {contextSource.source === "clipboard" ? (
+                  <ClipboardIcon size={10} class="prism-pill-icon" />
+                ) : contextSource.source === "note_selection" ? (
+                  <NoteIcon size={10} class="prism-pill-icon" />
+                ) : (
+                  <QuoteIcon size={10} class="prism-pill-icon" />
+                )}
+                <span>{contextSourceLabel}</span>
+                {contextSource.secretsRedacted && (
+                  <ShieldCheckIcon size={9} class="prism-pill-redacted-icon" />
+                )}
+              </span>
+            )}
             {node.attachedMentions?.map((mention) => (
               <span
                 key={mention.id}
-                class={`prism-context-pill prism-user-mention-pill kind-${mention.kind}`}
+                class={`prism-context-pill prism-user-mention-pill kind-${mention.kind} ${
+                  mention.secretsRedacted ? "is-redacted" : ""
+                }`}
                 title={mention.subtitle ? `${mention.label} — ${mention.subtitle}` : mention.label}
               >
-                {mention.kind === "collection" ? (
+                {mention.kind === "clipboard" ? (
+                  <ClipboardIcon size={11} class="prism-pill-icon" />
+                ) : mention.kind === "collection" ? (
                   <FolderIcon size={11} class="prism-pill-icon" />
                 ) : mention.kind === "tag" ? (
                   <TagIcon size={11} class="prism-pill-icon" />
@@ -2020,6 +2092,9 @@ function MessageBubbleImpl({
                   @
                 </span>
                 <span class="prism-pill-label">{mention.label}</span>
+                {mention.secretsRedacted && (
+                  <ShieldCheckIcon size={9} class="prism-pill-redacted-icon" />
+                )}
               </span>
             ))}
           </div>
@@ -2031,26 +2106,61 @@ function MessageBubbleImpl({
               const isAssistantQuote = Boolean(
                 quote.sourceKind === "assistant" || quote.sourceNodeId,
               );
-              const canJump = Boolean(quote.sourceNodeId && onJumpToNode);
+              const isAnnotationQuote = quote.sourceKind === "annotation" || Boolean(quote.annotationKey);
+              const canJumpNode = Boolean(quote.sourceNodeId && onJumpToNode);
+              const canJumpPdf = Boolean(!isAssistantQuote && quote.pageNumber && quote.pageNumber > 0);
               return (
                 <div
                   key={idx}
-                  class={`prism-user-quote ${isAssistantQuote ? "is-assistant-quote" : ""} ${canJump ? "is-clickable" : ""}`}
-                  title={canJump ? t("selectionPopover.jumpToQuotedReply") : undefined}
+                  class={`prism-user-quote ${isAssistantQuote ? "is-assistant-quote" : ""} ${
+                    isAnnotationQuote ? "is-annotation-quote" : ""
+                  } ${canJumpNode ? "is-clickable" : ""}`}
+                  title={canJumpNode ? t("selectionPopover.jumpToQuotedReply") : undefined}
                   onClick={
-                    canJump && quote.sourceNodeId
+                    canJumpNode && quote.sourceNodeId
                       ? () => onJumpToNode?.(quote.sourceNodeId!)
                       : undefined
                   }
                 >
-                  <QuoteIcon size={12} class="prism-quote-icon" />
+                  {quote.annotationColor ? (
+                    <span
+                      class="prism-ann-color-dot prism-quote-color-dot"
+                      style={{ backgroundColor: quote.annotationColor }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <QuoteIcon size={12} class="prism-quote-icon" />
+                  )}
                   <span class="prism-quote-text">
                     {isAssistantQuote ? (
                       <span class="prism-quote-source-tag">
                         {t("selectionPopover.quotedReplyTag")}
                       </span>
-                    ) : quote.pageNumber ? (
-                      `[p. ${quote.pageNumber}] `
+                    ) : canJumpPdf && quote.pageNumber ? (
+                      <button
+                        type="button"
+                        class="prism-quote-page-jump"
+                        title={t("contextBridge.jumpToPdfPage", { page: quote.pageNumber })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Strip appended `[Note: ...]` comment suffix so PDF text-layer matching
+                          // lands an exact verbatim flash highlight on the underlying passage.
+                          const verbatimQuote = quote.text
+                            .replace(/\n\[Note:[\s\S]*\]$/i, "")
+                            .replace(/\n\s*Comment:[\s\S]*$/i, "")
+                            .trim();
+                          onJumpToCitation({
+                            id: `quote-${idx + 1}`,
+                            itemKey: quote.itemKey ?? "",
+                            pageNumber: quote.pageNumber!,
+                            pageIndex: Math.max(0, quote.pageNumber! - 1),
+                            authorYear: "",
+                            quoteSnippet: (verbatimQuote || quote.text).slice(0, 180),
+                          });
+                        }}
+                      >
+                        [p. {quote.pageNumber}]
+                      </button>
                     ) : null}
                     {quote.text}
                   </span>
@@ -2106,7 +2216,9 @@ function MessageBubbleImpl({
                       mention.subtitle ? `${mention.label} — ${mention.subtitle}` : mention.label
                     }
                   >
-                    {mention.kind === "collection" ? (
+                    {mention.kind === "clipboard" ? (
+                      <ClipboardIcon size={11} class="prism-pill-icon" />
+                    ) : mention.kind === "collection" ? (
                       <FolderIcon size={11} class="prism-pill-icon" />
                     ) : mention.kind === "tag" ? (
                       <TagIcon size={11} class="prism-pill-icon" />

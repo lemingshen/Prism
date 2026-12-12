@@ -1,6 +1,6 @@
 ---
 title: Skills, Agent Tools, Academic Search & MCP
-description: Reference all 25 built-in / skills, author portable SKILL.md workflows, control all 26 built-in Zotero tools with Preview/Approve/Undo, use zero-key search, and configure bidirectional MCP.
+description: Reference all 31 built-in / skills, the Quick Skill Ribbon, safe declarative template variables and auto-triggers, portable SKILL.md authoring, all 26 built-in Zotero tools with Preview/Approve/Undo, zero-key search, and bidirectional MCP.
 ---
 
 import { DocScreenshot } from "../../../components/DocScreenshot";
@@ -9,14 +9,15 @@ import { DocScreenshot } from "../../../components/DocScreenshot";
 
 Prism is a full research agent inside Zotero: it runs reusable `/` workflows, searches open academic indexes with zero API keys, proposes safe undoable edits to your Zotero library, and speaks **Model Context Protocol (MCP)** in both directions.
 
-## 1. Complete Directory of All 25 Built-In `/` Skills
+## 1. Complete Directory of All 31 Built-In `/` Skills
 
-Type **`/`** in the Prism composer (or press **`⌘K` / `Ctrl+K`**) to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`). All 25 built-in skills can be searched, filtered by category, edited, or toggled individually under **Prism Settings → Skills**.
+Type **`/`** in the Prism composer (or press **`⌘K` / `Ctrl+K`**) to browse and launch any skill (use `↑` / `↓` and `Enter` or `Tab`), or click pinned color-coded chips right from the persistent **Quick Skill Ribbon** above the composer. All 31 built-in skills can be searched, filtered by category, pinned, reordered, edited, or toggled individually under **Prism Settings → Skills**.
 
-### Reading (9 Skills)
+### Reading (10 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/summarize` | Summarize Paper | Structured, citation-grounded overview (question, hypothesis, method, quantitative results, limitations, how to cite) |
+| `/experiment-details` | Extract Experiment Details | Extracts structured experimental methodology — datasets, splits, preprocessing, baselines, hyperparameters, hardware/compute budget, statistical tests, and evaluation metrics with clickable `[N]` PDF citations |
 | `/compare` | Compare Papers | Multi-paper comparative table + agreements, contradictions, and open gaps across 2+ attached papers |
 | `/explain` | Explain Passage, Equation, or Figure | Intuitive breakdown of dense prose, LaTeX equations, or figures (uses `view_paper_pages` for visual charts) |
 | `/xray` | X-Ray Equation & Figure Lens | Interactive KaTeX symbol inspector (traced to defining pages with verified `[p. N]` PDF jumps), numbered figure callout pins, Visual Preview studio, and 1-click Python simulation |
@@ -26,37 +27,42 @@ Type **`/`** in the Prism composer (or press **`⌘K` / `Ctrl+K`**) to browse an
 | `/translate` | Translate Academic Passage | Faithful academic translation into your independent Target Translation Language preserving math & terminology |
 | `/polish` | Translate & Polish Academic Prose | Polishes or translates draft manuscript text without weakening or distorting scientific claims |
 
-### Annotate (3 Skills)
+### Annotate (4 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/annotate-guide` | Color-Coded PDF Study Guide | Stages 8–20 non-overlapping 5-color native PDF highlights (`yellow` question, `blue` methods, `green` results, `red` limits, `purple` definitions) |
 | `/annotate` | Targeted PDF Annotations | Locates passages matching your custom criteria and stages highlights or underlines with comments & tags |
 | `/find-annotations` | Search & Synthesize Highlights | Searches and synthesizes saved highlights, underlines, image crops, and comments across a paper, collection, or library |
+| `/analyze-annotations` | Analyze PDF Annotations | Clusters, synthesizes, and critically reviews your selected (or all) PDF highlights and margin comments into structured takeaways with clickable `[p. N]` jump links |
 
-### Write (7 Skills)
+### Write (8 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/highlights-outline` | Highlights to Research Outline | Clusters your saved Zotero PDF highlights, underlines, and margin comments thematically, flags contradictions, and preserves clickable `zotero://open-pdf/...` links |
 | `/lit-review` | Literature Review Synthesis | Thematic literature review synthesizing consensus, conflicts, and gaps with clickable citations |
+| `/related-work-draft` | Draft Related Work / Introduction | Synthesizes 1–N selected or attached papers into publication-ready Introduction / Related Work paragraphs grouped by theme with exact `\cite{citekey}` / `[Author, Year]` citations |
 | `/extract-table` | Extract Comparison Table | Builds an evidence-linked Markdown comparison matrix in chat with page citations per cell |
 | `/create-note` | Create Cited Zotero Note | Drafts and stages a structured child or standalone Zotero note with citations and LaTeX math |
 | `/edit-note` | Edit Note for Clarity & Structure | Proposes surgical, diff-reviewed revisions to an existing Zotero note preserving voice & citations |
 | `/check-citations` | Audit & Strengthen Note Citations | Audits claims inside a Zotero note against your library PDFs and proposes diff edits with stronger sources |
 | `/review-note` | Review & Give Feedback on Note | **Read-only** constructive critique identifying unsupported claims, gaps, and missing counterarguments |
 
-### Organize (4 Skills)
+### Organize (6 Skills)
 | Command | Name | What It Does |
 | --- | --- | --- |
+| `/controlled-tag` | Controlled Auto-Tag (Taxonomy) | Tags 1–50 papers strictly against your facet-grouped Tag Taxonomy with synonym mapping, 1-line evidence, per-tag Approval Card checkboxes & atomic Undo ([Library Hygiene & Tag Taxonomy Guide](./library-hygiene)) |
 | `/auto-tag` | Auto-Tag Papers | Proposes 2–5 consistent tags while prioritizing your existing Zotero tag vocabulary to avoid tag sprawl |
 | `/tag-methodology` | Tag by Methodology | Classifies papers strictly from an **11-tag closed default taxonomy** (`qualitative`, `quantitative`, `mixed-methods`, `experimental`, `survey`, `ethnography`, `computational`, `systems`, `benchmark`, `meta-analysis`, `theoretical`)—or your custom override list |
 | `/sort-collections` | Sort Papers into Collections | Recommends best-fitting existing Zotero collections with rationale and stages collection assignments |
 | `/tidy-up` | Audit & Clean Metadata/Tags | Audits missing DOIs, venues, abstracts, messy tags, and unfiled items (preserving Better BibTeX `Citation Key:` / `tex.*` lines in `Extra`) |
+| `/journal-venue` | Journal & Venue Profile | Summarizes venue metadata, publication year, peer-review vs. preprint status, indexing, and research positioning for the active or selected item(s) |
 
-### Research & Fast Path (2 Skills + 17 Built-In Tool Commands)
+### Research & Fast Path (3 Skills + 17 Built-In Tool Commands)
 | Command | Name | What It Does |
 | --- | --- | --- |
 | `/discover` | Discover Related Research Online | Searches open academic databases for related/foundational papers, deduplicates against Zotero, and offers 1-click OA import |
 | `/quick` | Quick Direct Answer (No Tools) | Instant direct reply with `No-tools fast mode` (`disableTools: true`, skipping library/web tool loops for maximum speed) |
+| `/ask-clipboard` | Ask About Clipboard | Reads your current OS clipboard text (automatically scrubbed of API keys/tokens locally) and answers, explains, translates, or debugs it in context of the active paper/library |
 | `/graph` | Citation & Related-Work Graph *(Built-In Tool Command)* | Opens the interactive Citation & Related-Work Graph window seeded from `@` mentions, the active paper, or the active collection |
 | `/contradictions` | Contradiction & Consensus Radar *(Built-In Tool Command)* | Synthesizes 2–30 papers (from `@` mentions, Library multi-select, or collection) into verified Direct Contradiction, Conditional Divergence, and Consensus cards with page citations and manuscript drafting |
 | `/ocr` | Vision OCR *(Built-In Tool Command)* | Launches resumable Vision OCR on scanned or formula-heavy PDF pages into local Markdown + LaTeX cache and embeds a selectable Unicode text layer into the PDF |
@@ -79,38 +85,72 @@ Type **`/`** in the Prism composer (or press **`⌘K` / `Ctrl+K`**) to browse an
 Typing **`/`** in either the chat composer or the message edit box displays **only enabled Skills and External MCP servers** to keep the menu fast and uncluttered. Built-in studio/feature commands (`/graph`, `/contradictions`, `/ocr`, `/benchmark`, `/audit-numbers`, `/toy-repro`, `/code-bridge`, `/pulse`, `/canvas`, `/deep-research`, `/bilingual-read`, `/diff`, `/research-gaps`, `/upgrade-preprints`, `/reading-queue`, `/guide-read`, `/reading-path`) remain accessible from the **`Studios ▾`** menu, **`⌘K` / `Ctrl+K`** Command Palette, Context Bar pills, Library right-click **`Prism Actions ▸`**, or by typing them directly.
 :::
 
-## 2. Authoring, Editing & Backing Up Custom `SKILL.md` Files
+## 2. Quick Skill Ribbon, Safe Declarative Templates & `SKILL.md` Authoring
 
+### Persistent Quick Skill Ribbon
+Keep your most-used skills one click away directly above the chat composer—even during long active conversations:
+- **Pin, Color & Reorder:** Under **Prism Settings → Skills**, toggle the pin icon on any skill, pick a curated accent color (or custom `#RRGGBB` hex), drag cards or use `↑`/`↓` arrows to set exact `position` order, and choose between **`Single-row scroll`** (default) or **`Wrapped multi-row`** layouts (or collapse/expand right from the ribbon bar).
+- **1-Click Run & Inline Editing:** Click any ribbon chip to run it immediately on your active context (hold **`Shift+Click`** to attach it to the composer before typing extra instructions). **Right-click**, **`Alt+Click`**, or click the hover pencil icon on any chip to open the centered **Skill Editor** modal inline without leaving your chat—press **`⌘S` / `Ctrl+S`** to save or **`⌘R` / `Ctrl+R`** to **Save & Run** immediately.
+
+<DocScreenshot
+  name="quick-skill-ribbon"
+  title="Prism — Persistent Quick Skill Ribbon Above Chat Composer"
+  caption="Color-coded 1-click skill pills docked directly above the chat composer (Summarize Paper, Translate Academic Passage, Experiment Details), alongside the expand/layout chevron, quick-hide button, Context Budget bar, and model/reasoning selector."
+/>
+
+### Safe Declarative Context Variables (Zero `eval()`)
+Prism resolves 11 whitelisted declarative `{{variable}}` placeholders (plus optional fallback text `{{variable | fallback}}`) on the host right before dispatch—**never executing arbitrary JavaScript (`eval` / `new Function` / `${...}` is strictly blocked)**:
+- `{{user_input}}` — text typed alongside the skill
+- `{{locale}}` — resolved Prism response language or UI locale
+- `{{active_paper_meta}}` — compact bibliographic metadata (title, authors, year, venue, citekey, DOI, abstract)
+- `{{pdf_selection}}` — currently highlighted text in Zotero PDF Reader or attached quote
+- `{{selected_annotations}}` / `{{all_annotations}}` — currently selected or all PDF highlights & margin comments on the active paper
+- `{{selected_items_json}}` — structured metadata JSON for all items currently selected in Zotero Library *(evaluated by fail-closed Privacy Guardrails before any cloud request)*
+- `{{note_selection}}` / `{{note_before_cursor}}` — selected text or preceding Markdown context from the active Better Notes / Zotero Note Editor *(evaluated by fail-closed Privacy Guardrails)*
+- `{{clipboard}}` — current OS clipboard text *(automatically scrubbed of API keys/tokens locally before sending)*
+- `{{last_reply}}` — previous assistant response in the active branch
+
+### Transparent Auto-Triggers & Isolated Single-Turn Mode
+- **Keyword & Safe Regex `autoTrigger`:** Assign comma-separated keywords or a bounded regex literal (e.g. `/^(draft related work|write related work)/i`) to any skill. Regex patterns are checked for catastrophic backtracking (ReDoS) before saving. When your draft matches (and you haven't manually attached another skill), Prism transparently attaches an **`Auto`** skill pill with 1-click dismissal (`×`).
+- **Isolated Single-Turn (`isolated: true`):** Enable **Isolated single-turn** on stateless utility skills to omit prior conversation turns from the prompt while still logging the Q&A cleanly in the thread (tagged with an **`Isolated`** badge).
+- **Smart Context Fallback Cascade (`fallbackContext: true`):** Built-in utility skills (`/translate`, `/polish`, `/explain`, `/ask-clipboard`) and custom skills with **Smart context fallback** enabled resolve target text deterministically whenever run with no typed text: **Explicit Input / Quotes → Active Note Selection → Active PDF Selection → Selected PDF Annotations → Previous Assistant Reply** *(→ OS Clipboard only when `fallbackAllowClipboard: true`)*. Every resolved source passes fail-closed Privacy Guardrails and stamps an explicit provenance badge (**`From Note Selection`**, **`From PDF Selection · p. N`**, **`From Selected Annotations`**, **`From Last Reply`**, or **`From Clipboard`**) on the sent user message.
+
+### Managing & Syncing `SKILL.md` Files
 Open **Prism Settings → Skills** to manage your workflow library:
 - **Search & Category Filter Pills:** Filter by name, `/trigger`, description, or allowed tools, and switch across category pills with live counts (`All`, `Reading`, `Annotate`, `Write`, `Organize`, `Research`, `Custom`).
-- **Edit Any Skill (Including Built-Ins):** Double-click any skill card (or click **Edit**) to customize instructions, allowed tools, or the **`No-tools fast mode`** toggle (only Delete is restricted to custom skills; built-ins can also be disabled cleanly).
-- **Import, Export & Sync:** Click **`Import SKILL.md`** (paste Markdown or **`Choose .md File…`**), click **`Export SKILL.md`** on any card, or use **`Backup to Note`** / **`Restore`** to sync custom skills through a standalone Zotero note.
+- **Edit Any Skill (Including Built-Ins):** Double-click any skill card (or click **Edit**) to customize instructions, safe `{{...}}` variables, color, ribbon pin, position, auto-trigger, isolated mode, output mode (`chat` / `note_insert` / `note_replace`), allowed tools, or the **`No-tools fast mode`** toggle (only Delete is restricted to custom skills; built-ins can also be disabled cleanly).
+- **Import, Export & Sync:** Click **`Import SKILL.md`** (paste Markdown or **`Choose .md File…`**), click **`Export SKILL.md`** on any card, or use **`Backup to Note`** / **`Restore`** to sync skills through a standalone Zotero note.
 
 <DocScreenshot
   name="skills"
   title="Settings — Research Skills Manager"
-  caption="Browse, search, filter, toggle, edit, import/export SKILL.md workflows, or back up custom skills to a Zotero note."
+  caption="Browse, search, filter, pin, reorder, edit, import/export SKILL.md workflows, or back up custom skills to a Zotero note."
 />
 
 ### Portable `SKILL.md` Format
 ```markdown
 ---
-name: Grant Significance Check
-trigger: grant-check
-description: Evaluate how this paper supports a grant aim and stage a summary note.
+name: Related Work Synthesizer
+trigger: /related-work-custom
+description: Draft cohesive related-work paragraphs from selected papers.
 category: write
-allowed-tools: [read_paper_pages, search_library_papers, create_note]
+color: "#4F46E5"
+position: 3
+pinnedToRibbon: true
+isolated: false
+autoTrigger: "/^(draft related work|write related work)/i"
+outputMode: chat
+allowed-tools: [get_active_paper_metadata, read_paper_pages, create_note]
 disable-tools: false
 enabled: true
 ---
 
-Analyze the active paper specifically for NIH/NSF grant writing:
-1. Extract 2–3 quantitative statistics suitable for a Specific Aims opening paragraph (with page citations).
-2. Identify methodological gaps our proposal addresses.
-3. Offer to create a child Zotero note summarizing these talking points.
+Synthesize the selected papers into 2–3 thematic paragraphs:
+{{selected_items_json | Use the active paper and attached @mentions.}}
+Focus: {{user_input | Highlight contrasting methods and open research gaps.}}
 ```
 
-Supported frontmatter fields: `name` (or `title`), `trigger` (or `slash` / `command`), `description`, `category` (`reading | annotate | write | organize | research | custom`), `allowed-tools` (`[a, b]`, multiline YAML `- a`, or comma-separated), `disable-tools` (boolean; setting `tools: []` also enables no-tools fast mode), and `enabled` (boolean).
+Supported frontmatter fields: `name` (or `title`), `trigger` (or `slash` / `command`), `description`, `category` (`reading | annotate | write | organize | research | custom`), `color` (`#RRGGBB`), `position` (integer rank), `pinnedToRibbon` (boolean), `isolated` (boolean), `autoTrigger` (keywords or safe `/regex/flags`), `outputMode` (`chat | note_insert | note_replace`), `fallbackContext` (boolean), `fallbackAllowClipboard` (boolean), `allowed-tools` (`[a, b]`, multiline YAML `- a`, or comma-separated), `disable-tools` (boolean; setting `tools: []` also enables no-tools fast mode), and `enabled` (boolean).
 
 ## 3. Built-In Zotero Agent Tools (`Preview → Approve → Commit` + Undo)
 

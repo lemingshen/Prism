@@ -12,6 +12,7 @@ import type {
   AttachedMentionContext,
   AttachedQuoteItem,
   AttachedSlashCommand,
+  SamplingParameters,
   SendWhileStreamingMode,
   SlashCommandCandidate,
 } from "../types";
@@ -54,6 +55,10 @@ export interface QueuedChatMessage {
   attachedCommands: AttachedSlashCommand[];
   images: QueuedChatImage[];
   files: AttachedExternalFile[];
+  /** Preserve opt-in single-turn isolated mode across queuing/re-editing (FR-50.2) */
+  isolated?: boolean;
+  /** Preserve per-turn sampling override across queuing/re-editing (FR-50.1) */
+  sampling?: SamplingParameters;
   createdAt: number;
 }
 

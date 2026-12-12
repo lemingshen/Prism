@@ -64,10 +64,24 @@ function getSelectableIds(proposal: ApprovalProposal): { allIds: string[]; initi
     }
     case "manage_tags": {
       const list = proposal.tagDiffs ?? [];
-      return {
-        allIds: list.map((it) => it.id),
-        initialSelected: list.filter((it) => it.selected !== false).map((it) => it.id),
-      };
+      const allIds: string[] = [];
+      const initialSelected: string[] = [];
+      for (const diff of list) {
+        if (diff.controlledTags && diff.controlledTags.length > 0) {
+          for (const ct of diff.controlledTags) {
+            allIds.push(ct.id);
+            if (ct.selected !== false) {
+              initialSelected.push(ct.id);
+            }
+          }
+        } else {
+          allIds.push(diff.id);
+          if (diff.selected !== false) {
+            initialSelected.push(diff.id);
+          }
+        }
+      }
+      return { allIds, initialSelected };
     }
     case "assign_collections": {
       const list = proposal.collectionDiffs ?? [];
@@ -445,7 +459,7 @@ export function ApprovalCard({
               );
             })}
 
-          {/* 3. Tag Management Diffs (FR-7.1, FR-7.2 & FR-23.4 unified batch_triage) */}
+          {/* 3. Tag Management Diffs (FR-7.1, FR-7.2, FR-23.4 & FR-48.2 Controlled Taxonomy) */}
           {(proposal.kind === "manage_tags" || proposal.kind === "batch_triage") &&
             (proposal.tagDiffs?.length ?? 0) > 0 &&
             proposal.kind === "batch_triage" && (
@@ -454,8 +468,181 @@ export function ApprovalCard({
                 <span>{t("triage.sectionTags", { count: proposal.tagDiffs?.length ?? 0 })}</span>
               </div>
             )}
+          {proposal.kind === "manage_tags" &&
+            (proposal.tagDiffs ?? []).some((d) => (d.controlledTags?.length ?? 0) > 0) && (() => {
+              const allCt = (proposal.tagDiffs ?? []).flatMap((d) => d.controlledTags ?? []);
+              const canonCount = allCt.filter((c) => c.matchKind === "canonical").length;
+              const synCount = allCt.filter((c) => c.matchKind === "synonym").length;
+              const newCount = allCt.filter((c) => c.matchKind === "new_candidate").length;
+              return (
+                <div class="prism-ctag-legend">
+                  {canonCount > 0 && (
+                    <span class="prism-ctag-badge is-canonical">
+                      {t("tagTaxonomy.badgeCanonical")} · {canonCount}
+                    </span>
+                  )}
+                  {synCount > 0 && (
+                    <span class="prism-ctag-badge is-synonym">
+                      {t("tagTaxonomy.badgeSynonym")} · {synCount}
+                    </span>
+                  )}
+                  {newCount > 0 && (
+                    <span class="prism-ctag-badge is-new_candidate">
+                      {t("tagTaxonomy.badgeNewCandidate")} · {newCount}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           {(proposal.kind === "manage_tags" || proposal.kind === "batch_triage") &&
             (proposal.tagDiffs ?? []).map((diff) => {
+              const controlled = diff.controlledTags;
+              if (proposal.kind === "manage_tags" && controlled && controlled.length > 0) {
+                const tagIds = controlled.map((ct) => ct.id);
+                const checkedTagCount = tagIds.filter((id) => selectedIds.has(id)).length;
+                const paperAllChecked = checkedTagCount === tagIds.length;
+                const paperAnyChecked = checkedTagCount > 0;
+                const togglePaperTags = () => {
+                  if (!isEditable || disabled) return;
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    if (paperAllChecked) {
+                      for (const id of tagIds) next.delete(id);
+                    } else {
+                      for (const id of tagIds) next.add(id);
+                    }
+                    return next;
+                  });
+                };
+
+                // Group controlled tags by facet, keeping Proposed New Tags last
+                const facetGroups = new Map<
+                  string,
+                  { label: string; color?: string; isProposed: boolean; items: typeof controlled }
+                >();
+                for (const ct of controlled) {
+                  const key = ct.facetId || "__ungrouped__";
+                  const existingGroup = facetGroups.get(key);
+                  if (existingGroup) {
+                    existingGroup.items.push(ct);
+                  } else {
+                    facetGroups.set(key, {
+                      label:
+                        ct.matchKind === "new_candidate"
+                          ? t("tagTaxonomy.proposedNewSection")
+                          : ct.facetLabel || t("tagTaxonomy.ungroupedFacet"),
+                      color: ct.facetColor,
+                      isProposed: ct.matchKind === "new_candidate",
+                      items: [ct],
+                    });
+                  }
+                }
+                const orderedGroups = Array.from(facetGroups.entries()).sort(
+                  ([, a], [, b]) => Number(a.isProposed) - Number(b.isProposed),
+                );
+
+                return (
+                  <div
+                    key={diff.id}
+                    class={`prism-approval-item prism-diff-card prism-ctag-paper-card ${paperAnyChecked ? "is-selected" : "is-deselected"}`}
+                  >
+                    <div class="prism-approval-item-top">
+                      {isEditable && (
+                        <input
+                          type="checkbox"
+                          class="prism-approval-checkbox"
+                          checked={paperAllChecked}
+                          ref={(el) => {
+                            if (el) el.indeterminate = paperAnyChecked && !paperAllChecked;
+                          }}
+                          disabled={disabled}
+                          aria-label={`Select all tag changes for ${diff.paperTitle}`}
+                          onChange={togglePaperTags}
+                        />
+                      )}
+                      <span class="prism-diff-paper-title" title={diff.paperTitle}>
+                        {diff.paperTitle}
+                      </span>
+                      <span class="prism-ctag-paper-count">
+                        {checkedTagCount}/{tagIds.length}
+                      </span>
+                    </div>
+
+                    <div class="prism-ctag-facet-groups">
+                      {orderedGroups.map(([groupKey, group]) => (
+                        <div
+                          key={groupKey}
+                          class={`prism-ctag-facet-group ${group.isProposed ? "is-proposed" : ""}`}
+                        >
+                          <div class="prism-ctag-facet-label">
+                            <span
+                              class="prism-taxonomy-facet-dot"
+                              style={{ backgroundColor: group.color || "#6366f1" }}
+                            />
+                            <span>{group.label}</span>
+                          </div>
+                          <div class="prism-ctag-rows">
+                            {group.items.map((ct) => {
+                              const tagChecked = selectedIds.has(ct.id);
+                              return (
+                                <div
+                                  key={ct.id}
+                                  class={`prism-ctag-row ${tagChecked ? "is-checked" : "is-unchecked"} ${isEditable && !disabled ? "is-clickable" : ""}`}
+                                  onClick={() => {
+                                    if (isEditable && !disabled) toggleItem(ct.id);
+                                  }}
+                                >
+                                  <div class="prism-ctag-row-top">
+                                    {isEditable && (
+                                      <input
+                                        type="checkbox"
+                                        class="prism-approval-checkbox"
+                                        checked={tagChecked}
+                                        disabled={disabled}
+                                        aria-label={`Select tag ${ct.tag}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                        onChange={() => toggleItem(ct.id)}
+                                      />
+                                    )}
+                                    <span class={`prism-diff-pill is-add is-match-${ct.matchKind}`}>
+                                      + {ct.tag}
+                                    </span>
+                                    <span class={`prism-ctag-badge is-${ct.matchKind}`}>
+                                      {ct.matchKind === "canonical"
+                                        ? t("tagTaxonomy.badgeCanonical")
+                                        : ct.matchKind === "synonym"
+                                          ? ct.mappedFrom
+                                            ? t("tagTaxonomy.badgeSynonymFrom", {
+                                                from: ct.mappedFrom,
+                                              })
+                                            : t("tagTaxonomy.badgeSynonym")
+                                          : t("tagTaxonomy.badgeNewCandidateShort")}
+                                    </span>
+                                  </div>
+                                  {ct.evidence && (
+                                    <div class="prism-ctag-evidence">{ct.evidence}</div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {diff.removeTags.length > 0 && (
+                      <div class="prism-approval-tags">
+                        {diff.removeTags.map((rm) => (
+                          <span key={`rem-${rm}`} class="prism-diff-pill is-del">
+                            − {rm}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
               const isChecked = selectedIds.has(diff.id);
               return (
                 <div

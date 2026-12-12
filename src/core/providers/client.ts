@@ -8,6 +8,11 @@ import {
   prepareCompactionTranscript,
 } from "../chat/compaction";
 import { redactSecrets } from "../redact";
+import {
+  extractRejectedSamplingFields,
+  isSamplingParameterError,
+  type SamplingFieldName,
+} from "../sampling";
 import { estimateTokens } from "../uiHelpers";
 import { canonicalizeWebSourceUrl, extractArxivIdFromUrl } from "../webSourceUrl";
 import type {
@@ -26,6 +31,7 @@ import type {
   ProviderWebGroundingSpan,
   ProviderWebSource,
   ReasoningEffort,
+  SamplingParameters,
   StreamStatusPhase,
   TokenUsage,
   ToolActivityRecord,
@@ -250,7 +256,7 @@ export function classifyHttpError(
     }
     // Detect unsupported reasoning / thinking parameters (NFR-3)
     if (
-      /(?:reasoning[_ ]effort|thinking|thinking_budget|thinkingLevel|budget_tokens)[^.\n]{0,80}(?:not supported|unsupported|unknown|unrecognized|invalid|not allowed)/i.test(
+      /(?:(?:reasoning[_ ]?effort|reasoning|thinking|thinking_budget|thinkingLevel|budget_tokens)[^.\n]{0,80}(?:not supported|unsupported|unknown|unrecognized|invalid|not allowed|must be one of|expected one of)|(?:unsupported|unknown|unrecognized|invalid|unexpected)[^.\n]{0,60}(?:reasoning[_ ]?effort|thinking|thinking_budget|thinkingLevel|budget_tokens)|does not support[^.\n]{0,40}(?:reasoning|thinking))/i.test(
         detail,
       )
     ) {
@@ -259,6 +265,15 @@ export function classifyHttpError(
         "unsupported_reasoning",
         status,
         "settings",
+      );
+    }
+    // Detect unsupported sampling parameters (`temperature`, `top_p`, `max_output_tokens`) (FR-50.1)
+    if (isSamplingParameterError(detail)) {
+      return new ProviderRequestError(
+        `Sampling parameter not supported by this model/endpoint (HTTP ${status})${suffix}`,
+        "unsupported_sampling",
+        status,
+        "retry",
       );
     }
     return new ProviderRequestError(
@@ -793,6 +808,8 @@ export async function streamChatCompletion(options: {
   promptCacheKey?: string;
   geminiCachedContent?: string;
   openAiContainerFileIds?: string[];
+  sampling?: SamplingParameters;
+  disabledSamplingFields?: ReadonlySet<SamplingFieldName>;
   maxOutputTokens?: number;
   /** Optional ceiling (ms) waiting for initial HTTP response headers before throwing a retryable timeout error. */
   firstByteTimeoutMs?: number;
@@ -814,7 +831,24 @@ export async function streamChatCompletion(options: {
       ? Math.max(0, Math.min(4, Math.floor(options.maxTransientRetries)))
       : 0;
   if (maxRetries === 0) {
-    return streamChatCompletionOnce(options);
+    try {
+      return await streamChatCompletionOnce(options);
+    } catch (err) {
+      if (
+        !options.disabledSamplingFields &&
+        err instanceof ProviderRequestError &&
+        (err.code === "unsupported_sampling" || err.code === "bad_request")
+      ) {
+        const rejected = extractRejectedSamplingFields(err.message);
+        if (rejected.length > 0) {
+          return streamChatCompletionOnce({
+            ...options,
+            disabledSamplingFields: new Set(rejected),
+          });
+        }
+      }
+      throw err;
+    }
   }
 
   const baseDelayMs =
@@ -822,6 +856,8 @@ export async function streamChatCompletion(options: {
       ? Math.max(0, options.retryBaseDelayMs)
       : 1200;
   const { callbacks, onAttemptReset, signal } = options;
+  const localDisabledSampling = new Set<SamplingFieldName>(options.disabledSamplingFields ?? []);
+  let samplingStripRetries = 0;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     let emittedVisibleToSubscriber = false;
@@ -866,9 +902,33 @@ export async function streamChatCompletion(options: {
     try {
       return await streamChatCompletionOnce({
         ...options,
+        disabledSamplingFields:
+          localDisabledSampling.size > 0 ? localDisabledSampling : options.disabledSamplingFields,
         callbacks: wrappedCallbacks,
       });
     } catch (err) {
+      if (
+        !signal?.aborted &&
+        !emittedVisibleToSubscriber &&
+        samplingStripRetries < 2 &&
+        err instanceof ProviderRequestError &&
+        (err.code === "unsupported_sampling" || err.code === "bad_request")
+      ) {
+        const rejected = extractRejectedSamplingFields(err.message).filter(
+          (f) => !localDisabledSampling.has(f),
+        );
+        if (rejected.length > 0) {
+          for (const f of rejected) localDisabledSampling.add(f);
+          samplingStripRetries += 1;
+          attempt -= 1;
+          callbacks?.onDiagnostic?.({
+            kind: "retry",
+            elapsedMs: Date.now() - attemptStartedAt,
+            reason: `sampling_param_rejected:${rejected.join(",")}`,
+          });
+          continue;
+        }
+      }
       if (
         attempt < maxRetries &&
         !signal?.aborted &&
@@ -915,6 +975,8 @@ async function streamChatCompletionOnce(options: {
   promptCacheKey?: string;
   geminiCachedContent?: string;
   openAiContainerFileIds?: string[];
+  sampling?: SamplingParameters;
+  disabledSamplingFields?: ReadonlySet<SamplingFieldName>;
   maxOutputTokens?: number;
   firstByteTimeoutMs?: number;
   streamIdleTimeoutMs?: number;
@@ -939,6 +1001,8 @@ async function streamChatCompletionOnce(options: {
     promptCacheKey,
     geminiCachedContent,
     openAiContainerFileIds,
+    sampling,
+    disabledSamplingFields,
     maxOutputTokens,
     firstByteTimeoutMs,
     streamIdleTimeoutMs,
@@ -966,6 +1030,8 @@ async function streamChatCompletionOnce(options: {
     promptCacheKey,
     geminiCachedContent,
     openAiContainerFileIds,
+    sampling,
+    disabledSamplingFields,
     maxOutputTokens,
   });
 
@@ -1020,6 +1086,7 @@ async function streamChatCompletionOnce(options: {
   const serverToolIndices = new Set<number>();
 
   let inputTokens = 0;
+  let initialInputTokens: number | undefined;
   let outputTokens = 0;
   let reasoningTokens: number | undefined;
   let cacheReadTokens: number | undefined;
@@ -1028,6 +1095,7 @@ async function streamChatCompletionOnce(options: {
   let stopReason: string | undefined;
   let receivedTerminalDone = false;
   const openAnthropicBlockIndices = new Set<number>();
+  const seenServerToolIds = new Set<string>();
 
   // Preserve NFR-3 invariant: never wrap `fetchImpl` in an artificial timeout AbortSignal by default
   // (deep `max`-effort reasoning and large PDFs can legitimately run long); honor opt-in `firstByteTimeoutMs`
@@ -1245,6 +1313,9 @@ async function streamChatCompletionOnce(options: {
       }
       if (chunk.serverToolActivities) {
         for (const activity of chunk.serverToolActivities) {
+          if (activity.id) {
+            seenServerToolIds.add(activity.id);
+          }
           if (activity.status === "running") {
             closeReasoningSegment();
           }
@@ -1470,6 +1541,9 @@ async function streamChatCompletionOnce(options: {
       if (chunk.usage) {
         hasUsage = true;
         if (typeof chunk.usage.inputTokens === "number") {
+          if (initialInputTokens === undefined && chunk.usage.inputTokens > 0) {
+            initialInputTokens = chunk.usage.inputTokens;
+          }
           inputTokens = chunk.usage.inputTokens;
         }
         if (typeof chunk.usage.outputTokens === "number") {
@@ -1556,12 +1630,23 @@ async function streamChatCompletionOnce(options: {
         profile.capabilitiesOverride,
         lookupModelContextWindow(profile.modelContextWindows, profile.model),
       );
+      const singleTurnBaseInputTokens =
+        apiStyle === "claude" && initialInputTokens && initialInputTokens > 0
+          ? initialInputTokens
+          : profile.category === "openai" && seenServerToolIds.size > 0 && inputTokens > 0
+            ? Math.round(inputTokens / (seenServerToolIds.size + 1))
+            : inputTokens;
+      const singleTurnContextTokens =
+        singleTurnBaseInputTokens > 0
+          ? singleTurnBaseInputTokens + Math.max(0, estimateTokens(text))
+          : undefined;
       usage = {
         inputTokens,
         outputTokens,
         reasoningTokens,
         ...(cacheReadTokens && cacheReadTokens > 0 ? { cacheReadTokens } : {}),
         ...(cacheWriteTokens && cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
+        ...(singleTurnContextTokens ? { contextTokens: singleTurnContextTokens } : {}),
         estimatedCostUsd: estimateUsageCostUsd(caps, inputTokens, outputTokens, {
           apiStyle,
           category: profile.category,
@@ -1797,6 +1882,8 @@ export async function runChatWithTools(options: {
   apiKey: string;
   messages: LlmChatMessage[];
   reasoningEffort?: ReasoningEffort;
+  /** Optional per-turn sampling override (`temperature`, `topP`, `maxOutputTokens`, FR-50.1) */
+  sampling?: SamplingParameters;
   tools?: ToolDefinition[];
   /** Optional dynamic provider for tools activated mid-turn (e.g., via `load_mcp_tools`). */
   getExtraTools?: () => ToolDefinition[];
@@ -1808,6 +1895,7 @@ export async function runChatWithTools(options: {
   geminiCachedContent?: string;
   openAiContainerFileIds?: string[];
   onGeminiCacheInvalidated?: () => void;
+  onSandboxFileMountRejected?: (reason: string, isNotFound: boolean) => void;
   maxSteps?: number;
   /** Base backoff delay (ms) before automatically retrying a transient mid-stream transport drop. */
   retryBaseDelayMs?: number;
@@ -1830,6 +1918,7 @@ export async function runChatWithTools(options: {
     apiKey,
     messages,
     reasoningEffort,
+    sampling,
     tools = [],
     getExtraTools,
     executeTool,
@@ -1840,6 +1929,7 @@ export async function runChatWithTools(options: {
     geminiCachedContent,
     openAiContainerFileIds,
     onGeminiCacheInvalidated,
+    onSandboxFileMountRejected,
     maxSteps: rawMaxSteps = 6,
     retryBaseDelayMs = 1200,
     signal,
@@ -1884,6 +1974,7 @@ export async function runChatWithTools(options: {
   let totalReasoningTokens = 0;
   let totalCacheReadTokens = 0;
   let totalCacheWriteTokens = 0;
+  let firstStepBaseInputTokens: number | undefined;
   let hasUsage = false;
   let toolsEnabled = caps.supportsTools && tools.length > 0 && Boolean(executeTool);
   let externalMcpToolsDisabled = false;
@@ -1913,41 +2004,224 @@ export async function runChatWithTools(options: {
   let includeEncryptedReasoning = true;
   let includeCodeInterpreterOutputs = true;
   let effectiveReasoningEffort: ReasoningEffort | undefined = reasoningEffort;
+  const disabledSamplingFields = new Set<SamplingFieldName>();
 
-  const buildFinalUsage = (): TokenUsage | undefined =>
-    hasUsage
-      ? {
-          inputTokens: totalInput,
-          outputTokens: totalOutput,
-          reasoningTokens: totalReasoningTokens > 0 ? totalReasoningTokens : undefined,
-          ...(totalCacheReadTokens > 0 ? { cacheReadTokens: totalCacheReadTokens } : {}),
-          ...(totalCacheWriteTokens > 0 ? { cacheWriteTokens: totalCacheWriteTokens } : {}),
-          estimatedCostUsd: estimateUsageCostUsd(caps, totalInput, totalOutput, {
-            apiStyle,
-            category: profile.category,
-            model: profile.model,
-            cacheReadTokens: totalCacheReadTokens,
-            cacheWriteTokens: totalCacheWriteTokens,
-          }),
-        }
-      : undefined;
+  const buildFinalUsage = (): TokenUsage | undefined => {
+    if (!hasUsage) return undefined;
+    const finalContextTokens =
+      firstStepBaseInputTokens && firstStepBaseInputTokens > 0
+        ? firstStepBaseInputTokens + Math.max(0, estimateTokens(totalText))
+        : undefined;
+    return {
+      inputTokens: totalInput,
+      outputTokens: totalOutput,
+      reasoningTokens: totalReasoningTokens > 0 ? totalReasoningTokens : undefined,
+      ...(totalCacheReadTokens > 0 ? { cacheReadTokens: totalCacheReadTokens } : {}),
+      ...(totalCacheWriteTokens > 0 ? { cacheWriteTokens: totalCacheWriteTokens } : {}),
+      ...(finalContextTokens ? { contextTokens: finalContextTokens } : {}),
+      estimatedCostUsd: estimateUsageCostUsd(caps, totalInput, totalOutput, {
+        apiStyle,
+        category: profile.category,
+        model: profile.model,
+        cacheReadTokens: totalCacheReadTokens,
+        cacheWriteTokens: totalCacheWriteTokens,
+      }),
+    };
+  };
 
   let effectiveMaxSteps = maxSteps;
   let interactiveStepCreditsUsed = 0;
   const MAX_INTERACTIVE_STEP_CREDITS = 8;
   const MAX_TRANSIENT_STREAM_RETRIES = 3;
   const committedServerToolIds = new Set<string>();
+  let executedClientToolCount = 0;
+
+  const hasVisibleOutput = (): boolean =>
+    totalText.trim().length > 0 ||
+    totalImages.length > 0 ||
+    totalAudios.length > 0 ||
+    totalFiles.length > 0;
+
+  const mergeStreamMetadata = (sub: StreamResult): void => {
+    if (sub.reasoning) {
+      totalReasoning +=
+        totalReasoning && !totalReasoning.endsWith("\n") && !sub.reasoning.startsWith("\n")
+          ? `\n\n${sub.reasoning}`
+          : sub.reasoning;
+    }
+    if (sub.reasoningDurationMs) {
+      totalReasoningDurationMs += sub.reasoningDurationMs;
+    }
+    totalImages.push(...sub.images);
+    if (sub.audios) {
+      totalAudios.push(...sub.audios);
+    }
+    if (sub.files) {
+      totalFiles.push(...sub.files);
+    }
+    if (sub.webSources) {
+      appendUniqueWebSources(totalWebSources, sub.webSources);
+    }
+    if (sub.webGroundingSpans && sub.webGroundingSpans.length > 0) {
+      const baseOffset = Math.max(0, totalText.length - sub.text.length);
+      for (const span of sub.webGroundingSpans) {
+        totalWebGroundingSpans.push(
+          !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
+            ? { ...span, endIndex: span.endIndex + baseOffset }
+            : span,
+        );
+      }
+    }
+    if (sub.usage) {
+      hasUsage = true;
+      totalInput += sub.usage.inputTokens;
+      totalOutput += sub.usage.outputTokens;
+      totalReasoningTokens += sub.usage.reasoningTokens ?? 0;
+      totalCacheReadTokens += sub.usage.cacheReadTokens ?? 0;
+      totalCacheWriteTokens += sub.usage.cacheWriteTokens ?? 0;
+    }
+  };
+
+  const flattenConversationForPlainTextSynthesis = (
+    sourceMessages: LlmChatMessage[],
+    nudgeText: string,
+  ): LlmChatMessage[] => {
+    const flattened: LlmChatMessage[] = [];
+    const gatheredToolLines: string[] = [];
+    let toolCharsRemaining = 60_000;
+
+    for (const msg of sourceMessages) {
+      if (msg.role === "system") {
+        flattened.push(msg);
+        continue;
+      }
+
+      const keptParts: LlmChatMessage["parts"] = [];
+      for (const part of msg.parts) {
+        if (
+          part.type === "text" ||
+          part.type === "image" ||
+          part.type === "pdf_document" ||
+          part.type === "compaction"
+        ) {
+          keptParts.push(part);
+        } else if (part.type === "tool_result") {
+          if (toolCharsRemaining > 200) {
+            const rawContent = part.toolResult.content.trim();
+            const snippet =
+              rawContent.length > Math.min(8_000, toolCharsRemaining)
+                ? `${rawContent.slice(0, Math.min(8_000, toolCharsRemaining))}…[truncated]`
+                : rawContent;
+            const entry = `### Tool Result: ${part.toolResult.name}${part.toolResult.isError ? " (error)" : ""}\n${snippet}`;
+            gatheredToolLines.push(entry);
+            toolCharsRemaining -= entry.length;
+          }
+          if (part.toolResult.images && part.toolResult.images.length > 0) {
+            for (const img of part.toolResult.images) {
+              keptParts.push({
+                type: "image",
+                mimeType: img.mimeType,
+                dataBase64: img.dataBase64,
+              });
+            }
+          }
+        } else if (part.type === "raw_gemini_part") {
+          const textVal =
+            typeof part.part.text === "string" && !part.part.thought ? part.part.text.trim() : "";
+          if (textVal) {
+            keptParts.push({ type: "text", text: textVal });
+          }
+        } else if (part.type === "raw_anthropic_block") {
+          if (
+            part.block.type === "text" &&
+            typeof part.block.text === "string" &&
+            part.block.text.trim()
+          ) {
+            keptParts.push({ type: "text", text: part.block.text });
+          }
+        } else if (part.type === "raw_openai_output_item") {
+          if (part.item.type === "message" && Array.isArray(part.item.content)) {
+            const chunks: string[] = [];
+            for (const c of part.item.content) {
+              if (
+                c &&
+                typeof c === "object" &&
+                typeof (c as { text?: unknown }).text === "string"
+              ) {
+                chunks.push(String((c as { text: string }).text));
+              }
+            }
+            const joined = chunks.join("\n").trim();
+            if (joined) {
+              keptParts.push({ type: "text", text: joined });
+            }
+          }
+        }
+      }
+
+      if (keptParts.length > 0) {
+        flattened.push({ role: msg.role, parts: keptParts });
+      }
+    }
+
+    const synthesisUserParts: LlmChatMessage["parts"] = [];
+    if (gatheredToolLines.length > 0) {
+      synthesisUserParts.push({
+        type: "text",
+        text: `[Gathered Tool Results]\n${gatheredToolLines.join("\n\n")}\n\n${nudgeText}`,
+      });
+    } else {
+      synthesisUserParts.push({ type: "text", text: nudgeText });
+    }
+    flattened.push({ role: "user", parts: synthesisUserParts });
+    return flattened;
+  };
+
+  const resolveRecoveryReasoningEffort = (
+    tier: 1 | 2,
+    stopReason?: string,
+  ): ReasoningEffort | undefined => {
+    const supported = caps.reasoningEfforts ?? [];
+    if (tier === 2) {
+      if (supported.includes("off")) return "off";
+      if (supported.includes("minimal")) return "minimal";
+      if (supported.includes("low")) return "low";
+      return undefined;
+    }
+    const hitTokenLimit = /^(?:max_tokens|length)$/i.test(stopReason ?? "");
+    const isHeavy =
+      effectiveReasoningEffort === "high" ||
+      effectiveReasoningEffort === "xhigh" ||
+      effectiveReasoningEffort === "max";
+    if (hitTokenLimit || isHeavy) {
+      if (supported.includes("low")) return "low";
+      if (supported.includes("minimal")) return "minimal";
+      if (supported.includes("medium") && effectiveReasoningEffort !== "medium") {
+        return "medium";
+      }
+      if (supported.includes("off")) return "off";
+    }
+    return effectiveReasoningEffort;
+  };
 
   const runSynthesisPassWithRetry = async (opts: {
     stepIndex: number;
     initialWithToolsChoiceNone: boolean;
     allowNoToolsFallback: boolean;
+    messagesOverride?: LlmChatMessage[];
+    reasoningEffortOverride?: ReasoningEffort;
+    hasReasoningEffortOverride?: boolean;
+    enableNativeToolsOverride?: boolean;
   }): Promise<StreamResult> => {
     let withChoiceNone = opts.initialWithToolsChoiceNone;
     let triedWithoutTools = false;
     let synthTransientRetries = 0;
+    let synthReasoningEffort = opts.hasReasoningEffortOverride
+      ? opts.reasoningEffortOverride
+      : effectiveReasoningEffort;
+    const synthMessages = opts.messagesOverride ?? conversation;
 
-    for (let attempt = 0; attempt <= MAX_TRANSIENT_STREAM_RETRIES + 1; attempt += 1) {
+    for (let attempt = 0; attempt <= MAX_TRANSIENT_STREAM_RETRIES + 2; attempt += 1) {
       let synthSeparator = false;
       let synthReasoningSeparator = false;
       const synthFlags = {
@@ -1960,19 +2234,26 @@ export async function runChatWithTools(options: {
         const res = await streamChatCompletion({
           profile,
           apiKey,
-          messages: conversation,
-          reasoningEffort: effectiveReasoningEffort,
+          messages: synthMessages,
+          reasoningEffort: synthReasoningEffort,
           includeReasoningSummary,
           includeEncryptedReasoning,
           includeCodeInterpreterOutputs,
           tools: withChoiceNone ? getActiveTools() : undefined,
-          enableNativeTools: withChoiceNone ? nativeToolsEnabled : false,
+          enableNativeTools:
+            opts.enableNativeToolsOverride !== undefined
+              ? opts.enableNativeToolsOverride
+              : withChoiceNone
+                ? nativeToolsEnabled
+                : false,
           disabledNativeTools: withChoiceNone ? disabledNativeTools : undefined,
           disableToolCalls: withChoiceNone,
           enablePromptCaching: promptCachingEnabled,
           promptCacheKey: activePromptCacheKey,
           geminiCachedContent: activeGeminiCachedContent,
           openAiContainerFileIds: activeOpenAiContainerFileIds,
+          sampling,
+          disabledSamplingFields,
           signal,
           fetchImpl,
           runtime,
@@ -2038,6 +2319,43 @@ export async function runChatWithTools(options: {
         }
         return res;
       } catch (err) {
+        if (
+          synthReasoningEffort &&
+          !synthFlags.visible &&
+          err instanceof ProviderRequestError &&
+          err.code === "unsupported_reasoning"
+        ) {
+          synthReasoningEffort = undefined;
+          callbacks?.onDiagnostic?.({
+            kind: "retry",
+            step: opts.stepIndex,
+            attempt: attempt + 1,
+            elapsedMs: Date.now() - attemptStartAt,
+            reason: "synthesis_unsupported_reasoning_disabled",
+          });
+          continue;
+        }
+        if (
+          !synthFlags.visible &&
+          err instanceof ProviderRequestError &&
+          (err.code === "unsupported_sampling" || err.code === "bad_request")
+        ) {
+          const rejectedFields = extractRejectedSamplingFields(err.message);
+          const newlyDisabled = rejectedFields.filter((f) => !disabledSamplingFields.has(f));
+          if (newlyDisabled.length > 0) {
+            for (const f of newlyDisabled) {
+              disabledSamplingFields.add(f);
+            }
+            callbacks?.onDiagnostic?.({
+              kind: "retry",
+              step: opts.stepIndex,
+              attempt: attempt + 1,
+              elapsedMs: Date.now() - attemptStartAt,
+              reason: `synthesis_sampling_param_rejected:${newlyDisabled.join(",")}`,
+            });
+            continue;
+          }
+        }
         const canRetryWithoutTools =
           opts.allowNoToolsFallback &&
           withChoiceNone &&
@@ -2099,6 +2417,132 @@ export async function runChatWithTools(options: {
       }
     }
     return { text: "", reasoning: "", images: [], toolCalls: [], aborted: Boolean(signal?.aborted) };
+  };
+
+  /**
+   * Safety net against silent empty assistant bubbles: reasoning models (especially Gemini / Claude /
+   * OpenAI / DeepSeek on High/Max effort after multi-step tool loops) can occasionally finish a turn
+   * with only hidden thought tokens (`STOP`, `MAX_TOKENS`, `MALFORMED_FUNCTION_CALL`, etc.) and zero
+   * visible prose. Automatically runs up to two escalating synthesis retries (stepping down reasoning
+   * effort and falling back to a clean tool-free transcript) before surfacing a clear retryable error.
+   */
+  const ensureVisibleFinalResponse = async (
+    initialStopReason: string | undefined,
+    nextStepIndex: number,
+  ): Promise<{ aborted: boolean }> => {
+    if (signal?.aborted || hasVisibleOutput()) {
+      return { aborted: Boolean(signal?.aborted) };
+    }
+
+    let latestStopReason = initialStopReason;
+    const hasToolHistory =
+      executedClientToolCount > 0 ||
+      conversation.some((m) =>
+        m.parts.some(
+          (p) =>
+            p.type === "tool_call" ||
+            p.type === "tool_result" ||
+            p.type === "raw_gemini_part" ||
+            p.type === "raw_anthropic_block" ||
+            p.type === "raw_openai_output_item",
+        ),
+      );
+    const keepToolsWithChoiceNone =
+      hasToolHistory &&
+      (apiStyle === "claude" ||
+        apiStyle === "google" ||
+        profile.category === "openai" ||
+        !isLocalEndpointUrl(profile.baseUrl));
+
+    const recoveryNudge = hasToolHistory
+      ? "Your previous step did not include a visible answer for the user. Do not call any more tools; write your complete final response clearly in Markdown using the evidence and tool results gathered above."
+      : "Your previous step produced no visible answer text. Please write your complete final response directly to the user's request above.";
+
+    // Recovery Attempt 1: protocol-preserving synthesis retry with native tools disabled and stepped-down effort
+    try {
+      callbacks?.onStreamPhase?.("connecting_model");
+      callbacks?.onDiagnostic?.({
+        kind: "retry",
+        step: nextStepIndex,
+        attempt: 1,
+        elapsedMs: 0,
+        reason: `empty_response_recovery_1:${latestStopReason ?? "empty"}`,
+      });
+      const recoveryMessages1: LlmChatMessage[] = [
+        ...conversation,
+        { role: "user", parts: [{ type: "text", text: recoveryNudge }] },
+      ];
+      const rec1 = await runSynthesisPassWithRetry({
+        stepIndex: nextStepIndex,
+        initialWithToolsChoiceNone: keepToolsWithChoiceNone,
+        allowNoToolsFallback: true,
+        messagesOverride: recoveryMessages1,
+        reasoningEffortOverride: resolveRecoveryReasoningEffort(1, latestStopReason),
+        hasReasoningEffortOverride: true,
+        enableNativeToolsOverride: false,
+      });
+      mergeStreamMetadata(rec1);
+      if (rec1.stopReason) latestStopReason = rec1.stopReason;
+      if (rec1.aborted || signal?.aborted) {
+        return { aborted: true };
+      }
+      if (hasVisibleOutput()) {
+        return { aborted: false };
+      }
+    } catch (rec1Err) {
+      if (signal?.aborted) {
+        return { aborted: true };
+      }
+      // If Tier 1 failed with a protocol/bad_request error (e.g. strict tool history mismatch),
+      // proceed directly to Tier 2's clean plain-text tool-free synthesis; rethrow auth/rate/network errors.
+      if (
+        !(rec1Err instanceof ProviderRequestError) ||
+        (rec1Err.code !== "bad_request" && rec1Err.code !== "unsupported_reasoning")
+      ) {
+        throw rec1Err;
+      }
+    }
+
+    // Recovery Attempt 2: clean tool-free plain-text synthesis at lowest/off reasoning effort
+    callbacks?.onStreamPhase?.("connecting_model");
+    callbacks?.onDiagnostic?.({
+      kind: "retry",
+      step: nextStepIndex + 1,
+      attempt: 2,
+      elapsedMs: 0,
+      reason: `empty_response_recovery_2:${latestStopReason ?? "empty"}`,
+    });
+    const flattenedMessages = flattenConversationForPlainTextSynthesis(
+      conversation,
+      hasToolHistory
+        ? "Present your complete, direct final answer in Markdown to the user's request based on the gathered tool results above."
+        : "Present your complete, direct final answer in Markdown to the user's request above.",
+    );
+    const rec2 = await runSynthesisPassWithRetry({
+      stepIndex: nextStepIndex + 1,
+      initialWithToolsChoiceNone: false,
+      allowNoToolsFallback: false,
+      messagesOverride: flattenedMessages,
+      reasoningEffortOverride: resolveRecoveryReasoningEffort(2, latestStopReason),
+      hasReasoningEffortOverride: true,
+      enableNativeToolsOverride: false,
+    });
+    mergeStreamMetadata(rec2);
+    if (rec2.stopReason) latestStopReason = rec2.stopReason;
+    if (rec2.aborted || signal?.aborted) {
+      return { aborted: true };
+    }
+    if (hasVisibleOutput()) {
+      return { aborted: false };
+    }
+
+    const reasonHint = latestStopReason ? ` (finish reason: ${latestStopReason})` : "";
+    throw new ProviderRequestError(
+      `The model finished thinking without generating a visible response${reasonHint}. Click Retry or try lowering Reasoning Effort.`,
+      "unknown",
+      undefined,
+      "retry",
+    );
   };
 
   for (let step = 0; step < effectiveMaxSteps; step += 1) {
@@ -2205,6 +2649,8 @@ export async function runChatWithTools(options: {
           promptCacheKey: activePromptCacheKey,
           geminiCachedContent: activeGeminiCachedContent,
           openAiContainerFileIds: activeOpenAiContainerFileIds,
+          sampling,
+          disabledSamplingFields,
           signal,
           fetchImpl,
           runtime,
@@ -2295,10 +2741,10 @@ export async function runChatWithTools(options: {
           continue;
         }
 
-        // 2. Graceful fallback if a model/proxy rejects reasoning effort parameters (`NFR-3`)
+        // 2. Graceful fallback if a model/proxy rejects reasoning effort parameters (`NFR-3`),
+        //    including `"off"` when serialized as `reasoning_effort: "none"` or `thinking: { type: "disabled" }`.
         if (
           effectiveReasoningEffort &&
-          effectiveReasoningEffort !== "off" &&
           err instanceof ProviderRequestError &&
           err.code === "unsupported_reasoning"
         ) {
@@ -2306,6 +2752,23 @@ export async function runChatWithTools(options: {
           effectiveReasoningEffort = undefined;
           includeReasoningSummary = false;
           continue;
+        }
+
+        // 2a. Transparent auto-retry if a provider/model rejects `temperature`, `top_p`, or
+        //     `max_output_tokens` (FR-50.1): strip only the rejected sampling field(s) and retry.
+        if (
+          err instanceof ProviderRequestError &&
+          (err.code === "unsupported_sampling" || err.code === "bad_request")
+        ) {
+          const rejectedFields = extractRejectedSamplingFields(err.message);
+          const newlyDisabled = rejectedFields.filter((f) => !disabledSamplingFields.has(f));
+          if (newlyDisabled.length > 0) {
+            for (const f of newlyDisabled) {
+              disabledSamplingFields.add(f);
+            }
+            logRetry(`sampling_param_rejected:${newlyDisabled.join(",")}`);
+            continue;
+          }
         }
 
         // 2b. Graceful fallback if a provider/proxy rejects sandbox container file mounts
@@ -2324,6 +2787,12 @@ export async function runChatWithTools(options: {
           )
         ) {
           logRetry("sandbox_file_mounts_rejected");
+          const isNotFound =
+            err.code === "not_found" ||
+            /no such file|file\b[^\n]{0,48}\b(?:not found|expired|deleted|does not exist)|invalid.*file[_ -]?id/i.test(
+              err.message,
+            );
+          onSandboxFileMountRejected?.(err.message, isNotFound);
           activeOpenAiContainerFileIds = undefined;
           for (let i = 0; i < conversation.length; i += 1) {
             if (conversation[i]!.parts.some((p) => p.type === "sandbox_file")) {
@@ -2450,43 +2919,16 @@ export async function runChatWithTools(options: {
       committedServerToolIds.add(id);
     }
 
-    if (stepResult.reasoning) {
-      totalReasoning +=
-        totalReasoning && !totalReasoning.endsWith("\n") && !stepResult.reasoning.startsWith("\n")
-          ? `\n\n${stepResult.reasoning}`
-          : stepResult.reasoning;
-    }
-    if (stepResult.reasoningDurationMs) {
-      totalReasoningDurationMs += stepResult.reasoningDurationMs;
-    }
-    totalImages.push(...stepResult.images);
-    if (stepResult.audios) {
-      totalAudios.push(...stepResult.audios);
-    }
-    if (stepResult.files) {
-      totalFiles.push(...stepResult.files);
-    }
-    if (stepResult.webSources) {
-      appendUniqueWebSources(totalWebSources, stepResult.webSources);
-    }
-    if (stepResult.webGroundingSpans && stepResult.webGroundingSpans.length > 0) {
-      const baseOffset = Math.max(0, totalText.length - stepResult.text.length);
-      for (const span of stepResult.webGroundingSpans) {
-        totalWebGroundingSpans.push(
-          !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
-            ? { ...span, endIndex: span.endIndex + baseOffset }
-            : span,
-        );
+    if (step === 0 && stepResult.usage) {
+      const step0Base =
+        typeof stepResult.usage.contextTokens === "number" && stepResult.usage.contextTokens > 0
+          ? Math.max(0, stepResult.usage.contextTokens - Math.max(0, estimateTokens(stepResult.text)))
+          : stepResult.usage.inputTokens;
+      if (step0Base > 0) {
+        firstStepBaseInputTokens = step0Base;
       }
     }
-    if (stepResult.usage) {
-      hasUsage = true;
-      totalInput += stepResult.usage.inputTokens;
-      totalOutput += stepResult.usage.outputTokens;
-      totalReasoningTokens += stepResult.usage.reasoningTokens ?? 0;
-      totalCacheReadTokens += stepResult.usage.cacheReadTokens ?? 0;
-      totalCacheWriteTokens += stepResult.usage.cacheWriteTokens ?? 0;
-    }
+    mergeStreamMetadata(stepResult);
 
     if (stepResult.aborted) {
       return {
@@ -2533,43 +2975,10 @@ export async function runChatWithTools(options: {
         initialWithToolsChoiceNone: true,
         allowNoToolsFallback: false,
       });
-      if (synthResult.reasoning) {
-        totalReasoning +=
-          totalReasoning && !totalReasoning.endsWith("\n") && !synthResult.reasoning.startsWith("\n")
-            ? `\n\n${synthResult.reasoning}`
-            : synthResult.reasoning;
-      }
-      if (synthResult.reasoningDurationMs) {
-        totalReasoningDurationMs += synthResult.reasoningDurationMs;
-      }
-      totalImages.push(...synthResult.images);
-      if (synthResult.audios) {
-        totalAudios.push(...synthResult.audios);
-      }
-      if (synthResult.files) {
-        totalFiles.push(...synthResult.files);
-      }
-      if (synthResult.webSources) {
-        appendUniqueWebSources(totalWebSources, synthResult.webSources);
-      }
-      if (synthResult.webGroundingSpans && synthResult.webGroundingSpans.length > 0) {
-        const baseOffset = Math.max(0, totalText.length - synthResult.text.length);
-        for (const span of synthResult.webGroundingSpans) {
-          totalWebGroundingSpans.push(
-            !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
-              ? { ...span, endIndex: span.endIndex + baseOffset }
-              : span,
-          );
-        }
-      }
-      if (synthResult.usage) {
-        hasUsage = true;
-        totalInput += synthResult.usage.inputTokens;
-        totalOutput += synthResult.usage.outputTokens;
-        totalReasoningTokens += synthResult.usage.reasoningTokens ?? 0;
-        totalCacheReadTokens += synthResult.usage.cacheReadTokens ?? 0;
-        totalCacheWriteTokens += synthResult.usage.cacheWriteTokens ?? 0;
-      }
+      mergeStreamMetadata(synthResult);
+      const recovery = synthResult.aborted
+        ? { aborted: true }
+        : await ensureVisibleFinalResponse(synthResult.stopReason ?? stepResult.stopReason, step + 2);
       return {
         text: totalText,
         reasoning: totalReasoning,
@@ -2581,11 +2990,12 @@ export async function runChatWithTools(options: {
         webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
-        aborted: synthResult.aborted,
+        aborted: recovery.aborted,
       };
     }
 
     if (!toolsEnabled || !executeTool || stepResult.toolCalls.length === 0) {
+      const recovery = await ensureVisibleFinalResponse(stepResult.stopReason, step + 1);
       return {
         text: totalText,
         reasoning: totalReasoning,
@@ -2597,7 +3007,7 @@ export async function runChatWithTools(options: {
         webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: stepResult.toolCalls,
         usage: buildFinalUsage(),
-        aborted: false,
+        aborted: recovery.aborted,
       };
     }
 
@@ -2679,6 +3089,7 @@ export async function runChatWithTools(options: {
     // Execute parallel tool invocations with a bounded concurrency pool (max 3) so simultaneous
     // heavy local Zotero tools never starve Gecko's main thread across concurrent agent chats.
     const toolCalls = stepResult.toolCalls;
+    executedClientToolCount += toolCalls.length;
     const toolResults: ToolResult[] = new Array(toolCalls.length);
     const maxToolConcurrency = Math.min(3, Math.max(1, toolCalls.length));
     let nextToolIdx = 0;
@@ -2744,43 +3155,10 @@ export async function runChatWithTools(options: {
         initialWithToolsChoiceNone: keepToolsWithChoiceNone,
         allowNoToolsFallback: true,
       });
-      if (synthResult.reasoning) {
-        totalReasoning +=
-          totalReasoning && !totalReasoning.endsWith("\n") && !synthResult.reasoning.startsWith("\n")
-            ? `\n\n${synthResult.reasoning}`
-            : synthResult.reasoning;
-      }
-      if (synthResult.reasoningDurationMs) {
-        totalReasoningDurationMs += synthResult.reasoningDurationMs;
-      }
-      totalImages.push(...synthResult.images);
-      if (synthResult.audios) {
-        totalAudios.push(...synthResult.audios);
-      }
-      if (synthResult.files) {
-        totalFiles.push(...synthResult.files);
-      }
-      if (synthResult.webSources) {
-        appendUniqueWebSources(totalWebSources, synthResult.webSources);
-      }
-      if (synthResult.webGroundingSpans && synthResult.webGroundingSpans.length > 0) {
-        const baseOffset = Math.max(0, totalText.length - synthResult.text.length);
-        for (const span of synthResult.webGroundingSpans) {
-          totalWebGroundingSpans.push(
-            !span.segmentText && typeof span.endIndex === "number" && baseOffset > 0
-              ? { ...span, endIndex: span.endIndex + baseOffset }
-              : span,
-          );
-        }
-      }
-      if (synthResult.usage) {
-        hasUsage = true;
-        totalInput += synthResult.usage.inputTokens;
-        totalOutput += synthResult.usage.outputTokens;
-        totalReasoningTokens += synthResult.usage.reasoningTokens ?? 0;
-        totalCacheReadTokens += synthResult.usage.cacheReadTokens ?? 0;
-        totalCacheWriteTokens += synthResult.usage.cacheWriteTokens ?? 0;
-      }
+      mergeStreamMetadata(synthResult);
+      const recovery = synthResult.aborted
+        ? { aborted: true }
+        : await ensureVisibleFinalResponse(synthResult.stopReason ?? stepResult.stopReason, step + 2);
       return {
         text: totalText,
         reasoning: totalReasoning,
@@ -2792,7 +3170,7 @@ export async function runChatWithTools(options: {
         webGroundingSpans: totalWebGroundingSpans.length > 0 ? totalWebGroundingSpans : undefined,
         toolCalls: [],
         usage: buildFinalUsage(),
-        aborted: synthResult.aborted,
+        aborted: recovery.aborted,
       };
     }
   }
@@ -2899,32 +3277,63 @@ export async function testProviderConnection(options: {
           ? "low"
           : undefined;
 
-    const built = buildProviderRequest({
+    const probeDisabledSampling = new Set<SamplingFieldName>(["temperature", "topP"]);
+    let built = buildProviderRequest({
       profile,
       apiKey,
       messages: [{ role: "user", parts: [{ type: "text", text: "Reply with OK." }] }],
       stream: false,
       reasoningEffort: testEffort,
+      disabledSamplingFields: probeDisabledSampling,
       maxOutputTokens: testEffort && testEffort !== "off" ? 2048 : 64,
     });
 
-    const response = await fetchImpl(built.url, {
+    let response = await fetchImpl(built.url, {
       method: "POST",
       headers: built.headers,
       body: JSON.stringify(built.body),
     });
-    const latencyMs = Date.now() - startedAt;
+    let latencyMs = Date.now() - startedAt;
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => "");
       const classified = classifyHttpError(response.status, errBody);
-      return {
-        profileId: profile.id,
-        ok: false,
-        latencyMs,
-        statusCode: response.status,
-        message: classified.message,
-      };
+      // If a proxy or older endpoint rejects the probe's reasoning_effort parameter, retry once without it
+      if (testEffort && classified.code === "unsupported_reasoning") {
+        built = buildProviderRequest({
+          profile,
+          apiKey,
+          messages: [{ role: "user", parts: [{ type: "text", text: "Reply with OK." }] }],
+          stream: false,
+          disabledSamplingFields: probeDisabledSampling,
+          maxOutputTokens: 64,
+        });
+        response = await fetchImpl(built.url, {
+          method: "POST",
+          headers: built.headers,
+          body: JSON.stringify(built.body),
+        });
+        latencyMs = Date.now() - startedAt;
+        if (!response.ok) {
+          const retryErrBody = await response.text().catch(() => "");
+          const retryClassified = classifyHttpError(response.status, retryErrBody);
+          return {
+            profileId: profile.id,
+            ok: false,
+            latencyMs,
+            statusCode: response.status,
+            message: retryClassified.message,
+          };
+        }
+      } else {
+        return {
+          profileId: profile.id,
+          ok: false,
+          latencyMs,
+          statusCode: response.status,
+          message: classified.message,
+        };
+      }
     }
 
     return {
@@ -3160,13 +3569,13 @@ export async function compactConversationWithProvider(options: {
   const lowerModel = profile.model.toLowerCase();
   const lowerUrl = (profile.baseUrl ?? "").toLowerCase();
   // Models that emit implicit `reasoning_content` (e.g. DeepSeek Flash / Reasoner, R1, QwQ)
-  // count thinking + answer tokens together under `max_tokens`, so keep headroom to avoid empty outputs.
+  // count thinking + answer tokens together under `max_tokens`, so keep headroom to avoid empty outputs
+  // even if an upstream proxy ignores `reasoning_effort: "none"`.
   const mayEmitImplicitReasoning =
-    compactEffort !== "off" &&
-    (caps.thinkingStrategy === "deepseek-reasoner" ||
-      lowerModel.startsWith("deepseek") ||
-      lowerUrl.includes("deepseek") ||
-      /(?:reasoner|r1|qwq|thinking)/i.test(lowerModel));
+    caps.thinkingStrategy === "deepseek-reasoner" ||
+    lowerModel.startsWith("deepseek") ||
+    lowerUrl.includes("deepseek") ||
+    (compactEffort !== "off" && /(?:reasoner|r1|qwq|thinking)/i.test(lowerModel));
 
   const runCompactPass = async (
     systemText: string,
@@ -3178,11 +3587,13 @@ export async function compactConversationWithProvider(options: {
       { role: "system", parts: [{ type: "text", text: systemText }] },
       { role: "user", parts: [{ type: "text", text: userText }] },
     ];
+    const compactDisabledSampling = new Set<SamplingFieldName>(["temperature", "topP"]);
     let res = await streamChatCompletion({
       profile,
       apiKey,
       messages: passMessages,
       reasoningEffort: compactEffort,
+      disabledSamplingFields: compactDisabledSampling,
       maxOutputTokens: safeMaxOut,
       maxTransientRetries: 2,
       signal,
@@ -3199,6 +3610,7 @@ export async function compactConversationWithProvider(options: {
         apiKey,
         messages: passMessages,
         reasoningEffort: compactEffort,
+        disabledSamplingFields: compactDisabledSampling,
         maxOutputTokens: 2048,
         maxTransientRetries: 2,
         signal,

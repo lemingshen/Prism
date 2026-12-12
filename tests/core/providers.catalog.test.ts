@@ -530,4 +530,101 @@ describe("provider catalog & model capabilities (4-category model)", () => {
     expect(lookupModelContextWindow(ctxMap, "gemini-3.8-flash")).toBe(1_048_576);
     expect(lookupModelContextWindow(ctxMap, "deepseek-flash")).toBe(1_000_000);
   });
+
+  it("enables selectable reasoning efforts across DeepSeek, OpenRouter, xAI Grok, Qwen, Kimi, GLM, MiniMax, and OpenAI/Claude-compatible proxies", () => {
+    const dsFlash = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-flash",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsFlash.thinkingStrategy).toBe("deepseek-reasoner");
+    expect(dsFlash.reasoningEfforts).toEqual(["off", "low", "high", "max"]);
+    expect(dsFlash.defaultReasoningEffort).toBe("high");
+
+    const dsV4Pro = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-v4-pro",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsV4Pro.reasoningEfforts).toEqual(["off", "low", "high", "max"]);
+    expect(dsV4Pro.defaultReasoningEffort).toBe("high");
+
+    const dsChat = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-chat",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsChat.reasoningEfforts).toEqual(["off", "low", "high", "max"]);
+    expect(dsChat.defaultReasoningEffort).toBe("off");
+
+    const dsReasoner = resolveModelCapabilities(
+      "other",
+      "openai",
+      "deepseek-reasoner",
+      undefined,
+      "https://api.deepseek.com/v1",
+    );
+    expect(dsReasoner.thinkingStrategy).toBe("deepseek-reasoner");
+    expect(dsReasoner.reasoningEfforts).toEqual(["low", "high", "max"]);
+    expect(dsReasoner.defaultReasoningEffort).toBe("high");
+
+    // DeepSeek via Anthropic-compatible endpoint
+    const dsAnthropic = resolveModelCapabilities(
+      "other",
+      "claude",
+      "deepseek-flash",
+      undefined,
+      "https://api.deepseek.com/anthropic",
+    );
+    expect(dsAnthropic.thinkingStrategy).toBe("anthropic-adaptive");
+    expect(dsAnthropic.reasoningEfforts).toEqual(["off", "low", "high", "max"]);
+
+    // OpenRouter unified reasoning across modern models
+    for (const modelId of [
+      "deepseek/deepseek-v4-pro",
+      "deepseek/deepseek-chat",
+      "x-ai/grok-4",
+      "moonshotai/kimi-k2.5",
+      "z-ai/glm-5",
+      "minimax/minimax-m2",
+      "openai/gpt-oss-120b",
+    ]) {
+      const caps = resolveModelCapabilities(
+        "other",
+        "openai",
+        modelId,
+        undefined,
+        "https://openrouter.ai/api/v1",
+      );
+      expect(caps.thinkingStrategy).toBe("openrouter-reasoning");
+      expect(caps.reasoningEfforts.length).toBeGreaterThanOrEqual(4);
+    }
+
+    // Direct OpenAI-compatible endpoints & vendor-prefixed proxies
+    for (const [modelId, url] of [
+      ["grok-4", "https://api.x.ai/v1"],
+      ["grok-3-mini", "https://api.x.ai/v1"],
+      ["qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1"],
+      ["qwen3.5-max", "https://dashscope.aliyuncs.com/compatible-mode/v1"],
+      ["kimi-k2.5", "https://api.moonshot.ai/v1"],
+      ["glm-5", "https://open.bigmodel.cn/api/paas/v4"],
+      ["minimax-m2", "https://api.minimax.io/v1"],
+      ["magistral-medium", "https://api.mistral.ai/v1"],
+      ["doubao-seed-1-6", "https://ark.cn-beijing.volces.com/api/v3"],
+      ["openai/gpt-6.2-sol", "https://proxy.example/v1"],
+      ["anthropic/claude-sonnet-5-5", "https://proxy.example/v1"],
+      ["google/gemini-3.8-flash", "https://proxy.example/v1"],
+      ["gpt-oss:20b", "http://localhost:11434/v1"],
+    ] as const) {
+      const caps = resolveModelCapabilities("other", "openai", modelId, undefined, url);
+      expect(caps.thinkingStrategy).toBe("openai-effort");
+      expect(caps.reasoningEfforts.length).toBeGreaterThanOrEqual(4);
+    }
+  });
 });

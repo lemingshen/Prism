@@ -12,6 +12,7 @@ import type {
   ProviderWebGroundingSpan,
   ProviderWebSource,
   ReasoningEffort,
+  SamplingParameters,
   TokenUsage,
   ToolActivityRecord,
   ToolCall,
@@ -28,6 +29,10 @@ import {
   sortModelsByReleaseRecency,
   type FetchedModelEntry,
 } from "./catalog";
+import {
+  resolveEffectiveSamplingParams,
+  type SamplingFieldName,
+} from "../sampling";
 import { ANTHROPIC_FILES_BETA } from "./fileUpload";
 import type { SseEvent } from "./sse";
 
@@ -1276,6 +1281,8 @@ function buildGeminiPayload(
   nativeServerTools: NativeServerToolKind[] = [],
   disableToolCalls = false,
   geminiCachedContent?: string,
+  temperature?: number,
+  topP?: number,
 ): Record<string, unknown> {
   const systemParts: Array<{ text: string }> = [];
   const dynamicSystemParts: Array<{ text: string }> = [];
@@ -1459,6 +1466,12 @@ function buildGeminiPayload(
   if (maxOutputTokens) {
     generationConfig.maxOutputTokens = maxOutputTokens;
   }
+  if (typeof temperature === "number") {
+    generationConfig.temperature = temperature;
+  }
+  if (typeof topP === "number") {
+    generationConfig.topP = topP;
+  }
   if (caps.supportsImageOutput) {
     generationConfig.responseModalities = ["TEXT", "IMAGE"];
   }
@@ -1535,6 +1548,10 @@ export function buildProviderRequest(options: {
   geminiCachedContent?: string;
   /** Optional OpenAI Files API `file_id`s mounted directly into `code_interpreter.container.file_ids` (FR-14.1). */
   openAiContainerFileIds?: string[];
+  /** Optional per-turn sampling override layered on top of profile sampling defaults (FR-50.1). */
+  sampling?: SamplingParameters;
+  /** Sampling fields stripped after an upstream HTTP 400 rejection for transparent auto-retry (FR-50.1). */
+  disabledSamplingFields?: ReadonlySet<SamplingFieldName>;
   maxOutputTokens?: number;
 }): BuiltProviderRequest {
   const {
@@ -1554,6 +1571,8 @@ export function buildProviderRequest(options: {
     promptCacheKey,
     geminiCachedContent,
     openAiContainerFileIds,
+    sampling,
+    disabledSamplingFields,
     maxOutputTokens,
   } = options;
   const apiStyle = resolveApiStyle(profile.category, profile.apiStyle);
@@ -1567,6 +1586,16 @@ export function buildProviderRequest(options: {
     profile.capabilitiesOverride,
     lookupModelContextWindow(profile.modelContextWindows, profile.model),
   );
+  const effectiveSampling = resolveEffectiveSamplingParams({
+    profile,
+    capabilities: caps,
+    apiStyle,
+    reasoningEffort,
+    turnSampling: sampling,
+    explicitMaxOutputTokens: maxOutputTokens,
+    disabledFields: disabledSamplingFields,
+  });
+  const effectiveMaxOutputTokens = effectiveSampling.maxOutputTokens;
   const activeNativeTools = resolveEffectiveNativeServerTools(
     profile,
     caps,
@@ -1582,10 +1611,16 @@ export function buildProviderRequest(options: {
     } = buildAnthropicMessages(messages, enablePromptCaching);
     const body: Record<string, unknown> = {
       model: profile.model,
-      max_tokens: maxOutputTokens ?? 8192,
+      max_tokens: effectiveMaxOutputTokens ?? 8192,
       stream,
       messages: anthropicMessages,
     };
+    if (typeof effectiveSampling.temperature === "number") {
+      body.temperature = effectiveSampling.temperature;
+    }
+    if (typeof effectiveSampling.topP === "number") {
+      body.top_p = effectiveSampling.topP;
+    }
 
     const claudeServerTools: Array<Record<string, unknown>> = [];
     const reservedToolNames = new Set<string>();
@@ -1723,7 +1758,7 @@ export function buildProviderRequest(options: {
         const effort = reasoningEffort === "minimal" ? "low" : reasoningEffort;
         body.thinking = { type: "adaptive", display: "summarized" };
         body.output_config = { effort };
-        if (!maxOutputTokens) {
+        if (!effectiveMaxOutputTokens) {
           body.max_tokens =
             effort === "max" || effort === "xhigh"
               ? 64000
@@ -1739,6 +1774,12 @@ export function buildProviderRequest(options: {
           body.max_tokens = minMax;
         }
       }
+    } else if (
+      reasoningEffort === "off" &&
+      caps.thinkingStrategy === "anthropic-adaptive" &&
+      baseUrl.toLowerCase().includes("deepseek.com")
+    ) {
+      body.thinking = { type: "disabled" };
     }
 
     const baseHeaders: Record<string, string> = {
@@ -1781,10 +1822,12 @@ export function buildProviderRequest(options: {
       caps,
       reasoningEffort,
       tools,
-      maxOutputTokens,
+      effectiveMaxOutputTokens,
       activeNativeTools,
       disableToolCalls,
       effectiveGeminiCache,
+      effectiveSampling.temperature,
+      effectiveSampling.topP,
     );
     const headers = mergeCustomHeaders(
       {
@@ -1855,8 +1898,14 @@ export function buildProviderRequest(options: {
         body.tool_choice = "none";
       }
     }
-    if (maxOutputTokens) {
-      body.max_output_tokens = maxOutputTokens;
+    if (effectiveMaxOutputTokens) {
+      body.max_output_tokens = effectiveMaxOutputTokens;
+    }
+    if (typeof effectiveSampling.temperature === "number") {
+      body.temperature = effectiveSampling.temperature;
+    }
+    if (typeof effectiveSampling.topP === "number") {
+      body.top_p = effectiveSampling.topP;
     }
     const openAiIncludeFields: string[] = [];
     if (reasoningEffort && caps.thinkingStrategy === "openai-effort") {
@@ -1926,26 +1975,44 @@ export function buildProviderRequest(options: {
     body.tool_choice = disableToolCalls ? "none" : "auto";
   }
 
-  if (maxOutputTokens) {
+  if (effectiveMaxOutputTokens) {
     const usesMaxCompletionTokens =
       !baseUrl.toLowerCase().includes("openrouter") &&
       /^(?:gpt-[5-9]|o[134](?:$|[-.]))/i.test(profile.model) &&
       caps.thinkingStrategy === "openai-effort";
     if (usesMaxCompletionTokens) {
-      body.max_completion_tokens = maxOutputTokens;
+      body.max_completion_tokens = effectiveMaxOutputTokens;
     } else {
-      body.max_tokens = maxOutputTokens;
+      body.max_tokens = effectiveMaxOutputTokens;
     }
+  }
+  if (typeof effectiveSampling.temperature === "number") {
+    body.temperature = effectiveSampling.temperature;
+  }
+  if (typeof effectiveSampling.topP === "number") {
+    body.top_p = effectiveSampling.topP;
   }
 
   if (reasoningEffort && caps.thinkingStrategy === "openai-effort") {
     const lowerModel = profile.model.toLowerCase();
-    const supportsMaxEffort = /^gpt-[6-9]/.test(lowerModel) || /^gpt-5\.[6-9]/.test(lowerModel);
-    const supportsNoneEffort = !supportsMaxEffort && /^gpt-5\.[1-5]/.test(lowerModel);
+    const bareModel = lowerModel.includes("/")
+      ? lowerModel.slice(lowerModel.lastIndexOf("/") + 1)
+      : lowerModel;
+    const supportsMaxEffort =
+      /^gpt-[6-9]/.test(bareModel) ||
+      /^gpt-5\.[6-9]/.test(bareModel) ||
+      /^claude-(?:opus|sonnet|fable|mythos)-[5-9]/.test(bareModel) ||
+      /^claude-[5-9]/.test(bareModel);
+    const supportsNoneEffort =
+      !isLocalHost &&
+      ((!supportsMaxEffort && /^gpt-5\.[1-5]/.test(bareModel)) ||
+        /^(?:gemini-(?:2\.5|[3-9])|qwen-?[3-9]|qwen-?(?:plus|max|flash)|glm-?(?:4\.[5-9]|[5-9])|kimi-?k(?:2\.[5-9]|[3-9])|grok-(?:3-mini|[4-9])|doubao-?seed)/.test(
+          bareModel,
+        ));
     if (reasoningEffort === "off") {
       if (supportsNoneEffort) {
         body.reasoning_effort = "none";
-      } else if (/^gpt-5(?:$|[-.])/.test(lowerModel) && !supportsMaxEffort) {
+      } else if (/^gpt-5(?:$|[-.])/.test(bareModel) && !supportsMaxEffort) {
         body.reasoning_effort = "minimal";
       }
     } else {
@@ -1953,12 +2020,34 @@ export function buildProviderRequest(options: {
         reasoningEffort === "max" && !supportsMaxEffort ? "high" : reasoningEffort;
       body.reasoning_effort = mapped;
     }
+  } else if (reasoningEffort && caps.thinkingStrategy === "deepseek-reasoner") {
+    const isOfficialDeepSeek = baseUrl.toLowerCase().includes("deepseek.com");
+    const lowerModel = profile.model.toLowerCase();
+    const isLegacyChatAlias = /(?:^|\/)deepseek-chat(?:$|[-_:])/.test(lowerModel);
+    if (reasoningEffort === "off") {
+      if (isOfficialDeepSeek) {
+        body.reasoning_effort = "none";
+        body.thinking = { type: "disabled" };
+      } else if (!isLegacyChatAlias) {
+        body.reasoning_effort = "none";
+      }
+    } else {
+      const mapped =
+        reasoningEffort === "minimal"
+          ? "low"
+          : reasoningEffort === "xhigh"
+            ? "high"
+            : reasoningEffort;
+      body.reasoning_effort = mapped;
+      if (isOfficialDeepSeek) {
+        body.thinking = { type: "enabled" };
+      }
+    }
   } else if (reasoningEffort && caps.thinkingStrategy === "openrouter-reasoning") {
     if (reasoningEffort === "off") {
       body.reasoning = { enabled: false };
     } else {
-      const mapped =
-        reasoningEffort === "max" || reasoningEffort === "xhigh" ? "high" : reasoningEffort;
+      const mapped = reasoningEffort === "max" ? "xhigh" : reasoningEffort;
       body.reasoning = { effort: mapped };
     }
   }
@@ -2362,6 +2451,22 @@ export function parseProviderSseEvent(
       | undefined;
 
     const firstCandidate = candidates?.[0];
+    const promptFeedback = parsed.promptFeedback as
+      | { blockReason?: string; blockReasonMessage?: string }
+      | undefined;
+    if (
+      !firstCandidate &&
+      typeof promptFeedback?.blockReason === "string" &&
+      promptFeedback.blockReason.trim() &&
+      promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED"
+    ) {
+      const msg = promptFeedback.blockReasonMessage?.trim();
+      return {
+        streamError: msg
+          ? `Google Gemini blocked this request (${promptFeedback.blockReason.trim()}): ${msg}`
+          : `Google Gemini blocked this request (${promptFeedback.blockReason.trim()}).`,
+      };
+    }
     if (typeof firstCandidate?.finishReason === "string" && firstCandidate.finishReason.trim()) {
       out.stopReason = firstCandidate.finishReason.trim();
     }

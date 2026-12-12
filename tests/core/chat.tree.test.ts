@@ -432,6 +432,45 @@ describe("Epic 2 conversation tree engine (FR-2.2, FR-2.3, FR-2.6, FR-2.8)", () 
     expect(getLatestPostCompactionUsageTokens(compactedPath)).toBe(0);
     expect(shouldAutoCompactBranch(compactedPath, 14_000, 14_336)).toBe(false);
 
+    // Cumulative multi-step agent billing (`inputTokens: 602_000` across 13 tools) MUST NOT trigger
+    // auto-compact under a 500k threshold when true single-turn `contextTokens` is only ~22k!
+    let multiToolSess = createEmptySession("paper", "Multi-Tool 1M Chat", 7500, "sess-multitool");
+    multiToolSess = appendNode(multiToolSess, { id: "mu1", parentId: null, role: "user", text: "Q1", now: 7501 }).session;
+    multiToolSess = appendNode(multiToolSess, { id: "ma1", parentId: "mu1", role: "assistant", text: "A".repeat(2000), now: 7502 }).session;
+    multiToolSess = appendNode(multiToolSess, { id: "mu2", parentId: "ma1", role: "user", text: "Search 3 papers", now: 7503 }).session;
+    multiToolSess = appendNode(multiToolSess, {
+      id: "ma2",
+      parentId: "mu2",
+      role: "assistant",
+      text: "B".repeat(2000),
+      toolActivities: [{ id: "t1", name: "search_academic_papers", status: "done" }],
+      usage: { inputTokens: 602_000, outputTokens: 8_200, contextTokens: 22_000 },
+      now: 7504,
+    }).session;
+    const multiToolPath = getActivePath(multiToolSess);
+    expect(getLatestPostCompactionUsageTokens(multiToolPath)).toBe(22_000);
+    const resolvedWithNewMsg = resolveAutoCompactContextTokens({
+      activePath: multiToolPath,
+      conversationTokens: 1_200,
+      implicitPaperTokens: 18_000,
+      attachedTokens: 500,
+    });
+    expect(resolvedWithNewMsg).toBe(22_500);
+    expect(shouldAutoCompactBranch(multiToolPath, resolvedWithNewMsg, 1_000_000, 0.5)).toBe(false);
+
+    // Legacy multi-tool nodes (without `contextTokens`) ignore inflated cumulative `inputTokens`
+    multiToolSess.nodes["ma2"]!.usage = { inputTokens: 602_000, outputTokens: 8_200 };
+    const legacyMultiToolPath = getActivePath(multiToolSess);
+    expect(getLatestPostCompactionUsageTokens(legacyMultiToolPath)).toBe(0);
+    const resolvedLegacy = resolveAutoCompactContextTokens({
+      activePath: legacyMultiToolPath,
+      conversationTokens: 1_200,
+      implicitPaperTokens: 18_000,
+      attachedTokens: 500,
+    });
+    expect(resolvedLegacy).toBe(19_700);
+    expect(shouldAutoCompactBranch(legacyMultiToolPath, resolvedLegacy, 1_000_000, 0.5)).toBe(false);
+
     // Single giant exchange (2 messages) whose conversation text itself saturates >= 82% compacts immediately
     let bigSingle = createEmptySession("paper", "Giant Paste", 8000, "sess-giant");
     bigSingle = appendNode(bigSingle, {

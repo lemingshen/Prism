@@ -10,13 +10,14 @@ import {
 } from "../../core/externalDiscovery";
 import {
   getFreeEngineDescription,
+  getLocalizedSkillDisplay,
   getSkillCategoryLabel,
   type I18nKey,
 } from "../../core/i18n";
 import {
-  SKILL_CATEGORY_LABELS,
+  getPinnedRibbonSkills,
   normalizeSkillCategory,
-  slugifySkillTrigger,
+  resolveSkillAccentColor,
 } from "../../core/skills";
 import {
   buildDraftPatchFromMcpPreset,
@@ -47,6 +48,7 @@ import type {
   McpTransportType,
   PrismSkill,
   SkillCategory,
+  SkillRibbonLayout,
   WebAiHandoffConfig,
   WebSearchProviderKind,
   WebSearchSaveInput,
@@ -57,6 +59,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CloseIcon,
   CopyIcon,
   DownloadIcon,
@@ -65,6 +68,7 @@ import {
   FieldPulseIcon,
   GlobeIcon,
   NoteIcon,
+  PinIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
@@ -74,6 +78,7 @@ import {
   ZapIcon,
 } from "./Icons";
 import { PrismSelect } from "./PrismSelect";
+import { SkillEditorModal } from "./SkillEditorModal";
 
 interface EcosystemSettingsProps {
   activeTab: "mcp" | "skills";
@@ -106,13 +111,21 @@ interface EcosystemSettingsProps {
     },
   ) => void;
   onSaveSkill: (skill: PrismSkill) => void;
+  onSaveAndRunSkill?: (skill: PrismSkill) => void;
   onDeleteSkill: (skillId: string) => void;
   onToggleSkill: (skillId: string, enabled: boolean) => void;
+  onToggleSkillPin?: (skillId: string, pinned: boolean) => void;
+  onReorderSkills?: (orderedSkillIds: string[]) => void;
   onImportSkillMarkdown: (markdown: string) => void;
   onBackupSkillsToNote: () => void;
   onRestoreSkillsFromNote?: () => void;
   onExportSkillMarkdown?: (skillId: string) => void;
   onCopyText: (text: string) => void;
+  platform?: "mac" | "win" | "linux";
+  skillRibbonVisible?: boolean;
+  skillRibbonLayout?: SkillRibbonLayout;
+  onSetSkillRibbonVisible?: (visible: boolean) => void;
+  onSetSkillRibbonLayout?: (layout: SkillRibbonLayout) => void;
 }
 
 interface McpDraft {
@@ -142,20 +155,6 @@ interface McpDraft {
   command: string;
   argsText: string;
   envText: string;
-}
-
-interface SkillDraft {
-  id: string;
-  isNew: boolean;
-  name: string;
-  trigger: string;
-  description: string;
-  category: SkillCategory;
-  allowedToolsText: string;
-  disableTools: boolean;
-  instructions: string;
-  enabled: boolean;
-  source: "builtin" | "user";
 }
 
 const SKILL_FILTER_IDS: Array<"all" | SkillCategory> = [
@@ -256,13 +255,21 @@ export function EcosystemSettings({
   onClearCodeBridgeToken,
   onSaveBilingualConfig,
   onSaveSkill,
+  onSaveAndRunSkill,
   onDeleteSkill,
   onToggleSkill,
+  onToggleSkillPin,
+  onReorderSkills,
   onImportSkillMarkdown,
   onBackupSkillsToNote,
   onRestoreSkillsFromNote,
   onExportSkillMarkdown,
   onCopyText,
+  platform = "mac",
+  skillRibbonVisible = true,
+  skillRibbonLayout = "scroll",
+  onSetSkillRibbonVisible,
+  onSetSkillRibbonLayout,
 }: EcosystemSettingsProps): JSX.Element {
   const { t, locale } = useI18n();
   const [copiedSnippet, setCopiedSnippet] = useState(false);
@@ -291,13 +298,17 @@ export function EcosystemSettings({
   const [webAiCustomUrl, setWebAiCustomUrl] = useState<string | null>(null);
   const [webAiSavedHint, setWebAiSavedHint] = useState(false);
 
-  const [skillDraft, setSkillDraft] = useState<SkillDraft | null>(null);
+  const [skillEditorState, setSkillEditorState] = useState<{
+    open: boolean;
+    skill: PrismSkill | null;
+  }>({ open: false, skill: null });
+  const [draggingSkillId, setDraggingSkillId] = useState<string | null>(null);
+  const [dragOverSkillId, setDragOverSkillId] = useState<string | null>(null);
   const [skillCategoryFilter, setSkillCategoryFilter] = useState<"all" | SkillCategory>("all");
   const [skillSearchQuery, setSkillSearchQuery] = useState("");
   const [showImportBox, setShowImportBox] = useState(false);
   const [importMdText, setImportMdText] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const skillNameInputRef = useRef<HTMLInputElement>(null);
   const mcpNameInputRef = useRef<HTMLInputElement>(null);
   const importTextareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -315,18 +326,18 @@ export function EcosystemSettings({
   const effectiveWebAiCustomUrl = webAiCustomUrl ?? webAiHandoff.customUrl ?? "";
   const skills = state?.skills ?? [];
 
-  const anyModalOpen = Boolean(skillDraft || showImportBox || mcpDraft);
+  const anyModalOpen = Boolean(showImportBox || mcpDraft);
 
   useEffect(() => {
     setMcpDraft(null);
-    setSkillDraft(null);
+    setSkillEditorState({ open: false, skill: null });
     setShowImportBox(false);
   }, [activeTab]);
 
   useEffect(() => {
     if (navigationResetKey > 0) {
       setMcpDraft(null);
-      setSkillDraft(null);
+      setSkillEditorState({ open: false, skill: null });
       setShowImportBox(false);
       setSkillSearchQuery("");
       setSkillCategoryFilter("all");
@@ -339,20 +350,12 @@ export function EcosystemSettings({
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(".prism-select-menu")) return;
       event.preventDefault();
-      setSkillDraft(null);
       setShowImportBox(false);
       setMcpDraft(null);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [anyModalOpen]);
-
-  const activeSkillModalId = skillDraft?.id ?? null;
-  useEffect(() => {
-    if (activeSkillModalId) {
-      skillNameInputRef.current?.focus();
-    }
-  }, [activeSkillModalId]);
 
   const activeMcpModalId = mcpDraft?.id ?? null;
   useEffect(() => {
@@ -371,12 +374,22 @@ export function EcosystemSettings({
   const searchMatchedSkills = useMemo(() => {
     if (!normalizedSkillQuery) return skills;
     return skills.filter((s) => {
-      const haystack = [s.name, s.trigger, s.slug, s.description, ...(s.allowedTools ?? [])]
+      const display = getLocalizedSkillDisplay(s, locale);
+      const haystack = [
+        s.name,
+        display.name,
+        s.trigger,
+        s.slug,
+        s.description,
+        display.description,
+        s.autoTrigger ?? "",
+        ...(s.allowedTools ?? []),
+      ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(normalizedSkillQuery);
     });
-  }, [skills, normalizedSkillQuery]);
+  }, [skills, normalizedSkillQuery, locale]);
 
   const filteredSkills = useMemo(() => {
     if (skillCategoryFilter === "all") return searchMatchedSkills;
@@ -550,61 +563,38 @@ export function EcosystemSettings({
 
   const openNewSkillDraft = () => {
     setShowImportBox(false);
-    setSkillDraft({
-      id: `skill-${createUuid().slice(0, 8)}`,
-      isNew: true,
-      name: "",
-      trigger: "",
-      description: "",
-      category: "custom",
-      allowedToolsText: "",
-      disableTools: false,
-      instructions: "",
-      enabled: true,
-      source: "user",
-    });
+    setSkillEditorState({ open: true, skill: null });
   };
 
   const openEditSkillDraft = (skill: PrismSkill) => {
     setShowImportBox(false);
-    setSkillDraft({
-      id: skill.id,
-      isNew: false,
-      name: skill.name,
-      trigger: skill.trigger,
-      description: skill.description,
-      category: normalizeSkillCategory(skill.category, skill.source),
-      allowedToolsText: (skill.allowedTools ?? []).join(", "),
-      disableTools: Boolean(skill.disableTools),
-      instructions: skill.instructions,
-      enabled: skill.enabled,
-      source: skill.source,
-    });
+    setSkillEditorState({ open: true, skill });
   };
 
-  const handleSaveSkillForm = (e: Event) => {
-    e.preventDefault();
-    if (!skillDraft) return;
-    const slug = slugifySkillTrigger(skillDraft.trigger || skillDraft.name);
-    const allowedTools = skillDraft.allowedToolsText
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    onSaveSkill({
-      id: skillDraft.id,
-      name: skillDraft.name.trim() || "Custom Skill",
-      slug,
-      trigger: `/${slug}`,
-      description: skillDraft.description.trim() || "Custom research skill",
-      category: skillDraft.category,
-      instructions: skillDraft.instructions.trim() || "Follow user request carefully.",
-      allowedTools: !skillDraft.disableTools && allowedTools.length > 0 ? allowedTools : undefined,
-      ...(skillDraft.disableTools ? { disableTools: true } : {}),
-      enabled: skillDraft.enabled,
-      source: skillDraft.source,
-      updatedAt: Date.now(),
-    });
-    setSkillDraft(null);
+  const handleMoveSkillOrder = (skillId: string, delta: -1 | 1) => {
+    if (!onReorderSkills) return;
+    const ids = skills.map((s) => s.id);
+    const fromIdx = ids.indexOf(skillId);
+    const toIdx = fromIdx + delta;
+    if (fromIdx < 0 || toIdx < 0 || toIdx >= ids.length) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved!);
+    onReorderSkills(next);
+  };
+
+  const handleDropReorderSkill = (sourceId: string, targetId: string) => {
+    setDraggingSkillId(null);
+    setDragOverSkillId(null);
+    if (!onReorderSkills || !sourceId || !targetId || sourceId === targetId) return;
+    const ids = skills.map((s) => s.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved!);
+    onReorderSkills(next);
   };
 
   if (activeTab === "mcp") {
@@ -2462,16 +2452,12 @@ export function EcosystemSettings({
     );
   }
 
-  // Skills Management Tab (FR-8.5)
+  // Skills Management Tab (FR-8.5 & Epic 47)
   const isFiltered = skillCategoryFilter !== "all" || normalizedSkillQuery.length > 0;
   const skillsCountText = isFiltered
     ? `${filteredSkills.length} / ${skills.length}`
     : String(filteredSkills.length);
-
-  const draftPreviewTrigger =
-    skillDraft && (skillDraft.trigger.trim() || skillDraft.name.trim())
-      ? `/${slugifySkillTrigger(skillDraft.trigger || skillDraft.name)}`
-      : null;
+  const pinnedCount = getPinnedRibbonSkills(skills).length;
 
   return (
     <section class="prism-settings-pane">
@@ -2503,7 +2489,7 @@ export function EcosystemSettings({
               type="button"
               class="prism-btn-secondary prism-btn-compact"
               onClick={() => {
-                setSkillDraft(null);
+                setSkillEditorState({ open: false, skill: null });
                 setShowImportBox(true);
               }}
             >
@@ -2538,6 +2524,59 @@ export function EcosystemSettings({
               <span>{t("skills.newSkillBtn")}</span>
             </button>
           </div>
+        </div>
+
+        {/* Quick Skill Ribbon Settings Card (FR-47.1) */}
+        <div class="prism-appearance-card prism-skill-ribbon-settings-card" data-setting-id="skills-ribbon">
+          <div class="prism-index-status-head">
+            <div class="prism-index-model-meta">
+              <div class="prism-skill-ribbon-settings-title-row">
+                <span class="prism-appearance-label">{t("skills.ribbonCardTitle")}</span>
+                <span class="prism-cap-pill is-on">
+                  {t("skills.ribbonPinnedCount", { count: pinnedCount })}
+                </span>
+              </div>
+              <span class="prism-field-hint">{t("skills.ribbonCardDesc")}</span>
+            </div>
+            {onSetSkillRibbonVisible && (
+              <label class="prism-toggle-inline">
+                <span class="prism-toggle-switch is-sm">
+                  <input
+                    type="checkbox"
+                    checked={skillRibbonVisible}
+                    onChange={(e) =>
+                      onSetSkillRibbonVisible((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span class="prism-toggle-track" aria-hidden="true" />
+                </span>
+                <span>{t("skills.ribbonShowLabel")}</span>
+              </label>
+            )}
+          </div>
+          {onSetSkillRibbonLayout && (
+            <div class="prism-skill-ribbon-layout-row">
+              <span class="prism-field-label">{t("skills.ribbonLayoutLabel")}</span>
+              <div class="prism-skill-ribbon-layout-pills" role="group" aria-label={t("skills.ribbonLayoutLabel")}>
+                <button
+                  type="button"
+                  class={`prism-chip-btn ${skillRibbonLayout === "scroll" ? "is-active" : ""}`}
+                  aria-pressed={skillRibbonLayout === "scroll"}
+                  onClick={() => onSetSkillRibbonLayout("scroll")}
+                >
+                  {t("skills.ribbonLayoutScroll")}
+                </button>
+                <button
+                  type="button"
+                  class={`prism-chip-btn ${skillRibbonLayout === "wrap" ? "is-active" : ""}`}
+                  aria-pressed={skillRibbonLayout === "wrap"}
+                  onClick={() => onSetSkillRibbonLayout("wrap")}
+                >
+                  {t("skills.ribbonLayoutWrap")}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {skillBackupNotice && (
@@ -2627,15 +2666,45 @@ export function EcosystemSettings({
           </div>
         ) : (
           <div class="prism-skill-list">
-            {filteredSkills.map((skill) => {
-              const isEditing = skillDraft?.id === skill.id;
+            {filteredSkills.map((skill, idx) => {
+              const isEditing = skillEditorState.open && skillEditorState.skill?.id === skill.id;
+              const accent = resolveSkillAccentColor(skill);
+              const display = getLocalizedSkillDisplay(skill, locale);
+              const canReorder = Boolean(onReorderSkills && !isFiltered);
               return (
                 <div
                   key={skill.id}
                   data-setting-id={`skill-${skill.id}`}
+                  draggable={canReorder}
+                  style={{ "--prism-skill-accent": accent } as Record<string, string>}
                   class={`prism-skill-card ${skill.enabled ? "" : "is-disabled"} ${
-                    isEditing ? "is-editing" : ""
-                  }`}
+                    skill.pinnedToRibbon ? "is-pinned-card" : ""
+                  } ${isEditing ? "is-editing" : ""} ${
+                    draggingSkillId === skill.id ? "is-dragging" : ""
+                  } ${dragOverSkillId === skill.id ? "is-drag-over" : ""}`}
+                  onDragStart={(e) => {
+                    if (!canReorder) return;
+                    setDraggingSkillId(skill.id);
+                    e.dataTransfer?.setData("text/plain", skill.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!canReorder || !draggingSkillId || draggingSkillId === skill.id) return;
+                    e.preventDefault();
+                    setDragOverSkillId(skill.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverSkillId === skill.id) setDragOverSkillId(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!canReorder) return;
+                    e.preventDefault();
+                    const srcId = draggingSkillId || e.dataTransfer?.getData("text/plain") || "";
+                    handleDropReorderSkill(srcId, skill.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingSkillId(null);
+                    setDragOverSkillId(null);
+                  }}
                   onDblClick={(e) => {
                     const target = e.target as HTMLElement | null;
                     if (target?.closest("button, input, label, a")) return;
@@ -2644,14 +2713,62 @@ export function EcosystemSettings({
                 >
                   <div class="prism-skill-card-head">
                     <div class="prism-skill-title-group">
-                      <span class="prism-skill-icon" aria-hidden="true">
+                      <span
+                        class="prism-skill-icon"
+                        style={{ color: accent, borderColor: accent }}
+                        aria-hidden="true"
+                      >
                         <SparklesIcon size={13} />
                       </span>
-                      <span class="prism-skill-title">{skill.name}</span>
+                      <span class="prism-skill-title">{display.name}</span>
                       <code class="prism-skill-trig-code">{skill.trigger}</code>
                     </div>
 
                     <div class="prism-skill-actions">
+                      {canReorder && (
+                        <>
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            disabled={idx === 0}
+                            title={t("skills.moveUpTooltip")}
+                            aria-label={t("skills.moveUpTooltip")}
+                            onClick={() => handleMoveSkillOrder(skill.id, -1)}
+                          >
+                            <ChevronUpIcon size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            class="prism-btn-mini"
+                            disabled={idx === filteredSkills.length - 1}
+                            title={t("skills.moveDownTooltip")}
+                            aria-label={t("skills.moveDownTooltip")}
+                            onClick={() => handleMoveSkillOrder(skill.id, 1)}
+                          >
+                            <ChevronDownIcon size={11} />
+                          </button>
+                        </>
+                      )}
+                      {onToggleSkillPin && (
+                        <button
+                          type="button"
+                          class={`prism-btn-mini prism-skill-pin-btn ${skill.pinnedToRibbon ? "is-pinned" : ""}`}
+                          title={
+                            skill.pinnedToRibbon
+                              ? t("skills.unpinTooltip")
+                              : t("skills.pinTooltip")
+                          }
+                          aria-label={
+                            skill.pinnedToRibbon
+                              ? t("skills.unpinTooltip")
+                              : t("skills.pinTooltip")
+                          }
+                          aria-pressed={Boolean(skill.pinnedToRibbon)}
+                          onClick={() => onToggleSkillPin(skill.id, !skill.pinnedToRibbon)}
+                        >
+                          <PinIcon size={11} filled={Boolean(skill.pinnedToRibbon)} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         class="prism-btn-mini prism-btn-inline-icon prism-skill-edit-btn"
@@ -2686,7 +2803,7 @@ export function EcosystemSettings({
                         <span class="prism-toggle-switch is-sm">
                           <input
                             type="checkbox"
-                            aria-label={`${skill.name} — ${t("skills.toggleTooltip")}`}
+                            aria-label={`${display.name} — ${t("skills.toggleTooltip")}`}
                             checked={skill.enabled}
                             onChange={(e) =>
                               onToggleSkill(skill.id, (e.currentTarget as HTMLInputElement).checked)
@@ -2698,7 +2815,7 @@ export function EcosystemSettings({
                     </div>
                   </div>
 
-                  {skill.description && <p class="prism-skill-desc">{skill.description}</p>}
+                  {display.description && <p class="prism-skill-desc">{display.description}</p>}
 
                   <div class="prism-skill-meta">
                     <span class="prism-skill-pill">
@@ -2712,6 +2829,36 @@ export function EcosystemSettings({
                     >
                       {skill.source === "builtin" ? t("common.builtin") : t("common.custom")}
                     </span>
+                    {skill.pinnedToRibbon && (
+                      <span class="prism-skill-pill is-pinned">
+                        {t("skills.pinnedBadge")}
+                      </span>
+                    )}
+                    {typeof skill.position === "number" && (
+                      <span class="prism-skill-pill">
+                        {t("skills.positionBadge", { pos: skill.position })}
+                      </span>
+                    )}
+                    {skill.isolated && (
+                      <span class="prism-skill-pill is-isolated">
+                        {t("skills.isolatedBadge")}
+                      </span>
+                    )}
+                    {skill.autoTrigger && (
+                      <span class="prism-skill-pill is-autotrigger" title={skill.autoTrigger}>
+                        {t("skills.autoTriggerBadge")}
+                      </span>
+                    )}
+                    {skill.outputMode === "note_insert" && (
+                      <span class="prism-skill-pill is-output">
+                        {t("skills.outputNoteInsertBadge")}
+                      </span>
+                    )}
+                    {skill.outputMode === "note_replace" && (
+                      <span class="prism-skill-pill is-output">
+                        {t("skills.outputNoteReplaceBadge")}
+                      </span>
+                    )}
                     {skill.disableTools ? (
                       <span class="prism-skill-pill is-notools">{t("skills.noToolsBadge")}</span>
                     ) : (
@@ -2807,199 +2954,24 @@ export function EcosystemSettings({
         </div>
       )}
 
-      {skillDraft && (
-        <div
-          class="prism-settings-modal-backdrop"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setSkillDraft(null);
+      {skillEditorState.open && (
+        <SkillEditorModal
+          skill={skillEditorState.skill}
+          platform={platform}
+          onClose={() => setSkillEditorState({ open: false, skill: null })}
+          onSave={(saved) => {
+            onSaveSkill(saved);
+            setSkillEditorState({ open: false, skill: null });
           }}
-        >
-          <div
-            class="prism-settings-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="prism-skill-editor-title"
-          >
-            <div class="prism-settings-modal-head">
-              <div class="prism-settings-modal-head-main">
-                <span class="prism-settings-modal-icon" aria-hidden="true">
-                  <SparklesIcon size={14} />
-                </span>
-                <h2 id="prism-skill-editor-title" class="prism-settings-modal-title">
-                  {skillDraft.isNew ? t("skills.newModalTitle") : t("skills.editModalTitle")}
-                </h2>
-                {draftPreviewTrigger && (
-                  <code class="prism-skill-trig-code">{draftPreviewTrigger}</code>
-                )}
-                <span
-                  class={`prism-skill-pill ${skillDraft.source === "user" ? "is-custom" : ""}`}
-                >
-                  {skillDraft.source === "builtin" ? t("common.builtin") : t("common.custom")}
-                </span>
-              </div>
-              <button
-                type="button"
-                class="prism-settings-modal-close"
-                aria-label={t("common.close")}
-                onClick={() => setSkillDraft(null)}
-              >
-                <CloseIcon size={15} />
-              </button>
-            </div>
-
-            <form class="prism-settings-modal-form" onSubmit={handleSaveSkillForm}>
-              <div class="prism-settings-modal-body">
-                <div class="prism-eco-grid">
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("skills.skillName")}</span>
-                    <input
-                      ref={skillNameInputRef}
-                      type="text"
-                      class="prism-input"
-                      required
-                      placeholder={t("skills.skillNamePh")}
-                      value={skillDraft.name}
-                      onInput={(e) =>
-                        setSkillDraft({
-                          ...skillDraft,
-                          name: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("skills.slashTrigger")}</span>
-                    <input
-                      type="text"
-                      class="prism-input prism-input-mono"
-                      placeholder="/review-matrix"
-                      value={skillDraft.trigger}
-                      onInput={(e) =>
-                        setSkillDraft({
-                          ...skillDraft,
-                          trigger: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-
-                <label class="prism-field">
-                  <span class="prism-field-label">{t("skills.description")}</span>
-                  <input
-                    type="text"
-                    class="prism-input"
-                    placeholder={t("skills.descriptionPh")}
-                    value={skillDraft.description}
-                    onInput={(e) =>
-                      setSkillDraft({
-                        ...skillDraft,
-                        description: (e.currentTarget as HTMLInputElement).value,
-                      })
-                    }
-                  />
-                </label>
-
-                <div class="prism-eco-grid">
-                  <div class="prism-field">
-                    <span class="prism-field-label">{t("skills.category")}</span>
-                    <PrismSelect
-                      value={skillDraft.category}
-                      ariaLabel={t("skills.category")}
-                      options={(Object.keys(SKILL_CATEGORY_LABELS) as SkillCategory[]).map(
-                        (cat) => ({
-                          value: cat,
-                          label: getSkillCategoryLabel(cat, locale),
-                        }),
-                      )}
-                      onChange={(val) =>
-                        setSkillDraft({
-                          ...skillDraft,
-                          category: val as SkillCategory,
-                        })
-                      }
-                    />
-                  </div>
-                  <label class="prism-field">
-                    <span class="prism-field-label">{t("skills.recTools")}</span>
-                    <input
-                      type="text"
-                      class="prism-input prism-input-mono"
-                      disabled={skillDraft.disableTools}
-                      placeholder={
-                        skillDraft.disableTools
-                          ? t("skills.recToolsDisabledPh")
-                          : "read_paper_pages, semantic_search_library, create_note"
-                      }
-                      value={skillDraft.allowedToolsText}
-                      onInput={(e) =>
-                        setSkillDraft({
-                          ...skillDraft,
-                          allowedToolsText: (e.currentTarget as HTMLInputElement).value,
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-
-                <div class="prism-modal-option-row">
-                  <label class="prism-toggle-inline">
-                    <span class="prism-toggle-switch is-sm">
-                      <input
-                        type="checkbox"
-                        checked={skillDraft.disableTools}
-                        onChange={(e) =>
-                          setSkillDraft({
-                            ...skillDraft,
-                            disableTools: (e.currentTarget as HTMLInputElement).checked,
-                          })
-                        }
-                      />
-                      <span class="prism-toggle-track" aria-hidden="true" />
-                    </span>
-                    <span>{t("skills.noToolsToggle")}</span>
-                  </label>
-                </div>
-
-                <label class="prism-field">
-                  <div class="prism-field-label-row">
-                    <span class="prism-field-label">{t("skills.instructionsLabel")}</span>
-                    <span class="prism-field-hint">{t("skills.instructionsHint")}</span>
-                  </div>
-                  <textarea
-                    class="prism-input prism-input-area prism-input-mono prism-skill-instructions-area"
-                    rows={10}
-                    required
-                    placeholder={t("skills.instructionsPh")}
-                    value={skillDraft.instructions}
-                    onInput={(e) =>
-                      setSkillDraft({
-                        ...skillDraft,
-                        instructions: (e.currentTarget as HTMLTextAreaElement).value,
-                      })
-                    }
-                  />
-                </label>
-              </div>
-
-              <div class="prism-settings-modal-foot">
-                <span class="prism-settings-modal-foot-hint">{t("skills.escHint")}</span>
-                <div class="prism-settings-modal-foot-actions">
-                  <button
-                    type="button"
-                    class="prism-btn-secondary"
-                    onClick={() => setSkillDraft(null)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button type="submit" class="prism-btn-primary">
-                    {t("skills.saveSkillBtn")}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
+          onSaveAndRun={
+            onSaveAndRunSkill
+              ? (saved) => {
+                  onSaveAndRunSkill(saved);
+                  setSkillEditorState({ open: false, skill: null });
+                }
+              : undefined
+          }
+        />
       )}
     </section>
   );

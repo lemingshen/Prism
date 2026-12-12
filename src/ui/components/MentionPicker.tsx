@@ -5,7 +5,16 @@ import { filterMentionCandidatesByTab, type MentionFilterTab } from "../../core/
 import type { MentionCandidate, MentionKind } from "../../core/types";
 import { formatTokenCount } from "../../core/uiHelpers";
 import { useI18n } from "../i18nContext";
-import { BookIcon, FileTextIcon, FolderIcon, GlobeIcon, NoteIcon, SearchIcon, TagIcon } from "./Icons";
+import {
+  BookIcon,
+  ClipboardIcon,
+  FileTextIcon,
+  FolderIcon,
+  GlobeIcon,
+  NoteIcon,
+  SearchIcon,
+  TagIcon,
+} from "./Icons";
 
 export type { MentionFilterTab };
 
@@ -60,10 +69,13 @@ const KIND_BADGE_KEYS: Record<MentionKind, I18nKey> = {
   note: "picker.kindNote",
   collection: "picker.kindCollection",
   tag: "picker.kindTag",
+  clipboard: "picker.kindClipboard",
 };
 
 function MentionKindIcon({ kind }: { kind: MentionKind }): JSX.Element {
   switch (kind) {
+    case "clipboard":
+      return <ClipboardIcon size={13} />;
     case "item":
       return <BookIcon size={13} />;
     case "collection":
@@ -119,6 +131,7 @@ export function MentionPicker({
       note: 0,
       collection: 0,
       tag: 0,
+      clipboard: 0,
     };
     for (const c of candidates) {
       if (c.kind === "item" || c.kind === "pdf" || c.kind === "snapshot") {

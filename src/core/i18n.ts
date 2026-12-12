@@ -12,9 +12,11 @@ import { JA_JP } from "./locales/jaJP";
 import { KO_KR } from "./locales/koKR";
 import { ZH_CN } from "./locales/zhCN";
 import { ZH_HK } from "./locales/zhHK";
+import { BUILTIN_RESEARCH_SKILLS } from "./skills";
 import type {
   FreeSearchEngineId,
   NativeServerToolKind,
+  PrismSkill,
   ReasoningEffort,
   ResponseLanguagePreset,
   SkillCategory,
@@ -297,6 +299,50 @@ export function getSkillCategoryLabel(
   locale: ResolvedUiLocale,
 ): string {
   return t(locale, `skills.cat.${category}` as I18nKey);
+}
+
+const LOCALIZED_BUILTIN_SKILL_SLUGS = new Set<string>([
+  "summarize",
+  "translate",
+  "controlled-tag",
+  "related-work-draft",
+  "experiment-details",
+  "ask-clipboard",
+  "journal-venue",
+  "analyze-annotations",
+]);
+
+const CANONICAL_BUILTIN_BY_SLUG = new Map(
+  BUILTIN_RESEARCH_SKILLS.map((s) => [s.slug, { name: s.name, description: s.description }]),
+);
+
+/**
+ * Returns the localized display name & description for built-in skills across
+ * all 6 UI locales (`FR-47.4`), comparing name and description independently against
+ * canonical defaults so changing a built-in skill's color, pin, position, or autoTrigger
+ * never reverts its localized title back to English.
+ */
+export function getLocalizedSkillDisplay(
+  skill: Pick<PrismSkill, "slug" | "name" | "description" | "source" | "updatedAt">,
+  locale: ResolvedUiLocale,
+): { name: string; description: string } {
+  if (skill.source === "builtin" && LOCALIZED_BUILTIN_SKILL_SLUGS.has(skill.slug)) {
+    const canonical = CANONICAL_BUILTIN_BY_SLUG.get(skill.slug);
+    const useLocalizedName =
+      skill.updatedAt === 1 || (canonical !== undefined && skill.name === canonical.name);
+    const useLocalizedDesc =
+      skill.updatedAt === 1 ||
+      (canonical !== undefined && skill.description === canonical.description);
+    return {
+      name: useLocalizedName
+        ? t(locale, `skills.builtin.${skill.slug}.name` as I18nKey)
+        : skill.name,
+      description: useLocalizedDesc
+        ? t(locale, `skills.builtin.${skill.slug}.desc` as I18nKey)
+        : skill.description,
+    };
+  }
+  return { name: skill.name, description: skill.description };
 }
 
 export function getFreeEngineDescription(

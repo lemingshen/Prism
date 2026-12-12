@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-12
+
+### Added
+- **Programmable Skills 2.0 — Quick Skill Ribbon, Safe Zero-`eval` Templates & Auto-Triggers (Epic 47):**
+  - Added a collapsible **Quick Skill Ribbon** directly above the chat composer (`Scrollable single-row` / `Wrapped multi-row` layouts, color-coded chips, drag/arrow `position` ordering in **Settings → Skills**, click to run, `Shift+Click` to attach, right-click / `Alt+Click` / hover edit for the centered inline **Skill Editor** modal with `⌘S` Save & `⌘R` Save & Run).
+  - Added portable `SKILL.md` frontmatter (`color`, `position`, `pinnedToRibbon`, `isolated`, `autoTrigger`, `outputMode`, `fallbackContext`, `fallbackAllowClipboard`) and **11 declarative `{{...}}` context variables** with **zero `eval()`** and fail-closed Privacy Guardrails.
+  - Added ReDoS-safe keyword and `/regex/i` **`autoTrigger`** rules with 1-click-dismissible pills, plus **31 built-in skills** including `/controlled-tag`, `/related-work-draft`, `/experiment-details`, `/ask-clipboard`, `/journal-venue`, and `/analyze-annotations`.
+- **Controlled-Vocabulary Tag Taxonomy (`/controlled-tag`) & Library Tag Hygiene (Epic 48):**
+  - Added structured tag facets (`domain/`, `method/`, `dataset/`, `modality/`, `status/`), synonym aliases, `Single-select` / `Multi-select` limits, `Strict Mode`, **1-click Zero-LLM Library Tag Harvesting**, and JSON/YAML/Markdown import/export under **Settings → General → Tag Taxonomy & Hygiene**.
+  - Added **`/controlled-tag`** & **`Prism Actions ▸ Controlled Auto-Tag`** (1–50 items, pure-TS validation with Canonical / Mapped / New Candidate pills, evidence rationales, fail-closed Privacy Guardrails, atomic Undo) and the **Tag Hygiene & Synonym Consolidation** scanner (offline variants + optional Fast-LLM/Embedding semantic merge + orphan pruning with atomic Undo).
+- **Native OS Clipboard (`@clipboard`), Selected PDF Annotations Bridge & Smart Context Fallback (Epic 49):**
+  - Added **`@clipboard`** mention, composer `+` → **`Attach OS Clipboard`**, and **`⌘K` → Attach OS Clipboard** for secret-scrubbed OS clipboard text (`redactSecrets()`) and PNG/JPEG images.
+  - Added contextual **`N Selected Annotation(s) · Attach`** pill above the composer and Reader right-click **`Ask Prism about selected annotation(s)`** with color swatches and clickable **`[p. N]`** Zotero Reader jumps.
+  - Added deterministic **Smart Context Fallback** (*Note Selection → PDF Selection → Selected PDF Annotations → Last Assistant Reply → optional OS Clipboard*) with explicit provenance pills (`From PDF Selection`, `From Note Selection`, `From Selected Annotations`, `From Last Reply`, `From Clipboard`).
+- **Sampling Controls, Isolated Single-Turn Mode, Smart RAG Reference Filtering & Live Diagnostics Report (Epic 50):**
+  - Added optional per-profile **`Temperature` (`0.0–2.0`)**, **`Top-P` (`0.0–1.0`)**, and **`Max output tokens`** under **Settings → API Providers → Advanced** (with saved-card summary pills & Settings Backup round-trip), plus a composer **Sliders** tuning popover with per-turn **Response Style** presets (*Default*, *Precise `0.1`*, *Balanced `0.7`*, *Creative `1.0`*) and provider-aware Reasoning Effort safety guards + transparent `unsupported_sampling` auto-retry.
+  - Added opt-in **`Single-turn (Ask without history)`** toggle in the composer tuning popover (with a dismissible **`Single-turn`** pill, zero prior-turn history/sandbox bleed, **`Isolated`** turn badge, and preservation across Queue, Edit & Regenerate).
+  - Added **`Exclude References section from automatic text RAG`** *(default: on)* in **Settings → General** with structural multilingual References/Bibliography boundary detection (preserving post-References **Appendices** and full explicit access for `read_paper_pages`, `view_paper_pages`, explicit citation queries, and Citation Graph).
+  - Added 1-click **`View / Copy Diagnostics Report`** in **`⌘K`** and **Settings → Feedback** exporting a **100% secret-redacted** Markdown snapshot of versions, provider capabilities, routing, file cache hits, Better Notes / Note Editor status, Semantic Index, MCP statuses, and Privacy Guardrail counts.
+- **Persistent Provider Files API Cache & Aifadian Support:**
+  - Added device-local SHA-256 remote file caching (`<ZoteroProfile>/prism-cache/provider-files.v1.json`) with in-flight deduplication and shared chat/sandbox reuse so identical PDFs and data files are never re-uploaded across multi-hour sessions, window closes, or Zotero restarts.
+  - Added **Aifadian (爱发电)** sponsor link and QR code alongside Buy Me a Coffee across `README.md` and all 5 documentation locales.
+
+### Fixed & Changed
+- **Broad Selectable Reasoning Effort & Empty-Reply Recovery:** Enabled selectable `reasoningEffort` across DeepSeek (`reasoning_effort` + `thinking`), OpenRouter, Qwen, Grok, Kimi, GLM, MiniMax, Mistral, Doubao, OpenAI, Anthropic, and Gemini with self-healing retry, and added two-tier `ensureVisibleFinalResponse` recovery so reasoning models never exit with a silent empty assistant bubble after tool calls.
+- **Accurate Single-Turn Auto-Compact Accounting & Send-Time-Only Trigger:** Switched Auto-Compact and `ContextBar` to single-turn `usage.contextTokens` (eliminating premature ~20k compaction on multi-step tool runs) and moved Auto-Compact strictly into the user-send pre-flight path so it never fires mid-reasoning or while idle.
+- **6-Locale UI & 5-Locale Docs Sync:** Updated all 6 UI locales, `README.md`, `HomeShowcase.tsx`, and all 5 Rspress documentation locales (including new Quick Skill Ribbon & Tag Taxonomy screenshots).
+
 ## [2.2.1] - 2026-12-07
 
 ### Added

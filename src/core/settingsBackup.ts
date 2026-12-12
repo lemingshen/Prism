@@ -13,6 +13,11 @@ import { sanitizeLibraryActionsConfig } from "./libraryActions";
 import { sanitizePinnedModels } from "./pinnedModels";
 import { sanitizeResearchPersonaConfig } from "./persona";
 import { sanitizePrivacyGuardConfig } from "./privacyGuard";
+import {
+  sanitizeMaxOutputTokens,
+  sanitizeTemperature,
+  sanitizeTopP,
+} from "./sampling";
 import { stripUrlSecrets } from "./redact";
 import {
   clampAutoCompactThresholdPct,
@@ -27,8 +32,15 @@ import {
   sanitizeModelContextWindows,
 } from "./providers/catalog";
 import { encodeTaskRouteValue, parseTaskRouteValue } from "./providers/routing";
+import {
+  normalizeSkillColor,
+  normalizeSkillOutputMode,
+  normalizeSkillPosition,
+  validateAutoTriggerRule,
+} from "./skills";
 import { clampMonthlySpendAlertUsd } from "./spendTracker";
 import { sanitizeStarterPrompts } from "./starterPrompts";
+import { sanitizeTagTaxonomyConfig } from "./tagTaxonomy";
 import { sanitizeWebAiHandoffConfig } from "./webAiHandoff";
 import type {
   AgentApprovalPolicyConfig,
@@ -45,8 +57,10 @@ import type {
   ResearchPersonaConfig,
   SendWhileStreamingMode,
   SettingsBackupImportPreview,
+  SkillRibbonLayout,
   StarterPromptItem,
   StorageMode,
+  TagTaxonomyConfig,
   TaskRole,
   TaskRoutingConfig,
   WebAiHandoffConfig,
@@ -174,6 +188,13 @@ export function sanitizeProviderForBackup(raw: unknown): ProviderProfile | null 
       typeof obj.maxContextTokens === "number" && obj.maxContextTokens >= 2048
         ? Math.round(obj.maxContextTokens)
         : undefined,
+    ...(sanitizeTemperature(obj.temperature) !== undefined
+      ? { temperature: sanitizeTemperature(obj.temperature) }
+      : {}),
+    ...(sanitizeTopP(obj.topP) !== undefined ? { topP: sanitizeTopP(obj.topP) } : {}),
+    ...(sanitizeMaxOutputTokens(obj.maxOutputTokens) !== undefined
+      ? { maxOutputTokens: sanitizeMaxOutputTokens(obj.maxOutputTokens) }
+      : {}),
     customHeaders: stripSecretHeaders(obj.customHeaders as Record<string, string> | undefined),
     reasoningEffortsOverride,
     capabilitiesOverride,
@@ -242,6 +263,16 @@ function sanitizeSkillForBackup(raw: unknown): PrismSkill | null {
   const instructions = typeof obj.instructions === "string" ? obj.instructions.trim() : "";
   if (!id || !name || !slug || !trigger || !instructions) return null;
 
+  const color = normalizeSkillColor(obj.color);
+  const position = normalizeSkillPosition(obj.position);
+  const outputMode = normalizeSkillOutputMode(obj.outputMode);
+  const validatedTrigger =
+    typeof obj.autoTrigger === "string" ? validateAutoTriggerRule(obj.autoTrigger) : null;
+  const autoTrigger =
+    validatedTrigger && validatedTrigger.valid && validatedTrigger.kind !== "none"
+      ? validatedTrigger.normalized
+      : undefined;
+
   return {
     id,
     name,
@@ -253,7 +284,13 @@ function sanitizeSkillForBackup(raw: unknown): PrismSkill | null {
     allowedTools: Array.isArray(obj.allowedTools)
       ? obj.allowedTools.filter((t): t is string => typeof t === "string" && Boolean(t.trim()))
       : undefined,
-    disableTools: Boolean(obj.disableTools),
+    ...(obj.disableTools ? { disableTools: true } : {}),
+    ...(color ? { color } : {}),
+    ...(typeof position === "number" ? { position } : {}),
+    ...(obj.pinnedToRibbon === true ? { pinnedToRibbon: true } : {}),
+    ...(obj.isolated === true ? { isolated: true } : {}),
+    ...(autoTrigger ? { autoTrigger } : {}),
+    ...(outputMode && outputMode !== "chat" ? { outputMode } : {}),
     enabled: obj.enabled !== false,
     source: obj.source === "builtin" ? "builtin" : "user",
     updatedAt: typeof obj.updatedAt === "number" ? obj.updatedAt : Date.now(),
@@ -280,11 +317,14 @@ export interface PrismSettingsBackup {
     showCostEstimates: boolean;
     autoCompactEnabled: boolean;
     autoCompactThresholdPct?: number;
+    skillRibbonVisible?: boolean;
+    skillRibbonLayout?: SkillRibbonLayout;
     enableItemPaneBrief?: boolean;
     autoGenerateBriefOnSelect?: boolean;
     sendWhileStreamingMode?: SendWhileStreamingMode;
     enableProviderNativeTools: boolean;
     enablePromptCaching: boolean;
+    excludeReferencesFromRag?: boolean;
     autoTaskRouting?: boolean;
     uiLocale: UiLocalePreference;
     monthlySpendAlertUsd?: number;
@@ -294,6 +334,7 @@ export interface PrismSettingsBackup {
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
   libraryActions?: LibraryContextActionsConfig;
+  tagTaxonomy?: TagTaxonomyConfig;
   privacyGuard?: PrivacyGuardConfig;
   agentApprovalPolicy?: AgentApprovalPolicyConfig;
   ecosystem: {
@@ -316,6 +357,7 @@ export interface BuildSettingsBackupInput {
   researchPersona: ResearchPersonaConfig;
   starterPrompts: StarterPromptItem[];
   libraryActions?: LibraryContextActionsConfig;
+  tagTaxonomy?: TagTaxonomyConfig;
   privacyGuard?: PrivacyGuardConfig;
   agentApprovalPolicy?: AgentApprovalPolicyConfig;
   inboundMcpMode: InboundMcpMode;
@@ -395,6 +437,8 @@ export function buildSecretFreeSettingsBackup(
       autoCompactThresholdPct: clampAutoCompactThresholdPct(
         input.preferences.autoCompactThresholdPct,
       ),
+      skillRibbonVisible: input.preferences.skillRibbonVisible !== false,
+      skillRibbonLayout: input.preferences.skillRibbonLayout === "wrap" ? "wrap" : "scroll",
       enableItemPaneBrief: input.preferences.enableItemPaneBrief !== false,
       autoGenerateBriefOnSelect: input.preferences.autoGenerateBriefOnSelect === true,
       sendWhileStreamingMode: sanitizeSendWhileStreamingMode(
@@ -402,6 +446,7 @@ export function buildSecretFreeSettingsBackup(
       ),
       enableProviderNativeTools: input.preferences.enableProviderNativeTools !== false,
       enablePromptCaching: input.preferences.enablePromptCaching !== false,
+      excludeReferencesFromRag: input.preferences.excludeReferencesFromRag !== false,
       autoTaskRouting: input.preferences.autoTaskRouting !== false,
       uiLocale: sanitizeUiLocalePreference(input.preferences.uiLocale),
       monthlySpendAlertUsd: clampMonthlySpendAlertUsd(input.preferences.monthlySpendAlertUsd),
@@ -412,6 +457,9 @@ export function buildSecretFreeSettingsBackup(
     starterPrompts: sanitizeStarterPrompts(input.starterPrompts),
     libraryActions: input.libraryActions
       ? sanitizeLibraryActionsConfig(input.libraryActions)
+      : undefined,
+    tagTaxonomy: input.tagTaxonomy
+      ? sanitizeTagTaxonomyConfig(input.tagTaxonomy)
       : undefined,
     privacyGuard: input.privacyGuard
       ? sanitizePrivacyGuardConfig(input.privacyGuard)
@@ -550,11 +598,14 @@ export function parseSettingsBackup(
         showCostEstimates: rawPrefs.showCostEstimates !== false,
         autoCompactEnabled: rawPrefs.autoCompactEnabled !== false,
         autoCompactThresholdPct: clampAutoCompactThresholdPct(rawPrefs.autoCompactThresholdPct),
+        skillRibbonVisible: rawPrefs.skillRibbonVisible !== false,
+        skillRibbonLayout: rawPrefs.skillRibbonLayout === "wrap" ? "wrap" : "scroll",
         enableItemPaneBrief: rawPrefs.enableItemPaneBrief !== false,
         autoGenerateBriefOnSelect: rawPrefs.autoGenerateBriefOnSelect === true,
         sendWhileStreamingMode: sanitizeSendWhileStreamingMode(rawPrefs.sendWhileStreamingMode),
         enableProviderNativeTools: rawPrefs.enableProviderNativeTools !== false,
         enablePromptCaching: rawPrefs.enablePromptCaching !== false,
+        excludeReferencesFromRag: rawPrefs.excludeReferencesFromRag !== false,
         autoTaskRouting: rawPrefs.autoTaskRouting !== false,
         uiLocale: sanitizeUiLocalePreference(rawPrefs.uiLocale),
         monthlySpendAlertUsd: clampMonthlySpendAlertUsd(rawPrefs.monthlySpendAlertUsd),
@@ -566,6 +617,10 @@ export function parseSettingsBackup(
       libraryActions:
         obj.libraryActions && typeof obj.libraryActions === "object"
           ? sanitizeLibraryActionsConfig(obj.libraryActions)
+          : undefined,
+      tagTaxonomy:
+        obj.tagTaxonomy && typeof obj.tagTaxonomy === "object"
+          ? sanitizeTagTaxonomyConfig(obj.tagTaxonomy)
           : undefined,
       privacyGuard:
         obj.privacyGuard && typeof obj.privacyGuard === "object"

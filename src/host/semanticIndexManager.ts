@@ -48,7 +48,7 @@ import {
   PRISM_WORKSPACE_TAG,
 } from "./chatStore";
 import { logger } from "./logger";
-import { extractPaperBundle } from "./pdfTextIndex";
+import { extractPaperBundle, filterReferencesFromPages } from "./pdfTextIndex";
 import {
   getPrivacyGuardConfig,
   isZoteroItemBlockedForCloudProvider,
@@ -978,7 +978,11 @@ class SemanticIndexManager {
   ): Promise<void> {
     const meta = getPaperMetadataSnapshot(paper);
     const bundle = await extractPaperBundle(win, paper);
-    const candidates = await computeWorkerClient.chunkPdfPages(bundle.pages);
+    const excludeRefs = Boolean(getPref<boolean>("excludeReferencesFromRag", true));
+    const pagesForRag = excludeRefs
+      ? filterReferencesFromPages(bundle.pages, { enabled: true }).pages
+      : bundle.pages;
+    const candidates = await computeWorkerClient.chunkPdfPages(pagesForRag);
     if (candidates.length === 0) return;
 
     // Remove stale Tier 2 chunks for this paper whose IDs won't survive
