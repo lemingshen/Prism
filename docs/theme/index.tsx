@@ -4,16 +4,33 @@ import type { JSX } from "react";
 import type { HomeLang } from "../components/HomeShowcase";
 import { HomeShowcase } from "../components/HomeShowcase";
 
+declare const __PRISM_VERSION__: string;
+
 function PrismHeroMark(): JSX.Element {
+  const version = typeof __PRISM_VERSION__ !== "undefined" ? __PRISM_VERSION__ : "2.3.0";
   return (
-    <div className="prism-hero-mark-wrap" aria-hidden="true">
+    <div className="prism-hero-mark-wrap">
       <img
         src={withBase("/logo.svg")}
         alt=""
-        width={48}
-        height={48}
+        aria-hidden="true"
+        width={52}
+        height={52}
         className="prism-hero-mark-img"
       />
+      <a
+        className="prism-hero-ver-pill"
+        href="https://github.com/lemingshen/Prism/releases/latest"
+        target="_blank"
+        rel="noreferrer"
+      >
+        <span className="prism-hero-ver-dot" aria-hidden="true" />
+        <span>v{version}</span>
+        <span className="prism-hero-ver-sep" aria-hidden="true">
+          ·
+        </span>
+        <span>Zotero 7–10</span>
+      </a>
     </div>
   );
 }
