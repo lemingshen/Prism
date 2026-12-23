@@ -15,6 +15,7 @@ import {
   type ExtractedHtmlSectionPage,
 } from "../core/htmlText";
 import type { ReaderDocumentType, SelectedAnnotationSnapshot } from "../core/types";
+import { getAllZoteroMainWindows } from "./zotero11Compat";
 
 export interface PdfJsTextItemRaw {
   str?: string;
@@ -331,6 +332,21 @@ export function findReaderForAttachment(
       if (tab.type === "reader" || tab.id) {
         const candidate = readerApi?.getByTabID?.(tab.id);
         if (candidate?.itemID === attachmentId) return candidate;
+      }
+    }
+    // Zotero 11 multi-window fallback: scan open reader tabs across all main windows
+    for (const otherWin of getAllZoteroMainWindows()) {
+      if (otherWin === win) continue;
+      const otherTabs = (
+        otherWin as Window & {
+          Zotero_Tabs?: { _tabs?: Array<{ id?: string; type?: string }> };
+        }
+      ).Zotero_Tabs?._tabs;
+      for (const tab of otherTabs ?? []) {
+        if (tab.id && (tab.type === "reader" || tab.id)) {
+          const candidate = readerApi?.getByTabID?.(tab.id);
+          if (candidate?.itemID === attachmentId) return candidate;
+        }
       }
     }
   } catch {

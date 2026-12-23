@@ -97,16 +97,29 @@ async function startup({ id, version, rootURI }, _reason) {
         : (...args) => resolveWin()?.clearTimeout?.(...args),
   };
 
-  Services.scriptloader.loadSubScript(
-    `${rootURI}content/scripts/__addonRef__.js`,
-    subscriptScope,
-  );
+  const scriptUrl = `${rootURI}content/scripts/__addonRef__.js`;
+  if (typeof Services.scriptloader.loadSubScriptWithOptions === "function") {
+    Services.scriptloader.loadSubScriptWithOptions(scriptUrl, {
+      target: subscriptScope,
+      allowUnsafeURL: true,
+    });
+  } else {
+    Services.scriptloader.loadSubScript(scriptUrl, subscriptScope);
+  }
 
   const instance = Zotero.__addonInstance__;
   if (instance) {
     await instance.hooks.onStartup({ id, version, rootURI });
     for (const win of Zotero.getMainWindows()) {
       await instance.hooks.onMainWindowLoad(win);
+      const libraryViews = win?.ZoteroPane?.libraryViews;
+      if (Array.isArray(libraryViews) && typeof instance.hooks.onLibraryViewLoad === "function") {
+        for (const libraryView of libraryViews) {
+          if (libraryView) {
+            await instance.hooks.onLibraryViewLoad(win, libraryView);
+          }
+        }
+      }
     }
   }
 }
@@ -122,6 +135,20 @@ function onMainWindowUnload({ window }) {
   const instance = typeof Zotero !== "undefined" ? Zotero.__addonInstance__ : undefined;
   if (instance) {
     void instance.hooks.onMainWindowUnload(window);
+  }
+}
+
+function onLibraryViewLoad({ window, libraryView }) {
+  const instance = typeof Zotero !== "undefined" ? Zotero.__addonInstance__ : undefined;
+  if (instance && typeof instance.hooks.onLibraryViewLoad === "function") {
+    void instance.hooks.onLibraryViewLoad(window, libraryView);
+  }
+}
+
+function onLibraryViewUnload({ window, libraryView }) {
+  const instance = typeof Zotero !== "undefined" ? Zotero.__addonInstance__ : undefined;
+  if (instance && typeof instance.hooks.onLibraryViewUnload === "function") {
+    void instance.hooks.onLibraryViewUnload(window, libraryView);
   }
 }
 

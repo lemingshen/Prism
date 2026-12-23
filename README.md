@@ -6,7 +6,7 @@
 
 # Prism
 
-**The local-first, BYOK multimodal AI research workspace built natively for Zotero 7–10.**
+**The local-first, BYOK multimodal AI research workspace built natively for Zotero 7–11.**
 
 *Read papers with click-to-jump inline citations, explore interactive citation graphs, detect cross-paper contradictions & consensus, extract multi-paper matrices, automate Zotero annotations safely, and export straight to LaTeX or Obsidian — with zero external accounts and zero telemetry.*
 
@@ -20,7 +20,7 @@
   <a href="https://github.com/lemingshen/Prism/stargazers">
     <img src="https://img.shields.io/github/stars/lemingshen/Prism?style=flat-square&color=F59E0B&label=Stars" alt="GitHub Stars" />
   </a>
-  <img src="https://img.shields.io/badge/Zotero-7.0%20--%2010.*-CC2936?style=flat-square" alt="Zotero 7–10 Compatible" />
+  <img src="https://img.shields.io/badge/Zotero-7.0%20--%2011.*-CC2936?style=flat-square" alt="Zotero 7–11 Compatible" />
   <a href="https://github.com/lemingshen/Prism/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/lemingshen/Prism/ci.yml?style=flat-square&label=CI" alt="CI Status" />
   </a>
@@ -435,7 +435,7 @@
 
 ## 🚀 Quick Installation (30 Seconds)
 
-**Requirement:** **Zotero 7.0 – 10.\*** on macOS, Windows, or Linux.
+**Requirement:** **Zotero 7.0 – 11.\*** on macOS, Windows, or Linux.
 
 1. Download the latest `zotero-prism-<version>.xpi` from [**GitHub Releases**](https://github.com/lemingshen/Prism/releases/latest).
 2. In Zotero, open **Tools → Plugins** (or **Tools → Add-ons**).

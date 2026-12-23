@@ -29,6 +29,7 @@ import {
   PRISM_WORKSPACE_TAG,
 } from "./host/chatStore";
 import { computeWorkerClient } from "./host/computeWorkerClient";
+import { credentialStore } from "./host/credentialStore";
 import { errorReporterHost } from "./host/errorReporterHost";
 import { extractionManager } from "./host/extractionManager";
 import { fieldPulseManager } from "./host/fieldPulseManager";
@@ -58,6 +59,11 @@ import { skillsManager } from "./host/skillsManager";
 import { ensurePdfJsSandboxGlobals } from "./host/unpdfCompat";
 import { updateCheckerHost } from "./host/updateCheckerHost";
 import { usageLedgerManager } from "./host/usageLedgerManager";
+import {
+  resolveMainWindowFromContext,
+  resolveZoteroPane,
+  type ZoteroLibraryViewLike,
+} from "./host/zotero11Compat";
 import { getPref, observePref } from "./utils/prefs";
 
 function getHostZoteroLocale(): string {
@@ -210,16 +216,17 @@ function getAddon() {
   return Zotero.Prism;
 }
 
-function getActiveMainWindow(): Window | undefined {
-  return Zotero.getMainWindow?.() as Window | undefined;
+function getActiveMainWindow(contextOrWin?: unknown): Window | undefined {
+  const addon = getAddon();
+  return resolveMainWindowFromContext(contextOrWin, addon?.data.sidebarHosts.keys());
 }
 
-function getActiveSidebarHost(): SidebarHost | undefined {
+function getActiveSidebarHost(contextOrWin?: unknown): SidebarHost | undefined {
   const addon = getAddon();
   if (!addon) {
     return undefined;
   }
-  const activeWin = getActiveMainWindow();
+  const activeWin = getActiveMainWindow(contextOrWin);
   if (activeWin) {
     const host = addon.data.sidebarHosts.get(activeWin);
     if (host) {
@@ -227,6 +234,32 @@ function getActiveSidebarHost(): SidebarHost | undefined {
     }
   }
   return addon.data.sidebarHosts.values().next().value;
+}
+
+function getSelectedLibraryItemsForMenu(
+  contextItems: Zotero.Item[] | undefined,
+  eventOrNode?: unknown,
+): Zotero.Item[] {
+  if (contextItems && contextItems.length > 0) {
+    return contextItems;
+  }
+  const win = getActiveMainWindow(eventOrNode);
+  return resolveZoteroPane(win)?.getSelectedItems?.() ?? [];
+}
+
+function getSelectedLibraryCollectionsForMenu(eventOrNode?: unknown): {
+  host: SidebarHost | undefined;
+  collections: Zotero.Collection[];
+  primary: Zotero.Collection | null;
+} {
+  const win = getActiveMainWindow(eventOrNode);
+  const host = getActiveSidebarHost(win ?? eventOrNode);
+  const pane = resolveZoteroPane(win);
+  const cols = pane?.getSelectedCollections?.() ?? [];
+  const rawSingle = cols[0] ?? pane?.getSelectedCollection?.();
+  const primary = rawSingle && typeof rawSingle === "object" ? rawSingle : null;
+  const collections = cols.length > 0 ? cols : primary ? [primary] : [];
+  return { host, collections, primary };
 }
 
 function createReaderPopupButton(
@@ -299,16 +332,13 @@ function registerLibraryItemContextMenu(pluginID: string): void {
   for (const action of actions) {
     subMenus.push({
       menuType: "menuitem",
-      onShowing: (_event, context) => {
+      onShowing: (event, context) => {
         try {
           if (context.menuElem) {
             context.menuElem.removeAttribute("data-l10n-id");
             context.menuElem.setAttribute("label", action.label);
           }
-          const win = getActiveMainWindow() as
-            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-            | undefined;
-          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+          const rawItems = getSelectedLibraryItemsForMenu(context.items, context.menuElem ?? event);
           const regular = resolveSelectedRegularItems(rawItems, 2);
           const effectiveCount = regular.length > 0 ? regular.length : Math.min(rawItems.length, 2);
           context.setVisible(isLibraryActionVisibleForSelection(action, effectiveCount));
@@ -316,12 +346,10 @@ function registerLibraryItemContextMenu(pluginID: string): void {
           // Never break menu popup opening
         }
       },
-      onCommand: (_event, context) => {
-        const win = getActiveMainWindow() as
-          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-          | undefined;
-        const host = getActiveSidebarHost();
-        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+      onCommand: (event, context) => {
+        const ctxNode = context.menuElem ?? event;
+        const host = getActiveSidebarHost(ctxNode);
+        const rawItems = getSelectedLibraryItemsForMenu(context.items, ctxNode);
         const regular = resolveSelectedRegularItems(rawItems);
         const targetItems = regular.length > 0 ? regular : rawItems;
         if (!host || targetItems.length === 0) return;
@@ -341,8 +369,8 @@ function registerLibraryItemContextMenu(pluginID: string): void {
       onShowing: (_event, context) => {
         applyLocalizedMenuElem(context.menuElem, "prism-menu-ask-item", "host.menuAskItem");
       },
-      onCommand: () => {
-        getActiveSidebarHost()?.open();
+      onCommand: (event, context) => {
+        getActiveSidebarHost(context.menuElem ?? event)?.open();
       },
     },
     {
@@ -351,12 +379,10 @@ function registerLibraryItemContextMenu(pluginID: string): void {
       onShowing: (_event, context) => {
         applyLocalizedMenuElem(context.menuElem, "prism-menu-add-to-chat", "host.menuAddToChat");
       },
-      onCommand: (_event, context) => {
-        const win = getActiveMainWindow() as
-          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-          | undefined;
-        const host = getActiveSidebarHost();
-        const items = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+      onCommand: (event, context) => {
+        const ctxNode = context.menuElem ?? event;
+        const host = getActiveSidebarHost(ctxNode);
+        const items = getSelectedLibraryItemsForMenu(context.items, ctxNode);
         if (!host || items.length === 0) return;
         for (const item of items.slice(0, 15)) {
           const mention = buildMentionCandidateFromItem(item);
@@ -376,12 +402,10 @@ function registerLibraryItemContextMenu(pluginID: string): void {
           "host.menuSendToCanvas",
         );
       },
-      onCommand: (_event, context) => {
-        const win = getActiveMainWindow() as
-          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-          | undefined;
-        const host = getActiveSidebarHost();
-        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+      onCommand: (event, context) => {
+        const ctxNode = context.menuElem ?? event;
+        const host = getActiveSidebarHost(ctxNode);
+        const rawItems = getSelectedLibraryItemsForMenu(context.items, ctxNode);
         const regular = resolveSelectedRegularItems(rawItems, 40);
         if (!host || regular.length === 0) return;
         host.openCanvasWindow({
@@ -394,17 +418,14 @@ function registerLibraryItemContextMenu(pluginID: string): void {
     {
       menuType: "menuitem",
       l10nID: "prism-menu-run-vision-ocr",
-      onShowing: (_event, context) => {
+      onShowing: (event, context) => {
         applyLocalizedMenuElem(
           context.menuElem,
           "prism-menu-run-vision-ocr",
           "host.menuRunVisionOcr",
         );
         try {
-          const win = getActiveMainWindow() as
-            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-            | undefined;
-          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+          const rawItems = getSelectedLibraryItemsForMenu(context.items, context.menuElem ?? event);
           const regular = resolveSelectedRegularItems(rawItems, 2);
           const effectiveCount = regular.length > 0 ? regular.length : Math.min(rawItems.length, 2);
           context.setVisible(effectiveCount === 1);
@@ -412,12 +433,10 @@ function registerLibraryItemContextMenu(pluginID: string): void {
           // Non-fatal menu visibility guard
         }
       },
-      onCommand: (_event, context) => {
-        const win = getActiveMainWindow() as
-          | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-          | undefined;
-        const host = getActiveSidebarHost();
-        const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+      onCommand: (event, context) => {
+        const ctxNode = context.menuElem ?? event;
+        const host = getActiveSidebarHost(ctxNode);
+        const rawItems = getSelectedLibraryItemsForMenu(context.items, ctxNode);
         const regular = resolveSelectedRegularItems(rawItems);
         const targetItem = regular[0] ?? rawItems[0];
         if (!host || !targetItem) return;
@@ -458,12 +477,10 @@ function registerLibraryItemContextMenu(pluginID: string): void {
             context.menuElem.setAttribute("label", entry.label);
           }
         },
-        onCommand: (_event, context) => {
-          const win = getActiveMainWindow() as
-            | (Window & { ZoteroPane?: { getSelectedItems?: () => Zotero.Item[] } })
-            | undefined;
-          const host = getActiveSidebarHost();
-          const rawItems = context.items ?? win?.ZoteroPane?.getSelectedItems?.() ?? [];
+        onCommand: (event, context) => {
+          const ctxNode = context.menuElem ?? event;
+          const host = getActiveSidebarHost(ctxNode);
+          const rawItems = getSelectedLibraryItemsForMenu(context.items, ctxNode);
           const regular = resolveSelectedRegularItems(rawItems);
           const targetItems = regular.length > 0 ? regular : rawItems;
           if (!host || targetItems.length === 0) return;
@@ -488,8 +505,8 @@ function registerLibraryItemContextMenu(pluginID: string): void {
           "host.menuAddCustomAction",
         );
       },
-      onCommand: () => {
-        getActiveSidebarHost()?.openSettingsWindow({
+      onCommand: (event, context) => {
+        getActiveSidebarHost(context.menuElem ?? event)?.openSettingsWindow({
           tab: "general",
           anchorId: "general-library-actions",
           openAddLibraryAction: true,
@@ -536,6 +553,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
   const pluginID = info.id || PLUGIN_ID;
   addon.data.info = info;
   errorReporterHost.init();
+  await credentialStore.init();
   providerFileCacheManager.init();
   logger.debug(`Starting ${PLUGIN_NAME} v${info.version} (${__env__})`);
 
@@ -574,8 +592,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           onShowing: (_event, context) => {
             applyLocalizedMenuElem(context.menuElem, "prism-toggle-sidebar", "host.toggleSidebar");
           },
-          onCommand: () => {
-            getActiveSidebarHost()?.toggle();
+          onCommand: (event, context) => {
+            getActiveSidebarHost(context.menuElem ?? event)?.toggle();
           },
         },
         {
@@ -588,8 +606,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.openSlidesStudio",
             );
           },
-          onCommand: () => {
-            getActiveSidebarHost()?.openSlidesStudioWindow();
+          onCommand: (event, context) => {
+            getActiveSidebarHost(context.menuElem ?? event)?.openSlidesStudioWindow();
           },
         },
         {
@@ -602,8 +620,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.openBenchmarkExplorer",
             );
           },
-          onCommand: () => {
-            getActiveSidebarHost()?.openBenchmarkExplorerWindow();
+          onCommand: (event, context) => {
+            getActiveSidebarHost(context.menuElem ?? event)?.openBenchmarkExplorerWindow();
           },
         },
         {
@@ -616,8 +634,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.openFieldPulse",
             );
           },
-          onCommand: () => {
-            getActiveSidebarHost()?.openFieldPulseWindow();
+          onCommand: (event, context) => {
+            getActiveSidebarHost(context.menuElem ?? event)?.openFieldPulseWindow();
           },
         },
         {
@@ -630,8 +648,8 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.openResearchCanvas",
             );
           },
-          onCommand: () => {
-            getActiveSidebarHost()?.openCanvasWindow();
+          onCommand: (event, context) => {
+            getActiveSidebarHost(context.menuElem ?? event)?.openCanvasWindow();
           },
         },
       ],
@@ -665,20 +683,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuAskCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.attachMentionAndOpen(buildMentionCandidateFromCollection(col), {
               focusInput: true,
             });
@@ -694,20 +703,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuCollectionMemory",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.openCollectionMemoryHub({
               collectionKey: col.key,
               collectionName: col.name,
@@ -724,20 +724,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuOpenGraphCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.openCitationGraphWindow({
               collectionKey: col.key,
               selectionMode: "collection",
@@ -754,20 +745,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuContradictionsCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.launchContradictionRadar({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -786,20 +768,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuResearchGapsCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.launchResearchGaps({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -818,20 +791,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuUpgradePreprintsCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.launchPreprintUpgrade({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -850,20 +814,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuReadingQueueCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.launchReadingQueue({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -882,20 +837,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuHighlightsOutlineCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             void host.launchHighlightsOutline({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -914,20 +860,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuBenchmarkCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.openBenchmarkExplorerWindow({
               collectionKey: col.key,
               libraryID: col.libraryID,
@@ -945,20 +882,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuFieldPulseCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.openFieldPulseWindow({
               collectionKey: col.key,
               autoScan: true,
@@ -975,20 +903,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuCanvasCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const col =
-              win?.ZoteroPane?.getSelectedCollections?.()?.[0] ??
-              win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !col || typeof col !== "object") return;
+          onCommand: (event, context) => {
+            const { host, primary: col } = getSelectedLibraryCollectionsForMenu(
+              context.menuElem ?? event,
+            );
+            if (!host || !col) return;
             host.openCanvasWindow({
               source: "collection",
               collectionKey: col.key,
@@ -1007,20 +926,10 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               "host.menuDeepResearchCollection",
             );
           },
-          onCommand: () => {
-            const win = getActiveMainWindow() as
-              | (Window & {
-                  ZoteroPane?: {
-                    getSelectedCollections?: () => Zotero.Collection[];
-                    getSelectedCollection?: () => Zotero.Collection | false | null;
-                  };
-                })
-              | undefined;
-            const host = getActiveSidebarHost();
-            const cols = win?.ZoteroPane?.getSelectedCollections?.() ?? [];
-            const primaryCol = cols[0] ?? win?.ZoteroPane?.getSelectedCollection?.();
-            if (!host || !primaryCol || typeof primaryCol !== "object") return;
-            const validCols = cols.length > 0 ? cols : [primaryCol];
+          onCommand: (event, context) => {
+            const { host, collections: validCols, primary: primaryCol } =
+              getSelectedLibraryCollectionsForMenu(context.menuElem ?? event);
+            if (!host || !primaryCol) return;
             host.launchDeepResearch({
               topic: validCols.length === 1 ? validCols[0]!.name : validCols.map((c) => c.name).join(" & "),
               scope: "collections_plus_web",
@@ -1107,7 +1016,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               void (async () => {
                 const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
                 if (crop) {
-                  getActiveSidebarHost()?.attachMediaAndOpen(crop);
+                  getActiveSidebarHost(event.doc)?.attachMediaAndOpen(crop);
                 }
               })();
             },
@@ -1122,7 +1031,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
-                getActiveSidebarHost()?.attachMediaAndOpen({
+                getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
                   ...crop,
                   autoPrompt: t(locale, "host.readerExplainFigurePrompt"),
                   sendImmediately: false,
@@ -1145,7 +1054,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                     : typeof annotation.position?.pageIndex === "number"
                       ? annotation.position.pageIndex + 1
                       : null;
-                getActiveSidebarHost()?.startXRayFromReader({
+                getActiveSidebarHost(event.doc)?.startXRayFromReader({
                   ...crop,
                   itemKey,
                   pageNumber,
@@ -1180,7 +1089,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.readerAskPrism"),
             true,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...makePayload(),
                 focusInput: true,
               });
@@ -1213,7 +1122,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.readerExplainSelection"),
             false,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...makePayload(getExplainSelectionPrompt()),
                 sendImmediately: true,
               });
@@ -1229,7 +1138,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.menuTranslateSelection"),
             false,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...makePayload(getTranslateSelectionPrompt()),
                 sendImmediately: true,
               });
@@ -1258,7 +1167,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             targetsRow.appendChild(
               createReaderPopupButton(event.doc, tgt.label, false, () => {
                 const info = makePayload();
-                void getActiveSidebarHost()?.openInWebAi({
+                void getActiveSidebarHost(event.doc)?.openInWebAi({
                   target: tgt.id,
                   itemKeys: info.itemKey ? [info.itemKey] : undefined,
                   selectedText: info.text,
@@ -1353,7 +1262,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               void (async () => {
                 const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
                 if (crop) {
-                  getActiveSidebarHost()?.attachMediaAndOpen(crop);
+                  getActiveSidebarHost(event.doc)?.attachMediaAndOpen(crop);
                 }
               })();
             },
@@ -1368,7 +1277,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
               if (crop) {
-                getActiveSidebarHost()?.attachMediaAndOpen({
+                getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
                   ...crop,
                   autoPrompt: t(locale, "host.readerExplainCropPrompt"),
                   sendImmediately: false,
@@ -1391,7 +1300,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                     : typeof annotation.position?.pageIndex === "number"
                       ? annotation.position.pageIndex + 1
                       : null;
-                getActiveSidebarHost()?.startXRayFromReader({
+                getActiveSidebarHost(event.doc)?.startXRayFromReader({
                   ...crop,
                   itemKey,
                   pageNumber,
@@ -1433,7 +1342,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.readerAskPrism"),
             true,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...buildQuoteMeta(),
                 focusInput: true,
               });
@@ -1466,7 +1375,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.readerExplainSelection"),
             false,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...buildQuoteMeta(),
                 autoPrompt: getExplainSelectionPrompt(),
                 sendImmediately: true,
@@ -1483,7 +1392,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             t(locale, "host.menuTranslateSelection"),
             false,
             () => {
-              getActiveSidebarHost()?.attachSelectionAndOpen({
+              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
                 ...buildQuoteMeta(),
                 autoPrompt: getTranslateSelectionPrompt(),
                 sendImmediately: true,
@@ -1510,23 +1419,23 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       event.append({
         label: t(locale, "host.readerAskPrism"),
         onCommand: () => {
-          getActiveSidebarHost()?.open();
+          getActiveSidebarHost(event.reader?._iframeWindow)?.open();
         },
       });
       event.append({
         label: t(locale, "host.readerCapturePage"),
         onCommand: () => {
-          const win = getActiveMainWindow();
+          const win = getActiveMainWindow(event.reader?._iframeWindow);
           if (!win) return;
           const crop = captureCurrentReaderPageImage(win);
           if (crop) {
-            getActiveSidebarHost()?.attachMediaAndOpen({
+            getActiveSidebarHost(win)?.attachMediaAndOpen({
               ...crop,
               autoPrompt: t(locale, "host.readerCapturePagePrompt"),
               sendImmediately: false,
             });
           } else {
-            getActiveSidebarHost()?.open();
+            getActiveSidebarHost(win)?.open();
           }
         },
       });
@@ -1578,7 +1487,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         label: askSelectedLabel,
         onCommand: () => {
           void (async () => {
-            const host = getActiveSidebarHost();
+            const host = getActiveSidebarHost(event.reader?._iframeWindow);
             if (!host) return;
             const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const att = rawAtt || null;
@@ -1638,7 +1547,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         label: t(locale, "host.readerXRayExplain"),
         onCommand: () => {
           void (async () => {
-            const host = getActiveSidebarHost();
+            const host = getActiveSidebarHost(event.reader?._iframeWindow);
             if (!host) return;
             const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const att = rawAtt || null;
@@ -1704,7 +1613,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         label: t(locale, "host.menuExplainSelection"),
         onCommand: () => {
           void (async () => {
-            const host = getActiveSidebarHost();
+            const host = getActiveSidebarHost(event.reader?._iframeWindow);
             if (!host) return;
             const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const att = rawAtt || null;
@@ -1745,7 +1654,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
         label: t(locale, "host.menuTranslateSelection"),
         onCommand: () => {
           void (async () => {
-            const host = getActiveSidebarHost();
+            const host = getActiveSidebarHost(event.reader?._iframeWindow);
             if (!host) return;
             const rawAtt = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
             const att = rawAtt || null;
@@ -1789,11 +1698,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
   addon.data.itemPaneBriefSectionId = itemPaneBriefSection.register(pluginID, {
     getModelsByProvider: () => getActiveSidebarHost()?.getModelsByProviderSnapshot() ?? {},
     getProviderRuntime: () => getActiveSidebarHost()?.getProviderRuntimeForHost(),
-    openFollowUpInPrism: (paper) => {
-      getActiveSidebarHost()?.openForPaper(paper);
+    openFollowUpInPrism: (paper, sourceWin) => {
+      getActiveSidebarHost(sourceWin)?.openForPaper(paper);
     },
-    openSettingsProviders: () => {
-      getActiveSidebarHost()?.openSettingsWindow({ tab: "providers" });
+    openSettingsProviders: (sourceWin) => {
+      getActiveSidebarHost(sourceWin)?.openSettingsWindow({ tab: "providers" });
     },
   });
 
@@ -1884,6 +1793,30 @@ async function onMainWindowUnload(win: Window): Promise<void> {
   addon.runWindowCleanups(win);
 }
 
+async function onLibraryViewLoad(
+  win: Window,
+  libraryView: ZoteroLibraryViewLike,
+): Promise<void> {
+  const addon = getAddon();
+  if (!addon || !addon.data.alive || !win) {
+    return;
+  }
+  const host = addon.data.sidebarHosts.get(win);
+  host?.mountLibraryView(libraryView);
+}
+
+async function onLibraryViewUnload(
+  win: Window,
+  libraryView: ZoteroLibraryViewLike,
+): Promise<void> {
+  const addon = getAddon();
+  if (!addon || !win) {
+    return;
+  }
+  const host = addon.data.sidebarHosts.get(win);
+  host?.unmountLibraryView(libraryView);
+}
+
 function onShutdown(): void {
   const addon = getAddon();
   if (!addon) {
@@ -1923,6 +1856,7 @@ function onShutdown(): void {
   addon.data.itemPaneBriefSectionId = null;
   paperBriefManager.destroy();
   providerFileCacheManager.flushAndDestroy();
+  credentialStore.resetCache();
   errorReporterHost.destroy();
 
   for (const entry of addon.data.readerEventHandlers) {
@@ -1993,6 +1927,8 @@ export const hooks = {
   onStartup,
   onMainWindowLoad,
   onMainWindowUnload,
+  onLibraryViewLoad,
+  onLibraryViewUnload,
   onShutdown,
   onPrefsEvent,
   openSettingsWindow,

@@ -68,6 +68,7 @@ interface ZoteroTabLike {
 interface ZoteroWindowLike extends Window {
   Zotero_Tabs?: {
     selectedID?: string;
+    selectedType?: string;
     _tabs?: ZoteroTabLike[];
   };
   ZoteroPane?: {
@@ -409,7 +410,7 @@ export function detectReadingContext(
     const selectedTabId = zWin.Zotero_Tabs?.selectedID;
     const activeTab = zWin.Zotero_Tabs?._tabs?.find((tab) => tab.id === selectedTabId);
 
-    if (selectedTabId && activeTab?.type === "reader") {
+    if (selectedTabId && (activeTab?.type === "reader" || zWin.Zotero_Tabs?.selectedType === "reader")) {
       const reader = Zotero.Reader.getByTabID(selectedTabId) as ZoteroReaderCompat | undefined;
 
       if (reader?.itemID) {
@@ -435,7 +436,7 @@ export function detectReadingContext(
             itemKey: paper.key,
             attachmentKey: attachment?.key ?? rawItem.key,
             libraryID: paper.libraryID,
-            title: String(paper.getField?.("title") ?? activeTab.title ?? "Untitled paper"),
+            title: String(paper.getField?.("title") ?? activeTab?.title ?? "Untitled paper"),
             authorsSummary: summarizeAuthors(paper),
             year: extractYear(paper),
             collectionName,

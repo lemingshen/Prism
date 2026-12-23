@@ -30,6 +30,7 @@ import { PRISM_BRIEF_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./ch
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { logger } from "./logger";
+import { resolveMainWindowFromContext } from "./zotero11Compat";
 import { extractPaperBundle, selectRelevantPagesFromBundle } from "./pdfTextIndex";
 import { detectReadingContext } from "./contextDetector";
 import { semanticIndexManager } from "./semanticIndexManager";
@@ -376,7 +377,7 @@ function confirmInboundMutation(title: string, message: string): boolean {
         prompt?: { confirm?: (win: Window | null, title: string, text: string) => boolean };
       }
     )?.prompt;
-    const win = Zotero.getMainWindow?.() ?? null;
+    const win = resolveMainWindowFromContext() ?? null;
     if (promptSvc && typeof promptSvc.confirm === "function") {
       return Boolean(promptSvc.confirm(win, title, message));
     }
@@ -671,7 +672,7 @@ class InboundMcpServer {
     args: Record<string, unknown>,
     mode: InboundMcpMode,
   ): Promise<unknown> {
-    const win = (Zotero.getMainWindow?.() ?? null) as Window;
+    const win = (resolveMainWindowFromContext() ?? null) as Window;
     const activeCtx = win ? detectReadingContext(win) : null;
     const rawLibId =
       typeof args.libraryID === "number" && Number.isInteger(args.libraryID) && args.libraryID > 0

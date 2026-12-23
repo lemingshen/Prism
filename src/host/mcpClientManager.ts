@@ -386,7 +386,7 @@ async function sendStdioMcpRpcSequence(
   const subprocess = chromeUtils?.importESModule?.("resource://gre/modules/Subprocess.sys.mjs")?.Subprocess;
   if (!subprocess) {
     throw new Error(
-      "Local stdio MCP execution requires Gecko Subprocess support (available on desktop Zotero 7–10). Alternatively, run the MCP server with Streamable HTTP transport.",
+      "Local stdio MCP execution requires Gecko Subprocess support (available on desktop Zotero 7–11). Alternatively, run the MCP server with Streamable HTTP transport.",
     );
   }
 

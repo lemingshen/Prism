@@ -67,7 +67,7 @@ export default defineConfig({
   base,
   lang: "en",
   title: "Prism",
-  description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–10.",
+  description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–11.",
   icon: "/favicon.svg",
   logo: "/logo.svg",
   logoText: "Prism",
@@ -85,7 +85,7 @@ export default defineConfig({
       {
         property: "og:description",
         content:
-          "Local-first, BYOK multimodal AI research assistant for Zotero 7–10 with grounded click-to-jump citations, extraction matrices, LaTeX/Obsidian export, and strict privacy guardrails.",
+          "Local-first, BYOK multimodal AI research assistant for Zotero 7–11 with grounded click-to-jump citations, extraction matrices, LaTeX/Obsidian export, and strict privacy guardrails.",
       },
     ],
   ],
@@ -94,31 +94,31 @@ export default defineConfig({
       lang: "en",
       label: "English (US)",
       title: "Prism",
-      description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–10.",
+      description: "Local-first, BYOK multimodal AI research assistant for Zotero 7–11.",
     },
     {
       lang: "zh-CN",
       label: "简体中文",
       title: "Prism",
-      description: "适用于 Zotero 7–10 的本地优先、BYOK 多模态 AI 科研助手。",
+      description: "适用于 Zotero 7–11 的本地优先、BYOK 多模态 AI 科研助手。",
     },
     {
       lang: "zh-HK",
       label: "繁體中文",
       title: "Prism",
-      description: "適用於 Zotero 7–10 的本機優先、BYOK 多模態 AI 科研助手。",
+      description: "適用於 Zotero 7–11 的本機優先、BYOK 多模態 AI 科研助手。",
     },
     {
       lang: "ja-JP",
       label: "日本語",
       title: "Prism",
-      description: "Zotero 7–10 向けのローカルファースト・BYOK マルチモーダル AI 研究アシスタント。",
+      description: "Zotero 7–11 向けのローカルファースト・BYOK マルチモーダル AI 研究アシスタント。",
     },
     {
       lang: "ko-KR",
       label: "한국어",
       title: "Prism",
-      description: "Zotero 7–10을 위한 로컬 우선 BYOK 멀티모달 AI 연구 어시스턴트.",
+      description: "Zotero 7–11을 위한 로컬 우선 BYOK 멀티모달 AI 연구 어시스턴트.",
     },
   ],
   themeConfig: {
@@ -135,7 +135,7 @@ export default defineConfig({
     ],
     footer: {
       message:
-        'MIT Licensed · Built for Zotero 7–10 Researchers · <a href="https://buymeacoffee.com/lemingshen" target="_blank" rel="noreferrer">Buy Me a Coffee</a> · <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link" target="_blank" rel="noreferrer">Aifadian (爱发电)</a>',
+        'MIT Licensed · Built for Zotero 7–11 Researchers · <a href="https://buymeacoffee.com/lemingshen" target="_blank" rel="noreferrer">Buy Me a Coffee</a> · <a href="https://afdian.com/a/jamesleming?utm_source=copylink&utm_medium=link" target="_blank" rel="noreferrer">Aifadian (爱发电)</a>',
     },
     editLink: {
       docRepoBaseUrl: "https://github.com/lemingshen/Prism/tree/main/docs/docs",

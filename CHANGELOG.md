@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-23
+
+### Added
+- **Full Zotero 11 (Firefox 153 ESR) Compatibility:**
+  - Updated `strict_max_version` to `"11.*"` in `addon/manifest.json` and update manifests so Prism installs and auto-updates seamlessly on Zotero 7.0–11.*.
+  - Added Zotero 11 **`onLibraryViewLoad` / `onLibraryViewUnload`** lifecycle hooks and multi-window / multi-`<library-view>` sidebar mounting (`src/host/zotero11Compat.ts`), giving every Library tab and main window its own isolated Prism sidebar, exact iframe `postMessage` routing, dynamic tab detection (`Zotero_Tabs.selectedIsLibrary` / `isLibraryTab`), and per-window menu, Reader popup, and Item Pane Brief targeting.
+
+### Fixed & Changed
+- **Async `Services.logins` Credential Store (Firefox 153):** Migrated `credentialStore` from removed synchronous Login Manager APIs (`findLogins`, `addLogin`, `modifyLogin`, `removeLogin`) to `searchLoginsAsync`, `addLoginAsync`, `modifyLoginAsync`, and `removeLoginAsync` (with startup cache preloading and Zotero 7–10 fallbacks) so API keys, MCP tokens, OAuth secrets, web search keys, GitHub PATs, and translation keys work reliably on Zotero 11.
+- **Firefox 153 Script Loader & Boolean Attributes:** Updated `addon/bootstrap.js` to load plugin subscripts via `Services.scriptloader.loadSubScriptWithOptions(..., { allowUnsafeURL: true })` and updated sidebar `[collapsed]` checks/CSS to handle Gecko 153 reflected boolean attributes cleanly.
+- **Documentation Sync:** Updated `README.md`, 5-locale guides, and Rspress configuration to reflect Zotero 7–11 support.
+
 ## [2.3.0] - 2026-12-12
 
 ### Added

@@ -41,7 +41,7 @@ Complete these items once before your first public release (and re-verify if you
   - This updates both `package.json` and `package-lock.json` together (required because CI runs `npm ci`).
   - `zotero-plugin.config.ts` automatically derives `manifest.json` `version`, `.xpi` filename (`zotero-prism-<version>.xpi`), and update manifest URL from `package.json`.
 - [ ] **Review Zotero version bounds in `addon/manifest.json`**
-  - Confirm `strict_min_version` (`"7.0"`) and `strict_max_version` (`"10.*"`) still match all Zotero versions you intend to support.
+  - Confirm `strict_min_version` (`"7.0"`) and `strict_max_version` (`"11.*"`) still match all Zotero versions you intend to support.
 
 ### B. Changelog & Docs
 - [ ] **Update `CHANGELOG.md` using the exact required heading format**

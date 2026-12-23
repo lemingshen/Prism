@@ -370,6 +370,18 @@ import {
   promptOpenTextFileCrossVersion,
   promptSaveFileCrossVersion,
 } from "./zoteroDbHelpers";
+import {
+  discoverWindowLibraryViewTargets,
+  isLibraryTabActive,
+  isLibraryTabId,
+  matchesActiveLibraryView,
+  resolveLibraryViewDom,
+  selectLibraryTab,
+  type ResolvedLibraryViewDom,
+  type ZoteroLibraryViewLike,
+  type ZoteroPaneLike,
+  type ZoteroTabsLike,
+} from "./zotero11Compat";
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const HOST_STYLE_ID = "prism-host-styles";
@@ -381,12 +393,8 @@ interface CollapsibleElement extends HTMLElement {
 }
 
 interface ZoteroHostWindow extends Window {
-  Zotero_Tabs?: {
-    selectedType?: string;
-    selectedID?: string;
-    _tabs?: Array<{ id?: string; type?: string }>;
-    select?: (id: string, ...args: unknown[]) => unknown;
-  };
+  Zotero_Tabs?: ZoteroTabsLike;
+  ZoteroPane?: ZoteroPaneLike;
   ZoteroContextPane?: {
     collapsed: boolean;
     update?: () => void;
@@ -394,7 +402,11 @@ interface ZoteroHostWindow extends Window {
 }
 
 interface PanelSlot {
+  slotKey: string;
+  domIdSuffix: string;
   kind: SlotKind;
+  libraryView?: ZoteroLibraryViewLike | null;
+  tabId?: string | null;
   sidenav: HTMLElement;
   nativeDeck: HTMLElement;
   paneContainer: HTMLElement;
@@ -470,7 +482,7 @@ function getHostStylesCss(): string {
     .prism-pane-host[data-active="true"] {
       display: flex;
     }
-    [collapsed="true"] .prism-pane-host {
+    [collapsed]:not([collapsed="false"]) .prism-pane-host {
       display: none !important;
     }
     .prism-sidebar-frame {
@@ -491,7 +503,7 @@ export class SidebarHost {
   private readonly bridgeToken: string = createUuid();
 
   private styleEl: Element | null = null;
-  private readonly slots = new Map<SlotKind, PanelSlot>();
+  private readonly slots = new Map<string, PanelSlot>();
   private settingsWin: Window | null = null;
   private historyWin: Window | null = null;
   private extractionWin: Window | null = null;
@@ -1018,7 +1030,7 @@ export class SidebarHost {
   }): void {
     this.pendingSelections.push(payload);
     this.tryMountSlots();
-    const slot = this.slots.get("reader") ?? this.getCurrentSlot();
+    const slot = this.getReaderSlot() ?? this.getCurrentSlot();
     if (!slot) {
       return;
     }
@@ -1069,7 +1081,7 @@ export class SidebarHost {
   }): void {
     this.pendingMedia = payload;
     this.tryMountSlots();
-    const slot = this.slots.get("reader") ?? this.getCurrentSlot();
+    const slot = this.getReaderSlot() ?? this.getCurrentSlot();
     if (!slot) {
       return;
     }
@@ -1103,7 +1115,7 @@ export class SidebarHost {
   }): void {
     this.pendingXRayFromReader = payload;
     this.tryMountSlots();
-    const slot = this.slots.get("reader") ?? this.getCurrentSlot();
+    const slot = this.getReaderSlot() ?? this.getCurrentSlot();
     if (!slot) {
       return;
     }
@@ -1131,7 +1143,7 @@ export class SidebarHost {
         "/compare Compare these selected papers across research questions, methodology, key results, datasets/benchmarks, and limitations.",
     };
     this.tryMountSlots();
-    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -1456,7 +1468,7 @@ export class SidebarHost {
 
     const shouldFocusInput = action.sendImmediately === false;
     this.tryMountSlots();
-    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -1483,7 +1495,7 @@ export class SidebarHost {
     this.pendingOcrTriggerItemKey = { itemKey: targetItemKey, libraryID };
 
     this.tryMountSlots();
-    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -2286,22 +2298,148 @@ export class SidebarHost {
     this.styleEl = style;
   }
 
+  /**
+   * Zotero 11 lifecycle hook: mounts a Prism sidebar slot into a newly created `<library-view>` tab.
+   */
+  public mountLibraryView(libraryView: ZoteroLibraryViewLike | null | undefined): void {
+    if (this.isUnmounted || !libraryView) return;
+    this.pruneDisconnectedSlots();
+    const resolved = resolveLibraryViewDom(this.doc, libraryView);
+    if (!resolved) {
+      this.tryMountSlots();
+      return;
+    }
+    this.mountResolvedLibraryTarget(resolved);
+  }
+
+  /**
+   * Zotero 11 lifecycle hook: cleans up a Prism sidebar slot when its `<library-view>` tab unloads.
+   */
+  public unmountLibraryView(libraryView: ZoteroLibraryViewLike | null | undefined): void {
+    if (!libraryView) return;
+    for (const [key, slot] of Array.from(this.slots.entries())) {
+      if (slot.kind !== "library") continue;
+      const matched =
+        slot.libraryView === libraryView ||
+        (slot.tabId &&
+          (libraryView.tabID === slot.tabId || libraryView.tabId === slot.tabId)) ||
+        (typeof libraryView.contains === "function" && libraryView.contains(slot.sidenav));
+      if (matched) {
+        this.destroySlot(slot);
+        this.slots.delete(key);
+      }
+    }
+    this.pruneDisconnectedSlots();
+  }
+
+  private getReaderSlot(): PanelSlot | undefined {
+    const slot = this.slots.get("reader");
+    if (slot && slot.sidenav.isConnected === false) {
+      this.destroySlot(slot);
+      this.slots.delete("reader");
+      return undefined;
+    }
+    return slot;
+  }
+
+  private getActiveLibrarySlot(): PanelSlot | undefined {
+    this.pruneDisconnectedSlots();
+    let fallback: PanelSlot | undefined;
+    for (const slot of this.slots.values()) {
+      if (slot.kind !== "library") continue;
+      if (matchesActiveLibraryView(this.win, slot)) {
+        return slot;
+      }
+      if (!fallback || slot.slotKey === "library") {
+        fallback = slot;
+      }
+    }
+    return fallback;
+  }
+
+  private hasAnyLibrarySlot(): boolean {
+    for (const slot of this.slots.values()) {
+      if (slot.kind === "library" && slot.sidenav.isConnected !== false) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private pruneDisconnectedSlots(): void {
+    for (const [key, slot] of Array.from(this.slots.entries())) {
+      if (slot.sidenav.isConnected === false || slot.paneContainer.isConnected === false) {
+        this.destroySlot(slot);
+        this.slots.delete(key);
+      }
+    }
+  }
+
+  private mountResolvedLibraryTarget(target: ResolvedLibraryViewDom): void {
+    for (const existing of this.slots.values()) {
+      if (existing.kind === "library" && existing.sidenav === target.sidenav) {
+        if (!existing.libraryView && target.libraryView) {
+          existing.libraryView = target.libraryView;
+        }
+        if (!existing.tabId && target.tabId) {
+          existing.tabId = target.tabId;
+        }
+        return;
+      }
+    }
+    let slotKey = target.slotKey;
+    let domIdSuffix = target.domIdSuffix;
+    if (this.slots.has(slotKey)) {
+      let idx = 2;
+      while (this.slots.has(`${target.slotKey}-${idx}`)) {
+        idx += 1;
+      }
+      slotKey = `${target.slotKey}-${idx}`;
+      domIdSuffix = `${target.domIdSuffix}-${idx}`;
+    }
+    const slot = this.createSlot(
+      slotKey,
+      domIdSuffix,
+      "library",
+      target.sidenav,
+      target.itemPane,
+      target.nativeDeck,
+      target.sidenav,
+      target.libraryView,
+      target.tabId,
+    );
+    if (slot) {
+      this.slots.set(slotKey, slot);
+    }
+  }
+
   private tryMountSlots(): void {
+    this.pruneDisconnectedSlots();
     this.mountReaderSlot();
     this.mountLibrarySlot();
     this.bindExternalFileDragTabGuard();
 
-    const zWin = this.win as Window & { Zotero_Tabs?: { selectedType?: string } };
+    const selectedIsReader = this.win.Zotero_Tabs?.selectedType === "reader";
+    const selectedIsLibrary = isLibraryTabActive(this.win);
     const needRetry =
-      !this.slots.has("library") ||
-      (zWin.Zotero_Tabs?.selectedType === "reader" && !this.slots.has("reader"));
+      (selectedIsLibrary && !this.hasAnyLibrarySlot()) ||
+      (selectedIsReader && !this.getReaderSlot()) ||
+      (!selectedIsReader && !selectedIsLibrary && !this.hasAnyLibrarySlot() && !this.getReaderSlot());
     if (needRetry && this.mountRetryTimer === null) {
       let attempts = 0;
       this.mountRetryTimer = this.win.setInterval(() => {
         attempts += 1;
+        this.pruneDisconnectedSlots();
         this.mountReaderSlot();
         this.mountLibrarySlot();
-        if (this.slots.size >= 2 || attempts >= 20) {
+        const readyForCurrentTab =
+          (isLibraryTabActive(this.win) && this.hasAnyLibrarySlot()) ||
+          (this.win.Zotero_Tabs?.selectedType === "reader" && Boolean(this.getReaderSlot()));
+        if (
+          (this.hasAnyLibrarySlot() && Boolean(this.getReaderSlot())) ||
+          (readyForCurrentTab && attempts >= 5) ||
+          attempts >= 20
+        ) {
           if (this.mountRetryTimer !== null) {
             this.win.clearInterval(this.mountRetryTimer);
             this.mountRetryTimer = null;
@@ -2312,7 +2450,7 @@ export class SidebarHost {
   }
 
   private mountReaderSlot(): void {
-    if (this.slots.has("reader")) {
+    if (this.getReaderSlot()) {
       return;
     }
     const sidenav = this.doc.getElementById("zotero-context-pane-sidenav");
@@ -2321,34 +2459,37 @@ export class SidebarHost {
     if (!sidenav || !contextPaneInner || !nativeDeck) {
       return;
     }
-    const slot = this.createSlot("reader", sidenav, contextPaneInner, nativeDeck, null);
+    const slot = this.createSlot(
+      "reader",
+      "reader",
+      "reader",
+      sidenav,
+      contextPaneInner,
+      nativeDeck,
+      null,
+    );
     if (slot) {
       this.slots.set("reader", slot);
     }
   }
 
   private mountLibrarySlot(): void {
-    if (this.slots.has("library")) {
-      return;
-    }
-    const sidenav = this.doc.getElementById("zotero-view-item-sidenav");
-    const nativeDeck = this.doc.getElementById("zotero-item-pane-content");
-    const itemPane = nativeDeck?.parentElement ?? this.doc.getElementById("zotero-item-pane");
-    if (!sidenav || !itemPane || !nativeDeck) {
-      return;
-    }
-    const slot = this.createSlot("library", sidenav, itemPane, nativeDeck, sidenav);
-    if (slot) {
-      this.slots.set("library", slot);
+    const targets = discoverWindowLibraryViewTargets(this.win, this.doc);
+    for (const target of targets) {
+      this.mountResolvedLibraryTarget(target);
     }
   }
 
   private createSlot(
+    slotKey: string,
+    domIdSuffix: string,
     kind: SlotKind,
     sidenav: HTMLElement,
     paneContainer: HTMLElement,
     nativeDeck: HTMLElement,
     insertHostBefore: Element | null,
+    libraryView?: ZoteroLibraryViewLike | null,
+    tabId?: string | null,
   ): PanelSlot | null {
     const notesBtn = sidenav.querySelector('.btn[data-pane="context-notes"]');
     const notesWrapper = notesBtn?.parentElement;
@@ -2356,13 +2497,18 @@ export class SidebarHost {
       return null;
     }
 
-    const existingButton = this.doc.getElementById(`prism-${kind}-sidenav-btn`);
+    const existingButton =
+      (sidenav.querySelector(".prism-sidenav-btn") as HTMLElement | null) ??
+      this.doc.getElementById(`prism-${domIdSuffix}-sidenav-btn`);
     const existingDivider = existingButton?.parentElement?.previousElementSibling;
     if (existingDivider?.classList.contains("prism-sidenav-divider")) {
       existingDivider.remove();
     }
     existingButton?.parentElement?.remove();
-    this.doc.getElementById(`prism-${kind}-pane-host`)?.remove();
+    const existingHost =
+      (paneContainer.querySelector(`#prism-${domIdSuffix}-pane-host`) as HTMLElement | null) ??
+      this.doc.getElementById(`prism-${domIdSuffix}-pane-host`);
+    existingHost?.remove();
 
     const divider = this.doc.createElementNS(XHTML_NS, "div") as HTMLDivElement;
     divider.className = "divider prism-sidenav-divider";
@@ -2375,7 +2521,7 @@ export class SidebarHost {
       shortcut: shortcutLabel,
     });
     const button = this.doc.createElementNS(XHTML_NS, "div") as HTMLDivElement;
-    button.id = `prism-${kind}-sidenav-btn`;
+    button.id = `prism-${domIdSuffix}-sidenav-btn`;
     button.className = "btn prism-sidenav-btn";
     button.setAttribute("tabindex", "0");
     button.setAttribute("role", "tab");
@@ -2389,7 +2535,7 @@ export class SidebarHost {
     notesWrapper.insertAdjacentElement("afterend", divider);
 
     const paneHost = this.doc.createElementNS(XHTML_NS, "div") as HTMLDivElement;
-    paneHost.id = `prism-${kind}-pane-host`;
+    paneHost.id = `prism-${domIdSuffix}-pane-host`;
     paneHost.className = "prism-pane-host";
     paneHost.setAttribute("data-active", "false");
 
@@ -2400,7 +2546,11 @@ export class SidebarHost {
     }
 
     const slot: PanelSlot = {
+      slotKey,
+      domIdSuffix,
       kind,
+      libraryView: libraryView ?? null,
+      tabId: tabId ?? null,
       sidenav,
       nativeDeck,
       paneContainer,
@@ -2523,11 +2673,31 @@ export class SidebarHost {
   }
 
   private getCurrentSlot(): PanelSlot | undefined {
-    const selectedType = this.win.Zotero_Tabs?.selectedType;
-    if (selectedType === "library") {
-      return this.slots.get("library") ?? this.slots.get("reader");
+    if (isLibraryTabActive(this.win)) {
+      return this.getActiveLibrarySlot() ?? this.getReaderSlot();
     }
-    return this.slots.get("reader") ?? this.slots.get("library");
+    return this.getReaderSlot() ?? this.getActiveLibrarySlot();
+  }
+
+  private isElementCollapsed(el: CollapsibleElement | null | undefined): boolean {
+    if (!el) return false;
+    if (typeof el.collapsed === "boolean") {
+      return el.collapsed;
+    }
+    return el.hasAttribute("collapsed") && el.getAttribute("collapsed") !== "false";
+  }
+
+  private setElementCollapsed(el: CollapsibleElement | null | undefined, collapsed: boolean): void {
+    if (!el) return;
+    if (typeof el.collapsed === "boolean") {
+      el.collapsed = collapsed;
+      return;
+    }
+    if (collapsed) {
+      el.setAttribute("collapsed", "true");
+    } else {
+      el.removeAttribute("collapsed");
+    }
   }
 
   private isSlotPaneCollapsed(slot: PanelSlot): boolean {
@@ -2535,14 +2705,10 @@ export class SidebarHost {
       if (this.win.ZoteroContextPane) {
         return Boolean(this.win.ZoteroContextPane.collapsed);
       }
-      const box = this.doc.getElementById("zotero-context-pane");
-      return box?.getAttribute("collapsed") === "true";
+      const box = this.doc.getElementById("zotero-context-pane") as CollapsibleElement | null;
+      return this.isElementCollapsed(box);
     }
-    const itemPane = slot.paneContainer as CollapsibleElement;
-    if (typeof itemPane.collapsed === "boolean") {
-      return itemPane.collapsed;
-    }
-    return itemPane.getAttribute("collapsed") === "true";
+    return this.isElementCollapsed(slot.paneContainer as CollapsibleElement);
   }
 
   private setSlotPaneCollapsed(slot: PanelSlot, collapsed: boolean): void {
@@ -2551,16 +2717,11 @@ export class SidebarHost {
         this.win.ZoteroContextPane.collapsed = collapsed;
         return;
       }
-      const box = this.doc.getElementById("zotero-context-pane");
-      box?.setAttribute("collapsed", collapsed ? "true" : "false");
+      const box = this.doc.getElementById("zotero-context-pane") as CollapsibleElement | null;
+      this.setElementCollapsed(box, collapsed);
       return;
     }
-    const itemPane = slot.paneContainer as CollapsibleElement;
-    if (typeof itemPane.collapsed === "boolean") {
-      itemPane.collapsed = collapsed;
-      return;
-    }
-    itemPane.setAttribute("collapsed", collapsed ? "true" : "false");
+    this.setElementCollapsed(slot.paneContainer as CollapsibleElement, collapsed);
   }
 
   private activateSlot(slot: PanelSlot): void {
@@ -2629,11 +2790,11 @@ export class SidebarHost {
       return;
     }
     const iframe = this.doc.createElementNS(XHTML_NS, "iframe") as HTMLIFrameElement;
-    iframe.id = `prism-${slot.kind}-sidebar-frame`;
+    iframe.id = `prism-${slot.domIdSuffix}-sidebar-frame`;
     iframe.className = "prism-sidebar-frame";
     iframe.setAttribute(
       "src",
-      `chrome://${PLUGIN_REF}/content/sidebar.html?slot=${slot.kind}&token=${encodeURIComponent(this.bridgeToken)}`,
+      `chrome://${PLUGIN_REF}/content/sidebar.html?slot=${slot.kind}&slotKey=${encodeURIComponent(slot.slotKey)}&token=${encodeURIComponent(this.bridgeToken)}`,
     );
     const onIframeKeyStop = (event: Event) => {
       if (!slot.active) return;
@@ -3132,8 +3293,20 @@ export class SidebarHost {
     source: MessageEventSource | null,
     sourceKind?: UiSourceKind,
   ): { slot?: PanelSlot; replyWin: Window | null } {
-    if (sourceKind === "reader" || sourceKind === "library") {
-      const slot = this.slots.get(sourceKind);
+    if (source && (sourceKind === "reader" || sourceKind === "library" || !sourceKind)) {
+      for (const slot of this.slots.values()) {
+        if (slot.iframe?.contentWindow && slot.iframe.contentWindow === source) {
+          return { slot, replyWin: slot.iframe.contentWindow };
+        }
+      }
+    }
+    if (sourceKind === "reader") {
+      const slot = this.getReaderSlot();
+      const replyWin = slot?.iframe?.contentWindow ?? (source as Window | null) ?? null;
+      return { slot, replyWin };
+    }
+    if (sourceKind === "library") {
+      const slot = this.getActiveLibrarySlot();
       const replyWin = slot?.iframe?.contentWindow ?? (source as Window | null) ?? null;
       return { slot, replyWin };
     }
@@ -3356,7 +3529,7 @@ export class SidebarHost {
       if (!target || typeof target.closest !== "function") return false;
       return Boolean(
         target.closest(
-          '[data-id="zotero-pane"], #tab-zotero-pane, .tab-library, .tab[type="library"]',
+          '[data-id="zotero-pane"], #tab-zotero-pane, .tab-library, .tab[type="library"], .tab[data-type="library"]',
         ),
       );
     };
@@ -3381,12 +3554,14 @@ export class SidebarHost {
 
     const originalSelect = tabs.select;
     const wrappedSelect = (id: string, ...args: unknown[]) => {
-      const readerSlot = this.slots.get("reader");
+      const readerSlot = this.getReaderSlot();
       const isPrismReaderOpen = Boolean(
         readerSlot?.active && !this.isSlotPaneCollapsed(readerSlot),
       );
       const targetTabId = String(id ?? "");
-      const targetTabType = tabs._tabs?.find((t) => t.id === targetTabId)?.type;
+      const rawTabType = tabs._tabs?.find((t) => t.id === targetTabId)?.type;
+      const targetTabType =
+        rawTabType ?? (isLibraryTabId(this.win, targetTabId) ? "library" : undefined);
       if (
         shouldBlockLibraryTabSwitchDuringExternalFileDrag({
           targetTabId,
@@ -5951,7 +6126,7 @@ export class SidebarHost {
             if (saved?.id) {
               this.pendingRunSkillId = saved.id;
               this.tryMountSlots();
-              const slot = this.getCurrentSlot() ?? this.slots.get("library");
+              const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
               if (slot) {
                 this.activateSlot(slot);
                 if (slot.uiReady) {
@@ -13386,7 +13561,8 @@ export class SidebarHost {
     }
     this.lastContextKey = serialized;
     const targetSlotKind: SlotKind = context.source === "reader" ? "reader" : "library";
-    const targetSlot = this.slots.get(targetSlotKind);
+    const targetSlot =
+      targetSlotKind === "reader" ? this.getReaderSlot() : this.getActiveLibrarySlot();
     const targetVisible = Boolean(targetSlot?.active && !this.isSlotPaneCollapsed(targetSlot));
 
     const nextPaperKey = context.itemKey ?? null;
@@ -13408,14 +13584,14 @@ export class SidebarHost {
         semanticIndexManager.notifyPaperOpened(this.win, context.itemKey, context.libraryID);
       }
     }
-    const hasTargetSlot = this.slots.has(targetSlotKind);
+    const hasTargetSlot = Boolean(targetSlot);
     for (const slot of this.slots.values()) {
       if (!slot.uiReady) {
         continue;
       }
-      // Keep the reader and library sidebar slots isolated so switching to a collection/library
-      // tab does not unload or disrupt an active reader chat session (and vice versa).
-      if (hasTargetSlot && slot.kind !== targetSlotKind) {
+      // Keep the reader and each library tab sidebar slot isolated so switching tabs
+      // does not unload or disrupt an active reader or sibling library chat session.
+      if (hasTargetSlot && slot !== targetSlot) {
         continue;
       }
       this.postToSlot(slot, {
@@ -13755,11 +13931,7 @@ export class SidebarHost {
       // Otherwise navigate to the paper directly in Zotero's Library pane
       if (paperItem && !paperItem.deleted) {
         if (zWin.Zotero_Tabs?.selectedType === "reader") {
-          try {
-            zWin.Zotero_Tabs.select?.("zotero-pane");
-          } catch {
-            // Fall through to selectItem
-          }
+          selectLibraryTab(this.win);
         }
         try {
           await zWin.ZoteroPane?.selectItem?.(paperItem.id);
@@ -14569,7 +14741,7 @@ export class SidebarHost {
           // Ignore focus errors
         }
         this.tryMountSlots();
-        const slot = this.slots.get("library") ?? this.getCurrentSlot();
+        const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
         if (slot) {
           this.activateSlot(slot);
           if (slot.uiReady) {
@@ -15016,9 +15188,7 @@ export class SidebarHost {
       // Single paper: select in Library pane and activate Prism sidebar
       const target = items[0]!;
       try {
-        const tabs = (this.win as unknown as { Zotero_Tabs?: { select?: (id: string) => void } })
-          .Zotero_Tabs;
-        tabs?.select?.("zotero-pane");
+        selectLibraryTab(this.win);
         const zPane = (
           this.win as unknown as { ZoteroPane?: { selectItem?: (id: number) => Promise<void> } }
         ).ZoteroPane;
@@ -15027,7 +15197,7 @@ export class SidebarHost {
         // Best-effort item selection
       }
       this.tryMountSlots();
-      const slot = this.slots.get("library") ?? this.getCurrentSlot();
+      const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
       if (slot) {
         this.activateSlot(slot);
         this.pushContext(true);
@@ -15066,7 +15236,7 @@ export class SidebarHost {
       mentions: preset.mentions ?? [],
     };
     this.tryMountSlots();
-    const slot = this.slots.get("library") ?? this.getCurrentSlot();
+    const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15403,7 +15573,7 @@ export class SidebarHost {
       focusHint: preset.focusHint,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15432,7 +15602,7 @@ export class SidebarHost {
       focusHint: preset.focusHint,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15463,7 +15633,7 @@ export class SidebarHost {
       focusHint: preset.focusHint,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15670,7 +15840,7 @@ export class SidebarHost {
       mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15844,7 +16014,7 @@ export class SidebarHost {
       drafts: opts?.drafts,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -15919,7 +16089,7 @@ export class SidebarHost {
       mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -16163,7 +16333,7 @@ export class SidebarHost {
       mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -16198,7 +16368,7 @@ export class SidebarHost {
       mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -16234,7 +16404,7 @@ export class SidebarHost {
       mentions: preset.mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -16267,7 +16437,7 @@ export class SidebarHost {
       userInstruction: preset.userInstruction,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -16303,7 +16473,7 @@ export class SidebarHost {
       mentions: preset.mentions,
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -17327,7 +17497,7 @@ export class SidebarHost {
       collections: preset.collections ?? deepResearchManager.listAvailableCollections(libraryID),
     };
     this.tryMountSlots();
-    const slot = this.getCurrentSlot() ?? this.slots.get("library");
+    const slot = this.getCurrentSlot() ?? this.getActiveLibrarySlot();
     if (!slot) return;
     this.activateSlot(slot);
     if (slot.uiReady) {
@@ -18461,18 +18631,14 @@ export class SidebarHost {
       if (storeKey === WORKSPACE_STORE_KEY) {
         // Workspace chats naturally live in the main Library view
         if (zTabs?.selectedType === "reader") {
-          try {
-            zTabs.select?.("zotero-pane");
-          } catch {
-            // Non-fatal: active slot can still pin WORKSPACE_STORE_KEY
-          }
+          selectLibraryTab(this.win);
         }
       } else {
         const paperItem = await this.resolveItemAcrossLibraries(storeKey, libraryID);
         let matchedReaderTabId: string | null = null;
         if (paperItem && Array.isArray(zTabs?._tabs)) {
           for (const tab of zTabs._tabs) {
-            if (tab.type !== "reader") continue;
+            if (tab.type !== "reader" || !tab.id) continue;
             const tabItemId =
               tab.data?.itemID ??
               (
@@ -18499,11 +18665,7 @@ export class SidebarHost {
           }
         } else if (paperItem) {
           if (zTabs?.selectedType === "reader") {
-            try {
-              zTabs.select?.("zotero-pane");
-            } catch {
-              // Fall through
-            }
+            selectLibraryTab(this.win);
           }
           try {
             await zWin.ZoteroPane?.selectItem?.(paperItem.id);
@@ -20001,7 +20163,7 @@ export class SidebarHost {
 
       this.pendingPaperTriagePreflight = preflight;
       this.tryMountSlots();
-      const slot = this.slots.get("library") ?? this.getCurrentSlot();
+      const slot = this.getActiveLibrarySlot() ?? this.getCurrentSlot();
       if (!slot) return;
       this.activateSlot(slot);
       if (slot.uiReady) {
@@ -20257,8 +20419,8 @@ export class SidebarHost {
       this.tryMountSlots();
       const slot =
         targetStoreKey === WORKSPACE_STORE_KEY
-          ? (this.slots.get("library") ?? this.getCurrentSlot())
-          : (this.getCurrentSlot() ?? this.slots.get("library"));
+          ? (this.getActiveLibrarySlot() ?? this.getCurrentSlot())
+          : (this.getCurrentSlot() ?? this.getActiveLibrarySlot());
       if (!slot) return;
       this.activateSlot(slot);
       if (slot.uiReady) {

@@ -26,8 +26,8 @@ const BRIEF_STYLE_ID = "prism-brief-pane-styles";
 export interface ItemPaneBriefHostBridge {
   getModelsByProvider: () => Record<string, string[]>;
   getProviderRuntime: () => ProviderRuntime | undefined;
-  openFollowUpInPrism: (paper: Zotero.Item) => void;
-  openSettingsProviders: () => void;
+  openFollowUpInPrism: (paper: Zotero.Item, sourceWin?: Window | null) => void;
+  openSettingsProviders: (sourceWin?: Window | null) => void;
 }
 
 interface MountedSectionState {
@@ -718,7 +718,7 @@ class ItemPaneBriefSectionController {
         );
         cfgBtn.type = "button";
         cfgBtn.addEventListener("click", () => {
-          this.bridge?.openSettingsProviders();
+          this.bridge?.openSettingsProviders(doc.defaultView);
         });
         actionRow.appendChild(cfgBtn);
       }
@@ -802,7 +802,7 @@ class ItemPaneBriefSectionController {
       );
       askBtn.type = "button";
       askBtn.addEventListener("click", () => {
-        this.bridge?.openFollowUpInPrism(paper);
+        this.bridge?.openFollowUpInPrism(paper, doc.defaultView);
       });
       actions.appendChild(askBtn);
 
@@ -862,7 +862,7 @@ class ItemPaneBriefSectionController {
         const cfgBtn = createEl(doc, "button", "prism-brief-btn", tr("brief.configureModelBtn"));
         cfgBtn.type = "button";
         cfgBtn.addEventListener("click", () => {
-          this.bridge?.openSettingsProviders();
+          this.bridge?.openSettingsProviders(doc.defaultView);
         });
         actions.appendChild(cfgBtn);
       }

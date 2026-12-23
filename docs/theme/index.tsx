@@ -29,7 +29,7 @@ function PrismHeroMark(): JSX.Element {
         <span className="prism-hero-ver-sep" aria-hidden="true">
           ·
         </span>
-        <span>Zotero 7–10</span>
+        <span>Zotero 7–11</span>
       </a>
     </div>
   );
