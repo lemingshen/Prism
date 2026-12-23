@@ -50,6 +50,7 @@ import {
   createEmptyStore,
   createRegenerateBranch,
   deleteSessionsFromStore,
+  deleteSideQuestionThreadInStore,
   editUserMessageAsBranch,
   estimateActivePathTokens,
   extractChatOutlineItems,
@@ -62,6 +63,7 @@ import {
   replaceProposalInStore,
   resolveAutoCompactContextTokens,
   shouldAutoCompactBranch,
+  upsertSideQuestionThreadInStore,
   sortChatSessions,
   switchBranch,
   toggleNodePinInStore,
@@ -114,6 +116,7 @@ import {
 import {
   buildAssistantQuoteAttachment,
   buildPromotedSideTurnsForMainChat,
+  buildSideQuestionSessionTitle,
 } from "../core/selectionSideQuestion";
 import {
   getDefaultSynthesisStarters,
@@ -230,6 +233,8 @@ import {
   type SamplingPresetId,
   type SendWhileStreamingMode,
   type SettingsTabId,
+  type SavedSideQuestionThread,
+  type SideQuestionContinueMode,
   type SideQuestionExchangeTurn,
   type SideQuestionMode,
   type SideQuestionPrivacyBlocked,
@@ -1068,11 +1073,16 @@ export function App(): JSX.Element {
     useState<PaperTriagePreflightPayload | null>(null);
   const [paperTriageProgress, setPaperTriageProgress] = useState<PaperTriageProgress | null>(null);
   const [sideQuestionState, setSideQuestionState] = useState<{
+    threadId: string;
+    sessionId: string | null;
     selectedText: string;
+    highlightAnchorText?: string;
+    occurrenceIndex?: number;
     parentAssistantText: string;
     sourceNodeId: string;
     mode: SideQuestionMode;
     turns: SideQuestionExchangeTurn[];
+    createdAt: number;
     activeRequestId: string | null;
     streamingText: string;
     streamingReasoning: string;
@@ -14312,12 +14322,18 @@ export function App(): JSX.Element {
       }
       const parentNode = activeSession?.nodes[selection.sourceNodeId];
       const parentAssistantText = parentNode ? getNodeMarkdownText(parentNode) : "";
+      const now = Date.now();
       setSideQuestionState({
+        threadId: `sq-${createUuid().slice(0, 12)}`,
+        sessionId: activeSession?.id ?? null,
         selectedText: selection.text,
+        highlightAnchorText: selection.highlightAnchorText,
+        occurrenceIndex: selection.occurrenceIndex,
         parentAssistantText,
         sourceNodeId: selection.sourceNodeId,
         mode: "question",
         turns: [],
+        createdAt: now,
         activeRequestId: null,
         streamingText: "",
         streamingReasoning: "",
@@ -14333,6 +14349,131 @@ export function App(): JSX.Element {
     },
     [activeSession],
   );
+
+  const handleOpenSavedSideQuestion = useCallback(
+    (nodeId: string, thread: SavedSideQuestionThread) => {
+      if (sideQuestionReqRef.current) {
+        postToHost({
+          channel: BRIDGE_CHANNEL,
+          type: "ui:cancelSideQuestion",
+          requestId: sideQuestionReqRef.current,
+        });
+        sideQuestionReqRef.current = null;
+      }
+      const curStore = storeRef.current;
+      const sess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        activeSession;
+      const parentNode = sess?.nodes[nodeId];
+      const parentAssistantText = parentNode ? getNodeMarkdownText(parentNode) : "";
+      setSideQuestionState({
+        threadId: thread.id,
+        sessionId: sess?.id ?? null,
+        selectedText: thread.selectedText,
+        highlightAnchorText: thread.highlightAnchorText,
+        occurrenceIndex: thread.occurrenceIndex,
+        parentAssistantText,
+        sourceNodeId: nodeId,
+        mode: thread.mode,
+        turns: thread.turns,
+        createdAt: thread.createdAt,
+        activeRequestId: null,
+        streamingText: "",
+        streamingReasoning: "",
+        isReasoningStreaming: false,
+        streamingStatusPhase: null,
+        streamingToolActivities: [],
+        streamingProposals: [],
+        streamingClarifications: [],
+        streamingImages: [],
+        streamingFiles: [],
+        privacyBlocked: null,
+      });
+    },
+    [activeSession],
+  );
+
+  const handleDeleteSavedSideQuestion = useCallback(
+    (nodeId: string, threadId: string) => {
+      const curStore = storeRef.current;
+      const sessId = curStore.activeSessionId;
+      if (!sessId) return;
+      const nextStore = deleteSideQuestionThreadInStore(curStore, sessId, nodeId, threadId);
+      if (nextStore === curStore) return;
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      setSideQuestionState((prev) =>
+        prev && prev.threadId === threadId && prev.sourceNodeId === nodeId ? null : prev,
+      );
+      showTransientNotice("info", tr("sideQuestion.deletedNotice"));
+    },
+    [persistStore, showTransientNotice, tr],
+  );
+
+  // Automatically persist completed Side Question threads onto their parent assistant message
+  // so closing the drawer highlights the passage and lets the user hover/click to revisit history.
+  useEffect(() => {
+    if (!sideQuestionState) return;
+    if (sideQuestionState.activeRequestId) return;
+    if (!sideQuestionState.sessionId || !sideQuestionState.sourceNodeId) return;
+    const hasCompletedContent = sideQuestionState.turns.some(
+      (turn) =>
+        turn.text.trim().length > 0 ||
+        Boolean(turn.error) ||
+        Boolean(turn.proposals?.length) ||
+        Boolean(turn.ephemeralFiles?.length),
+    );
+    if (!hasCompletedContent) return;
+
+    const curStore = storeRef.current;
+    const parentNode =
+      curStore.sessions[sideQuestionState.sessionId]?.nodes[sideQuestionState.sourceNodeId];
+    if (!parentNode || parentNode.role !== "assistant") return;
+
+    const existing = parentNode.sideQuestions?.find((item) => item.id === sideQuestionState.threadId);
+    if (
+      existing &&
+      existing.turns.length === sideQuestionState.turns.length &&
+      existing.turns.every(
+        (t, idx) =>
+          t.id === sideQuestionState.turns[idx]?.id &&
+          t.text === sideQuestionState.turns[idx]?.text &&
+          t.proposals === sideQuestionState.turns[idx]?.proposals &&
+          t.clarifications === sideQuestionState.turns[idx]?.clarifications,
+      )
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    const threadToSave: SavedSideQuestionThread = {
+      id: sideQuestionState.threadId,
+      selectedText: sideQuestionState.selectedText,
+      ...(sideQuestionState.highlightAnchorText
+        ? { highlightAnchorText: sideQuestionState.highlightAnchorText }
+        : {}),
+      ...(sideQuestionState.occurrenceIndex !== undefined
+        ? { occurrenceIndex: sideQuestionState.occurrenceIndex }
+        : {}),
+      mode: sideQuestionState.mode,
+      turns: sideQuestionState.turns,
+      createdAt: sideQuestionState.createdAt,
+      updatedAt: now,
+    };
+
+    const nextStore = upsertSideQuestionThreadInStore(
+      curStore,
+      sideQuestionState.sessionId,
+      sideQuestionState.sourceNodeId,
+      threadToSave,
+      now,
+    );
+    if (nextStore === curStore) return;
+    storeRef.current = nextStore;
+    setChatStore(nextStore);
+    persistStore(nextStore, false);
+  }, [sideQuestionState, persistStore]);
 
   const handleExplainAssistantSelection = useCallback(
     (selection: AssistantSelectionPayload) => {
@@ -14354,9 +14495,14 @@ export function App(): JSX.Element {
       const requestId = `side-${createUuid().slice(0, 12)}`;
       sideQuestionReqRef.current = requestId;
       const userLabel = tr("selectionPopover.explainUserPrompt");
+      const now = Date.now();
 
       setSideQuestionState({
+        threadId: `sq-${createUuid().slice(0, 12)}`,
+        sessionId: activeSession?.id ?? null,
         selectedText: selection.text,
+        highlightAnchorText: selection.highlightAnchorText,
+        occurrenceIndex: selection.occurrenceIndex,
         parentAssistantText,
         sourceNodeId: selection.sourceNodeId,
         mode: "explain",
@@ -14365,9 +14511,10 @@ export function App(): JSX.Element {
             id: createUuid(),
             role: "user",
             text: userLabel,
-            createdAt: Date.now(),
+            createdAt: now,
           },
         ],
+        createdAt: now,
         activeRequestId: requestId,
         streamingText: "",
         streamingReasoning: "",
@@ -14436,8 +14583,11 @@ export function App(): JSX.Element {
       const userLabel = tr("selectionPopover.explainUserPrompt");
       const parentContext = `[Page ${pageNumber}]\n${sourceParagraph}`;
       const sourceNodeId = `bilingual-p${pageNumber}`;
+      const now = Date.now();
 
       setSideQuestionState({
+        threadId: `sq-${createUuid().slice(0, 12)}`,
+        sessionId: null,
         selectedText: cleanTerm,
         parentAssistantText: parentContext,
         sourceNodeId,
@@ -14447,9 +14597,10 @@ export function App(): JSX.Element {
             id: createUuid(),
             role: "user",
             text: userLabel,
-            createdAt: Date.now(),
+            createdAt: now,
           },
         ],
+        createdAt: now,
         activeRequestId: requestId,
         streamingText: "",
         streamingReasoning: "",
@@ -14727,73 +14878,202 @@ export function App(): JSX.Element {
     ],
   );
 
-  const handlePromoteSideQuestionToMainChat = useCallback(() => {
-    if (!sideQuestionState) return;
-    const promoted = buildPromotedSideTurnsForMainChat({
-      selectedText: sideQuestionState.selectedText,
-      sourceNodeId: sideQuestionState.sourceNodeId,
-      turns: sideQuestionState.turns,
-    });
-    if (promoted.length === 0) return;
-    const curStore = storeRef.current;
-    const targetSess =
-      (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
-      Object.values(curStore.sessions)[0];
-    if (!targetSess) return;
+  const handleContinueSideQuestion = useCallback(
+    (mode: SideQuestionContinueMode, pendingDraft?: string) => {
+      if (!sideQuestionState) return;
+      const curStore = storeRef.current;
 
-    const activeBranch = getActivePath(targetSess);
-    let parentId: string | null = activeBranch[activeBranch.length - 1]?.id ?? null;
-    let updatedSess = targetSess;
-    const baseNow = Date.now();
-    promoted.forEach((turn, idx) => {
-      const appended = appendNode(updatedSess, {
-        parentId,
-        role: turn.role,
-        text: turn.text,
-        attachedQuotes: turn.attachedQuotes,
-        citations: turn.citations,
-        reasoning: turn.reasoning,
-        reasoningEffort: turn.reasoningEffort,
-        reasoningDurationMs: turn.reasoningDurationMs,
-        toolActivities: turn.toolActivities,
-        proposals: turn.proposals,
-        clarifications: turn.clarifications,
-        ephemeralImages: turn.ephemeralImages,
-        ephemeralFiles: turn.ephemeralFiles,
-        model: turn.model,
-        usage: turn.usage,
-        now: baseNow + idx,
+      // Option B: Start a fresh new chat without previous chat context or side-question turns,
+      // pre-attaching only the highlighted excerpt as a removable quote pill in the composer.
+      if (mode === "new_clean") {
+        stopStreaming();
+        abortCompacting();
+        setCompactError(null);
+        const now = Date.now();
+        const nextSession = createEmptySession(scope);
+        const nextStore: PaperChatStore = {
+          ...curStore,
+          updatedAt: now,
+          activeSessionId: nextSession.id,
+          sessions: {
+            ...curStore.sessions,
+            [nextSession.id]: nextSession,
+          },
+        };
+        storeRef.current = nextStore;
+        setChatStore(nextStore);
+        persistStore(nextStore, false);
+
+        const quoteAttachment = buildAssistantQuoteAttachment({
+          text: sideQuestionState.selectedText,
+          sourceNodeId: sideQuestionState.sourceNodeId,
+        });
+        setAttachedSelections(quoteAttachment ? [quoteAttachment] : []);
+        setAttachedMentions([]);
+        setActiveSlashCommands([]);
+        setDraftImages([]);
+        setDraftFiles([]);
+        if (pendingDraft && pendingDraft.trim()) {
+          setComposerText(pendingDraft.trim(), { focusEnd: true });
+        } else {
+          setComposerText("");
+        }
+
+        handleCloseSideQuestion();
+        setSidebarMode("chat");
+        showTransientNotice("info", tr("sideQuestion.continuedNewCleanNotice"));
+        window.setTimeout(() => composerFocusRef.current?.focus(), 40);
+        return;
+      }
+
+      const promoted = buildPromotedSideTurnsForMainChat({
+        selectedText: sideQuestionState.selectedText,
+        sourceNodeId: sideQuestionState.sourceNodeId,
+        turns: sideQuestionState.turns,
       });
-      updatedSess = appended.session;
-      parentId = appended.node.id;
-    });
+      if (promoted.length === 0) return;
 
-    const nextStore: PaperChatStore = {
-      ...curStore,
-      updatedAt: baseNow + promoted.length,
-      activeSessionId: updatedSess.id,
-      sessions: {
-        ...curStore.sessions,
-        [updatedSess.id]: updatedSess,
-      },
-    };
-    storeRef.current = nextStore;
-    setChatStore(nextStore);
-    persistStore(nextStore, false);
-    handleCloseSideQuestion();
-    setSidebarMode("chat");
-    showTransientNotice("info", tr("sideQuestion.promotedNotice"));
-    window.setTimeout(() => {
-      scrollToBottomImmediate();
-    }, 40);
-  }, [
-    handleCloseSideQuestion,
-    persistStore,
-    scrollToBottomImmediate,
-    showTransientNotice,
-    sideQuestionState,
-    tr,
-  ]);
+      // Option C: Start a new chat populated ONLY with the side-question window's chatting history
+      if (mode === "new_side_only") {
+        stopStreaming();
+        abortCompacting();
+        setCompactError(null);
+        const baseNow = Date.now();
+        let nextSession = createEmptySession(scope);
+        nextSession = {
+          ...nextSession,
+          title: buildSideQuestionSessionTitle({
+            selectedText: sideQuestionState.selectedText,
+            turns: sideQuestionState.turns,
+          }),
+          titleUpdatedAt: baseNow,
+        };
+
+        let parentId: string | null = null;
+        promoted.forEach((turn, idx) => {
+          const appended = appendNode(nextSession, {
+            parentId,
+            role: turn.role,
+            text: turn.text,
+            attachedQuotes: turn.attachedQuotes,
+            citations: turn.citations,
+            reasoning: turn.reasoning,
+            reasoningEffort: turn.reasoningEffort,
+            reasoningDurationMs: turn.reasoningDurationMs,
+            toolActivities: turn.toolActivities,
+            proposals: turn.proposals,
+            clarifications: turn.clarifications,
+            ephemeralImages: turn.ephemeralImages,
+            ephemeralFiles: turn.ephemeralFiles,
+            model: turn.model,
+            usage: turn.usage,
+            now: baseNow + idx,
+          });
+          nextSession = appended.session;
+          parentId = appended.node.id;
+        });
+
+        const nextStore: PaperChatStore = {
+          ...curStore,
+          updatedAt: baseNow + promoted.length,
+          activeSessionId: nextSession.id,
+          sessions: {
+            ...curStore.sessions,
+            [nextSession.id]: nextSession,
+          },
+        };
+        storeRef.current = nextStore;
+        setChatStore(nextStore);
+        persistStore(nextStore, false);
+
+        setAttachedSelections([]);
+        setAttachedMentions([]);
+        setActiveSlashCommands([]);
+        setDraftImages([]);
+        setDraftFiles([]);
+        if (pendingDraft && pendingDraft.trim()) {
+          setComposerText(pendingDraft.trim(), { focusEnd: true });
+        }
+
+        handleCloseSideQuestion();
+        setSidebarMode("chat");
+        showTransientNotice("info", tr("sideQuestion.continuedNewSideOnlyNotice"));
+        window.setTimeout(() => {
+          scrollToBottomImmediate();
+          composerFocusRef.current?.focus();
+        }, 40);
+        return;
+      }
+
+      // Option A: Continue in the current chat (append side-question turns to the active branch)
+      const targetSess =
+        (curStore.activeSessionId ? curStore.sessions[curStore.activeSessionId] : null) ??
+        Object.values(curStore.sessions)[0];
+      if (!targetSess) return;
+
+      const activeBranch = getActivePath(targetSess);
+      let parentId: string | null = activeBranch[activeBranch.length - 1]?.id ?? null;
+      let updatedSess = targetSess;
+      const baseNow = Date.now();
+      promoted.forEach((turn, idx) => {
+        const appended = appendNode(updatedSess, {
+          parentId,
+          role: turn.role,
+          text: turn.text,
+          attachedQuotes: turn.attachedQuotes,
+          citations: turn.citations,
+          reasoning: turn.reasoning,
+          reasoningEffort: turn.reasoningEffort,
+          reasoningDurationMs: turn.reasoningDurationMs,
+          toolActivities: turn.toolActivities,
+          proposals: turn.proposals,
+          clarifications: turn.clarifications,
+          ephemeralImages: turn.ephemeralImages,
+          ephemeralFiles: turn.ephemeralFiles,
+          model: turn.model,
+          usage: turn.usage,
+          now: baseNow + idx,
+        });
+        updatedSess = appended.session;
+        parentId = appended.node.id;
+      });
+
+      const nextStore: PaperChatStore = {
+        ...curStore,
+        updatedAt: baseNow + promoted.length,
+        activeSessionId: updatedSess.id,
+        sessions: {
+          ...curStore.sessions,
+          [updatedSess.id]: updatedSess,
+        },
+      };
+      storeRef.current = nextStore;
+      setChatStore(nextStore);
+      persistStore(nextStore, false);
+      if (pendingDraft && pendingDraft.trim()) {
+        setComposerText(pendingDraft.trim(), { focusEnd: true });
+      }
+      handleCloseSideQuestion();
+      setSidebarMode("chat");
+      showTransientNotice("info", tr("sideQuestion.promotedNotice"));
+      window.setTimeout(() => {
+        scrollToBottomImmediate();
+        composerFocusRef.current?.focus();
+      }, 40);
+    },
+    [
+      abortCompacting,
+      handleCloseSideQuestion,
+      persistStore,
+      scope,
+      scrollToBottomImmediate,
+      setComposerText,
+      showTransientNotice,
+      sideQuestionState,
+      stopStreaming,
+      tr,
+    ],
+  );
 
   // ── Epic 23: Quick Command Palette (⌘K / Ctrl+K) items & dispatcher (FR-23.1) ──
   const commandPaletteItems: CommandPaletteItem[] = useMemo(() => {
@@ -16661,7 +16941,19 @@ export function App(): JSX.Element {
               onAsk={handleAskSideQuestion}
               onStop={handleStopSideQuestion}
               onCopy={handleCopy}
-              onPromoteToMainChat={handlePromoteSideQuestionToMainChat}
+              onContinue={handleContinueSideQuestion}
+              canDeleteSavedThread={Boolean(
+                sideQuestionState.sessionId &&
+                  chatStore.sessions[sideQuestionState.sessionId]?.nodes[
+                    sideQuestionState.sourceNodeId
+                  ]?.sideQuestions?.some((sq) => sq.id === sideQuestionState.threadId),
+              )}
+              onDeleteSavedThread={() =>
+                handleDeleteSavedSideQuestion(
+                  sideQuestionState.sourceNodeId,
+                  sideQuestionState.threadId,
+                )
+              }
               onClose={handleCloseSideQuestion}
               onOpenUrl={handleOpenUrl}
               onJumpToCitation={handleJumpToCitation}
@@ -17144,6 +17436,12 @@ export function App(): JSX.Element {
                       node.role === "assistant" ? handleCancelContradictionRadar : undefined
                     }
                     onTogglePinNode={node.role === "assistant" ? handleTogglePinNode : undefined}
+                    onOpenSideQuestionThread={
+                      node.role === "assistant" ? handleOpenSavedSideQuestion : undefined
+                    }
+                    onDeleteSideQuestionThread={
+                      node.role === "assistant" ? handleDeleteSavedSideQuestion : undefined
+                    }
                     onSaveNodeToMemory={node.role === "assistant" ? handleSaveNodeToMemory : undefined}
                     onSaveRadarToMemory={node.role === "assistant" ? handleSaveRadarToMemory : undefined}
                     onSaveResearchGapsToMemory={
@@ -17438,7 +17736,19 @@ export function App(): JSX.Element {
           onAsk={handleAskSideQuestion}
           onStop={handleStopSideQuestion}
           onCopy={handleCopy}
-          onPromoteToMainChat={handlePromoteSideQuestionToMainChat}
+          onContinue={handleContinueSideQuestion}
+          canDeleteSavedThread={Boolean(
+            sideQuestionState.sessionId &&
+              chatStore.sessions[sideQuestionState.sessionId]?.nodes[
+                sideQuestionState.sourceNodeId
+              ]?.sideQuestions?.some((sq) => sq.id === sideQuestionState.threadId),
+          )}
+          onDeleteSavedThread={() =>
+            handleDeleteSavedSideQuestion(
+              sideQuestionState.sourceNodeId,
+              sideQuestionState.threadId,
+            )
+          }
           onClose={handleCloseSideQuestion}
           onOpenUrl={handleOpenUrl}
           onJumpToCitation={handleJumpToCitation}

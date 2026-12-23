@@ -2,24 +2,32 @@ import { describe, expect, it } from "vitest";
 import {
   appendNode,
   createEmptyStore,
+  deleteSideQuestionThreadInStore,
   editUserMessageAsBranch,
+  mergePaperChatStores,
   parsePaperChatStore,
+  sanitizeStoreForPersistence,
+  upsertSideQuestionThreadInStore,
 } from "../../src/core/chat/tree";
 import { evaluatePrivacyGuardrail } from "../../src/core/privacyGuard";
 import {
   buildAssistantQuoteAttachment,
   buildPromotedSideTurnsForMainChat,
   buildSideQuestionMessages,
+  buildSideQuestionSessionTitle,
+  computeSelectionOccurrenceIndex,
   computeSelectionPopoverCoords,
   extractBoundedParentWindow,
   extractCleanTextFromHtmlFragment,
+  findHighlightMatchOffsets,
   formatAttachedQuoteForPrompt,
   formatQuoteChipPreview,
   MAX_SIDE_HISTORY_TURNS,
   MAX_SIDE_PARENT_CONTEXT_CHARS,
   normalizeSelectionExcerpt,
+  sanitizeSavedSideQuestionThreads,
 } from "../../src/core/selectionSideQuestion";
-import type { SideQuestionExchangeTurn } from "../../src/core/types";
+import type { SavedSideQuestionThread, SideQuestionExchangeTurn } from "../../src/core/types";
 
 describe("Epic 33 — In-Chat Assistant Selection Popover (Quote & Side Question)", () => {
   describe("FR-33.1 KaTeX & HTML Selection Extraction + Viewport Clamping", () => {
@@ -466,6 +474,146 @@ describe("Epic 33 — In-Chat Assistant Selection Popover (Quote & Side Question
       });
       expect(localDecision.allowed).toBe(true);
       expect(localDecision.isLocalEndpoint).toBe(true);
+    });
+  });
+
+  describe("Persistent Side Question Highlights, History Sync & Branch Titles", () => {
+    it("matches highlight offsets across collapsed whitespace and respects occurrenceIndex", () => {
+      const fullText =
+        "FedConv compresses models.\nLater in Section 4,   FedConv   reduces bandwidth by 40%.";
+      const first = findHighlightMatchOffsets(fullText, ["FedConv"], 0);
+      expect(first).not.toBeNull();
+      expect(fullText.slice(first!.start, first!.end)).toBe("FedConv");
+
+      const second = findHighlightMatchOffsets(fullText, ["FedConv"], 1);
+      expect(second).not.toBeNull();
+      expect(second!.start).toBeGreaterThan(first!.end);
+      expect(fullText.slice(second!.start, second!.end)).toBe("FedConv");
+
+      const multiLine = findHighlightMatchOffsets(
+        fullText,
+        ["models. Later in Section 4, FedConv reduces"],
+        0,
+      );
+      expect(multiLine).not.toBeNull();
+      expect(fullText.slice(multiLine!.start, multiLine!.end)).toContain("Section 4");
+
+      expect(computeSelectionOccurrenceIndex(fullText, "FedConv", second!.start)).toBe(1);
+    });
+
+    it("sanitizes saved side question threads and strips inline base64 data URLs", () => {
+      const hugeDataUrl = `data:image/png;base64,${"A".repeat(400)}`;
+      const cleaned = sanitizeSavedSideQuestionThreads([
+        {
+          id: "sq-1",
+          selectedText: "Lipschitz constraint",
+          highlightAnchorText: "Lipschitz constraint",
+          occurrenceIndex: 0,
+          mode: "question",
+          turns: [
+            { id: "u1", role: "user", text: "Why is this needed?", createdAt: 100 },
+            {
+              id: "a1",
+              role: "assistant",
+              text: `It stabilizes gradients. ${hugeDataUrl}`,
+              model: "gpt-4o",
+              createdAt: 101,
+            },
+          ],
+          createdAt: 100,
+          updatedAt: 101,
+        },
+        { id: "sq-empty", selectedText: "No turns", mode: "question", turns: [] },
+      ]);
+
+      expect(cleaned).toHaveLength(1);
+      expect(cleaned![0]?.turns[1]?.text).toContain("[omitted-inline-image]");
+      expect(cleaned![0]?.turns[1]?.text).not.toContain("AAAA");
+    });
+
+    it("persists, reloads, merges across devices, and deletes saved side questions on ChatNode", () => {
+      const store = createEmptyStore("PAPER_SQ", "paper");
+      const sessionId = store.activeSessionId!;
+      const u = appendNode(store.sessions[sessionId]!, {
+        parentId: null,
+        role: "user",
+        text: "Summarize Theorem 2",
+        now: 1000,
+      });
+      const a = appendNode(u.session, {
+        parentId: u.node.id,
+        role: "assistant",
+        text: "Theorem 2 bounds the generalization error via Rademacher complexity.",
+        now: 1001,
+      });
+      let curStore = {
+        ...store,
+        updatedAt: 1001,
+        sessions: { ...store.sessions, [sessionId]: a.session },
+      };
+
+      const threadA: SavedSideQuestionThread = {
+        id: "sq-a",
+        selectedText: "Rademacher complexity",
+        highlightAnchorText: "Rademacher complexity",
+        occurrenceIndex: 0,
+        mode: "question",
+        turns: [
+          { id: "t1", role: "user", text: "Intuition?", createdAt: 1100 },
+          { id: "t2", role: "assistant", text: "Measures ability to fit random labels.", createdAt: 1101 },
+        ],
+        createdAt: 1100,
+        updatedAt: 1101,
+      };
+      curStore = upsertSideQuestionThreadInStore(curStore, sessionId, a.node.id, threadA, 1101);
+
+      // Persistence + parse round-trip preserves saved side questions
+      const sanitized = sanitizeStoreForPersistence(curStore, { stripMediaBinaryMeta: true });
+      const reloaded = parsePaperChatStore(JSON.parse(JSON.stringify(sanitized)), "PAPER_SQ");
+      expect(reloaded?.sessions[sessionId]?.nodes[a.node.id]?.sideQuestions).toHaveLength(1);
+      expect(reloaded?.sessions[sessionId]?.nodes[a.node.id]?.sideQuestions?.[0]?.id).toBe("sq-a");
+
+      // Cross-device merge unions distinct side questions on the same assistant node
+      const threadB: SavedSideQuestionThread = {
+        id: "sq-b",
+        selectedText: "generalization error",
+        highlightAnchorText: "generalization error",
+        occurrenceIndex: 0,
+        mode: "explain",
+        turns: [
+          { id: "t3", role: "user", text: "Explain simply", createdAt: 1200 },
+          { id: "t4", role: "assistant", text: "Gap between train and test loss.", createdAt: 1201 },
+        ],
+        createdAt: 1200,
+        updatedAt: 1201,
+      };
+      const remoteStore = upsertSideQuestionThreadInStore(
+        { ...store, updatedAt: 1001, sessions: { ...store.sessions, [sessionId]: a.session } },
+        sessionId,
+        a.node.id,
+        threadB,
+        1201,
+      );
+      const merged = mergePaperChatStores(curStore, remoteStore);
+      const mergedSq = merged.sessions[sessionId]?.nodes[a.node.id]?.sideQuestions ?? [];
+      expect(mergedSq.map((t) => t.id)).toEqual(["sq-a", "sq-b"]);
+
+      // Deleting removes only the targeted thread
+      const afterDelete = deleteSideQuestionThreadInStore(merged, sessionId, a.node.id, "sq-a", 1300);
+      expect(
+        afterDelete.sessions[sessionId]?.nodes[a.node.id]?.sideQuestions?.map((t) => t.id),
+      ).toEqual(["sq-b"]);
+    });
+
+    it("derives concise session titles when branching a side question into a new chat", () => {
+      const title = buildSideQuestionSessionTitle({
+        selectedText: "Rademacher complexity",
+        turns: [
+          { id: "u1", role: "user", text: "How does Rademacher complexity compare to VC dimension in deep nets?", createdAt: 1 },
+        ],
+      });
+      expect(title.length).toBeLessThanOrEqual(48);
+      expect(title.startsWith("How does Rademacher complexity")).toBe(true);
     });
   });
 });

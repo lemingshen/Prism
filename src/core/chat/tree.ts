@@ -21,6 +21,7 @@ import {
 import { exportGuidedReadToMarkdown, sanitizeGuidedReadPayload } from "../guidedRead";
 import { exportReadingPathToMarkdown, sanitizeReadingPathPayload } from "../readingPath";
 import { exportXRayPayloadToMarkdown, sanitizeXRayPayload } from "../xrayLens";
+import { sanitizeSavedSideQuestionThreads } from "../selectionSideQuestion";
 import type {
   ApprovalProposal,
   AttachedExternalFile,
@@ -43,6 +44,7 @@ import type {
   MathTableAuditReport,
   MentionKind,
   PaperChatStore,
+  SavedSideQuestionThread,
   ProviderErrorAction,
   ProviderErrorCode,
   ReasoningEffort,
@@ -1700,6 +1702,22 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     if (!pDr && sDr) return sDr;
     return pDr!.updatedAt >= sDr!.updatedAt ? pDr : sDr;
   })();
+  const mergedSideQuestions = (() => {
+    const pSq = primary.sideQuestions ?? [];
+    const sSq = secondary.sideQuestions ?? [];
+    if (pSq.length === 0 && sSq.length === 0) return undefined;
+    const byId = new Map<string, SavedSideQuestionThread>();
+    for (const thread of sSq) {
+      byId.set(thread.id, thread);
+    }
+    for (const thread of pSq) {
+      const existing = byId.get(thread.id);
+      if (!existing || thread.updatedAt >= existing.updatedAt) {
+        byId.set(thread.id, thread);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
+  })();
 
   return {
     ...secondary,
@@ -1713,6 +1731,9 @@ function mergeNode(localNode: ChatNode, remoteNode: ChatNode): ChatNode {
     ...(mergedToyRepro ? { toyRepro: mergedToyRepro } : {}),
     ...(mergedCodeBridge ? { codeBridge: mergedCodeBridge } : {}),
     ...(mergedDeepResearch ? { deepResearch: mergedDeepResearch } : {}),
+    ...(mergedSideQuestions && mergedSideQuestions.length > 0
+      ? { sideQuestions: mergedSideQuestions }
+      : {}),
     ...(mergedPinned ? { pinned: true } : { pinned: undefined }),
     ...(mergedPinnedUpdatedAt > 0 ? { pinnedUpdatedAt: mergedPinnedUpdatedAt } : {}),
     childrenIds: mergedChildrenIds,
@@ -2704,6 +2725,10 @@ export function sanitizeStoreForPersistence(
       if (node.attachedQuotes?.length) rest.attachedQuotes = node.attachedQuotes;
       if (node.attachedMentions?.length) rest.attachedMentions = node.attachedMentions;
       if (node.attachedCommands?.length) rest.attachedCommands = node.attachedCommands;
+      if (node.sideQuestions?.length) {
+        const cleanSq = sanitizeSavedSideQuestionThreads(node.sideQuestions);
+        if (cleanSq?.length) rest.sideQuestions = cleanSq;
+      }
       if (node.isolated) rest.isolated = true;
       if (node.contextSource) rest.contextSource = node.contextSource;
       if (node.model) rest.model = node.model;
@@ -3062,6 +3087,9 @@ export function parsePaperChatStore(
         toyRepro: sanitizeToyReproPayload(nObj.toyRepro),
         codeBridge: sanitizeCodeBridgeReport(nObj.codeBridge),
         deepResearch: sanitizeDeepResearchReport(nObj.deepResearch),
+        ...(sanitizeSavedSideQuestionThreads(nObj.sideQuestions)
+          ? { sideQuestions: sanitizeSavedSideQuestionThreads(nObj.sideQuestions) }
+          : {}),
         ...(nObj.pinned === true ? { pinned: true } : {}),
         ...(typeof nObj.pinnedUpdatedAt === "number" && Number.isFinite(nObj.pinnedUpdatedAt)
           ? { pinnedUpdatedAt: nObj.pinnedUpdatedAt }
@@ -3172,6 +3200,97 @@ export function toggleNodePinInStore(
       sessions: {
         ...store.sessions,
         [sessionId]: nextSession,
+      },
+    },
+  };
+}
+
+/**
+ * Inserts or updates a saved Side Question thread on a specific assistant `ChatNode`.
+ */
+export function upsertSideQuestionThreadInStore(
+  store: PaperChatStore,
+  sessionId: string,
+  nodeId: string,
+  thread: SavedSideQuestionThread,
+  now = Date.now(),
+): PaperChatStore {
+  const session = store.sessions[sessionId];
+  const node = session?.nodes[nodeId];
+  if (!session || !node) return store;
+
+  const existing = node.sideQuestions ?? [];
+  const idx = existing.findIndex((item) => item.id === thread.id);
+  const nextThreads =
+    idx >= 0
+      ? existing.map((item, i) => (i === idx ? thread : item))
+      : [...existing, thread];
+
+  const cleanThreads = sanitizeSavedSideQuestionThreads(nextThreads);
+  const nextNode: ChatNode = {
+    ...node,
+    ...(cleanThreads && cleanThreads.length > 0 ? { sideQuestions: cleanThreads } : {}),
+    updatedAt: Math.max(node.updatedAt, now),
+  };
+  if (!cleanThreads || cleanThreads.length === 0) {
+    delete nextNode.sideQuestions;
+  }
+
+  return {
+    ...store,
+    updatedAt: Math.max(store.updatedAt, now),
+    sessions: {
+      ...store.sessions,
+      [sessionId]: {
+        ...session,
+        nodes: {
+          ...session.nodes,
+          [nodeId]: nextNode,
+        },
+        updatedAt: Math.max(session.updatedAt, now),
+      },
+    },
+  };
+}
+
+/**
+ * Removes a saved Side Question thread from a specific assistant `ChatNode`.
+ */
+export function deleteSideQuestionThreadInStore(
+  store: PaperChatStore,
+  sessionId: string,
+  nodeId: string,
+  threadId: string,
+  now = Date.now(),
+): PaperChatStore {
+  const session = store.sessions[sessionId];
+  const node = session?.nodes[nodeId];
+  if (!session || !node || !node.sideQuestions?.length) return store;
+
+  const remaining = node.sideQuestions.filter((item) => item.id !== threadId);
+  if (remaining.length === node.sideQuestions.length) return store;
+
+  const nextNode: ChatNode = {
+    ...node,
+    ...(remaining.length > 0 ? { sideQuestions: remaining } : {}),
+    updatedAt: Math.max(node.updatedAt, now),
+  };
+  if (remaining.length === 0) {
+    delete nextNode.sideQuestions;
+  }
+
+  return {
+    ...store,
+    updatedAt: Math.max(store.updatedAt, now),
+    sessions: {
+      ...store.sessions,
+      [sessionId]: {
+        ...session,
+        nodes: {
+          ...session.nodes,
+          [nodeId]: nextNode,
+        },
+        updatedAt: Math.max(session.updatedAt, now),
       },
     },
   };

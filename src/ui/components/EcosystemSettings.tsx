@@ -1375,6 +1375,14 @@ export function EcosystemSettings({
             brSummary?.autoTranslate ?? DEFAULT_BILINGUAL_READER_CONFIG.autoTranslate;
           const brPrefetchNext =
             brSummary?.prefetchNextPage ?? DEFAULT_BILINGUAL_READER_CONFIG.prefetchNextPage;
+          const brSelectionPopupAuto =
+            brSummary?.selectionPopupAutoTranslate ??
+            DEFAULT_BILINGUAL_READER_CONFIG.selectionPopupAutoTranslate ??
+            true;
+          const brAnnotationPopupAuto =
+            brSummary?.annotationPopupAutoTranslate ??
+            DEFAULT_BILINGUAL_READER_CONFIG.annotationPopupAutoTranslate ??
+            false;
           const effectiveLibreUrl =
             brLibreUrlInput ??
             brSummary?.libreTranslateUrl ??
@@ -1480,6 +1488,50 @@ export function EcosystemSettings({
                         onChange={(e) =>
                           onSaveBilingualConfig?.({
                             prefetchNextPage: (e.currentTarget as HTMLInputElement).checked,
+                          })
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+                <div class="prism-webai-setting-row">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">{t("bilingual.selectionPopupAutoToggle")}</span>
+                    <span class="prism-field-hint">{t("bilingual.selectionPopupAutoHint")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={brSelectionPopupAuto}
+                        onChange={(e) =>
+                          onSaveBilingualConfig?.({
+                            selectionPopupAutoTranslate: (e.currentTarget as HTMLInputElement)
+                              .checked,
+                          })
+                        }
+                      />
+                      <span class="prism-toggle-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </div>
+                <div class="prism-webai-setting-row">
+                  <div class="prism-index-model-meta">
+                    <span class="prism-field-label">
+                      {t("bilingual.annotationPopupAutoToggle")}
+                    </span>
+                    <span class="prism-field-hint">{t("bilingual.annotationPopupAutoHint")}</span>
+                  </div>
+                  <label class="prism-toggle-inline">
+                    <span class="prism-toggle-switch is-sm">
+                      <input
+                        type="checkbox"
+                        checked={brAnnotationPopupAuto}
+                        onChange={(e) =>
+                          onSaveBilingualConfig?.({
+                            annotationPopupAutoTranslate: (e.currentTarget as HTMLInputElement)
+                              .checked,
                           })
                         }
                       />

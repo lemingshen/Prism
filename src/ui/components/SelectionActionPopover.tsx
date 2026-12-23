@@ -1,6 +1,7 @@
 import type { JSX, RefObject } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
+  computeSelectionOccurrenceIndex,
   computeSelectionPopoverCoords,
   extractCleanTextFromHtmlFragment,
   normalizeSelectionExcerpt,
@@ -13,6 +14,8 @@ import { MessageSquareIcon, QuoteIcon, SparklesIcon } from "./Icons";
 export interface AssistantSelectionPayload {
   text: string;
   sourceNodeId: string;
+  highlightAnchorText?: string;
+  occurrenceIndex?: number;
 }
 
 interface SelectionActionPopoverProps {
@@ -26,12 +29,63 @@ interface SelectionActionPopoverProps {
 interface ActivePopoverState {
   text: string;
   sourceNodeId: string;
+  highlightAnchorText?: string;
+  occurrenceIndex?: number;
   selectionRect: SelectionPopoverRect;
   coords: SelectionPopoverCoords;
 }
 
 const INTERACTIVE_EXCLUDE_SELECTOR =
-  "button, input, textarea, select, [contenteditable='true'], .prism-approval-card, .prism-clarification-card, .prism-msg-actions, .prism-side-drawer, .prism-selection-popover";
+  "button, input, textarea, select, [contenteditable='true'], .prism-approval-card, .prism-clarification-card, .prism-msg-actions, .prism-side-drawer, .prism-selection-popover, .prism-side-hl-popover, .prism-side-hl-badge, .prism-side-fallback-strip";
+
+const HIGHLIGHT_SKIP_TEXT_SELECTOR =
+  ".prism-citation-chip, .prism-web-source-chip, .prism-code-copy, .prism-table-copy, .prism-side-hl-badge, .prism-side-fallback-strip, .katex-mathml, .prism-md-sources";
+
+function computeDomHighlightAnchor(
+  mdRoot: HTMLElement | null,
+  range: Range,
+): { highlightAnchorText?: string; occurrenceIndex?: number } {
+  if (!mdRoot) return {};
+  try {
+    const frag = range.cloneContents();
+    const tmp = document.createElement("div");
+    tmp.appendChild(frag);
+    const ignored = tmp.querySelectorAll(HIGHLIGHT_SKIP_TEXT_SELECTOR);
+    for (let i = 0; i < ignored.length; i += 1) {
+      ignored[i]?.remove();
+    }
+    const anchorText = normalizeSelectionExcerpt(tmp.textContent ?? "", 1_200);
+    if (!anchorText || anchorText.length < 2) return {};
+
+    // Walk visible text nodes in mdRoot to compute exact start character offset of this range
+    const walker = document.createTreeWalker(mdRoot, NodeFilter.SHOW_TEXT);
+    let fullText = "";
+    let startOffsetInFull = -1;
+    let node: Node | null;
+    while ((node = walker.nextNode()) !== null) {
+      const parentEl = node.parentElement;
+      if (parentEl && parentEl.closest(HIGHLIGHT_SKIP_TEXT_SELECTOR)) continue;
+      const val = node.nodeValue ?? "";
+      if (startOffsetInFull < 0 && range.intersectsNode(node)) {
+        const localStart = node === range.startContainer ? range.startOffset : 0;
+        startOffsetInFull = fullText.length + localStart;
+      }
+      fullText += val;
+    }
+
+    const occurrenceIndex =
+      startOffsetInFull >= 0
+        ? computeSelectionOccurrenceIndex(fullText, anchorText, startOffsetInFull)
+        : 0;
+
+    return {
+      highlightAnchorText: anchorText,
+      occurrenceIndex,
+    };
+  } catch {
+    return {};
+  }
+}
 
 function getClosestElement(node: Node | null): HTMLElement | null {
   if (!node) return null;
@@ -61,9 +115,9 @@ function extractCleanTextFromRange(range: Range): string {
     const wrapper = document.createElement("div");
     wrapper.appendChild(fragment);
 
-    // Strip interactive citation chips and copy buttons
+    // Strip interactive citation chips, side-question badges, and copy buttons
     const removableNodes = wrapper.querySelectorAll(
-      ".prism-citation-chip, .prism-code-copy, .prism-table-copy, button",
+      ".prism-citation-chip, .prism-code-copy, .prism-table-copy, .prism-side-hl-badge, button",
     );
     for (let i = 0; i < removableNodes.length; i += 1) {
       removableNodes[i]?.remove();
@@ -229,9 +283,14 @@ export function SelectionActionPopover({
       gap: 8,
     });
 
+    const mdRoot = startAssistant.querySelector<HTMLElement>(".prism-md");
+    const domAnchor = computeDomHighlightAnchor(mdRoot, range);
+
     setPopover({
       text: cleanText,
       sourceNodeId,
+      highlightAnchorText: domAnchor.highlightAnchorText,
+      occurrenceIndex: domAnchor.occurrenceIndex,
       selectionRect,
       coords,
     });
@@ -397,6 +456,8 @@ export function SelectionActionPopover({
           const payload: AssistantSelectionPayload = {
             text: popover.text,
             sourceNodeId: popover.sourceNodeId,
+            highlightAnchorText: popover.highlightAnchorText,
+            occurrenceIndex: popover.occurrenceIndex,
           };
           setPopover(null);
           clearSelectionSilently();
@@ -415,6 +476,8 @@ export function SelectionActionPopover({
           const payload: AssistantSelectionPayload = {
             text: popover.text,
             sourceNodeId: popover.sourceNodeId,
+            highlightAnchorText: popover.highlightAnchorText,
+            occurrenceIndex: popover.occurrenceIndex,
           };
           setPopover(null);
           clearSelectionSilently();

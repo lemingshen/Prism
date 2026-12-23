@@ -97,7 +97,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/reader-crop-and-popup.png" alt="Multimodal Figure Cropping and Reader Popup" width="100%" />
       <p><strong>🖼️ Multimodal Figure Cropping & Reader Popups</strong><br />
-      Crop figures, tables, or equations straight from a PDF into chat, drag annotations into the composer, or select text to <strong>Ask Prism</strong> / <strong>Explain</strong> / <strong>Translate with Prism</strong>.</p>
+      Crop figures, tables, or equations straight from a PDF into chat, drag annotations into the composer, or select text to get an <strong>instant inline auto-translation right inside Zotero's popup</strong> (0 AI tokens, with inline language/engine switcher &amp; <strong>Save to Comment</strong>) alongside <strong>Ask Prism</strong>, <strong>Explain</strong>, and <strong>Translate with Prism</strong>.</p>
     </td>
   </tr>
   <tr>
@@ -115,8 +115,8 @@
   <tr>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/bilingual-read.png" alt="Page-Synced Bilingual PDF Reading Companion with Zero AI Tokens" width="100%" />
-      <p><strong>🌐 Page-Synced Bilingual PDF Companion (<code>/bilingual-read</code>)</strong><br />
-      Click the Context Bar <strong><code>Bilingual</code></strong> pill to read any PDF synchronously with <strong>0 AI tokens</strong> (free Google / Bing / MyMemory, BYOK DeepL / Azure / Google Cloud, or 100% offline local LibreTranslate) — featuring geometry-aware academic paragraph segmentation, isolated figure captions, offline <strong>KaTeX</strong> formula protection, <code>&lt; 10 ms</code> local disk cache, click-to-highlight PDF jumps, and seamless switching alongside <strong>Chat</strong> &amp; <strong>Code Repo</strong>.</p>
+      <p><strong>🌐 Page-Synced Bilingual PDF Companion &amp; Instant Selection Popup Translation (<code>/bilingual-read</code>)</strong><br />
+      Select any text in Zotero Reader for an <strong>instant inline auto-translation right inside the popup</strong> (0 AI tokens, with inline language/engine picker, 1-click <strong>✦ AI Enhance</strong> context-aware streaming translation via your active chat AI, Copy, and <strong>Save to Comment</strong> on highlights), or click the Context Bar <strong><code>Bilingual</code></strong> pill to read full pages synchronously (free Google / Bing / MyMemory, BYOK DeepL / Azure / Google Cloud, or 100% offline local LibreTranslate) with geometry-aware paragraph segmentation, offline <strong>KaTeX</strong> formula protection, <code>&lt; 10 ms</code> local cache, and click-to-highlight PDF jumps.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/code-bridge.png" alt="Paper to Code Repository Companion Card with Hyperparameter Audit and Verified Source Lines" width="100%" />
@@ -236,7 +236,7 @@
     <td width="50%" valign="top">
       <img src="docs/docs/public/images/selection-explain-drawer.png" alt="In-Chat Quote, Explain, and Side Question Selection Popover" width="100%" />
       <p><strong>💬 Selection Popover (<code>Quote</code> · <code>Explain</code> · <code>Side Question</code>)</strong><br />
-      Highlight any assistant sentence, translated phrase, or KaTeX equation to quote cleanly, get an intuitive plain-language explanation, or open an isolated <strong>Agent Mode</strong> Side Question drawer (with PDF/library/web tools, code execution, and inline Approval Cards) without polluting your main thread.</p>
+      Highlight any assistant sentence, translated phrase, or KaTeX equation to quote cleanly, get an intuitive plain-language explanation, or open an isolated <strong>Agent Mode</strong> Side Question drawer (with PDF/library/web tools, code execution, and inline Approval Cards). Completed side threads auto-save onto the reply with a <strong>persistent inline highlight</strong> (hover to preview full Q&amp;A history, click to reopen &amp; continue) plus a 3-mode <strong><code>Continue ▾</code></strong> menu (current chat, fresh clean chat, or side-thread-only new chat).</p>
     </td>
   </tr>
   <tr>

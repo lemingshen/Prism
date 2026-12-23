@@ -49,6 +49,8 @@ export const DEFAULT_BILINGUAL_READER_CONFIG: Readonly<BilingualReaderConfig> = 
   viewMode: "bilingual",
   libreTranslateUrl: "http://localhost:5000",
   azureRegion: "",
+  selectionPopupAutoTranslate: true,
+  annotationPopupAutoTranslate: false,
 };
 
 const VALID_CONFIGURED_ENGINES = new Set<BilingualConfiguredEngineId>([
@@ -185,6 +187,8 @@ export function sanitizeBilingualReaderConfig(raw: unknown): BilingualReaderConf
     viewMode,
     libreTranslateUrl,
     azureRegion,
+    selectionPopupAutoTranslate: obj.selectionPopupAutoTranslate !== false,
+    annotationPopupAutoTranslate: Boolean(obj.annotationPopupAutoTranslate),
     ...(targetLang ? { targetLang } : {}),
   };
 }

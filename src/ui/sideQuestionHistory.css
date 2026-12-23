@@ -1,0 +1,428 @@
+/*
+ * Persistent Side Question Inline Highlights, Hover History Popover &
+ * 3-Mode Continue Dropdown Menu.
+ * Uses strictly verified `--prism-*` tokens from `styles.css` with dual Dark Mode scoping.
+ */
+
+/* ── Inline Highlighted Excerpt Inside Assistant Replies ────────────────── */
+.prism-side-hl {
+  background: rgba(124, 58, 237, 0.11);
+  border-bottom: 1.5px solid rgba(124, 58, 237, 0.45);
+  border-radius: 3px;
+  padding: 0 1px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.prism-side-hl:hover,
+.prism-side-hl:focus-visible,
+.prism-side-hl.is-hovered {
+  background: rgba(124, 58, 237, 0.2);
+  border-bottom-color: rgba(124, 58, 237, 0.78);
+  outline: none;
+}
+
+.prism-side-hl-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: baseline;
+  gap: 2px;
+  margin-left: 3px;
+  padding: 0 5px;
+  height: calc(15px * var(--prism-ui-scale, 1));
+  min-width: calc(15px * var(--prism-ui-scale, 1));
+  border-radius: 999px;
+  border: 1px solid rgba(124, 58, 237, 0.34);
+  background: rgba(124, 58, 237, 0.13);
+  color: #6d28d9;
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 650;
+  line-height: 1;
+  user-select: none;
+  -moz-user-select: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.prism-side-hl:hover .prism-side-hl-badge,
+.prism-side-hl.is-hovered .prism-side-hl-badge,
+.prism-side-hl-badge:hover {
+  background: rgba(124, 58, 237, 0.24);
+  border-color: rgba(124, 58, 237, 0.6);
+  color: #5b21b6;
+}
+
+/* ── Fallback Chip Strip (when an anchor spans non-text math/table blocks) ─ */
+.prism-side-fallback-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--prism-border);
+}
+
+.prism-side-fallback-chip {
+  appearance: none;
+  -moz-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(124, 58, 237, 0.32);
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.prism-side-fallback-chip:hover {
+  background: rgba(124, 58, 237, 0.18);
+  border-color: rgba(124, 58, 237, 0.56);
+}
+
+.prism-side-fallback-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 210px;
+}
+
+.prism-side-fallback-chip-count {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 650;
+  opacity: 0.85;
+}
+
+/* ── Anchored Hover History Popover Card ────────────────────────────────── */
+.prism-side-hl-popover {
+  position: fixed;
+  z-index: 950;
+  background: var(--prism-popover-bg);
+  border: 1px solid var(--prism-border-strong);
+  border-radius: 10px;
+  box-shadow: var(--prism-popover-shadow);
+  color: var(--prism-text);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.prism-side-hl-popover.is-above {
+  transform: translateY(-100%);
+}
+
+.prism-side-hl-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--prism-toolbar-bg);
+  border-bottom: 1px solid var(--prism-border);
+}
+
+.prism-side-hl-pop-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: calc(11.5px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  color: #6d28d9;
+}
+
+.prism-side-hl-pop-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.13);
+  border: 1px solid rgba(124, 58, 237, 0.28);
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+}
+
+.prism-side-hl-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.prism-side-hl-pop-open-btn {
+  appearance: none;
+  -moz-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(124, 58, 237, 0.36);
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.prism-side-hl-pop-open-btn:hover {
+  background: rgba(124, 58, 237, 0.22);
+  border-color: rgba(124, 58, 237, 0.58);
+}
+
+.prism-side-hl-pop-del-btn {
+  appearance: none;
+  -moz-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--prism-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.prism-side-hl-pop-del-btn:hover {
+  background: var(--prism-danger-bg);
+  color: var(--prism-danger);
+}
+
+.prism-side-hl-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--prism-card-bg);
+}
+
+.prism-side-hl-pop-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: calc(12px * var(--prism-ui-scale, 1));
+  line-height: 1.5;
+}
+
+.prism-side-hl-pop-turn.is-user {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 5px 8px;
+  border-radius: 8px 8px 3px 8px;
+  background: var(--prism-user-bubble);
+  color: var(--prism-text);
+  font-weight: 500;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prism-side-hl-pop-turn.is-assistant {
+  padding: 6px 8px;
+  border-radius: 8px 8px 8px 3px;
+  background: var(--prism-hover);
+  border: 1px solid var(--prism-border);
+  color: var(--prism-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prism-side-hl-pop-turn-model {
+  font-size: calc(10px * var(--prism-ui-scale, 1));
+  color: var(--prism-text-secondary);
+  margin-top: 3px;
+}
+
+.prism-side-hl-pop-foot {
+  appearance: none;
+  -moz-appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-top: 1px solid var(--prism-border);
+  background: var(--prism-toolbar-bg);
+  color: var(--prism-text-secondary);
+  font-size: calc(11px * var(--prism-ui-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.prism-side-hl-pop-foot:hover {
+  background: var(--prism-hover);
+  color: #6d28d9;
+}
+
+/* ── Side Question Drawer: 3-Mode Continue Dropdown Menu ────────────────── */
+.prism-side-continue-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.prism-side-continue-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  z-index: 80;
+  width: min(272px, calc(100vw - 24px));
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--prism-border-strong);
+  background: var(--prism-popover-bg);
+  box-shadow: var(--prism-popover-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-sizing: border-box;
+}
+
+.prism-side-continue-item {
+  appearance: none;
+  -moz-appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--prism-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.prism-side-continue-item:hover:not(:disabled) {
+  background: var(--prism-hover);
+  border-color: var(--prism-border);
+}
+
+.prism-side-continue-item:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.prism-side-continue-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--prism-accent-soft);
+  color: var(--prism-accent-text);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.prism-side-continue-item-icon.is-branch {
+  background: rgba(124, 58, 237, 0.14);
+  color: #6d28d9;
+}
+
+.prism-side-continue-item-icon.is-clean {
+  background: var(--prism-ok-bg);
+  color: var(--prism-cite-text);
+}
+
+.prism-side-continue-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.prism-side-continue-item-title {
+  font-size: calc(12px * var(--prism-ui-scale, 1));
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--prism-text);
+}
+
+.prism-side-continue-item-desc {
+  font-size: calc(10.5px * var(--prism-ui-scale, 1));
+  line-height: 1.38;
+  color: var(--prism-text-secondary);
+}
+
+/* ── Dual Dark Mode Overrides (Explicit + Media Query) ──────────────────── */
+:root[data-color-scheme="dark"] .prism-side-hl {
+  background: rgba(167, 139, 250, 0.16);
+  border-bottom-color: rgba(167, 139, 250, 0.56);
+}
+
+:root[data-color-scheme="dark"] .prism-side-hl:hover,
+:root[data-color-scheme="dark"] .prism-side-hl:focus-visible,
+:root[data-color-scheme="dark"] .prism-side-hl.is-hovered {
+  background: rgba(167, 139, 250, 0.27);
+  border-bottom-color: rgba(196, 181, 253, 0.86);
+}
+
+:root[data-color-scheme="dark"] .prism-side-hl-badge,
+:root[data-color-scheme="dark"] .prism-side-fallback-chip,
+:root[data-color-scheme="dark"] .prism-side-hl-pop-head-left,
+:root[data-color-scheme="dark"] .prism-side-hl-pop-open-btn,
+:root[data-color-scheme="dark"] .prism-side-continue-item-icon.is-branch {
+  border-color: rgba(167, 139, 250, 0.38);
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+}
+
+:root[data-color-scheme="dark"] .prism-side-hl-pop-head-left {
+  border-color: transparent;
+  background: transparent;
+}
+
+:root[data-color-scheme="dark"] .prism-side-hl-pop-foot:hover {
+  color: #c4b5fd;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) .prism-side-hl {
+    background: rgba(167, 139, 250, 0.16);
+    border-bottom-color: rgba(167, 139, 250, 0.56);
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-side-hl:hover,
+  :root:not([data-color-scheme="light"]) .prism-side-hl:focus-visible,
+  :root:not([data-color-scheme="light"]) .prism-side-hl.is-hovered {
+    background: rgba(167, 139, 250, 0.27);
+    border-bottom-color: rgba(196, 181, 253, 0.86);
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-side-hl-badge,
+  :root:not([data-color-scheme="light"]) .prism-side-fallback-chip,
+  :root:not([data-color-scheme="light"]) .prism-side-hl-pop-head-left,
+  :root:not([data-color-scheme="light"]) .prism-side-hl-pop-open-btn,
+  :root:not([data-color-scheme="light"]) .prism-side-continue-item-icon.is-branch {
+    border-color: rgba(167, 139, 250, 0.38);
+    background: rgba(167, 139, 250, 0.16);
+    color: #c4b5fd;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-side-hl-pop-head-left {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  :root:not([data-color-scheme="light"]) .prism-side-hl-pop-foot:hover {
+    color: #c4b5fd;
+  }
+}

@@ -64,12 +64,20 @@ Configure your default engine in **Settings → MCP & Web → Bilingual PDF Read
   - **`Ask in Chat`** attaches the selected quote to your main chat composer and switches straight back to Chat.
 - **100% Offline Side-by-Side Exports:** Export the **Current Page** or **All Cached Pages** as clean side-by-side **Markdown (`.md`)** or styled light/dark **Standalone HTML (`.html`)** via the toolbar menu.
 
-## 5. Fail-Closed Local-Only Privacy Guardrails
+## 5. Instant Selection Popup Auto-Translation (Translation-for-Zotero Style)
+
+In addition to full-page bilingual reading, Prism automatically displays an **inline translation card right inside Zotero Reader's floating text-selection popup** whenever you select text in a PDF, EPUB, or Snapshot—powered by the exact same **0-AI-token** translation engine stack:
+
+- **Zero-Click Instant Translation:** Select any sentence or paragraph to see the translated passage appear directly above the popup buttons, complete with automatic PDF soft-hyphen rejoining (`optimiza-\ntion` → `optimization`), math/code span shielding, automatic `Google ↔ Bing` zero-key failover, and a fast in-memory LRU cache (while quietly skipping empty, numeric, or `[12]` citation-only selections).
+- **Inline Engine & Language Quick-Switchers:** Click the compact engine chip (e.g., `Google ▾`) or target language chip (e.g., `简体中文 ▾`) right inside the popup to switch engines or languages without dismissing Zotero's popup. Selections persist across sessions and stay independent from your general chat response language. Includes one-click **`↻` Retry** and **`Copy`**.
+- **One-Click `✦ AI Enhance` (Context-Aware In-Popup Translation):** Click **`✦ AI Enhance`** right in the card header to stream a context-aware translation directly inside the popup using your active chatting AI model grounded in the paper's title, authors, abstract, and surrounding page excerpt—strictly outputting **translation only** without cluttering your chat history. Click **`✦ AI Enhance`** again to toggle cleanly back and forth between the cached MT translation and the AI-enhanced version.
+- **Saved Highlights (`Quick Translate` + `Save to Comment`):** Clicking an existing saved highlight shows a 1-click **`Quick Translate`** button (or auto-translates immediately if enabled) and a **`Save to Comment`** action that appends either the MT or AI-enhanced translation cleanly into the highlight's Zotero comment without duplicating existing text.
+- **Configurable in Settings:** Toggle **`Auto-translate selected text in Reader popup`** *(default: on)* and **`Auto-translate saved highlights when clicked`** *(default: off)* anytime under **Settings → MCP & Web → Bilingual PDF Reading Companion**.
+
+## 6. Fail-Closed Local-Only Privacy Guardrails
 
 :::warning Strict Fail-Closed Protection for Confidential PDFs
-If the open PDF matches your **Local-Only Privacy Guardrail** rules (e.g., tagged `unpublished`, `confidential`, or inside a protected collection—or if privacy metadata cannot be verified), Prism **blocks all cloud translation APIs** (Google, Bing, MyMemory, DeepL, Azure, Google Cloud, and remote LibreTranslate) before a single word leaves your machine.
+If the open PDF matches your **Local-Only Privacy Guardrail** rules (e.g., tagged `unpublished`, `confidential`, or inside a protected collection—or if privacy metadata cannot be verified), Prism **blocks all cloud translation APIs** (Google, Bing, MyMemory, DeepL, Azure, Google Cloud, and remote LibreTranslate) before a single word leaves your machine—both in the **Bilingual Companion** and in the **Reader Selection Popup**.
 
-On protected PDFs, Prism displays a clear Privacy Guardrail notice with 1-click options to:
-1. Translate via a **local loopback LibreTranslate** server (`http://127.0.0.1:5000`), or
-2. Explicitly fall back to one of your configured **local loopback LLMs** (Ollama / LM Studio / vLLM).
+On protected PDFs, the Bilingual Companion offers 1-click local options, while the Reader Selection Popup automatically routes through your configured **local loopback LLM** (Ollama / LM Studio / vLLM) when available or displays a clear Privacy Guardrail notice instructing you to switch to a **local loopback LibreTranslate** server (`http://127.0.0.1:5000`) or configure a local LLM.
 :::

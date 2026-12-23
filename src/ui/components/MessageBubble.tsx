@@ -43,6 +43,7 @@ import type {
   ReadingPathPrivacyBlocked,
   ReadingPathProgressPhase,
   ReadingPathStep,
+  SavedSideQuestionThread,
   ReadingQueueItem,
   ReadingQueueProgressPhase,
   ResearchGapsExportFormat,
@@ -244,6 +245,8 @@ interface MessageBubbleProps {
   onReconnectMcpOAuth?: (serverId: string, nodeId: string) => void;
   onCancelMcpOAuth?: (serverId: string) => void;
   onTogglePinNode?: (nodeId: string) => void;
+  onOpenSideQuestionThread?: (nodeId: string, thread: SavedSideQuestionThread) => void;
+  onDeleteSideQuestionThread?: (nodeId: string, threadId: string) => void;
   onSaveNodeToMemory?: (node: ChatNode) => void;
   onSaveRadarToMemory?: (report: ContradictionRadarReport, themeId?: string) => void;
   onSaveResearchGapsToMemory?: (payload: ResearchGapsPayload, themeId?: string) => void;
@@ -1504,6 +1507,8 @@ function MessageBubbleImpl({
   onReconnectMcpOAuth,
   onCancelMcpOAuth,
   onTogglePinNode,
+  onOpenSideQuestionThread,
+  onDeleteSideQuestionThread,
   onSaveNodeToMemory,
   onSaveRadarToMemory,
   onSaveResearchGapsToMemory,
@@ -3721,10 +3726,21 @@ function MessageBubbleImpl({
           <MarkdownRenderer
             content={content}
             citations={node.citations}
+            sideQuestions={node.sideQuestions}
             isStreaming={isStreaming}
             onJumpToCitation={onJumpToCitation}
             onOpenUrl={onOpenUrl}
             onCopy={onCopy}
+            onOpenSideQuestionThread={
+              onOpenSideQuestionThread
+                ? (thread) => onOpenSideQuestionThread(node.id, thread)
+                : undefined
+            }
+            onDeleteSideQuestionThread={
+              onDeleteSideQuestionThread
+                ? (threadId) => onDeleteSideQuestionThread(node.id, threadId)
+                : undefined
+            }
             onOpenImage={onOpenImage}
             onDownloadImage={onDownloadImage}
             onSaveImageToNote={onSaveImageToNote}
@@ -4504,6 +4520,8 @@ function areMessageBubblePropsEqual(
     prev.onReconnectMcpOAuth !== next.onReconnectMcpOAuth ||
     prev.onCancelMcpOAuth !== next.onCancelMcpOAuth ||
     prev.onTogglePinNode !== next.onTogglePinNode ||
+    prev.onOpenSideQuestionThread !== next.onOpenSideQuestionThread ||
+    prev.onDeleteSideQuestionThread !== next.onDeleteSideQuestionThread ||
     prev.onSaveNodeToMemory !== next.onSaveNodeToMemory ||
     prev.onSaveRadarToMemory !== next.onSaveRadarToMemory ||
     prev.onSaveResearchGapsToMemory !== next.onSaveResearchGapsToMemory ||

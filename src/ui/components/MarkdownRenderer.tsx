@@ -7,10 +7,12 @@ import {
   splitStreamingMarkdownBlocks,
   type RenderedWebSourceEntry,
 } from "../../core/markdown/markdownItEngine";
-import type { CitationAnchor } from "../../core/types";
+import { findHighlightMatchOffsets, formatQuoteChipPreview } from "../../core/selectionSideQuestion";
+import type { CitationAnchor, SavedSideQuestionThread } from "../../core/types";
 import { useI18n } from "../i18nContext";
 import { InteractiveVisualBlock } from "./DiagramRenderer";
-import { ExternalWindowIcon, FileTextIcon, GlobeIcon } from "./Icons";
+import { ExternalWindowIcon, FileTextIcon, GlobeIcon, MessageSquareIcon } from "./Icons";
+import { SideQuestionHighlightPopover } from "./SideQuestionHighlightPopover";
 
 export function MathFormula({
   latex,
@@ -66,10 +68,13 @@ function splitHtmlByDiagramSlots(html: string): HtmlSegment[] {
 export interface MarkdownRendererProps {
   content: string;
   citations?: CitationAnchor[];
+  sideQuestions?: SavedSideQuestionThread[];
   isStreaming?: boolean;
   onJumpToCitation: (citation: CitationAnchor) => void;
   onOpenUrl: (url: string) => void;
   onCopy: (text: string) => void;
+  onOpenSideQuestionThread?: (thread: SavedSideQuestionThread) => void;
+  onDeleteSideQuestionThread?: (threadId: string) => void;
   onOpenImage?: (
     src: string,
     alt: string,
@@ -85,6 +90,9 @@ export interface MarkdownRendererProps {
   onSaveImageToNote?: (src: string, alt: string) => void;
 }
 
+const SIDE_HL_SKIP_SELECTOR =
+  ".prism-citation-chip, .prism-web-source-chip, .prism-code-copy, .prism-table-copy, .prism-side-hl-badge, .prism-side-fallback-strip, .katex-mathml, .prism-md-sources";
+
 function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
   const dataAttr =
     prefix === "prism-cit-idx-"
@@ -93,7 +101,9 @@ function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
         ? el.getAttribute("data-prism-wsrc-idx")
         : prefix === "prism-tbl-idx-"
           ? el.getAttribute("data-prism-table-idx")
-          : el.getAttribute("data-prism-copy-idx");
+          : prefix === "prism-side-hl-idx-"
+            ? el.getAttribute("data-prism-side-hl-idx")
+            : el.getAttribute("data-prism-copy-idx");
   if (dataAttr !== null && /^\d+$/.test(dataAttr)) {
     return Number(dataAttr);
   }
@@ -106,6 +116,28 @@ function extractIndexedClass(el: HTMLElement, prefix: string): number | null {
   return null;
 }
 
+function unwrapSideQuestionHighlights(root: HTMLElement): void {
+  const badges = root.querySelectorAll<HTMLElement>(".prism-side-hl-badge");
+  for (let i = 0; i < badges.length; i += 1) {
+    badges[i]?.remove();
+  }
+  const parentsToNormalize = new Set<Node>();
+  const marks = root.querySelectorAll<HTMLElement>(".prism-side-hl");
+  for (let i = 0; i < marks.length; i += 1) {
+    const span = marks[i];
+    const parent = span?.parentNode;
+    if (!span || !parent) continue;
+    while (span.firstChild) {
+      parent.insertBefore(span.firstChild, span);
+    }
+    span.remove();
+    parentsToNormalize.add(parent);
+  }
+  for (const parent of parentsToNormalize) {
+    parent.normalize();
+  }
+}
+
 interface MarkdownBlockProps extends MarkdownRendererProps {
   containerClass?: string;
 }
@@ -113,11 +145,14 @@ interface MarkdownBlockProps extends MarkdownRendererProps {
 const MarkdownBlock = memo(function MarkdownBlockImpl({
   content,
   citations,
+  sideQuestions,
   isStreaming = false,
   containerClass = "prism-md",
   onJumpToCitation,
   onOpenUrl,
   onCopy,
+  onOpenSideQuestionThread,
+  onDeleteSideQuestionThread,
   onOpenImage,
   onDownloadImage,
   onSaveImageToNote,
@@ -215,7 +250,154 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     width: number;
     below: boolean;
   } | null>(null);
+  const [hoveredSideQuestion, setHoveredSideQuestion] = useState<{
+    thread: SavedSideQuestionThread;
+    threadIdx: number;
+    left: number;
+    top: number;
+    caretLeft: number;
+    width: number;
+    below: boolean;
+  } | null>(null);
+  const [unmatchedSideThreads, setUnmatchedSideThreads] = useState<SavedSideQuestionThread[]>([]);
   const hideTimerRef = useRef<number | null>(null);
+
+  // Apply Gecko-safe inline Side Question highlight spans directly via DOM Text-node wrapping
+  // (zero `<button>`/`<input>` inside `innerHTML`).
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    unwrapSideQuestionHighlights(root);
+
+    if (isStreaming || !sideQuestions || sideQuestions.length === 0) {
+      setUnmatchedSideThreads((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    // Collect visible text nodes with exact cumulative offsets
+    const textEntries: Array<{ node: Text; start: number; end: number }> = [];
+    let fullText = "";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let cur: Node | null;
+    while ((cur = walker.nextNode()) !== null) {
+      const parentEl = cur.parentElement;
+      if (parentEl && parentEl.closest(SIDE_HL_SKIP_SELECTOR)) continue;
+      const val = cur.nodeValue ?? "";
+      if (!val) continue;
+      const start = fullText.length;
+      fullText += val;
+      textEntries.push({ node: cur as Text, start, end: fullText.length });
+    }
+
+    // Match each saved thread and reject overlapping spans so DOM wrapping stays clean
+    const planned: Array<{
+      thread: SavedSideQuestionThread;
+      threadIdx: number;
+      start: number;
+      end: number;
+    }> = [];
+    const unmatched: SavedSideQuestionThread[] = [];
+    const claimedRanges: Array<{ start: number; end: number }> = [];
+
+    for (let i = 0; i < sideQuestions.length; i += 1) {
+      const thread = sideQuestions[i]!;
+      const matched = findHighlightMatchOffsets(
+        fullText,
+        [thread.highlightAnchorText, thread.selectedText],
+        thread.occurrenceIndex ?? 0,
+      );
+      if (!matched) {
+        unmatched.push(thread);
+        continue;
+      }
+      const overlaps = claimedRanges.some(
+        (r) => matched.start < r.end && matched.end > r.start,
+      );
+      if (overlaps) {
+        unmatched.push(thread);
+        continue;
+      }
+      claimedRanges.push(matched);
+      planned.push({ thread, threadIdx: i, start: matched.start, end: matched.end });
+    }
+
+    // Apply wraps in reverse document order so earlier Text-node offsets remain valid
+    const sortedDesc = [...planned].sort((a, b) => b.start - a.start);
+    for (const plan of sortedDesc) {
+      const { thread, threadIdx, start, end } = plan;
+      const userCount = Math.max(
+        1,
+        thread.turns.filter((turn) => turn.role === "user").length,
+      );
+      const ariaLabel = `${t(thread.mode === "explain" ? "sideQuestion.explainTitle" : "sideQuestion.title")} (${userCount})`;
+
+      // Find all intersecting text nodes in reverse order
+      const slices: Array<{ node: Text; localStart: number; localEnd: number }> = [];
+      for (const entry of textEntries) {
+        if (entry.end <= start || entry.start >= end) continue;
+        slices.push({
+          node: entry.node,
+          localStart: Math.max(0, start - entry.start),
+          localEnd: Math.min(entry.node.length, end - entry.start),
+        });
+      }
+
+      let lastWrappedSpan: HTMLSpanElement | null = null;
+      for (let s = slices.length - 1; s >= 0; s -= 1) {
+        const slice = slices[s]!;
+        if (slice.localEnd <= slice.localStart || !slice.node.parentNode) continue;
+        let targetNode = slice.node;
+        if (slice.localEnd < targetNode.length) {
+          targetNode.splitText(slice.localEnd);
+        }
+        if (slice.localStart > 0) {
+          targetNode = targetNode.splitText(slice.localStart);
+        }
+        const span = document.createElement("span");
+        span.className = `prism-side-hl prism-side-hl-idx-${threadIdx}`;
+        span.setAttribute("data-prism-side-hl-idx", String(threadIdx));
+        span.setAttribute("role", "button");
+        span.setAttribute("tabindex", "0");
+        span.setAttribute("aria-label", ariaLabel);
+        targetNode.parentNode?.insertBefore(span, targetNode);
+        span.appendChild(targetNode);
+        if (!lastWrappedSpan) {
+          lastWrappedSpan = span;
+        }
+      }
+
+      if (lastWrappedSpan && lastWrappedSpan.parentNode) {
+        const badge = document.createElement("span");
+        badge.className = `prism-side-hl-badge prism-side-hl-idx-${threadIdx}`;
+        badge.setAttribute("data-prism-side-hl-idx", String(threadIdx));
+        badge.setAttribute("role", "button");
+        badge.setAttribute("tabindex", "0");
+        badge.setAttribute("aria-label", ariaLabel);
+        badge.textContent = String(userCount);
+        lastWrappedSpan.appendChild(badge);
+      }
+    }
+
+    setUnmatchedSideThreads(unmatched);
+  }, [doc, isStreaming, sideQuestions, t]);
+
+  // Highlight all sibling wrapped slices when hovering any part of a multi-segment Side Question highlight
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const prev = root.querySelectorAll<HTMLElement>(".prism-side-hl.is-hovered");
+    for (let i = 0; i < prev.length; i += 1) {
+      prev[i]!.classList.remove("is-hovered");
+    }
+    if (hoveredSideQuestion && hoveredSideQuestion.threadIdx >= 0) {
+      const siblings = root.querySelectorAll<HTMLElement>(
+        `.prism-side-hl.prism-side-hl-idx-${hoveredSideQuestion.threadIdx}`,
+      );
+      for (let i = 0; i < siblings.length; i += 1) {
+        siblings[i]!.classList.add("is-hovered");
+      }
+    }
+  }, [hoveredSideQuestion]);
 
   const cancelPendingHide = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -230,7 +412,8 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
       hideTimerRef.current = null;
       setHoveredCitation(null);
       setHoveredWebSource(null);
-    }, 150);
+      setHoveredSideQuestion(null);
+    }, 170);
   }, [cancelPendingHide]);
 
   useEffect(() => {
@@ -253,11 +436,12 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
   }, [hoveredWebSource]);
 
   useEffect(() => {
-    if (!hoveredCitation && !hoveredWebSource) return;
+    if (!hoveredCitation && !hoveredWebSource && !hoveredSideQuestion) return;
     const dismiss = () => {
       cancelPendingHide();
       setHoveredCitation(null);
       setHoveredWebSource(null);
+      setHoveredSideQuestion(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") dismiss();
@@ -270,7 +454,7 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [hoveredCitation, hoveredWebSource, cancelPendingHide]);
+  }, [hoveredCitation, hoveredWebSource, hoveredSideQuestion, cancelPendingHide]);
 
   const computePopoverAnchor = (btn: HTMLElement) => {
     const rect = btn.getBoundingClientRect();
@@ -299,6 +483,7 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     if (!entry?.citation) return;
     cancelPendingHide();
     setHoveredWebSource(null);
+    setHoveredSideQuestion(null);
     setHoveredCitation({
       citation: entry.citation,
       ...computePopoverAnchor(btn),
@@ -312,9 +497,35 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     if (!entry) return;
     cancelPendingHide();
     setHoveredCitation(null);
+    setHoveredSideQuestion(null);
     setHoveredWebSource({
       source: entry,
       ...computePopoverAnchor(btn),
+    });
+  };
+
+  const showSideQuestionPopover = (anchorEl: HTMLElement, thread: SavedSideQuestionThread, threadIdx: number) => {
+    // Do not flash hover card while the user is actively dragging a text selection
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+    cancelPendingHide();
+    setHoveredCitation(null);
+    setHoveredWebSource(null);
+    const anchor = computePopoverAnchor(anchorEl);
+    const vw = window.innerWidth || 400;
+    const popWidth = Math.min(340, Math.max(240, vw - 20));
+    const rect = anchorEl.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const clampedLeft = Math.max(10, Math.min(vw - popWidth - 10, centerX - popWidth / 2));
+    const caretLeft = Math.max(16, Math.min(popWidth - 16, centerX - clampedLeft));
+    setHoveredSideQuestion({
+      thread,
+      threadIdx,
+      left: clampedLeft,
+      top: anchor.top,
+      caretLeft,
+      width: popWidth,
+      below: anchor.below,
     });
   };
 
@@ -395,6 +606,27 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
         img.getAttribute("data-prism-img-alt") || img.getAttribute("alt") || img.alt || "Image",
         { sourceElement: img },
       );
+      return;
+    }
+
+    const sideHl = target.closest<HTMLElement>(
+      ".prism-side-hl, .prism-side-hl-badge, [data-prism-side-hl-idx]",
+    );
+    if (sideHl && onOpenSideQuestionThread && sideQuestions?.length) {
+      // Allow dragging to select text inside a highlighted passage without reopening the drawer
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+        return;
+      }
+      const idx = extractIndexedClass(sideHl, "prism-side-hl-idx-");
+      const thread = idx !== null ? sideQuestions[idx] : undefined;
+      if (thread) {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelPendingHide();
+        setHoveredSideQuestion(null);
+        onOpenSideQuestionThread(thread);
+      }
     }
   };
 
@@ -410,7 +642,7 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     if (!target) return;
     if (
       target.closest(
-        ".prism-citation-chip, .prism-web-source-chip, .prism-code-copy, .prism-table-copy",
+        ".prism-citation-chip, .prism-web-source-chip, .prism-code-copy, .prism-table-copy, .prism-side-hl, .prism-side-hl-badge",
       )
     ) {
       activateTarget(target, event);
@@ -427,13 +659,24 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     const webSrcBtn = target?.closest<HTMLElement>(".prism-web-source-chip, [data-prism-wsrc-idx]");
     if (webSrcBtn) {
       showWebSourcePopover(webSrcBtn);
+      return;
+    }
+    const sideHl = target?.closest<HTMLElement>(
+      ".prism-side-hl, .prism-side-hl-badge, [data-prism-side-hl-idx]",
+    );
+    if (sideHl && sideQuestions?.length) {
+      const idx = extractIndexedClass(sideHl, "prism-side-hl-idx-");
+      const thread = idx !== null ? sideQuestions[idx] : undefined;
+      if (thread && idx !== null) {
+        showSideQuestionPopover(sideHl, thread, idx);
+      }
     }
   };
 
   const handlePointerOut = (event: MouseEvent) => {
     const target = event.target as HTMLElement | null;
     const activeChip = target?.closest<HTMLElement>(
-      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx]",
+      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx], .prism-side-hl, .prism-side-hl-badge, [data-prism-side-hl-idx]",
     );
     if (activeChip) {
       const related = event.relatedTarget as HTMLElement | null;
@@ -452,13 +695,24 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
     const webSrcBtn = target?.closest<HTMLElement>(".prism-web-source-chip, [data-prism-wsrc-idx]");
     if (webSrcBtn) {
       showWebSourcePopover(webSrcBtn);
+      return;
+    }
+    const sideHl = target?.closest<HTMLElement>(
+      ".prism-side-hl, .prism-side-hl-badge, [data-prism-side-hl-idx]",
+    );
+    if (sideHl && sideQuestions?.length) {
+      const idx = extractIndexedClass(sideHl, "prism-side-hl-idx-");
+      const thread = idx !== null ? sideQuestions[idx] : undefined;
+      if (thread && idx !== null) {
+        showSideQuestionPopover(sideHl, thread, idx);
+      }
     }
   };
 
   const handleFocusOut = (event: FocusEvent) => {
     const target = event.target as HTMLElement | null;
     const activeChip = target?.closest<HTMLElement>(
-      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx]",
+      ".prism-citation-chip, [data-prism-citation-idx], .prism-web-source-chip, [data-prism-wsrc-idx], .prism-side-hl, .prism-side-hl-badge, [data-prism-side-hl-idx]",
     );
     if (activeChip) {
       scheduleHidePopover();
@@ -601,6 +855,67 @@ const MarkdownBlock = memo(function MarkdownBlockImpl({
             </span>
           </button>
         </div>
+      )}
+
+      {unmatchedSideThreads.length > 0 && (
+        <div class="prism-side-fallback-strip">
+          {unmatchedSideThreads.map((thread) => {
+            const count = Math.max(
+              1,
+              thread.turns.filter((turn) => turn.role === "user").length,
+            );
+            return (
+              <button
+                key={thread.id}
+                type="button"
+                class="prism-side-fallback-chip"
+                onMouseEnter={(e) =>
+                  showSideQuestionPopover(e.currentTarget as HTMLElement, thread, -1)
+                }
+                onMouseLeave={scheduleHidePopover}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cancelPendingHide();
+                  setHoveredSideQuestion(null);
+                  onOpenSideQuestionThread?.(thread);
+                }}
+              >
+                <MessageSquareIcon size={11} />
+                <span class="prism-side-fallback-chip-text">
+                  {formatQuoteChipPreview(thread.selectedText, 36)}
+                </span>
+                <span class="prism-side-fallback-chip-count">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {hoveredSideQuestion && (
+        <SideQuestionHighlightPopover
+          thread={hoveredSideQuestion.thread}
+          left={hoveredSideQuestion.left}
+          top={hoveredSideQuestion.top}
+          caretLeft={hoveredSideQuestion.caretLeft}
+          width={hoveredSideQuestion.width}
+          below={hoveredSideQuestion.below}
+          onMouseEnter={cancelPendingHide}
+          onMouseLeave={scheduleHidePopover}
+          onOpen={(thread) => {
+            cancelPendingHide();
+            setHoveredSideQuestion(null);
+            onOpenSideQuestionThread?.(thread);
+          }}
+          onDelete={
+            onDeleteSideQuestionThread
+              ? (threadId) => {
+                  cancelPendingHide();
+                  setHoveredSideQuestion(null);
+                  onDeleteSideQuestionThread(threadId);
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );

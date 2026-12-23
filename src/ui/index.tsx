@@ -17,6 +17,7 @@ import "./deepResearch.css";
 import "./bilingualReader.css";
 import "./fieldPulseSidebar.css";
 import "./sidebarLayout.css";
+import "./sideQuestionHistory.css";
 import "./epic50.css";
 
 // Always bust Gecko SharedSubResourceCache on bundle load so hot-reloaded CSS applies immediately

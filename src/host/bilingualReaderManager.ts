@@ -40,6 +40,7 @@ import {
   parseGoogleGtxResponse,
   parseLibreTranslateResponse,
   parseMyMemoryResponse,
+  protectMathAndCodeTokens,
   resolveBilingualPrivacyPolicy,
   resolveBilingualTargetLanguage,
   restoreMathAndCodeTokens,
@@ -55,9 +56,16 @@ import {
 } from "../core/bilingualReader";
 import { parseResearchPersonaPref } from "../core/persona";
 import { isLocalEndpointUrl } from "../core/privacyGuard";
+import {
+  buildContextAwareAiTranslationMessages,
+  buildPopupTranslationCacheKey,
+  sanitizeAiTranslationOutput,
+  type PaperContextForPopupTranslation,
+} from "../core/selectionPopupTranslate";
 import { streamChatCompletion, type ProviderRuntime } from "../core/providers/client";
 import { materializeProfileWithModel } from "../core/providers/routing";
 import type {
+  BilingualConfiguredEngineId,
   BilingualExportFormat,
   BilingualExportScope,
   BilingualPageTranslation,
@@ -98,6 +106,7 @@ const HTTP_TIMEOUT_MS = 16_000;
 const BING_SESSION_SAFETY_MARGIN_MS = 60_000;
 const MAX_MEM_CACHE_ATTACHMENTS = 24;
 const MAX_UNPDF_DOC_CACHE = 3;
+const MAX_SELECTION_CACHE_ENTRIES = 200;
 const BING_WEB_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
@@ -250,12 +259,40 @@ export interface BilingualTranslatePageResult {
   error?: string;
 }
 
+export interface PopupSelectionTranslateResult {
+  ok: boolean;
+  aborted?: boolean;
+  translatedText?: string;
+  targetLang?: string;
+  targetLangLabel?: string;
+  engine?: BilingualTranslationEngineId;
+  engineShortLabel?: string;
+  aiEnhanced?: boolean;
+  modelLabel?: string;
+  noAiProvider?: boolean;
+  fromCache?: boolean;
+  fallbackUsed?: string;
+  privacyBlocked?: boolean;
+  error?: string;
+}
+
 class BilingualReaderManager {
   private readonly memCache = new Map<string, BilingualDiskCacheFile>();
   private readonly unpdfCache = new Map<string, CachedUnpdfHandle>();
+  private readonly selectionCache = new Map<
+    string,
+    {
+      translatedText: string;
+      engine: BilingualTranslationEngineId;
+      engineShortLabel: string;
+      targetLang: string;
+      targetLangLabel: string;
+    }
+  >();
   private activeForegroundController: AbortController | null = null;
   private activeForegroundRequestId: string | null = null;
   private prefetchController: AbortController | null = null;
+  private activeSelectionController: AbortController | null = null;
   private cachedBingSession: {
     origin: string;
     params: BingWebSessionParams;
@@ -356,9 +393,21 @@ class BilingualReaderManager {
     }
   }
 
+  public cancelSelectionPopup(): void {
+    if (this.activeSelectionController) {
+      try {
+        this.activeSelectionController.abort();
+      } catch {
+        // Ignore
+      }
+      this.activeSelectionController = null;
+    }
+  }
+
   public cancelAll(): void {
     this.cancelForeground();
     this.cancelPrefetch();
+    this.cancelSelectionPopup();
   }
 
   // ── Disk & Memory Translation Cache (< 10 ms revisit) ────────────────────
@@ -1680,6 +1729,617 @@ class BilingualReaderManager {
       } else if (this.activeForegroundController === ctrl) {
         this.activeForegroundController = null;
         this.activeForegroundRequestId = null;
+      }
+    }
+  }
+
+  // ── Instant Reader Text-Selection Popup Translation ─────────────────────
+
+  /**
+   * Translates a selected passage from Zotero Reader for immediate display inside
+   * the floating selection / annotation popup. Reuses the configured zero-AI-token
+   * or BYOK translation engine, enforces fail-closed Privacy Guardrails on protected
+   * PDFs (with automatic local LibreTranslate / local LLM fallback), shields inline
+   * math/code, and caches recent selections in memory for `< 1 ms` revisits.
+   */
+  public async translateSelectionSnippet(params: {
+    text: string;
+    itemKey?: string | null;
+    attachmentKey?: string | null;
+    libraryID?: number;
+    targetLang?: string;
+    engine?: BilingualConfiguredEngineId;
+    forceRetranslate?: boolean;
+    uiLocale?: string;
+    runtime?: ProviderRuntime;
+    signal?: AbortSignal;
+  }): Promise<PopupSelectionTranslateResult> {
+    const rawText = (params.text ?? "").trim();
+    if (!rawText) {
+      return { ok: false, error: "Nothing selected to translate." };
+    }
+
+    this.cancelSelectionPopup();
+    const ctrl = new AbortController();
+    this.activeSelectionController = ctrl;
+    const onParentAbort = () => ctrl.abort();
+    params.signal?.addEventListener("abort", onParentAbort, { once: true });
+
+    try {
+      const config = this.getConfig();
+      const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
+      const resolvedLang = resolveBilingualTargetLanguage({
+        explicitTargetLang: params.targetLang || config.targetLang,
+        persona,
+        uiLocale: params.uiLocale,
+      });
+
+      const requestedEngine: BilingualTranslationEngineId = params.engine ?? config.engine;
+
+      // Fail-closed Privacy Guardrail check on the active paper item before any cloud API call
+      let targetItem: Zotero.Item | null = null;
+      const resolvedLibId =
+        params.libraryID ?? (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+      if (typeof Zotero !== "undefined") {
+        try {
+          if (params.itemKey) {
+            const loaded = Zotero.Items.getByLibraryAndKey(resolvedLibId, params.itemKey);
+            if (loaded && typeof loaded === "object" && !loaded.deleted) {
+              targetItem = loaded;
+            }
+          }
+          if (!targetItem && params.attachmentKey) {
+            const loadedAtt = Zotero.Items.getByLibraryAndKey(resolvedLibId, params.attachmentKey);
+            if (loadedAtt && typeof loadedAtt === "object" && !loadedAtt.deleted) {
+              targetItem =
+                loadedAtt.parentItem && !loadedAtt.parentItem.deleted
+                  ? loadedAtt.parentItem
+                  : loadedAtt;
+            }
+          }
+        } catch {
+          targetItem = null;
+        }
+      }
+
+      let isProtectedPdf = false;
+      let privacyCheckFailed = false;
+      let protectedReasons: string[] = [];
+
+      if (targetItem) {
+        const privacyProbeProfile: ProviderProfile = {
+          id: "selection-popup-privacy-probe",
+          name: "Selection Translation API",
+          category: "other",
+          apiStyle: "openai",
+          baseUrl: "https://translate.googleapis.com",
+          model: "translate",
+          apiKeyRequired: false,
+        };
+        const privacyEval = await evaluatePrivacyForZoteroTargets({
+          profile: privacyProbeProfile,
+          items: [targetItem],
+          libraryID: targetItem.libraryID ?? resolvedLibId,
+        });
+        isProtectedPdf = !privacyEval.decision.allowed || privacyEval.decision.matches.length > 0;
+        privacyCheckFailed = privacyEval.decision.reason === "metadata_ambiguous";
+        protectedReasons = privacyEval.decision.matches.map(
+          (m) => m.reason || `Protected PDF: ${m.title}`,
+        );
+      }
+
+      const policy = resolveBilingualPrivacyPolicy({
+        requestedEngine,
+        libreTranslateUrl: config.libreTranslateUrl,
+        isProtectedPdf,
+        privacyCheckFailed,
+        protectedReasons,
+      });
+
+      let effectiveEngine: BilingualTranslationEngineId = policy.effectiveEngine;
+      let localLlm:
+        | { profile: ProviderProfile; apiKey: string; runtime: ProviderRuntime }
+        | undefined;
+
+      if (!policy.allowed) {
+        // Automatic offline privacy fallback: if a local LLM (e.g. Ollama/LM Studio) is configured,
+        // use it silently; otherwise block cloud translation cleanly and instruct the user to switch
+        // to local LibreTranslate or configure a local LLM.
+        if (params.runtime) {
+          const localProviders = listConfiguredLocalChatProviders();
+          const firstLocal = localProviders[0];
+          const base = firstLocal ? providerStore.getProfile(firstLocal.id) : null;
+          if (base && isLocalEndpointUrl(base.baseUrl)) {
+            effectiveEngine = "local_llm";
+            localLlm = {
+              profile: firstLocal?.model
+                ? materializeProfileWithModel(base, firstLocal.model)
+                : base,
+              apiKey: providerStore.resolveApiKey(base.id) ?? "",
+              runtime: params.runtime,
+            };
+          } else {
+            return { ok: false, privacyBlocked: true };
+          }
+        } else {
+          return { ok: false, privacyBlocked: true };
+        }
+      }
+
+      const textHash = computePageTextHash(rawText);
+      const cacheKey = buildPopupTranslationCacheKey(textHash, resolvedLang.code, effectiveEngine);
+      if (!params.forceRetranslate) {
+        const cached = this.selectionCache.get(cacheKey);
+        if (cached) {
+          return {
+            ok: true,
+            translatedText: cached.translatedText,
+            targetLang: cached.targetLang,
+            targetLangLabel: cached.targetLangLabel,
+            engine: cached.engine,
+            engineShortLabel: cached.engineShortLabel,
+            fromCache: true,
+          };
+        }
+      }
+
+      const translateWith = async (engine: BilingualTranslationEngineId): Promise<string> => {
+        const targetCode = getEngineLangCode(resolvedLang, engine);
+        const shielded = protectMathAndCodeTokens(rawText);
+        let outMasked = "";
+        switch (engine) {
+          case "google":
+            outMasked = await this.translateViaGoogleGtxSingle(
+              shielded.maskedText,
+              targetCode,
+              ctrl.signal,
+            );
+            break;
+          case "bing":
+            outMasked = await this.translateViaBingWebSingle(
+              shielded.maskedText,
+              targetCode,
+              ctrl.signal,
+            );
+            break;
+          case "mymemory":
+            outMasked = await this.translateViaMyMemorySingle(
+              shielded.maskedText,
+              targetCode,
+              ctrl.signal,
+            );
+            break;
+          case "deepl": {
+            const arr = await this.translateViaDeepLBatch(
+              [shielded.maskedText],
+              targetCode,
+              ctrl.signal,
+            );
+            outMasked = arr[0] ?? "";
+            break;
+          }
+          case "microsoft_byok": {
+            const arr = await this.translateViaAzureByokBatch(
+              [shielded.maskedText],
+              targetCode,
+              config.azureRegion,
+              ctrl.signal,
+            );
+            outMasked = arr[0] ?? "";
+            break;
+          }
+          case "google_byok": {
+            const arr = await this.translateViaGoogleByokBatch(
+              [shielded.maskedText],
+              targetCode,
+              ctrl.signal,
+            );
+            outMasked = arr[0] ?? "";
+            break;
+          }
+          case "libretranslate":
+            outMasked = await this.translateViaLibreTranslateSingle(
+              shielded.maskedText,
+              targetCode,
+              config.libreTranslateUrl,
+              ctrl.signal,
+            );
+            break;
+          case "local_llm":
+            if (!localLlm) throw new Error("No local LLM profile available.");
+            outMasked = await this.translateViaLocalLlmSingle(
+              shielded.maskedText,
+              resolvedLang,
+              localLlm.profile,
+              localLlm.apiKey,
+              localLlm.runtime,
+              ctrl.signal,
+            );
+            break;
+        }
+        return restoreMathAndCodeTokens(outMasked, shielded.tokens).trim();
+      };
+
+      let activeEngine = effectiveEngine;
+      let fallbackUsed: string | undefined;
+      let translatedText: string;
+
+      try {
+        translatedText = await translateWith(activeEngine);
+      } catch (primaryErr) {
+        if (ctrl.signal.aborted) {
+          return { ok: false, aborted: true };
+        }
+        // Seamless zero-key failover (`google` <-> `bing`) on non-protected PDFs
+        if (!isProtectedPdf && (activeEngine === "google" || activeEngine === "bing")) {
+          const backupEngine: BilingualTranslationEngineId =
+            activeEngine === "google" ? "bing" : "google";
+          logger.debug(
+            `Selection popup ${activeEngine} failed (${formatZoteroError(primaryErr)}); falling back to ${backupEngine}`,
+          );
+          activeEngine = backupEngine;
+          fallbackUsed = getBilingualEngineMeta(backupEngine).shortLabel;
+          translatedText = await translateWith(backupEngine);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      throwIfAborted(ctrl.signal);
+
+      if (!translatedText) {
+        return { ok: false, error: "Translation engine returned an empty result." };
+      }
+
+      const engineShortLabel =
+        activeEngine === "local_llm" && localLlm
+          ? localLlm.profile.name
+          : getBilingualEngineMeta(activeEngine).shortLabel;
+
+      const cacheValue = {
+        translatedText,
+        engine: activeEngine,
+        engineShortLabel,
+        targetLang: resolvedLang.code,
+        targetLangLabel: resolvedLang.label,
+      };
+      if (this.selectionCache.size >= MAX_SELECTION_CACHE_ENTRIES) {
+        const oldest = this.selectionCache.keys().next().value;
+        if (oldest) this.selectionCache.delete(oldest);
+      }
+      this.selectionCache.set(cacheKey, cacheValue);
+      if (activeEngine !== effectiveEngine) {
+        this.selectionCache.set(
+          buildPopupTranslationCacheKey(textHash, resolvedLang.code, activeEngine),
+          cacheValue,
+        );
+      }
+
+      return {
+        ok: true,
+        translatedText,
+        targetLang: resolvedLang.code,
+        targetLangLabel: resolvedLang.label,
+        engine: activeEngine,
+        engineShortLabel,
+        fromCache: false,
+        fallbackUsed,
+      };
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        return { ok: false, aborted: true };
+      }
+      logger.debug(`Selection popup translation failed: ${formatZoteroError(err)}`);
+      return {
+        ok: false,
+        error: formatZoteroError(err),
+      };
+    } finally {
+      params.signal?.removeEventListener("abort", onParentAbort);
+      if (this.activeSelectionController === ctrl) {
+        this.activeSelectionController = null;
+      }
+    }
+  }
+
+  /**
+   * Collects lightweight paper context (Title, Authors/Year, Abstract, and surrounding
+   * current-page text with a strict 1.5s budget) for context-aware AI-enhanced popup translation.
+   */
+  private async extractFastPaperContextForSelection(params: {
+    targetItem: Zotero.Item | null;
+    attachmentKey?: string | null;
+    libraryID: number;
+    pageNumber?: number | null;
+    win?: Window | null;
+    signal: AbortSignal;
+  }): Promise<PaperContextForPopupTranslation> {
+    const { targetItem, attachmentKey, libraryID, pageNumber, win, signal } = params;
+    const ctx: PaperContextForPopupTranslation = { pageNumber };
+    if (!targetItem) return ctx;
+
+    try {
+      const title = String(targetItem.getField?.("title") ?? "").trim();
+      if (title) ctx.title = title;
+
+      const abstract = String(targetItem.getField?.("abstractNote") ?? "").trim();
+      if (abstract) ctx.abstract = abstract;
+
+      const dateStr = String(targetItem.getField?.("date") ?? "").trim();
+      const yearMatch = /\b(19|20)\d{2}\b/.exec(dateStr);
+      if (yearMatch) ctx.year = yearMatch[0];
+
+      const creators = targetItem.getCreators?.() ?? [];
+      const names = creators
+        .slice(0, 3)
+        .map((c) => String(c.lastName || c.firstName || "").trim())
+        .filter(Boolean);
+      if (names.length > 0) {
+        ctx.authors = creators.length > 3 ? `${names[0]} et al.` : names.join(", ");
+      }
+    } catch {
+      // Non-fatal metadata extraction error
+    }
+
+    // Fast non-blocking current-page text extraction (strict 1.5s cap so popup never stalls)
+    if (win && typeof pageNumber === "number" && pageNumber > 0) {
+      try {
+        const pdfAttachment = this.resolvePdfAttachmentItem(
+          targetItem,
+          attachmentKey ?? undefined,
+          libraryID,
+        );
+        if (pdfAttachment) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const timeoutPromise = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 1_500);
+          });
+          const geo = await Promise.race([
+            this.extractSegmentedPageFromOpenReader(win, pdfAttachment, pageNumber, signal).catch(
+              () => null,
+            ),
+            timeoutPromise,
+          ]);
+          if (timer) clearTimeout(timer);
+          if (geo) {
+            const pageText =
+              geo.canonicalText || geo.paragraphs.map((p) => p.text).join("\n\n");
+            if (pageText.trim()) {
+              ctx.surroundingPageText = pageText.trim();
+            }
+          }
+        }
+      } catch {
+        // Non-fatal page extraction error — fall back cleanly to metadata + abstract
+      }
+    }
+
+    return ctx;
+  }
+
+  /**
+   * AI-enhanced context-aware translation right inside Zotero Reader's popup window.
+   * Uses the user's active chatting AI model grounded in the paper's metadata and
+   * surrounding page text, strictly outputting ONLY the translation (streamed live).
+   */
+  public async translateSelectionWithAiContext(params: {
+    text: string;
+    itemKey?: string | null;
+    attachmentKey?: string | null;
+    libraryID?: number;
+    pageNumber?: number | null;
+    win?: Window | null;
+    targetLang?: string;
+    uiLocale?: string;
+    forceRetranslate?: boolean;
+    runtime?: ProviderRuntime;
+    onTextDelta?: (accumulatedText: string) => void;
+    signal?: AbortSignal;
+  }): Promise<PopupSelectionTranslateResult> {
+    const rawText = params.text.trim();
+    if (!rawText) {
+      return { ok: false, error: "Nothing selected to translate." };
+    }
+
+    this.cancelSelectionPopup();
+    const ctrl = new AbortController();
+    this.activeSelectionController = ctrl;
+    const onParentAbort = () => ctrl.abort();
+    params.signal?.addEventListener("abort", onParentAbort, { once: true });
+
+    try {
+      const config = this.getConfig();
+      const persona = parseResearchPersonaPref(getPref<string>("researchPersona", "{}"));
+      const resolvedLang = resolveBilingualTargetLanguage({
+        explicitTargetLang: params.targetLang || config.targetLang,
+        persona,
+        uiLocale: params.uiLocale,
+      });
+
+      const activeProviderId = providerStore.getActiveProviderId();
+      const baseProfile = activeProviderId ? providerStore.getProfile(activeProviderId) : null;
+      if (!baseProfile) {
+        return { ok: false, noAiProvider: true };
+      }
+
+      let effectiveProfile: ProviderProfile = baseProfile;
+      let effectiveApiKey = providerStore.resolveApiKey(effectiveProfile.id) ?? "";
+
+      // Resolve target Zotero item for fail-closed privacy check + paper context
+      let targetItem: Zotero.Item | null = null;
+      const resolvedLibId =
+        params.libraryID ?? (typeof Zotero !== "undefined" ? Zotero.Libraries.userLibraryID : 1);
+      if (typeof Zotero !== "undefined") {
+        try {
+          if (params.itemKey) {
+            const loaded = Zotero.Items.getByLibraryAndKey(resolvedLibId, params.itemKey);
+            if (loaded && typeof loaded === "object" && !loaded.deleted) {
+              targetItem = loaded;
+            }
+          }
+          if (!targetItem && params.attachmentKey) {
+            const loadedAtt = Zotero.Items.getByLibraryAndKey(resolvedLibId, params.attachmentKey);
+            if (loadedAtt && typeof loadedAtt === "object" && !loadedAtt.deleted) {
+              targetItem =
+                loadedAtt.parentItem && !loadedAtt.parentItem.deleted
+                  ? loadedAtt.parentItem
+                  : loadedAtt;
+            }
+          }
+        } catch {
+          targetItem = null;
+        }
+      }
+
+      // Fail-closed Local-Only Privacy Guardrail check before sending text or paper context
+      if (targetItem) {
+        const privacyEval = await evaluatePrivacyForZoteroTargets({
+          profile: effectiveProfile,
+          items: [targetItem],
+          libraryID: targetItem.libraryID ?? resolvedLibId,
+        });
+        if (!privacyEval.decision.allowed) {
+          // Auto-route to a configured local loopback LLM if available; otherwise block cleanly
+          const localProviders = listConfiguredLocalChatProviders();
+          const firstLocal = localProviders[0];
+          const localBase = firstLocal ? providerStore.getProfile(firstLocal.id) : null;
+          if (localBase && isLocalEndpointUrl(localBase.baseUrl)) {
+            effectiveProfile = firstLocal?.model
+              ? materializeProfileWithModel(localBase, firstLocal.model)
+              : localBase;
+            effectiveApiKey = providerStore.resolveApiKey(localBase.id) ?? "";
+          } else {
+            return { ok: false, privacyBlocked: true };
+          }
+        }
+      }
+
+      if (effectiveProfile.apiKeyRequired && !effectiveApiKey) {
+        return {
+          ok: false,
+          error: `Missing API key for ${effectiveProfile.name}. Configure it in Prism Settings.`,
+        };
+      }
+
+      const modelLabel = (effectiveProfile.model || effectiveProfile.name || "AI").trim();
+      const shortModelLabel =
+        modelLabel.length > 18 ? `${modelLabel.slice(0, 17).trimEnd()}…` : modelLabel;
+
+      const textHash = computePageTextHash(
+        `${rawText}|${params.itemKey ?? ""}|${params.pageNumber ?? ""}`,
+      );
+      const cacheKey = buildPopupTranslationCacheKey(
+        textHash,
+        resolvedLang.code,
+        `ai_enhanced:${effectiveProfile.id}:${effectiveProfile.model}`,
+      );
+      if (!params.forceRetranslate) {
+        const cached = this.selectionCache.get(cacheKey);
+        if (cached) {
+          return {
+            ok: true,
+            translatedText: cached.translatedText,
+            targetLang: cached.targetLang,
+            targetLangLabel: cached.targetLangLabel,
+            engine: "local_llm",
+            engineShortLabel: cached.engineShortLabel,
+            aiEnhanced: true,
+            modelLabel,
+            fromCache: true,
+          };
+        }
+      }
+
+      const paperContext = await this.extractFastPaperContextForSelection({
+        targetItem,
+        attachmentKey: params.attachmentKey,
+        libraryID: resolvedLibId,
+        pageNumber: params.pageNumber,
+        win: params.win,
+        signal: ctrl.signal,
+      });
+      throwIfAborted(ctrl.signal);
+
+      const { systemPrompt, userPrompt } = buildContextAwareAiTranslationMessages({
+        selectedText: rawText,
+        targetLangLabel: resolvedLang.label,
+        paperContext,
+      });
+
+      let streamed = "";
+      const res = await streamChatCompletion({
+        profile: effectiveProfile,
+        apiKey: effectiveApiKey,
+        messages: [
+          {
+            role: "system",
+            parts: [{ type: "text", text: systemPrompt }],
+          },
+          {
+            role: "user",
+            parts: [{ type: "text", text: userPrompt }],
+          },
+        ],
+        reasoningEffort: "low",
+        enableNativeTools: false,
+        disableToolCalls: true,
+        enablePromptCaching: false,
+        maxOutputTokens: Math.max(512, Math.min(2_048, rawText.length * 4)),
+        maxTransientRetries: 1,
+        signal: ctrl.signal,
+        runtime: params.runtime,
+        callbacks: {
+          onTextDelta: (delta) => {
+            if (!delta || ctrl.signal.aborted) return;
+            streamed += delta;
+            params.onTextDelta?.(streamed);
+          },
+        },
+      });
+      throwIfAborted(ctrl.signal);
+
+      const translatedText = sanitizeAiTranslationOutput(res.text || streamed);
+      if (!translatedText) {
+        return { ok: false, error: "AI model returned an empty translation." };
+      }
+
+      const cacheValue = {
+        translatedText,
+        engine: "local_llm" as BilingualTranslationEngineId,
+        engineShortLabel: shortModelLabel,
+        targetLang: resolvedLang.code,
+        targetLangLabel: resolvedLang.label,
+      };
+      if (this.selectionCache.size >= MAX_SELECTION_CACHE_ENTRIES) {
+        const oldest = this.selectionCache.keys().next().value;
+        if (oldest) this.selectionCache.delete(oldest);
+      }
+      this.selectionCache.set(cacheKey, cacheValue);
+
+      return {
+        ok: true,
+        translatedText,
+        targetLang: resolvedLang.code,
+        targetLangLabel: resolvedLang.label,
+        engine: "local_llm",
+        engineShortLabel: shortModelLabel,
+        aiEnhanced: true,
+        modelLabel,
+        fromCache: false,
+      };
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        return { ok: false, aborted: true };
+      }
+      logger.debug(`AI-enhanced popup translation failed: ${formatZoteroError(err)}`);
+      return {
+        ok: false,
+        error: formatZoteroError(err),
+      };
+    } finally {
+      params.signal?.removeEventListener("abort", onParentAbort);
+      if (this.activeSelectionController === ctrl) {
+        this.activeSelectionController = null;
       }
     }
   }

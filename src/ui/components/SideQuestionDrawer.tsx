@@ -9,6 +9,7 @@ import type {
   GeneratedFileOutput,
   GeneratedImageOutput,
   McpOAuthReconnectInfo,
+  SideQuestionContinueMode,
   SideQuestionExchangeTurn,
   SideQuestionMode,
   SideQuestionPrivacyBlocked,
@@ -27,13 +28,16 @@ import {
   CloseIcon,
   CopyIcon,
   DownloadIcon,
+  GitBranchIcon,
   MessageSquareIcon,
   NoteIcon,
+  PlusIcon,
   QuoteIcon,
   SendIcon,
   ShieldCheckIcon,
   SparklesIcon,
   StopIcon,
+  TrashIcon,
   ZapIcon,
 } from "./Icons";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -63,7 +67,9 @@ interface SideQuestionDrawerProps {
   onAsk: (question: string, override?: { providerId: string; model: string }) => void;
   onStop: () => void;
   onCopy: (text: string) => void;
-  onPromoteToMainChat: () => void;
+  onContinue: (mode: SideQuestionContinueMode, pendingDraft?: string) => void;
+  canDeleteSavedThread?: boolean;
+  onDeleteSavedThread?: () => void;
   onClose: () => void;
   onOpenUrl: (url: string) => void;
   onJumpToCitation: (citation: CitationAnchor) => void;
@@ -162,7 +168,9 @@ export function SideQuestionDrawer({
   onAsk,
   onStop,
   onCopy,
-  onPromoteToMainChat,
+  onContinue,
+  canDeleteSavedThread = false,
+  onDeleteSavedThread,
   onClose,
   onOpenUrl,
   onJumpToCitation,
@@ -186,8 +194,27 @@ export function SideQuestionDrawer({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [drawerExpanded, setDrawerExpanded] = useState(false);
+  const [continueMenuOpen, setContinueMenuOpen] = useState(false);
+  const continueMenuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!continueMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (target && continueMenuRef.current?.contains(target)) return;
+      setContinueMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [continueMenuOpen]);
+
+  useEffect(() => {
+    if (isStreaming) {
+      setContinueMenuOpen(false);
+    }
+  }, [isStreaming]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -214,6 +241,10 @@ export function SideQuestionDrawer({
       }
       event.preventDefault();
       event.stopPropagation();
+      if (continueMenuOpen) {
+        setContinueMenuOpen(false);
+        return;
+      }
       if (isStreaming) {
         onStop();
       } else {
@@ -222,7 +253,7 @@ export function SideQuestionDrawer({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isStreaming, onStop, onClose]);
+  }, [continueMenuOpen, isStreaming, onStop, onClose]);
 
   const completedAssistantTurns = useMemo(
     () =>
@@ -596,15 +627,106 @@ export function SideQuestionDrawer({
           </span>
         </div>
         <div class="prism-side-drawer-head-actions">
-          {canPromote && (
+          {!isStreaming && (
+            <div ref={continueMenuRef} class="prism-side-continue-wrap">
+              <button
+                type="button"
+                class="prism-side-promote-btn"
+                title={t("sideQuestion.continueMenuTooltip")}
+                aria-haspopup="menu"
+                aria-expanded={continueMenuOpen}
+                onClick={() => setContinueMenuOpen((open) => !open)}
+              >
+                <ArrowDownIcon size={11} />
+                <span>{t("sideQuestion.continueBtn")}</span>
+                <ChevronDownIcon size={10} />
+              </button>
+              {continueMenuOpen && (
+                <div class="prism-side-continue-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="prism-side-continue-item"
+                    disabled={!canPromote}
+                    onClick={() => {
+                      const pending = draft.trim();
+                      setContinueMenuOpen(false);
+                      setDraft("");
+                      onContinue("current", pending || undefined);
+                    }}
+                  >
+                    <span class="prism-side-continue-item-icon">
+                      <ArrowDownIcon size={12} />
+                    </span>
+                    <span class="prism-side-continue-item-copy">
+                      <span class="prism-side-continue-item-title">
+                        {t("sideQuestion.continueCurrentTitle")}
+                      </span>
+                      <span class="prism-side-continue-item-desc">
+                        {t("sideQuestion.continueCurrentDesc")}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="prism-side-continue-item"
+                    onClick={() => {
+                      const pending = draft.trim();
+                      setContinueMenuOpen(false);
+                      setDraft("");
+                      onContinue("new_clean", pending || undefined);
+                    }}
+                  >
+                    <span class="prism-side-continue-item-icon is-clean">
+                      <PlusIcon size={12} />
+                    </span>
+                    <span class="prism-side-continue-item-copy">
+                      <span class="prism-side-continue-item-title">
+                        {t("sideQuestion.continueNewCleanTitle")}
+                      </span>
+                      <span class="prism-side-continue-item-desc">
+                        {t("sideQuestion.continueNewCleanDesc")}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="prism-side-continue-item"
+                    disabled={!canPromote}
+                    onClick={() => {
+                      const pending = draft.trim();
+                      setContinueMenuOpen(false);
+                      setDraft("");
+                      onContinue("new_side_only", pending || undefined);
+                    }}
+                  >
+                    <span class="prism-side-continue-item-icon is-branch">
+                      <GitBranchIcon size={12} />
+                    </span>
+                    <span class="prism-side-continue-item-copy">
+                      <span class="prism-side-continue-item-title">
+                        {t("sideQuestion.continueNewSideOnlyTitle")}
+                      </span>
+                      <span class="prism-side-continue-item-desc">
+                        {t("sideQuestion.continueNewSideOnlyDesc")}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {canDeleteSavedThread && onDeleteSavedThread && !isStreaming && (
             <button
               type="button"
-              class="prism-side-promote-btn"
-              title={t("sideQuestion.promoteTooltip")}
-              onClick={onPromoteToMainChat}
+              class="prism-icon-btn prism-side-del-btn"
+              title={t("sideQuestion.deleteThreadTooltip")}
+              aria-label={t("sideQuestion.deleteThreadTooltip")}
+              onClick={onDeleteSavedThread}
             >
-              <ArrowDownIcon size={11} />
-              <span>{t("sideQuestion.promoteBtn")}</span>
+              <TrashIcon size={12} />
             </button>
           )}
           <button

@@ -24,7 +24,9 @@ import type {
   LlmChatMessage,
   NativeServerToolKind,
   ReasoningEffort,
+  SavedSideQuestionThread,
   SideQuestionExchangeTurn,
+  SideQuestionMode,
   TokenUsage,
   ToolActivityRecord,
 } from "./types";
@@ -595,4 +597,271 @@ export function buildPromotedSideTurnsForMainChat(input: {
       ...(t.usage ? { usage: t.usage } : {}),
     };
   });
+}
+
+export const MAX_SAVED_SIDE_THREADS_PER_NODE = 30;
+export const MAX_SAVED_TURNS_PER_SIDE_THREAD = 40;
+
+function stripInlineDataUrls(text: string): string {
+  if (!text.includes("data:")) return text;
+  return text
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g, "[omitted-inline-image]")
+    .replace(/data:audio\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{256,}/g, "[omitted-inline-audio]");
+}
+
+/**
+ * Validates and sanitizes a single persisted Side Question thread so it can be safely stored
+ * inside `ChatNode.sideQuestions` and synced across devices via Zotero File Sync.
+ */
+export function sanitizeSavedSideQuestionThread(
+  raw: unknown,
+): SavedSideQuestionThread | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim().slice(0, 128) : "";
+  const selectedText =
+    typeof obj.selectedText === "string"
+      ? normalizeSelectionExcerpt(stripInlineDataUrls(obj.selectedText), MAX_SELECTION_EXCERPT_CHARS)
+      : "";
+  if (!id || !selectedText) return null;
+
+  const mode: SideQuestionMode = obj.mode === "explain" ? "explain" : "question";
+  const rawTurns = Array.isArray(obj.turns) ? obj.turns : [];
+  const turns: SideQuestionExchangeTurn[] = [];
+  for (const rawTurn of rawTurns) {
+    if (!rawTurn || typeof rawTurn !== "object") continue;
+    const tObj = rawTurn as Record<string, unknown>;
+    const role = tObj.role === "user" || tObj.role === "assistant" ? tObj.role : null;
+    if (!role) continue;
+    const text =
+      typeof tObj.text === "string" ? stripInlineDataUrls(tObj.text).trim().slice(0, 32_000) : "";
+    const error = typeof tObj.error === "string" && tObj.error.trim() ? tObj.error.trim().slice(0, 1000) : undefined;
+    const hasRich =
+      (Array.isArray(tObj.proposals) && tObj.proposals.length > 0) ||
+      (Array.isArray(tObj.ephemeralFiles) && tObj.ephemeralFiles.length > 0) ||
+      (Array.isArray(tObj.toolActivities) && tObj.toolActivities.length > 0);
+    if (!text && !error && !hasRich) continue;
+
+    const cleanTurn: SideQuestionExchangeTurn = {
+      id:
+        typeof tObj.id === "string" && tObj.id.trim()
+          ? tObj.id.trim().slice(0, 128)
+          : createUuid(),
+      role,
+      text,
+      createdAt:
+        typeof tObj.createdAt === "number" && Number.isFinite(tObj.createdAt)
+          ? Math.round(tObj.createdAt)
+          : Date.now(),
+    };
+    if (typeof tObj.reasoning === "string" && tObj.reasoning.trim()) {
+      cleanTurn.reasoning = stripInlineDataUrls(tObj.reasoning).trim().slice(0, 16_000);
+    }
+    if (typeof tObj.reasoningEffort === "string" && tObj.reasoningEffort.trim()) {
+      cleanTurn.reasoningEffort = tObj.reasoningEffort.trim() as ReasoningEffort;
+    }
+    if (
+      typeof tObj.reasoningDurationMs === "number" &&
+      Number.isFinite(tObj.reasoningDurationMs) &&
+      tObj.reasoningDurationMs > 0
+    ) {
+      cleanTurn.reasoningDurationMs = Math.round(tObj.reasoningDurationMs);
+    }
+    if (Array.isArray(tObj.citations) && tObj.citations.length > 0) {
+      cleanTurn.citations = tObj.citations as CitationAnchor[];
+    }
+    if (Array.isArray(tObj.toolActivities) && tObj.toolActivities.length > 0) {
+      cleanTurn.toolActivities = tObj.toolActivities as ToolActivityRecord[];
+    }
+    if (Array.isArray(tObj.proposals) && tObj.proposals.length > 0) {
+      cleanTurn.proposals = (tObj.proposals as ApprovalProposal[]).map((p) =>
+        p.status === "applying" ? { ...p, status: "pending" as const } : p,
+      );
+    }
+    if (Array.isArray(tObj.clarifications) && tObj.clarifications.length > 0) {
+      cleanTurn.clarifications = tObj.clarifications as ClarificationRequest[];
+    }
+    if (typeof tObj.model === "string" && tObj.model.trim()) {
+      cleanTurn.model = tObj.model.trim().slice(0, 128);
+    }
+    if (tObj.usage && typeof tObj.usage === "object") {
+      cleanTurn.usage = tObj.usage as TokenUsage;
+    }
+    if (error) {
+      cleanTurn.error = error;
+    }
+    turns.push(cleanTurn);
+    if (turns.length >= MAX_SAVED_TURNS_PER_SIDE_THREAD) break;
+  }
+
+  if (turns.length === 0) return null;
+
+  const highlightAnchorText =
+    typeof obj.highlightAnchorText === "string" && obj.highlightAnchorText.trim()
+      ? normalizeSelectionExcerpt(stripInlineDataUrls(obj.highlightAnchorText), 1_200)
+      : undefined;
+  const occurrenceIndex =
+    typeof obj.occurrenceIndex === "number" &&
+    Number.isFinite(obj.occurrenceIndex) &&
+    obj.occurrenceIndex >= 0
+      ? Math.floor(obj.occurrenceIndex)
+      : undefined;
+
+  const createdAt =
+    typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt)
+      ? Math.round(obj.createdAt)
+      : turns[0]!.createdAt;
+  const updatedAt =
+    typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
+      ? Math.round(obj.updatedAt)
+      : Math.max(createdAt, turns[turns.length - 1]!.createdAt);
+
+  return {
+    id,
+    selectedText,
+    ...(highlightAnchorText ? { highlightAnchorText } : {}),
+    ...(occurrenceIndex !== undefined ? { occurrenceIndex } : {}),
+    mode,
+    turns,
+    createdAt,
+    updatedAt,
+  };
+}
+
+export function sanitizeSavedSideQuestionThreads(
+  raw: unknown,
+): SavedSideQuestionThread[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: SavedSideQuestionThread[] = [];
+  for (const item of raw) {
+    const clean = sanitizeSavedSideQuestionThread(item);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    out.push(clean);
+    if (out.length >= MAX_SAVED_SIDE_THREADS_PER_NODE) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * Builds a normalized single-space string together with a character-index map back to the
+ * original raw string so highlight matching works cleanly across line wraps and inline tags.
+ */
+function buildWhitespaceNormalizedIndex(raw: string): { norm: string; indexMap: number[] } {
+  let norm = "";
+  const indexMap: number[] = [];
+  let inWs = true; // Trim leading whitespace
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (/\s/.test(ch)) {
+      if (!inWs) {
+        norm += " ";
+        indexMap.push(i);
+        inWs = true;
+      }
+    } else {
+      norm += ch;
+      indexMap.push(i);
+      inWs = false;
+    }
+  }
+  if (norm.endsWith(" ")) {
+    norm = norm.slice(0, -1);
+    indexMap.pop();
+  }
+  return { norm, indexMap };
+}
+
+/**
+ * Locates exact `[start, end)` character offsets in `fullText` for a saved Side Question highlight,
+ * matching flexibly across collapsed whitespace and supporting `occurrenceIndex` disambiguation.
+ */
+export function findHighlightMatchOffsets(
+  fullText: string,
+  candidates: readonly (string | undefined)[],
+  occurrenceIndex = 0,
+): { start: number; end: number } | null {
+  if (!fullText) return null;
+  const { norm: normFull, indexMap } = buildWhitespaceNormalizedIndex(fullText);
+  if (!normFull) return null;
+  const lowerFull = normFull.toLowerCase();
+
+  const tryNeedle = (rawNeedle: string, occIdx: number): { start: number; end: number } | null => {
+    const normNeedle = rawNeedle.replace(/\s+/g, " ").trim();
+    if (normNeedle.length < 2) return null;
+    const lowerNeedle = normNeedle.toLowerCase();
+
+    const matches: number[] = [];
+    let from = 0;
+    while (from <= lowerFull.length - lowerNeedle.length) {
+      const idx = lowerFull.indexOf(lowerNeedle, from);
+      if (idx < 0) break;
+      matches.push(idx);
+      from = idx + Math.max(1, lowerNeedle.length);
+    }
+    if (matches.length === 0) return null;
+
+    const chosenNormStart = matches[Math.min(Math.max(0, occIdx), matches.length - 1)]!;
+    const chosenNormEndIdx = chosenNormStart + lowerNeedle.length - 1;
+    const rawStart = indexMap[chosenNormStart];
+    const rawLast = indexMap[chosenNormEndIdx];
+    if (rawStart === undefined || rawLast === undefined) return null;
+    return { start: rawStart, end: rawLast + 1 };
+  };
+
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const exact = tryNeedle(cand, occurrenceIndex);
+    if (exact) return exact;
+  }
+
+  // Fallback for very long or partially formatted excerpts: match first substantial sentence/prefix
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const clean = cand.replace(/\s+/g, " ").trim();
+    if (clean.length > 64) {
+      const prefix = tryNeedle(clean.slice(0, 64), occurrenceIndex);
+      if (prefix) return prefix;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Counts how many earlier occurrences of `selectedRawText` appear before `selectionStartOffset`
+ * inside `fullText` so repeated phrases highlight the exact occurrence the user selected.
+ */
+export function computeSelectionOccurrenceIndex(
+  fullText: string,
+  selectedRawText: string,
+  selectionStartOffset: number,
+): number {
+  const normNeedle = selectedRawText.replace(/\s+/g, " ").trim().toLowerCase();
+  if (normNeedle.length < 2 || selectionStartOffset <= 0) return 0;
+  const prefix = fullText.slice(0, selectionStartOffset);
+  const normPrefix = prefix.replace(/\s+/g, " ").trim().toLowerCase();
+  let count = 0;
+  let from = 0;
+  while (from <= normPrefix.length - normNeedle.length) {
+    const idx = normPrefix.indexOf(normNeedle, from);
+    if (idx < 0) break;
+    count += 1;
+    from = idx + Math.max(1, normNeedle.length);
+  }
+  return count;
+}
+
+/**
+ * Derives a concise, meaningful session title when branching a Side Question into its own new chat.
+ */
+export function buildSideQuestionSessionTitle(input: {
+  selectedText: string;
+  turns: readonly SideQuestionExchangeTurn[];
+}): string {
+  const firstUser = input.turns.find((t) => t.role === "user" && t.text.trim())?.text.trim();
+  const base = (firstUser || input.selectedText || "Side question").replace(/\s+/g, " ").trim();
+  if (base.length <= 48) return base;
+  return `${base.slice(0, 47).trimEnd()}…`;
 }

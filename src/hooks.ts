@@ -22,6 +22,7 @@ import {
 import type { WebAiTargetId } from "./core/types";
 import { getWebAiTargetLabel, parseWebAiHandoffPref } from "./core/webAiHandoff";
 import { annotationManager } from "./host/annotationManager";
+import { bilingualReaderManager } from "./host/bilingualReaderManager";
 import {
   chatStoreManager,
   PRISM_BRIEF_TAG,
@@ -53,6 +54,10 @@ import {
 import { clearPaperTextCache } from "./host/pdfTextIndex";
 import { pdfOcrManager } from "./host/pdfOcrManager";
 import { providerFileCacheManager } from "./host/providerFileCacheManager";
+import {
+  createSelectionTranslateCard,
+  ensureReaderPopupStyles,
+} from "./host/readerSelectionTranslatePopup";
 import { semanticIndexManager } from "./host/semanticIndexManager";
 import { SidebarHost } from "./host/sidebarHost";
 import { skillsManager } from "./host/skillsManager";
@@ -267,32 +272,27 @@ function createReaderPopupButton(
   label: string,
   primary: boolean,
   onClick: () => void,
-  dragOptions?: {
+  options?: {
     tooltip?: string;
     onDragStart?: (e: DragEvent) => void;
+    spanFull?: boolean;
   },
 ): HTMLButtonElement {
+  ensureReaderPopupStyles(doc);
   const btn = doc.createElement("button");
   btn.type = "button";
   btn.textContent = label;
-  btn.style.cssText = primary
-    ? "padding:4px 9px;border-radius:6px;" +
-      "border:1px solid var(--accent-blue30, rgba(64,114,229,0.4));" +
-      "background:var(--accent-blue10, rgba(64,114,229,0.14));" +
-      "color:var(--accent-blue, #4072e5);font-size:11.5px;font-weight:600;cursor:pointer;"
-    : "padding:4px 8px;border-radius:6px;" +
-      "border:1px solid var(--color-border, rgba(128,128,128,0.28));" +
-      "background:transparent;color:inherit;font-size:11.5px;font-weight:500;cursor:pointer;";
-  if (dragOptions?.tooltip) {
-    btn.title = dragOptions.tooltip;
+  btn.className = `prism-popup-btn${primary ? " is-primary" : ""}${options?.spanFull ? " is-span-2" : ""}`;
+  if (options?.tooltip) {
+    btn.title = options.tooltip;
   }
-  if (dragOptions?.onDragStart) {
+  if (options?.onDragStart) {
     btn.draggable = true;
     // Prevent Zotero's popup dismissal handler from cancelling HTML5 drag while keeping normal click intact
     btn.addEventListener("mousedown", (e) => {
       e.stopPropagation();
     });
-    btn.addEventListener("dragstart", dragOptions.onDragStart);
+    btn.addEventListener("dragstart", options.onDragStart);
   }
   btn.addEventListener("click", onClick);
   return btn;
@@ -970,8 +970,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       }
 
       const locale = getHostResolvedLocale();
+      ensureReaderPopupStyles(event.doc);
+      const root = event.doc.createElement("div");
+      root.className = "prism-reader-popup-root";
       const row = event.doc.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
+      row.className = "prism-popup-actions-grid";
 
       if (isArea && annotation) {
         let cachedCrop: Awaited<ReturnType<typeof captureAnnotationCropImage>> = null;
@@ -1027,20 +1030,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           ),
         );
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), false, () => {
-            void (async () => {
-              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
-              if (crop) {
-                getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
-                  ...crop,
-                  autoPrompt: t(locale, "host.readerExplainFigurePrompt"),
-                  sendImmediately: false,
-                });
-              }
-            })();
-          }),
-        );
-        row.appendChild(
           createReaderPopupButton(event.doc, t(locale, "host.readerXRayExplain"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
@@ -1063,6 +1052,27 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               }
             })();
           }),
+        );
+        row.appendChild(
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerExplainFigure"),
+            false,
+            () => {
+              void (async () => {
+                const crop =
+                  cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+                if (crop) {
+                  getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
+                    ...crop,
+                    autoPrompt: t(locale, "host.readerExplainFigurePrompt"),
+                    sendImmediately: false,
+                  });
+                }
+              })();
+            },
+            { spanFull: true },
+          ),
         );
       } else if (selectedText) {
         const makePayload = (autoPrompt?: string) => {
@@ -1132,10 +1142,35 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             },
           ),
         );
+        // Instant auto-translation card in Zotero Reader's text selection popup
+        if (bilingualReaderManager.getConfig().selectionPopupAutoTranslate !== false) {
+          const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+          const attachment = rawAttachment || null;
+          const pageIdx = annotation?.position?.pageIndex;
+          const card = createSelectionTranslateCard({
+            doc: event.doc,
+            rawText: selectedText,
+            locale,
+            itemKey: attachment?.parentItem?.key ?? attachment?.key ?? null,
+            attachmentKey: attachment?.key ?? null,
+            libraryID: attachment?.libraryID,
+            pageNumber: typeof pageIdx === "number" ? pageIdx + 1 : null,
+            getMainWindow: () => getActiveMainWindow(event.doc),
+            getProviderRuntime: () => getActiveSidebarHost(event.doc)?.getProviderRuntimeForHost(),
+          });
+          if (card) {
+            root.appendChild(card);
+          }
+        }
+
+        // Epic 22 (FR-22.3): Opt-in "Open in Web AI" target picker in Reader text selection popup
+        const readerWebAiCfg = parseWebAiHandoffPref(getPref<string>("webAiHandoff", ""));
+        const webAiEnabled = Boolean(readerWebAiCfg.enabled);
+
         row.appendChild(
           createReaderPopupButton(
             event.doc,
-            t(locale, "host.menuTranslateSelection"),
+            t(locale, "bilingual.popupChatTranslateBtn"),
             false,
             () => {
               getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
@@ -1143,15 +1178,19 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
                 sendImmediately: true,
               });
             },
+            {
+              tooltip: t(locale, "host.menuTranslateSelection"),
+              spanFull: !webAiEnabled,
+            },
           ),
         );
 
-        // Epic 22 (FR-22.3): Opt-in "Open in Web AI" target picker in Reader text selection popup
-        const readerWebAiCfg = parseWebAiHandoffPref(getPref<string>("webAiHandoff", ""));
-        if (readerWebAiCfg.enabled) {
-          const targetsRow = event.doc.createElement("div");
-          targetsRow.style.cssText =
-            "display:none;align-items:center;gap:5px;margin-top:5px;width:100%;flex-wrap:wrap;";
+        let webAiTray: HTMLDivElement | null = null;
+        if (webAiEnabled) {
+          webAiTray = event.doc.createElement("div");
+          webAiTray.className = "prism-popup-webai-tray";
+          webAiTray.addEventListener("mousedown", (e) => e.stopPropagation());
+          webAiTray.addEventListener("pointerdown", (e) => e.stopPropagation());
           const targetItems: Array<{ id: WebAiTargetId; label: string }> = [
             { id: "chatgpt", label: getWebAiTargetLabel("chatgpt") },
             { id: "claude", label: getWebAiTargetLabel("claude") },
@@ -1164,7 +1203,7 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             });
           }
           for (const tgt of targetItems) {
-            targetsRow.appendChild(
+            webAiTray.appendChild(
               createReaderPopupButton(event.doc, tgt.label, false, () => {
                 const info = makePayload();
                 void getActiveSidebarHost(event.doc)?.openInWebAi({
@@ -1180,22 +1219,35 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           let expanded = false;
           const webAiToggleBtn = createReaderPopupButton(
             event.doc,
-            `${t(locale, "host.menuOpenWebAi")} ▾`,
+            `${t(locale, "bilingual.popupWebAiBtn")} ▾`,
             false,
             () => {
               expanded = !expanded;
-              targetsRow.style.display = expanded ? "flex" : "none";
+              webAiTray?.classList.toggle("is-open", expanded);
+            },
+            {
+              tooltip: t(locale, "host.menuOpenWebAi"),
             },
           );
           webAiToggleBtn.addEventListener("mousedown", (e) => {
             e.stopPropagation();
           });
+          webAiToggleBtn.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+          });
           row.appendChild(webAiToggleBtn);
-          row.appendChild(targetsRow);
         }
+
+        root.appendChild(row);
+        if (webAiTray) {
+          root.appendChild(webAiTray);
+        }
+        event.append(root);
+        return;
       }
 
-      event.append(row);
+      root.appendChild(row);
+      event.append(root);
     };
     registerReaderEvent("renderTextSelectionPopup", selectionHandler);
     addon.data.readerSelectionHandler = selectionHandler;
@@ -1216,8 +1268,11 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
       if (!isArea && !annText) return;
 
       const locale = getHostResolvedLocale();
+      ensureReaderPopupStyles(event.doc);
+      const root = event.doc.createElement("div");
+      root.className = "prism-reader-popup-root";
       const row = event.doc.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap;";
+      row.className = "prism-popup-actions-grid";
 
       if (isArea) {
         let cachedCrop: Awaited<ReturnType<typeof captureAnnotationCropImage>> = null;
@@ -1273,20 +1328,6 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
           ),
         );
         row.appendChild(
-          createReaderPopupButton(event.doc, t(locale, "host.readerExplainFigure"), false, () => {
-            void (async () => {
-              const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
-              if (crop) {
-                getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
-                  ...crop,
-                  autoPrompt: t(locale, "host.readerExplainCropPrompt"),
-                  sendImmediately: false,
-                });
-              }
-            })();
-          }),
-        );
-        row.appendChild(
           createReaderPopupButton(event.doc, t(locale, "host.readerXRayExplain"), false, () => {
             void (async () => {
               const crop = cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
@@ -1309,6 +1350,27 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
               }
             })();
           }),
+        );
+        row.appendChild(
+          createReaderPopupButton(
+            event.doc,
+            t(locale, "host.readerExplainFigure"),
+            false,
+            () => {
+              void (async () => {
+                const crop =
+                  cachedCrop ?? (await captureAnnotationCropImage(event.reader, annotation));
+                if (crop) {
+                  getActiveSidebarHost(event.doc)?.attachMediaAndOpen({
+                    ...crop,
+                    autoPrompt: t(locale, "host.readerExplainCropPrompt"),
+                    sendImmediately: false,
+                  });
+                }
+              })();
+            },
+            { spanFull: true },
+          ),
         );
       } else {
         const buildQuoteMeta = () => {
@@ -1386,23 +1448,79 @@ async function onStartup(info: BootstrapInfo): Promise<void> {
             },
           ),
         );
-        row.appendChild(
-          createReaderPopupButton(
+
+        const rawAttachment = event.reader?.itemID ? Zotero.Items.get(event.reader.itemID) : false;
+        const attachment = rawAttachment || null;
+        const annPageIdx = annotation.position?.pageIndex;
+        const annCardParams = {
+          doc: event.doc,
+          rawText: annotation.text?.trim() || annText,
+          locale,
+          itemKey: attachment?.parentItem?.key ?? attachment?.key ?? null,
+          attachmentKey: attachment?.key ?? null,
+          libraryID: attachment?.libraryID,
+          pageNumber: typeof annPageIdx === "number" ? annPageIdx + 1 : null,
+          annotationKey: annotation.key || null,
+          getMainWindow: () => getActiveMainWindow(event.doc),
+          getProviderRuntime: () => getActiveSidebarHost(event.doc)?.getProviderRuntimeForHost(),
+        };
+
+        const autoTranslateAnn = Boolean(bilingualReaderManager.getConfig().annotationPopupAutoTranslate);
+        const aiTranslateBtn = createReaderPopupButton(
+          event.doc,
+          t(locale, "bilingual.popupChatTranslateBtn"),
+          false,
+          () => {
+            getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
+              ...buildQuoteMeta(),
+              autoPrompt: getTranslateSelectionPrompt(),
+              sendImmediately: true,
+            });
+          },
+          {
+            tooltip: t(locale, "host.menuTranslateSelection"),
+            spanFull: autoTranslateAnn,
+          },
+        );
+        row.appendChild(aiTranslateBtn);
+
+        if (autoTranslateAnn) {
+          const card = createSelectionTranslateCard(annCardParams);
+          if (card) {
+            root.appendChild(card);
+          }
+        } else {
+          let mountedCard: HTMLDivElement | null = null;
+          const quickBtn = createReaderPopupButton(
             event.doc,
-            t(locale, "host.menuTranslateSelection"),
+            t(locale, "bilingual.popupQuickTranslateBtn"),
             false,
             () => {
-              getActiveSidebarHost(event.doc)?.attachSelectionAndOpen({
-                ...buildQuoteMeta(),
-                autoPrompt: getTranslateSelectionPrompt(),
-                sendImmediately: true,
-              });
+              if (mountedCard) return;
+              const card = createSelectionTranslateCard(annCardParams);
+              if (card) {
+                mountedCard = card;
+                root.insertBefore(card, row);
+                quickBtn.style.display = "none";
+                aiTranslateBtn.classList.add("is-span-2");
+              }
             },
-          ),
-        );
+            {
+              tooltip: t(locale, "bilingual.popupQuickTranslateTooltip"),
+            },
+          );
+          quickBtn.addEventListener("mousedown", (e) => {
+            e.stopPropagation();
+          });
+          quickBtn.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+          });
+          row.appendChild(quickBtn);
+        }
       }
 
-      event.append(row);
+      root.appendChild(row);
+      event.append(root);
     };
     registerReaderEvent("renderAnnotationPopup", annotationPopupHandler);
 
@@ -1851,6 +1969,7 @@ function onShutdown(): void {
   updateCheckerHost.destroy();
   usageLedgerManager.destroy();
   clearPaperTextCache();
+  bilingualReaderManager.cancelAll();
   pdfOcrManager.destroy();
   itemPaneBriefSection.unregister();
   addon.data.itemPaneBriefSectionId = null;

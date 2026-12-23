@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-23
+
+### Added
+- **Instant Reader Selection Popup Auto-Translation & `✦ AI Enhance` (Translation-for-Zotero Style):**
+  - Selecting text in Zotero Reader (PDF, EPUB, or Snapshot) now automatically renders a clean, Light/Dark-adaptive **inline translation card** right inside a widened (~360px, viewport-clamped) Zotero selection popup using Prism's **0-AI-token** translation engine stack (`Google`, `Bing`, `MyMemory`, BYOK `DeepL` / `Azure` / `Google Cloud`, or local `LibreTranslate`) with automatic PDF soft-hyphen rejoining, math/code shielding, `Google ↔ Bing` failover, and a 200-entry in-memory LRU cache.
+  - Added in-popup **engine & target language pill pickers** (persisted across sessions and independent from chat response language), SVG **`↻` Retry** & **`Copy`** buttons, dynamic bottom scroll fade, and a **1-click `✦ AI Enhance`** pill that streams a strict translation-only result directly inside the popup via your active chatting AI grounded in the paper's title, authors, abstract, and surrounding page text (clicking again toggles smoothly between cached MT and AI-enhanced results).
+  - Added **`Quick Translate`** (or optional auto-translate) and 1-click deduplicated **`Save to Comment`** on saved PDF highlights, configurable via two new toggles in **Settings → MCP & Web → Bilingual PDF Reading Companion**, with full fail-closed **Local-Only Privacy Guardrail** enforcement before any cloud request.
+- **Persistent Side Question Inline Highlights, Hover/Click History & 3-Mode `Continue ▾` Menu:**
+  - Completed **Side Question** and **Explain** threads now auto-save onto their parent assistant `ChatNode.sideQuestions` (synced across devices via Zotero File Sync with conflict-free UUID merging). Closing the drawer keeps the selected excerpt softly **highlighted inline** in the reply with a compact thread-count badge (plus automatic fallback chips for non-text math/table spans)—**hover** to preview the full Q&A history inline, or **click** anytime to reopen the full Side Question drawer, ask follow-ups, or delete the thread.
+  - Replaced the single Side Question promotion button with a **3-mode `Continue ▾`** dropdown menu:
+    1. **Continue in current chat** (keeps current chat context and appends the side thread),
+    2. **New chat (no prior context)** (starts a fresh clean chat with only the selected excerpt attached), and
+    3. **New chat (side thread only)** (branches into a new chat containing only the side-question window's chatting history).
+
+### Changed
+- **Unified Reader Popup Action Layout & 6-Locale / 5-Locale Sync:** Unified the Reader popup translation card and Prism action bar (`Ask Prism`, `Explain`, `Chat Translate`, `Web AI ▾`) inside a single native-aligned container with improved dark-mode contrast, added full 6-locale UI strings, and updated `README.md`, `HomeShowcase.tsx`, and all 5 Rspress documentation locales.
+
 ## [2.3.1] - 2026-12-23
 
 ### Added

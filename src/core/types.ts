@@ -913,6 +913,21 @@ export interface AttachedContextItem {
   removable: boolean;
 }
 
+export type SideQuestionContinueMode = "current" | "new_clean" | "new_side_only";
+
+export interface SavedSideQuestionThread {
+  id: string;
+  selectedText: string;
+  /** Plain DOM-visible text snippet from selection (improves inline highlight matching across math/formatting) */
+  highlightAnchorText?: string;
+  /** 0-based occurrence index when the same excerpt appears multiple times in the reply */
+  occurrenceIndex?: number;
+  mode: SideQuestionMode;
+  turns: SideQuestionExchangeTurn[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SideQuestionExchangeTurn {
   id: string;
   role: "user" | "assistant";
@@ -2248,6 +2263,8 @@ export interface ChatNode {
   isolated?: boolean;
   /** Provenance indicator when Smart Context Fallback resolved context automatically (FR-49.3) */
   contextSource?: ContextSourceProvenance;
+  /** Saved inline Side Question / Explain threads anchored to highlighted excerpts of this reply */
+  sideQuestions?: SavedSideQuestionThread[];
   /** Whether the user starred/pinned this turn as a key finding (FR-23.3) */
   pinned?: boolean;
   /** Timestamp of the latest pin/unpin toggle on this turn (for conflict-free cross-device merge) */
@@ -5696,6 +5713,10 @@ export interface BilingualReaderConfig {
   azureRegion: string;
   /** Last user-selected Bilingual Reader target language code (empty = inherit Translation Language / UI locale) */
   targetLang?: string;
+  /** Automatically display translated text inside Zotero Reader's text selection popup (default: true) */
+  selectionPopupAutoTranslate?: boolean;
+  /** Automatically display translated text when clicking a saved highlight in Zotero Reader (default: false) */
+  annotationPopupAutoTranslate?: boolean;
 }
 
 export interface BilingualReaderConfigSummary extends BilingualReaderConfig {
