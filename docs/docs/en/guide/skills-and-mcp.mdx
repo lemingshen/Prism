@@ -202,13 +202,13 @@ Open **Prism Settings → MCP & Web → Web Search & Direct URL Fetch** to confi
 
 ## 5. Bidirectional Model Context Protocol (MCP)
 
-Prism implements **MCP (`2025-03-26`)** in both directions under **Prism Settings → MCP & Web**.
+Prism implements **MCP Streamable HTTP (`2024-11-05` – `2025-11-25`)** in both directions under **Prism Settings → MCP & Web**.
 
-### A. Inbound Local MCP Server (Connect Claude Code, Cursor, Codex & External Agents to Zotero)
+### A. Inbound Local MCP Server (Connect Claude, Cursor, Codex, Gemini CLI & Other Agents to Zotero)
 
-Prism embeds a lightweight HTTP MCP server directly inside Zotero's built-in HTTP server at **`http://127.0.0.1:23119/prism/mcp`** (automatically tracking Zotero's configured HTTP port)—no external Node/Python sidecar required.
+Prism embeds a spec-compliant Streamable HTTP MCP server directly inside Zotero's built-in HTTP server at **`http://127.0.0.1:23119/prism/mcp`** (automatically tracking Zotero's active HTTP port)—no external Node/Python sidecar required. Keep Zotero open while external AI agents connect.
 
-**Security Model:** Strictly **loopback-only** (`127.0.0.1`, `::1`, `localhost`) with anti-CSRF loopback `Origin` verification (all non-loopback requests are rejected with HTTP `403`; no bearer token needed).
+**Security Model:** Strictly **loopback-only** (`127.0.0.1`, `::1`, `localhost`) with anti-CSRF loopback `Origin` and `Sec-Fetch-Site` verification (all non-loopback or cross-site web requests are rejected with HTTP `403`; no bearer token needed). Supports MCP protocol version negotiation (`2024-11-05` to `2025-11-25`), `Mcp-Session-Id`, JSON-RPC batching, `202 Accepted` notification acks, `405` SSE-probe handshakes, and `DELETE` session teardown across Node, Python, Rust (`rmcp`), and Electron MCP clients.
 
 Choose one of **4 Permission Modes**:
 
@@ -219,13 +219,16 @@ Choose one of **4 Permission Modes**:
 | **`Additive (+ Create Note)`** | **12 tools** (Read-Only + `create_note`) | Lets external agents save new Zotero notes without a confirmation prompt |
 | **`Ask-for-Approval`** | **16 tools** (Additive + `edit_note`, `manage_tags`, `assign_collections`, `update_metadata`) | Every write triggers a native Zotero confirmation dialog before mutating your library |
 
-#### 5-Tab Desktop Client Setup Snippets (`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`)
-Once enabled in **Settings → MCP & Web**, Prism generates copy-ready client setup tabs for all 5 popular subscription desktop & CLI agents pointing at your live loopback URL (`http://127.0.0.1:23119/prism/mcp`):
-- **Claude Desktop** (`claude_desktop_config.json` via `npx -y mcp-remote`)
-- **Claude Code** (`claude mcp add --transport http zotero-prism …`)
-- **Cursor** (`.cursor/mcp.json` native `streamable-http` config)
+#### 8-Tab AI Agent Setup Snippets & 1-Click Live Endpoint Self-Test
+Once enabled in **Settings → MCP & Web**, click **`Test Endpoint`** to run a live Streamable HTTP handshake (`initialize` → `notifications/initialized` → `GET` SSE check → `tools/list` → `DELETE`) directly against Zotero, click **`Copy URL`** to grab the raw loopback address, or copy ready-to-paste configs for 8 major AI clients:
+- **Claude Desktop** (`claude_desktop_config.json` via `npx -y mcp-remote <url> --allow-http --transport http-only`)
+- **Claude Code** (`claude mcp add --transport http zotero-prism <url>`)
+- **Cursor** (`~/.cursor/mcp.json` native Streamable HTTP `url` config)
 - **OpenAI Codex** (`codex mcp add` CLI + `~/.codex/config.toml`)
 - **Gemini CLI** (`~/.gemini/settings.json` `httpUrl` config)
+- **VS Code / GitHub Copilot** (`.vscode/mcp.json` `servers` with `type: "http"`)
+- **Windsurf / Antigravity** (`mcp_config.json` `serverUrl` config)
+- **Cherry Studio / Cline** (Streamable HTTP `type: "streamableHttp"` JSON)
 
 ### B. External MCP Client (Quick Templates, OAuth 2.1 & In-Chat Reconnect)
 

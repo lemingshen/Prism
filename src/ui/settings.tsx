@@ -4,6 +4,7 @@ import { SettingsApp } from "./SettingsApp";
 import "./styles.css";
 import "./fieldPulseSidebar.css";
 import "./epic50.css";
+import "./inboundMcp.css";
 
 installUiErrorTrap("settings");
 

@@ -202,13 +202,13 @@ Prism 為模型配備了 **26 項內建工具**（`25` 項常駐註冊 + 當圖�
 
 ## 5. 雙向 Model Context Protocol（MCP）
 
-Prism 在 **Prism 設定 → MCP 與聯網** 下完整實作了雙向 **MCP（`2025-03-26`）** 協定。
+Prism 在 **Prism 設定 → MCP 與聯網** 下完整實作了雙向 **MCP Streamable HTTP（`2024-11-05` – `2025-11-25`）** 協定。
 
-### A. 內建本機 MCP 伺服器（入站：讓 Claude Code、Cursor、Codex 與外部代理存取 Zotero）
+### A. 內建本機 MCP 伺服器（入站：讓 Claude、Cursor、Codex、Gemini CLI 等外部代理存取 Zotero）
 
-Prism 直接在 Zotero 內建 HTTP 伺服器中嵌入輕量級 HTTP MCP 端點 **`http://127.0.0.1:23119/prism/mcp`**（自動跟隨 Zotero 設定的 HTTP 連接埠）——完全無需額外啟動 Node 或 Python 附加程式。
+Prism 直接在 Zotero 內建 HTTP 伺服器中嵌入符合規範的 Streamable HTTP MCP 端點 **`http://127.0.0.1:23119/prism/mcp`**（自動跟隨 Zotero 目前的 HTTP 連接埠）——完全無需額外啟動 Node 或 Python 附加程式。外部代理連線期間請保持 Zotero 處於開啟狀態。
 
-**安全模型：** 嚴格限定**本機回環連線**（`127.0.0.1`、`::1`、`localhost`）並設有防 CSRF 回環 `Origin` 驗證（所有非本機回環請求一律回傳 HTTP `403` 拒絕；本機存取無需 Bearer 權杖）。
+**安全模型：** 嚴格限定**本機回環連線**（`127.0.0.1`、`::1`、`localhost`）並設有防 CSRF 回環 `Origin` 與 `Sec-Fetch-Site` 驗證（所有非本機回環或跨站網頁請求一律回傳 HTTP `403` 拒絕；本機存取無需 Bearer 權杖）。完整支援協定版本協商（`2024-11-05` 至 `2025-11-25`）、`Mcp-Session-Id`、JSON-RPC 批次請求、`202 Accepted` 通知確認、`405` SSE 探測握手及 `DELETE` 工作階段終止，相容 Node、Python、Rust（`rmcp`）與 Electron 用戶端。
 
 提供 **4 種權限模式**：
 
@@ -219,13 +219,16 @@ Prism 直接在 Zotero 內建 HTTP 伺服器中嵌入輕量級 HTTP MCP 端點 *
 | **`新增模式（+ 建立筆記）`** | **12 項工具**（唯讀工具 + `create_note`） | 容許外部代理毋須彈窗確認即可建立新的 Zotero 筆記 |
 | **`需要確認`** | **16 項工具**（新增模式 + `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | 每次修改文獻庫前都會彈出原生 Zotero 確認對話方塊 |
 
-#### 五分頁桌面用戶端設定片段（`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`）
-在 **設定 → MCP 與聯網** 中啟用後，Prism 會為全部 5 款熱門訂閱制桌面與指令列（CLI）代理自動產生可直接複製的用戶端設定分頁，並指向你目前的本機回環網址（`http://127.0.0.1:23119/prism/mcp`）：
-- **Claude Desktop**（透過 `npx -y mcp-remote` 寫入 `claude_desktop_config.json`）
-- **Claude Code**（`claude mcp add --transport http zotero-prism …`）
-- **Cursor**（`.cursor/mcp.json` 原生 `streamable-http` 設定）
+#### 8 大 AI 代理設定片段與一鍵即時端點測試
+在 **設定 → MCP 與聯網** 中啟用後，可點擊 **`測試端點`** 直接對 Zotero 執行完整的 Streamable HTTP 握手測試（`initialize` → `notifications/initialized` → `GET` SSE 檢測 → `tools/list` → `DELETE`），點擊 **`複製位址`** 複製回環 URL，或直接複製以下 8 款主流 AI 用戶端設定：
+- **Claude Desktop**（透過 `npx -y mcp-remote <url> --allow-http --transport http-only` 寫入 `claude_desktop_config.json`）
+- **Claude Code**（`claude mcp add --transport http zotero-prism <url>`）
+- **Cursor**（`~/.cursor/mcp.json` 原生 Streamable HTTP `url` 設定）
 - **OpenAI Codex**（`codex mcp add` 指令列 + `~/.codex/config.toml`）
 - **Gemini CLI**（`~/.gemini/settings.json` `httpUrl` 設定）
+- **VS Code / GitHub Copilot**（`.vscode/mcp.json` `servers` 與 `type: "http"`）
+- **Windsurf / Antigravity**（`mcp_config.json` `serverUrl` 設定）
+- **Cherry Studio / Cline**（Streamable HTTP `type: "streamableHttp"` JSON 設定）
 
 ### B. 外部 MCP 用戶端（快速範本、OAuth 2.1 與對話內重新授權）
 

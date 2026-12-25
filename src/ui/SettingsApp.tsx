@@ -51,6 +51,7 @@ import {
   type FeedbackSubmitResult,
   type HarvestedLibraryTag,
   type HostToUiMessage,
+  type InboundMcpTestResult,
   type LibraryCollectionOption,
   type LibraryContextActionsConfig,
   type ModelsListResult,
@@ -266,6 +267,10 @@ export function SettingsApp(): JSX.Element {
     Record<string, { ok: boolean; message: string }>
   >({});
   const [testingMcpIds, setTestingMcpIds] = useState<Record<string, boolean>>({});
+  const [inboundMcpTestResult, setInboundMcpTestResult] = useState<InboundMcpTestResult | null>(
+    null,
+  );
+  const [testingInboundMcp, setTestingInboundMcp] = useState(false);
   const [skillBackupNotice, setSkillBackupNotice] = useState<{
     ok: boolean;
     message: string;
@@ -560,6 +565,11 @@ export function SettingsApp(): JSX.Element {
         }
         case "host:fieldPulseStatus": {
           setEcosystemState((prev) => (prev ? { ...prev, fieldPulse: data.status } : prev));
+          break;
+        }
+        case "host:inboundMcpTestResult": {
+          setTestingInboundMcp(false);
+          setInboundMcpTestResult(data.result);
           break;
         }
         case "host:mcpTestResult": {
@@ -1653,10 +1663,18 @@ export function SettingsApp(): JSX.Element {
               navigationResetKey={navigationResetKey}
               mcpTestResults={mcpTestResults}
               testingMcpIds={testingMcpIds}
+              inboundMcpTestResult={inboundMcpTestResult}
+              testingInboundMcp={testingInboundMcp}
               skillBackupNotice={skillBackupNotice}
-              onSetInboundMcpMode={(mode) =>
-                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setInboundMcpMode", mode })
-              }
+              onSetInboundMcpMode={(mode) => {
+                setInboundMcpTestResult(null);
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:setInboundMcpMode", mode });
+              }}
+              onTestInboundMcp={() => {
+                setTestingInboundMcp(true);
+                setInboundMcpTestResult(null);
+                postToHost({ channel: BRIDGE_CHANNEL, type: "ui:testInboundMcp" });
+              }}
               onSaveMcpServer={(input) =>
                 postToHost({ channel: BRIDGE_CHANNEL, type: "ui:saveMcpServer", input })
               }

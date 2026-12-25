@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-25
+
+### Fixed
+- **Multi-Agent Local MCP Server Interoperability (Streamable HTTP `2024-11-05` – `2025-11-25`):**
+  - Fixed Zotero's internal HTTP server silently dropping connections from Electron/Chromium-based AI clients (Cherry Studio, Cursor, VS Code, Windsurf, Cline, and local MCP Inspector) by opting into `allowRequestsFromUnsafeWebContent = true` while strictly enforcing loopback `Host`, loopback-only `Origin` (blocking remote sites and `Origin: null`), and `Sec-Fetch-Site: cross-site` anti-CSRF checks.
+  - Fixed `GET /prism/mcp` SSE probes (`Accept: text/event-stream`) returning `200 application/json` instead of spec-mandated **`405 Method Not Allowed`** (which caused `@modelcontextprotocol/sdk` / `mcp-remote` / Codex `rmcp` errors and reconnect loops), while keeping `200` JSON health discovery for plain `GET` checks.
+  - Registered missing `202 Accepted` and `405 Method Not Allowed` status phrases on `Zotero.Server.responseCodes` (preventing `HTTP/1.0 202 undefined` / `405 undefined`), added **`DELETE`** session teardown (`204 No Content`), returned **`202 Accepted`** for all JSON-RPC notifications, added accurate UTF-8 `Content-Length` framing, negotiated MCP protocol versions (`2024-11-05` – `2025-11-25`), issued stateless-tolerant `Mcp-Session-Id` headers, added JSON-RPC 2.0 batch support, and handled optional probe methods (`resources/list`, `resources/templates/list`, `prompts/list`, `logging/setLevel`, `completion/complete`) without `-32601` errors.
+  - Added full MCP tool `annotations` & parameter descriptions across all 16 exposed tools, PDF attachment unwrapping in `get_paper_notes`, `query` fallback in `search_library_fulltext`, and fail-closed privacy checks before external metadata lookups.
+
+### Added & Changed
+- **8-Tab AI Agent Config Snippets & 1-Click Live Endpoint Self-Test:** Updated the **Claude Desktop** snippet with `--allow-http --transport http-only` for `mcp-remote`, updated **Cursor** to the official `url`-only Streamable HTTP format, added **VS Code / Copilot**, **Windsurf / Antigravity**, and **Cherry Studio / Cline** config tabs, added **`Copy URL`** and **`Test Endpoint`** (live 5-step Streamable HTTP handshake) buttons plus an unclipped monospace snippet viewer in **Settings → MCP & Web**, and synced all 6 UI locales and 5 documentation locales.
+
 ## [2.4.0] - 2026-12-23
 
 ### Added

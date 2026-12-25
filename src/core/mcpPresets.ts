@@ -180,7 +180,10 @@ export type InboundMcpClientId =
   | "claude-code"
   | "cursor"
   | "codex"
-  | "gemini-cli";
+  | "gemini-cli"
+  | "vscode"
+  | "windsurf"
+  | "cherry-cline";
 
 export interface InboundMcpClientSnippet {
   id: InboundMcpClientId;
@@ -192,12 +195,16 @@ export interface InboundMcpClientSnippet {
 export function buildInboundMcpClientSnippets(endpointUrl: string): InboundMcpClientSnippet[] {
   const cleanUrl = endpointUrl.trim() || "http://127.0.0.1:23119/prism/mcp";
 
+  // Claude Desktop connects to local HTTP servers via the stdio bridge `mcp-remote`.
+  // Pass `--allow-http` (for older mcp-remote builds that only whitelist `localhost`)
+  // and `--transport http-only` (separate array args so Windows quoting never breaks)
+  // to speak Streamable HTTP directly without legacy SSE probing.
   const claudeDesktopJson = JSON.stringify(
     {
       mcpServers: {
         "zotero-prism": {
           command: "npx",
-          args: ["-y", "mcp-remote", cleanUrl],
+          args: ["-y", "mcp-remote", cleanUrl, "--allow-http", "--transport", "http-only"],
         },
       },
     },
@@ -207,11 +214,11 @@ export function buildInboundMcpClientSnippets(endpointUrl: string): InboundMcpCl
 
   const claudeCodeCmd = `claude mcp add --transport http zotero-prism ${cleanUrl}`;
 
+  // Official Cursor schema auto-negotiates Streamable HTTP from `url` cleanly.
   const cursorJson = JSON.stringify(
     {
       mcpServers: {
         "zotero-prism": {
-          type: "streamable-http",
           url: cleanUrl,
         },
       },
@@ -229,11 +236,53 @@ export function buildInboundMcpClientSnippets(endpointUrl: string): InboundMcpCl
     `url = "${cleanUrl}"`,
   ].join("\n");
 
+  // Gemini CLI distinguishes Streamable HTTP (`httpUrl`) from legacy SSE (`url`).
   const geminiCliJson = JSON.stringify(
     {
       mcpServers: {
         "zotero-prism": {
           httpUrl: cleanUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  // VS Code / GitHub Copilot uses top-level `servers` with `type: "http"`.
+  const vscodeJson = JSON.stringify(
+    {
+      servers: {
+        "zotero-prism": {
+          type: "http",
+          url: cleanUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  // Windsurf & Antigravity accept `serverUrl` for Streamable HTTP endpoints.
+  const windsurfJson = JSON.stringify(
+    {
+      mcpServers: {
+        "zotero-prism": {
+          serverUrl: cleanUrl,
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  // Cherry Studio & Cline Streamable HTTP JSON import format.
+  const cherryClineJson = JSON.stringify(
+    {
+      mcpServers: {
+        "zotero-prism": {
+          type: "streamableHttp",
+          url: cleanUrl,
         },
       },
     },
@@ -257,7 +306,7 @@ export function buildInboundMcpClientSnippets(endpointUrl: string): InboundMcpCl
     {
       id: "cursor",
       label: "Cursor",
-      targetHint: ".cursor/mcp.json",
+      targetHint: "~/.cursor/mcp.json",
       snippet: cursorJson,
     },
     {
@@ -271,6 +320,24 @@ export function buildInboundMcpClientSnippets(endpointUrl: string): InboundMcpCl
       label: "Gemini CLI",
       targetHint: "~/.gemini/settings.json",
       snippet: geminiCliJson,
+    },
+    {
+      id: "vscode",
+      label: "VS Code",
+      targetHint: ".vscode/mcp.json",
+      snippet: vscodeJson,
+    },
+    {
+      id: "windsurf",
+      label: "Windsurf / Antigravity",
+      targetHint: "mcp_config.json",
+      snippet: windsurfJson,
+    },
+    {
+      id: "cherry-cline",
+      label: "Cherry Studio / Cline",
+      targetHint: "Streamable HTTP JSON",
+      snippet: cherryClineJson,
     },
   ];
 }

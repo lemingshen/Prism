@@ -43,6 +43,7 @@ import type {
   FieldPulseLookbackDays,
   FreeSearchEngineId,
   InboundMcpMode,
+  InboundMcpTestResult,
   McpAuthMode,
   McpSafetyPolicy,
   McpTransportType,
@@ -86,8 +87,11 @@ interface EcosystemSettingsProps {
   navigationResetKey?: number;
   mcpTestResults: Record<string, { ok: boolean; message: string }>;
   testingMcpIds: Record<string, boolean>;
+  inboundMcpTestResult?: InboundMcpTestResult | null;
+  testingInboundMcp?: boolean;
   skillBackupNotice: { ok: boolean; message: string } | null;
   onSetInboundMcpMode: (mode: InboundMcpMode) => void;
+  onTestInboundMcp?: () => void;
   onSaveMcpServer: (input: ExternalMcpSaveInput) => void;
   onDeleteMcpServer: (serverId: string) => void;
   onToggleMcpServer: (serverId: string, enabled: boolean) => void;
@@ -238,8 +242,11 @@ export function EcosystemSettings({
   navigationResetKey = 0,
   mcpTestResults,
   testingMcpIds,
+  inboundMcpTestResult = null,
+  testingInboundMcp = false,
   skillBackupNotice,
   onSetInboundMcpMode,
+  onTestInboundMcp,
   onSaveMcpServer,
   onDeleteMcpServer,
   onToggleMcpServer,
@@ -273,6 +280,7 @@ export function EcosystemSettings({
 }: EcosystemSettingsProps): JSX.Element {
   const { t, locale } = useI18n();
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedEndpointUrl, setCopiedEndpointUrl] = useState(false);
   const [inboundClientTab, setInboundClientTab] = useState<InboundMcpClientId>("claude-desktop");
   const [copiedOAuthRedirect, setCopiedOAuthRedirect] = useState(false);
   const [mcpDraft, setMcpDraft] = useState<McpDraft | null>(null);
@@ -609,9 +617,16 @@ export function EcosystemSettings({
                 <span class="prism-appearance-label">{t("mcp.loopbackTitle")}</span>
                 <span class="prism-field-hint">{t("mcp.loopbackDesc")}</span>
               </div>
-              <span class={`prism-key-pill ${inbound?.listening ? "is-saved" : ""}`}>
-                {inbound?.listening ? t("mcp.listening") : t("common.disabled")}
-              </span>
+              <div class="prism-mcp-status-pills">
+                {inbound?.listening && typeof inbound.toolCount === "number" && (
+                  <span class="prism-key-pill">
+                    {t("mcp.toolsCountBadge", { count: inbound.toolCount })}
+                  </span>
+                )}
+                <span class={`prism-key-pill ${inbound?.listening ? "is-saved" : ""}`}>
+                  {inbound?.listening ? t("mcp.listening") : t("common.disabled")}
+                </span>
+              </div>
             </div>
 
             <div class="prism-mcp-mode-grid">
@@ -637,23 +652,68 @@ export function EcosystemSettings({
                 clientSnippets.find((c) => c.id === inboundClientTab) ?? clientSnippets[0]!;
               return (
                 <div class="prism-mcp-snippet-box">
-                  <div class="prism-mcp-snippet-head">
-                    <code>{inbound.endpointUrl}</code>
-                    <button
-                      type="button"
-                      class="prism-btn-mini prism-btn-inline-icon"
-                      onClick={() => {
-                        onCopyText(activeSnippet.snippet);
-                        setCopiedSnippet(true);
-                        setTimeout(() => setCopiedSnippet(false), 1400);
-                      }}
-                    >
-                      {copiedSnippet ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                      <span>
-                        {copiedSnippet ? t("mcp.copiedJson") : t("mcp.copyClientConfig")}
-                      </span>
-                    </button>
+                  <div class="prism-mcp-endpoint-row">
+                    <div class="prism-mcp-endpoint-url-group">
+                      <code class="prism-mcp-endpoint-url-code" title={inbound.endpointUrl}>
+                        {inbound.endpointUrl}
+                      </code>
+                      <button
+                        type="button"
+                        class="prism-btn-mini prism-btn-inline-icon"
+                        onClick={() => {
+                          onCopyText(inbound.endpointUrl);
+                          setCopiedEndpointUrl(true);
+                          setTimeout(() => setCopiedEndpointUrl(false), 1400);
+                        }}
+                      >
+                        {copiedEndpointUrl ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                        <span>
+                          {copiedEndpointUrl ? t("mcp.copiedUrl") : t("mcp.copyUrl")}
+                        </span>
+                      </button>
+                    </div>
+                    <div class="prism-mcp-endpoint-actions">
+                      {onTestInboundMcp && (
+                        <button
+                          type="button"
+                          class="prism-btn-mini prism-btn-inline-icon"
+                          disabled={testingInboundMcp}
+                          onClick={onTestInboundMcp}
+                        >
+                          <ZapIcon size={11} />
+                          <span>
+                            {testingInboundMcp
+                              ? t("mcp.testingEndpoint")
+                              : t("mcp.testEndpoint")}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        class="prism-btn-mini prism-btn-inline-icon"
+                        onClick={() => {
+                          onCopyText(activeSnippet.snippet);
+                          setCopiedSnippet(true);
+                          setTimeout(() => setCopiedSnippet(false), 1400);
+                        }}
+                      >
+                        {copiedSnippet ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                        <span>
+                          {copiedSnippet ? t("mcp.copiedJson") : t("mcp.copyClientConfig")}
+                        </span>
+                      </button>
+                    </div>
                   </div>
+                  {inboundMcpTestResult && (
+                    <div
+                      class={`prism-mcp-test-banner ${
+                        inboundMcpTestResult.ok ? "is-ok" : "is-error"
+                      }`}
+                    >
+                      {inboundMcpTestResult.ok ? <CheckIcon size={12} /> : <CloseIcon size={12} />}
+                      <span>{inboundMcpTestResult.message}</span>
+                    </div>
+                  )}
                   <div
                     class="prism-mcp-client-tabs"
                     role="tablist"
@@ -680,7 +740,8 @@ export function EcosystemSettings({
                   <div class="prism-mcp-client-hint">
                     <span>{t("mcp.inboundClientTargetHint", { target: activeSnippet.targetHint })}</span>
                   </div>
-                  <pre class="prism-note-preview-md">{activeSnippet.snippet}</pre>
+                  <pre class="prism-mcp-snippet-code">{activeSnippet.snippet}</pre>
+                  <div class="prism-mcp-keep-open-hint">{t("mcp.keepZoteroOpenHint")}</div>
                 </div>
               );
             })()}

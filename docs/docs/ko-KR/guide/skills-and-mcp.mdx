@@ -202,13 +202,13 @@ Prism은 모델에 **26가지 내장 도구**(항상 등록되는 `25`개 + 이�
 
 ## 5. 양방향 Model Context Protocol (MCP)
 
-Prism은 **Prism 설정 → MCP 및 웹 검색**에서 양방향 **MCP (`2025-03-26`)**를 구현합니다.
+Prism은 **Prism 설정 → MCP 및 웹 검색**에서 양방향 **MCP Streamable HTTP (`2024-11-05` – `2025-11-25`)**를 구현합니다.
 
-### A. 내장 로컬 MCP 서버 (인바운드 — Claude Code, Cursor, Codex 등 외부 에이전트를 Zotero에 연결)
+### A. 내장 로컬 MCP 서버 (인바운드 — Claude, Cursor, Codex, Gemini CLI 등 외부 에이전트를 Zotero에 연결)
 
-Prism은 별도의 Node/Python 사이드카 프로세스 없이 Zotero 내장 HTTP 서버 안에 경량 HTTP MCP 서버를 직접 구동합니다(**`http://127.0.0.1:23119/prism/mcp`**, Zotero에 설정된 HTTP 포트를 자동 추적).
+Prism은 별도의 Node/Python 사이드카 프로세스 없이 Zotero 내장 HTTP 서버 안에 표준 준수 Streamable HTTP MCP 서버를 직접 구동합니다(**`http://127.0.0.1:23119/prism/mcp`**, Zotero의 현재 HTTP 포트를 자동 추적). 외부 AI 에이전트가 연결되는 동안 Zotero를 열어 두세요.
 
-**보안 모델:** 철저히 **루프백 전용**(`127.0.0.1`, `::1`, `localhost`)이며 CSRF 방지용 루프백 `Origin` 검증을 적용합니다(루프백 외 모든 요청은 HTTP `403`으로 거부, Bearer 토큰 불필요).
+**보안 모델:** 철저히 **루프백 전용**(`127.0.0.1`, `::1`, `localhost`)이며 CSRF 방지용 루프백 `Origin` 및 `Sec-Fetch-Site` 검증을 적용합니다(루프백 외·교차 사이트 웹 요청은 HTTP `403`으로 거부, Bearer 토큰 불필요). 프로토콜 버전 협상(`2024-11-05` ~ `2025-11-25`), `Mcp-Session-Id`, JSON-RPC 배치, `202 Accepted` 알림 응답, `405` SSE 프로브 처리, `DELETE` 세션 종료를 지원하여 Node·Python·Rust(`rmcp`)·Electron 기반 MCP 클라이언트와 안정적으로 연동됩니다.
 
 **4가지 권한 모드** 중 하나를 선택하세요:
 
@@ -219,13 +219,16 @@ Prism은 별도의 Node/Python 사이드카 프로세스 없이 Zotero 내장 HT
 | **`추가 허용 (+ 노트 생성)`** | **12개 도구** (읽기 전용 + `create_note`) | 확인 대화 상자 없이 외부 에이전트가 새 Zotero 노트를 저장하도록 허용 |
 | **`승인 요청`** | **16개 도구** (추가 허용 + `edit_note`, `manage_tags`, `assign_collections`, `update_metadata`) | 라이브러리를 변경하는 모든 호출마다 Zotero 네이티브 확인 대화 상자 표시 |
 
-#### 5탭 데스크톱 클라이언트 설정 스니펫 (`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`)
-**설정 → MCP 및 웹 검색**에서 서버를 활성화하면, Prism은 활성 루프백 URL(`http://127.0.0.1:23119/prism/mcp`)을 가리키는 주요 구독형 데스크톱·CLI 에이전트 5종용 복사 가능 설정 탭을 즉시 생성합니다:
-- **Claude Desktop** (`npx -y mcp-remote`를 사용하는 `claude_desktop_config.json`)
-- **Claude Code** (`claude mcp add --transport http zotero-prism …`)
-- **Cursor** (`.cursor/mcp.json` 네이티브 `streamable-http` 설정)
+#### 8탭 AI 에이전트 설정 스니펫 및 원클릭 엔드포인트 테스트
+**설정 → MCP 및 웹 검색**에서 서버를 활성화한 뒤 **`엔드포인트 테스트`**를 클릭하면 Zotero에 직접 Streamable HTTP 핸드셰이크(`initialize` → `notifications/initialized` → `GET` SSE 확인 → `tools/list` → `DELETE`)를 실행해 연결을 검증할 수 있으며, **`URL 복사`** 또는 8개 주요 AI 클라이언트용 바로 복사 가능한 설정 탭을 사용할 수 있습니다:
+- **Claude Desktop** (`npx -y mcp-remote <url> --allow-http --transport http-only`를 사용하는 `claude_desktop_config.json`)
+- **Claude Code** (`claude mcp add --transport http zotero-prism <url>`)
+- **Cursor** (`~/.cursor/mcp.json` 네이티브 Streamable HTTP `url` 설정)
 - **OpenAI Codex** (`codex mcp add` CLI + `~/.codex/config.toml`)
 - **Gemini CLI** (`~/.gemini/settings.json` `httpUrl` 설정)
+- **VS Code / GitHub Copilot** (`.vscode/mcp.json` `servers` 및 `type: "http"`)
+- **Windsurf / Antigravity** (`mcp_config.json` `serverUrl` 설정)
+- **Cherry Studio / Cline** (Streamable HTTP `type: "streamableHttp"` JSON 설정)
 
 ### B. 외부 MCP 클라이언트 (빠른 템플릿, OAuth 2.1 및 채팅 내 재연결)
 

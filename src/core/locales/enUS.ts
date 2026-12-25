@@ -1168,7 +1168,7 @@ export const EN_US = {
   "mcp.inboundSection": "Built-In Local MCP Server (Inbound — Expose Zotero)",
   "mcp.loopbackTitle": "Loopback Streamable HTTP Endpoint",
   "mcp.loopbackDesc":
-    "Runs directly inside Zotero (127.0.0.1 only — zero external sidecar). Compatible with Claude Code, Cursor, Claude Desktop, and Cherry Studio.",
+    "Runs directly inside Zotero (127.0.0.1 only — zero external sidecar). Compatible with Claude Desktop, Claude Code, Cursor, Codex, Gemini CLI, VS Code, Windsurf, and Cherry Studio.",
   "mcp.listening": "Listening",
   "mcp.mode.disabled.title": "Disabled (Default)",
   "mcp.mode.disabled.desc": "Local MCP HTTP endpoint is closed.",
@@ -1180,8 +1180,15 @@ export const EN_US = {
   "mcp.mode.approval.title": "Ask-for-Approval",
   "mcp.mode.approval.desc":
     "Routes mutating calls (notes, tags) to a Zotero confirmation dialog.",
-  "mcp.copiedJson": "Copied JSON",
+  "mcp.copiedJson": "Copied Config",
   "mcp.copyClientConfig": "Copy Client Config",
+  "mcp.copyUrl": "Copy URL",
+  "mcp.copiedUrl": "Copied URL",
+  "mcp.testEndpoint": "Test Endpoint",
+  "mcp.testingEndpoint": "Testing…",
+  "mcp.toolsCountBadge": "{count} tools",
+  "mcp.keepZoteroOpenHint":
+    "Keep Zotero open while external AI agents connect. Supports Streamable HTTP (MCP 2024-11-05 to 2025-11-25).",
   "mcp.externalSection": "External MCP Servers ({count})",
   "mcp.addServerBtn": "Add MCP Server",
   "mcp.newServerTitle": "Add External MCP Server",

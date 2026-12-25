@@ -202,13 +202,13 @@ Prism は **26 種類の内蔵ツール**（常時登録 `25` 種 ＋ 画像生�
 
 ## 5. 双方向 Model Context Protocol（MCP）
 
-Prism は **Prism 設定 → MCP と Web 検索** にて **MCP（`2025-03-26`）** を双方向でサポートしています。
+Prism は **Prism 設定 → MCP と Web 検索** にて **MCP Streamable HTTP（`2024-11-05` 〜 `2025-11-25`）** を双方向でサポートしています。
 
-### A. 内蔵ローカル MCP サーバー（インバウンド：Claude Code・Cursor・Codex 等の外部エージェントを Zotero へ接続）
+### A. 内蔵ローカル MCP サーバー（インバウンド：Claude・Cursor・Codex・Gemini CLI 等の外部エージェントを Zotero へ接続）
 
-Prism は外部の Node / Python サイドカーを一切必要とせず、Zotero 内蔵の HTTP サーバー内に軽量な HTTP MCP サーバーを **`http://127.0.0.1:23119/prism/mcp`** で直接ホストします（Zotero の設定 HTTP ポートへ自動追従）。
+Prism は外部の Node / Python サイドカーを一切必要とせず、Zotero 内蔵の HTTP サーバー内に仕様準拠の Streamable HTTP MCP サーバーを **`http://127.0.0.1:23119/prism/mcp`** で直接ホストします（Zotero の稼働 HTTP ポートへ自動追従）。外部エージェント接続中は Zotero を開いたままにしてください。
 
-**セキュリティモデル:** 厳格な **ループバック専用**（`127.0.0.1`、`::1`、`localhost`）かつ CSRF 対策のループバック `Origin` 検証を実施（ループバック以外のリクエストはすべて HTTP `403` で拒否、Bearer トークン不要）。
+**セキュリティモデル:** 厳格な **ループバック専用**（`127.0.0.1`、`::1`、`localhost`）かつ CSRF 対策のループバック `Origin` / `Sec-Fetch-Site` 検証を実施（ループバック以外やクロスサイト Web リクエストは HTTP `403` で拒否、Bearer トークン不要）。プロトコルバージョンネゴシエーション（`2024-11-05` 〜 `2025-11-25`）、`Mcp-Session-Id`、JSON-RPC バッチ処理、`202 Accepted` 通知応答、`405` SSE プローブ応答、`DELETE` セッション終了に対応し、Node / Python / Rust（`rmcp`）/ Electron ベースの各種 MCP クライアントと安定連携します。
 
 **4 つの権限モード** から選択できます：
 
@@ -219,13 +219,16 @@ Prism は外部の Node / Python サイドカーを一切必要とせず、Zoter
 | **`追記許可（+ ノート作成）`** | **12 ツール**（読み取り専用 ＋ `create_note`） | 外部エージェントが確認プロンプトなしで新規 Zotero ノートを保存可能 |
 | **`承認確認あり`** | **16 ツール**（追記許可 ＋ `edit_note`、`manage_tags`、`assign_collections`、`update_metadata`） | ライブラリを変更するすべての書き込み時にネイティブ Zotero 確認ダイアログを表示 |
 
-#### 5 タブ対応デスクトップクライアント設定スニペット（`Claude Desktop` · `Claude Code` · `Cursor` · `OpenAI Codex` · `Gemini CLI`）
-**設定 → MCP と Web 検索** で有効化すると、稼働中のループバック URL（`http://127.0.0.1:23119/prism/mcp`）を指すコピー即用タブが主要な 5 つのサブスクリプション型デスクトップ / CLI エージェントすべてに対して自動生成されます：
-- **Claude Desktop**（`npx -y mcp-remote` 経由の `claude_desktop_config.json`）
-- **Claude Code**（`claude mcp add --transport http zotero-prism …`）
-- **Cursor**（`.cursor/mcp.json` ネイティブ `streamable-http` 設定）
+#### 8 タブ対応 AI エージェント設定スニペット＆ワンクリック接続テスト
+**設定 → MCP と Web 検索** で有効化すると、**`エンドポイントをテスト`** で実際の Streamable HTTP ハンドシェイク（`initialize` → `notifications/initialized` → `GET` SSE 検証 → `tools/list` → `DELETE`）を即座に確認でき、**`URL をコピー`** や主要 8 クライアント向けのコピー即用設定タブを利用できます：
+- **Claude Desktop**（`npx -y mcp-remote <url> --allow-http --transport http-only` を用いる `claude_desktop_config.json`）
+- **Claude Code**（`claude mcp add --transport http zotero-prism <url>`）
+- **Cursor**（`~/.cursor/mcp.json` ネイティブ Streamable HTTP `url` 設定）
 - **OpenAI Codex**（`codex mcp add` CLI ＋ `~/.codex/config.toml`）
 - **Gemini CLI**（`~/.gemini/settings.json` の `httpUrl` 設定）
+- **VS Code / GitHub Copilot**（`.vscode/mcp.json` の `servers`＋`type: "http"`）
+- **Windsurf / Antigravity**（`mcp_config.json` の `serverUrl` 設定）
+- **Cherry Studio / Cline**（Streamable HTTP `type: "streamableHttp"` JSON 設定）
 
 ### B. 外部 MCP クライアント（クイックテンプレート・OAuth 2.1・チャット内再接続）
 

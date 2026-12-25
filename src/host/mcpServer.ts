@@ -16,26 +16,46 @@ import {
   resolveCollectionReferences,
 } from "../core/libraryMutations";
 import {
+  acceptHeaderRequestsEventStream,
   buildInboundMcpConfigSnippet,
   buildMcpJsonRpcError,
   buildMcpJsonRpcSuccess,
+  getHeaderCaseInsensitive,
+  isAllowedLoopbackOrigin,
   isLoopbackAddress,
-  MCP_PROTOCOL_VERSION,
+  MCP_LATEST_PROTOCOL_VERSION,
+  MCP_SUPPORTED_PROTOCOL_VERSIONS,
+  negotiateMcpProtocolVersion,
+  utf8ByteLength,
   type JsonRpcRequest,
+  type JsonRpcResponse,
 } from "../core/mcpProtocol";
-import type { AnnotationKind, InboundMcpMode, InboundMcpStatus } from "../core/types";
+import { isPrivacyGuardActive } from "../core/privacyGuard";
+import type {
+  AnnotationKind,
+  InboundMcpMode,
+  InboundMcpStatus,
+  InboundMcpTestResult,
+} from "../core/types";
 import { getPref, setPref } from "../utils/prefs";
 import { annotationManager } from "./annotationManager";
 import { PRISM_BRIEF_TAG, PRISM_CHAT_STORE_TAG, PRISM_WORKSPACE_TAG } from "./chatStore";
 import { libraryMutationManager } from "./libraryMutationManager";
 import { searchStructuredLibrary } from "./librarySearch";
 import { logger } from "./logger";
+import {
+  getPrivacyGuardConfig,
+  isZoteroItemBlockedForCloudProvider,
+  listLibraryCollectionsWithHierarchyStrict,
+} from "./privacyGuardHost";
 import { resolveMainWindowFromContext } from "./zotero11Compat";
 import { extractPaperBundle, selectRelevantPagesFromBundle } from "./pdfTextIndex";
 import { detectReadingContext } from "./contextDetector";
 import { semanticIndexManager } from "./semanticIndexManager";
 
 const MCP_ENDPOINT_PATH = "/prism/mcp";
+const MAX_TRACKED_SESSIONS = 200;
+const EXTERNAL_METADATA_PRIVACY_PROBE_URL = "https://api.crossref.org/works";
 const VALID_MODES = new Set<InboundMcpMode>([
   "disabled",
   "read-only",
@@ -43,13 +63,27 @@ const VALID_MODES = new Set<InboundMcpMode>([
   "ask-for-approval",
 ]);
 
+interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 interface McpExposedTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  annotations?: { readOnlyHint?: boolean };
+  annotations: McpToolAnnotations;
   minMode: "read-only" | "additive" | "ask-for-approval";
 }
+
+const READ_ONLY_LOCAL_ANNOTATIONS: McpToolAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
 
 const INBOUND_MCP_TOOLS: McpExposedTool[] = [
   {
@@ -59,11 +93,11 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        itemKey: { type: "string" },
-        libraryID: { type: "integer" },
+        itemKey: { type: "string", description: "Optional Zotero item key. Defaults to the currently active paper." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID (defaults to user library)." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -73,20 +107,20 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string" },
-        title: { type: "string" },
-        creator: { type: "string" },
-        yearFrom: { type: "integer" },
-        yearTo: { type: "integer" },
-        venue: { type: "string" },
-        doi: { type: "string" },
-        tag: { type: "string" },
-        collectionKey: { type: "string" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        query: { type: "string", description: "General keyword query across title, creators, abstract, and tags." },
+        title: { type: "string", description: "Substring filter for item title." },
+        creator: { type: "string", description: "Author or creator name filter." },
+        yearFrom: { type: "integer", description: "Minimum publication year (inclusive)." },
+        yearTo: { type: "integer", description: "Maximum publication year (inclusive)." },
+        venue: { type: "string", description: "Journal, conference, or repository name filter." },
+        doi: { type: "string", description: "Exact or partial DOI." },
+        tag: { type: "string", description: "Filter items carrying this Zotero tag." },
+        collectionKey: { type: "string", description: "Filter by collection key, name, or 'Parent / Child' path." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum number of items to return (default 12)." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -96,15 +130,15 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        fulltextQuery: { type: "string" },
-        collectionKey: { type: "string" },
-        tag: { type: "string" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        fulltextQuery: { type: "string", description: "Phrase or keywords to search inside indexed PDF text." },
+        collectionKey: { type: "string", description: "Optional collection key, name, or path filter." },
+        tag: { type: "string", description: "Optional Zotero tag filter." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum results to return (default 10)." },
       },
       required: ["fulltextQuery"],
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -114,16 +148,16 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string" },
-        tier: { type: "string", enum: ["all", "tier1", "tier2"] },
-        collectionKey: { type: "string" },
-        tag: { type: "string" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        query: { type: "string", description: "Natural-language research question or concept to search for." },
+        tier: { type: "string", enum: ["all", "tier1", "tier2"], description: "Index tier: 'tier1' (metadata/abstracts), 'tier2' (full-text chunks), or 'all'." },
+        collectionKey: { type: "string", description: "Optional collection key, name, or path filter." },
+        tag: { type: "string", description: "Optional Zotero tag filter." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum results to return (default 10)." },
       },
       required: ["query"],
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -133,17 +167,17 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        itemKey: { type: "string" },
-        text: { type: "string" },
-        comment: { type: "string" },
-        tag: { type: "string" },
-        color: { type: "string" },
-        annotationType: { type: "string" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        itemKey: { type: "string", description: "Optional Zotero item key. Defaults to the active paper." },
+        text: { type: "string", description: "Filter by highlighted quote text." },
+        comment: { type: "string", description: "Filter by annotation margin comment text." },
+        tag: { type: "string", description: "Filter by annotation tag." },
+        color: { type: "string", description: "Filter by highlight color name or hex code." },
+        annotationType: { type: "string", description: "Annotation type filter (e.g. 'all', 'highlight', 'underline', 'note', 'image')." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum annotations to return (default 40)." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -152,18 +186,18 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        text: { type: "string" },
-        comment: { type: "string" },
-        tag: { type: "string" },
-        color: { type: "string" },
-        annotationType: { type: "string" },
-        author: { type: "string" },
-        collectionKey: { type: "string" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        text: { type: "string", description: "Filter by highlighted text substring." },
+        comment: { type: "string", description: "Filter by comment substring." },
+        tag: { type: "string", description: "Filter by annotation tag." },
+        color: { type: "string", description: "Filter by highlight color name or hex." },
+        annotationType: { type: "string", description: "Annotation type filter ('all', 'highlight', 'underline', 'note', 'image')." },
+        author: { type: "string", description: "Filter by parent paper author." },
+        collectionKey: { type: "string", description: "Filter by collection key, name, or path." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum annotations to return (default 25)." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -172,15 +206,15 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        itemKey: { type: "string" },
-        startPage: { type: "integer" },
-        endPage: { type: "integer" },
-        query: { type: "string" },
-        libraryID: { type: "integer" },
+        itemKey: { type: "string", description: "Zotero item key of the paper (or PDF attachment)." },
+        startPage: { type: "integer", description: "1-based starting page number (reads up to 8 pages per call)." },
+        endPage: { type: "integer", description: "1-based ending page number (inclusive)." },
+        query: { type: "string", description: "Optional search query to automatically pick the most relevant pages when startPage is omitted." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["itemKey"],
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -189,13 +223,13 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        itemKey: { type: "string" },
-        maxNotes: { type: "integer" },
-        libraryID: { type: "integer" },
+        itemKey: { type: "string", description: "Zotero item key of the paper." },
+        maxNotes: { type: "integer", description: "Maximum child notes to return (1-25, default 10)." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["itemKey"],
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -204,12 +238,12 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        noteKey: { type: "string" },
-        libraryID: { type: "integer" },
+        noteKey: { type: "string", description: "Zotero item key of the note." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["noteKey"],
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -218,10 +252,10 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        libraryID: { type: "integer" },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     minMode: "read-only",
   },
   {
@@ -231,14 +265,19 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        itemKeys: { type: "array", items: { type: "string" } },
-        collectionKey: { type: "string" },
-        lookupExternal: { type: "boolean" },
-        libraryID: { type: "integer" },
-        limit: { type: "integer" },
+        itemKeys: { type: "array", items: { type: "string" }, description: "Specific Zotero item keys to audit." },
+        collectionKey: { type: "string", description: "Optional collection key, name, or path to audit." },
+        lookupExternal: { type: "boolean", description: "When true, query Crossref/arXiv to suggest missing fields for non-private papers." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
+        limit: { type: "integer", description: "Maximum items to audit (default 10)." },
       },
     },
-    annotations: { readOnlyHint: true },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     minMode: "read-only",
   },
   {
@@ -247,34 +286,45 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string" },
-        markdown: { type: "string" },
-        parentItemKey: { type: "string" },
-        standalone: { type: "boolean" },
-        tags: { type: "array", items: { type: "string" } },
-        libraryID: { type: "integer" },
+        title: { type: "string", description: "Note heading/title." },
+        markdown: { type: "string", description: "Note body in Markdown." },
+        parentItemKey: { type: "string", description: "Optional parent paper itemKey to attach as a child note." },
+        standalone: { type: "boolean", description: "Create a standalone top-level note when true or when parentItemKey is omitted." },
+        tags: { type: "array", items: { type: "string" }, description: "Optional tags to apply to the new note." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["title", "markdown"],
     },
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     minMode: "additive",
   },
   {
     name: "edit_note",
-    description: "Apply a targeted search-and-replace edit to an existing Zotero note (requires user confirmation).",
+    description:
+      "Apply a targeted search-and-replace edit to an existing Zotero note (requires user confirmation).",
     inputSchema: {
       type: "object",
       properties: {
-        noteKey: { type: "string" },
-        findText: { type: "string" },
-        replaceText: { type: "string" },
-        occurrenceIndex: { type: "string" },
-        summary: { type: "string" },
-        libraryID: { type: "integer" },
+        noteKey: { type: "string", description: "Zotero key of the note to edit." },
+        findText: { type: "string", description: "Exact text snippet to find in the note." },
+        replaceText: { type: "string", description: "Replacement text." },
+        occurrenceIndex: { type: "string", description: "Optional 1-based match index (e.g. '1') or 'all'." },
+        summary: { type: "string", description: "Brief description of the edit." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["noteKey", "findText", "replaceText"],
     },
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     minMode: "ask-for-approval",
   },
   {
@@ -285,21 +335,27 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
       properties: {
         changes: {
           type: "array",
+          description: "List of per-item tag additions and removals.",
           items: {
             type: "object",
             properties: {
-              itemKey: { type: "string" },
-              addTags: { type: "array", items: { type: "string" } },
-              removeTags: { type: "array", items: { type: "string" } },
+              itemKey: { type: "string", description: "Target Zotero item key." },
+              addTags: { type: "array", items: { type: "string" }, description: "Tags to add." },
+              removeTags: { type: "array", items: { type: "string" }, description: "Tags to remove." },
             },
             required: ["itemKey"],
           },
         },
-        libraryID: { type: "integer" },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
       },
       required: ["changes"],
     },
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     minMode: "ask-for-approval",
   },
   {
@@ -309,18 +365,19 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        summary: { type: "string" },
-        createIfMissing: { type: "boolean" },
-        libraryID: { type: "integer" },
+        summary: { type: "string", description: "Brief description of the collection change." },
+        createIfMissing: { type: "boolean", description: "Create missing collections automatically when true." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
         assignments: {
           type: "array",
+          description: "Per-item collection additions and removals.",
           items: {
             type: "object",
             properties: {
-              itemKey: { type: "string" },
-              addCollections: { type: "array", items: { type: "string" } },
-              removeCollections: { type: "array", items: { type: "string" } },
-              createIfMissing: { type: "boolean" },
+              itemKey: { type: "string", description: "Target Zotero item key." },
+              addCollections: { type: "array", items: { type: "string" }, description: "Collection keys, names, or 'Parent / Child' paths to add." },
+              removeCollections: { type: "array", items: { type: "string" }, description: "Collection keys, names, or paths to remove." },
+              createIfMissing: { type: "boolean", description: "Create missing collections for this item." },
             },
             required: ["itemKey"],
           },
@@ -328,7 +385,12 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
       },
       required: ["assignments"],
     },
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     minMode: "ask-for-approval",
   },
   {
@@ -338,19 +400,25 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
     inputSchema: {
       type: "object",
       properties: {
-        summary: { type: "string" },
-        libraryID: { type: "integer" },
+        summary: { type: "string", description: "Brief description of the metadata update." },
+        libraryID: { type: "integer", description: "Optional Zotero library ID." },
         updates: {
           type: "array",
+          description: "Per-item metadata updates.",
           items: {
             type: "object",
             properties: {
-              itemKey: { type: "string" },
-              fields: { type: "object", additionalProperties: { type: "string" } },
-              authors: { type: "array", items: { type: "string" } },
-              itemType: { type: "string" },
-              autoLookupExternal: { type: "boolean" },
-              overwriteExisting: { type: "boolean" },
+              itemKey: { type: "string", description: "Target Zotero item key." },
+              fields: {
+                type: "object",
+                description: "Map of Zotero field names to values (e.g. DOI, date, publicationTitle, abstractNote, url, volume, issue, pages).",
+                properties: {},
+                additionalProperties: { type: "string" },
+              },
+              authors: { type: "array", items: { type: "string" }, description: "Ordered list of full author names." },
+              itemType: { type: "string", description: "Optional target Zotero itemType (e.g. journalArticle, conferencePaper, preprint)." },
+              autoLookupExternal: { type: "boolean", description: "Query Crossref/arXiv to fill missing fields for non-private items." },
+              overwriteExisting: { type: "boolean", description: "Overwrite already-populated fields (defaults to false)." },
             },
             required: ["itemKey"],
           },
@@ -358,10 +426,62 @@ const INBOUND_MCP_TOOLS: McpExposedTool[] = [
       },
       required: ["updates"],
     },
-    annotations: { readOnlyHint: false },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
     minMode: "ask-for-approval",
   },
 ];
+
+function generateSessionId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `prism-${crypto.randomUUID()}`;
+    }
+  } catch {
+    // Fall through to timestamp + random hex
+  }
+  const rand = Math.random().toString(16).slice(2, 14).padEnd(12, "0");
+  return `prism-${Date.now().toString(36)}-${rand}`;
+}
+
+function getPrismVersion(): string {
+  try {
+    if (typeof Zotero !== "undefined" && Zotero.Prism?.data?.info?.version) {
+      return String(Zotero.Prism.data.info.version);
+    }
+  } catch {
+    // Fallback
+  }
+  return "1.0.0";
+}
+
+function ensureZoteroResponseCodes(serverApi: { responseCodes?: Record<number, string> }): void {
+  const codes = serverApi.responseCodes;
+  if (!codes || typeof codes !== "object") return;
+  if (!codes[202]) codes[202] = "Accepted";
+  if (!codes[405]) codes[405] = "Method Not Allowed";
+  if (!codes[406]) codes[406] = "Not Acceptable";
+  if (!codes[415]) codes[415] = "Unsupported Media Type";
+}
+
+function isRpcNotificationOrClientResponse(msg: unknown): boolean {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return false;
+  const rec = msg as Record<string, unknown>;
+  if (rec.jsonrpc !== "2.0") return false;
+  // Client JSON-RPC response (result/error without method)
+  if (typeof rec.method !== "string" && ("result" in rec || "error" in rec)) {
+    return true;
+  }
+  // JSON-RPC 2.0 notification: has method, omits `id`
+  if (typeof rec.method === "string" && rec.id === undefined) {
+    return true;
+  }
+  return false;
+}
 
 function isToolPermitted(tool: McpExposedTool, mode: InboundMcpMode): boolean {
   if (mode === "disabled") return false;
@@ -407,6 +527,7 @@ function getZoteroServerPort(): number {
 
 class InboundMcpServer {
   private registered = false;
+  private readonly sessions = new Map<string, { protocolVersion: string; createdAt: number }>();
 
   public getMode(): InboundMcpMode {
     const raw = getPref<string>("inboundMcpMode", "disabled");
@@ -415,6 +536,10 @@ class InboundMcpServer {
 
   public getEndpointUrl(): string {
     return `http://127.0.0.1:${getZoteroServerPort()}${MCP_ENDPOINT_PATH}`;
+  }
+
+  public getPermittedToolCount(mode = this.getMode()): number {
+    return INBOUND_MCP_TOOLS.filter((t) => isToolPermitted(t, mode)).length;
   }
 
   public getStatus(): InboundMcpStatus {
@@ -431,6 +556,8 @@ class InboundMcpServer {
       endpointUrl,
       listening: this.registered && serverReady && mode !== "disabled",
       clientConfigSnippet: buildInboundMcpConfigSnippet(endpointUrl),
+      toolCount: this.getPermittedToolCount(mode),
+      protocolVersion: MCP_LATEST_PROTOCOL_VERSION,
     };
   }
 
@@ -453,12 +580,62 @@ class InboundMcpServer {
     }
   }
 
+  private createSession(protocolVersion: string): string {
+    if (this.sessions.size >= MAX_TRACKED_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey) this.sessions.delete(oldestKey);
+    }
+    const id = generateSessionId();
+    this.sessions.set(id, { protocolVersion, createdAt: Date.now() });
+    return id;
+  }
+
+  private buildHttpResponse(
+    status: number,
+    body: string,
+    opts?: {
+      contentType?: string;
+      loopbackOrigin?: string;
+      extraHeaders?: Record<string, string>;
+    },
+  ): [number, Record<string, string>, string] {
+    const headers: Record<string, string> = {
+      "Cache-Control": "no-store",
+    };
+    if (opts?.contentType) {
+      headers["Content-Type"] = opts.contentType;
+    }
+    if (body.length > 0) {
+      // Explicit UTF-8 Content-Length helps HTTP/1.1 clients (fetch/undici, reqwest, httpx)
+      // frame Zotero's HTTP/1.0 responses cleanly without waiting on EOF.
+      // Omit when empty because Zotero.Server._generateResponse appends Content-Length: 0.
+      headers["Content-Length"] = String(utf8ByteLength(body));
+    }
+    if (opts?.loopbackOrigin) {
+      headers["Access-Control-Allow-Origin"] = opts.loopbackOrigin;
+      headers["Access-Control-Allow-Methods"] = "POST, GET, DELETE, OPTIONS";
+      headers["Access-Control-Allow-Headers"] =
+        "Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID";
+      headers["Access-Control-Expose-Headers"] = "Mcp-Session-Id, MCP-Protocol-Version";
+      headers["Vary"] = "Origin";
+    }
+    if (opts?.extraHeaders) {
+      for (const [k, v] of Object.entries(opts.extraHeaders)) {
+        if (v !== undefined && v !== "") {
+          headers[k] = v;
+        }
+      }
+    }
+    return [status, headers, body];
+  }
+
   private registerEndpoint(): void {
     if (this.registered || typeof Zotero === "undefined") return;
     const serverApi = (
       Zotero as unknown as {
         Server?: {
           Endpoints?: Record<string, unknown>;
+          responseCodes?: Record<number, string>;
         };
       }
     ).Server;
@@ -467,6 +644,9 @@ class InboundMcpServer {
       return;
     }
 
+    // Ensure Zotero's HTTP/1.0 serializer has valid reason phrases for 202 and 405
+    ensureZoteroResponseCodes(serverApi);
+
     const handleRpc = this.handleHttpRequest.bind(this);
     const EndpointCtor = function (this: Record<string, unknown>) {
       // Constructor invoked per request by Zotero.Server
@@ -474,9 +654,14 @@ class InboundMcpServer {
       new (): Record<string, unknown>;
       prototype: Record<string, unknown>;
     };
-    EndpointCtor.prototype.supportedMethods = ["POST", "GET", "OPTIONS"];
+    EndpointCtor.prototype.supportedMethods = ["POST", "GET", "DELETE", "OPTIONS"];
     EndpointCtor.prototype.supportedDataTypes = ["application/json"];
     EndpointCtor.prototype.permitBookmarklet = false;
+    // Allow local Electron/Chromium-based AI clients (Cherry Studio, Cursor, VS Code,
+    // Windsurf, Cline, local MCP Inspector) that send `Mozilla/` User-Agent or loopback
+    // `Origin` headers without Zotero silently dropping their TCP sockets.
+    // Anti-CSRF & DNS-rebinding enforcement is strictly applied inside `handleHttpRequest`.
+    EndpointCtor.prototype.allowRequestsFromUnsafeWebContent = true;
     EndpointCtor.prototype.init = async function (requestData: Record<string, unknown>) {
       return handleRpc(requestData);
     };
@@ -496,112 +681,308 @@ class InboundMcpServer {
     if (serverApi?.Endpoints && MCP_ENDPOINT_PATH in serverApi.Endpoints) {
       delete serverApi.Endpoints[MCP_ENDPOINT_PATH];
     }
+    this.sessions.clear();
     this.registered = false;
     logger.debug("Unregistered Prism inbound MCP endpoint.");
   }
 
   public async handleHttpRequest(
     req: Record<string, unknown>,
-  ): Promise<[number, string, string]> {
+  ): Promise<[number, Record<string, string>, string]> {
     const mode = this.getMode();
-    if (mode === "disabled") {
-      return [
-        403,
-        "application/json",
-        JSON.stringify(buildMcpJsonRpcError(null, -32001, "Prism MCP server is disabled.")),
-      ];
-    }
-
-    // Strict loopback & anti-CSRF Origin guard (FR-8.3)
     const headers = (req.headers as Record<string, string> | undefined) ?? {};
-    const hostHeader = headers.host ?? headers.Host ?? "";
-    const originHeader = (headers.origin ?? headers.Origin ?? "").trim();
+    const hostHeader = getHeaderCaseInsensitive(headers, "host");
+    const originHeader = getHeaderCaseInsensitive(headers, "origin").trim();
+    const secFetchSite = getHeaderCaseInsensitive(headers, "sec-fetch-site").trim().toLowerCase();
+    const acceptHeader = getHeaderCaseInsensitive(headers, "accept");
+    const incomingSessionId = getHeaderCaseInsensitive(headers, "mcp-session-id").trim();
+    const incomingProtocolHeader = getHeaderCaseInsensitive(headers, "mcp-protocol-version").trim();
     const remoteAddr = typeof req.remoteAddress === "string" ? req.remoteAddress : "";
-    if ((remoteAddr && !isLoopbackAddress(remoteAddr)) || (hostHeader && !isLoopbackAddress(hostHeader))) {
-      return [
+
+    if (mode === "disabled") {
+      return this.buildHttpResponse(
         403,
-        "application/json",
-        JSON.stringify(buildMcpJsonRpcError(null, -32001, "Only loopback (127.0.0.1) access is allowed.")),
-      ];
-    }
-    if (originHeader) {
-      let originHost: string;
-      try {
-        originHost = new URL(originHeader).hostname;
-      } catch {
-        originHost = originHeader;
-      }
-      if (!isLoopbackAddress(originHost)) {
-        return [
-          403,
-          "application/json",
-          JSON.stringify(buildMcpJsonRpcError(null, -32001, "Cross-origin browser requests are blocked.")),
-        ];
-      }
+        JSON.stringify(buildMcpJsonRpcError(null, -32001, "Prism MCP server is disabled.")),
+        { contentType: "application/json; charset=utf-8" },
+      );
     }
 
-    const method = String(req.method ?? "POST").toUpperCase();
-    if (method === "OPTIONS") {
-      return [204, "text/plain", ""];
+    // Strict loopback & anti-CSRF / DNS-rebinding guard (FR-8.3)
+    if (
+      (remoteAddr && !isLoopbackAddress(remoteAddr)) ||
+      (hostHeader && !isLoopbackAddress(hostHeader))
+    ) {
+      return this.buildHttpResponse(
+        403,
+        JSON.stringify(
+          buildMcpJsonRpcError(null, -32001, "Only loopback (127.0.0.1) access is allowed."),
+        ),
+        { contentType: "application/json; charset=utf-8" },
+      );
     }
+    if (originHeader && !isAllowedLoopbackOrigin(originHeader)) {
+      return this.buildHttpResponse(
+        403,
+        JSON.stringify(
+          buildMcpJsonRpcError(null, -32001, "Cross-origin browser requests are blocked."),
+        ),
+        { contentType: "application/json; charset=utf-8" },
+      );
+    }
+    // Block cross-site browser probes that omit Origin (e.g., no-cors GET/navigation probes)
+    if (secFetchSite === "cross-site" && !originHeader) {
+      return this.buildHttpResponse(
+        403,
+        JSON.stringify(
+          buildMcpJsonRpcError(null, -32001, "Cross-site browser requests are blocked."),
+        ),
+        { contentType: "application/json; charset=utf-8" },
+      );
+    }
+
+    const verifiedLoopbackOrigin = originHeader || undefined;
+    const method = String(req.method ?? "POST").toUpperCase();
+
+    if (method === "OPTIONS") {
+      return this.buildHttpResponse(204, "", {
+        loopbackOrigin: verifiedLoopbackOrigin,
+        extraHeaders: { Allow: "POST, GET, DELETE, OPTIONS" },
+      });
+    }
+
+    if (method === "DELETE") {
+      if (incomingSessionId) {
+        this.sessions.delete(incomingSessionId);
+      }
+      return this.buildHttpResponse(204, "", {
+        loopbackOrigin: verifiedLoopbackOrigin,
+      });
+    }
+
     if (method === "GET") {
-      return [
+      // Per MCP Streamable HTTP spec (2025-03-26+), servers that do not expose a GET SSE
+      // notification stream MUST return HTTP 405 Method Not Allowed when a client requests
+      // `Accept: text/event-stream`, so SDKs (`@modelcontextprotocol/sdk`, `mcp-remote`,
+      // Codex `rmcp`, Python `mcp`) skip SSE cleanly without throwing or reconnect-looping.
+      if (acceptHeaderRequestsEventStream(acceptHeader)) {
+        return this.buildHttpResponse(
+          405,
+          JSON.stringify(
+            buildMcpJsonRpcError(
+              null,
+              -32000,
+              "GET SSE event stream is not offered on this endpoint; send JSON-RPC requests via POST.",
+            ),
+          ),
+          {
+            contentType: "application/json; charset=utf-8",
+            loopbackOrigin: verifiedLoopbackOrigin,
+            extraHeaders: { Allow: "POST, DELETE, OPTIONS" },
+          },
+        );
+      }
+
+      // Friendly JSON health / discovery metadata for plain curl or browser checks
+      return this.buildHttpResponse(
         200,
-        "application/json",
         JSON.stringify({
-          name: "zotero-prism-mcp",
-          protocolVersion: MCP_PROTOCOL_VERSION,
+          ok: true,
+          name: "zotero-prism",
+          title: "Zotero Prism",
+          version: getPrismVersion(),
+          transport: "streamable-http",
+          protocolVersion: MCP_LATEST_PROTOCOL_VERSION,
+          supportedProtocolVersions: [...MCP_SUPPORTED_PROTOCOL_VERSIONS],
           mode,
+          toolCount: this.getPermittedToolCount(mode),
           endpoint: this.getEndpointUrl(),
         }),
-      ];
+        {
+          contentType: "application/json; charset=utf-8",
+          loopbackOrigin: verifiedLoopbackOrigin,
+          extraHeaders: { "MCP-Protocol-Version": MCP_LATEST_PROTOCOL_VERSION },
+        },
+      );
     }
 
-    let rpc: JsonRpcRequest;
+    if (method !== "POST") {
+      return this.buildHttpResponse(
+        405,
+        JSON.stringify(buildMcpJsonRpcError(null, -32000, `Unsupported HTTP method "${method}".`)),
+        {
+          contentType: "application/json; charset=utf-8",
+          loopbackOrigin: verifiedLoopbackOrigin,
+          extraHeaders: { Allow: "POST, GET, DELETE, OPTIONS" },
+        },
+      );
+    }
+
+    let parsedPayload: unknown;
     try {
       const rawData = req.data;
-      rpc = (typeof rawData === "string" ? JSON.parse(rawData) : rawData) as JsonRpcRequest;
+      parsedPayload = typeof rawData === "string" ? JSON.parse(rawData) : rawData;
     } catch {
-      return [
+      return this.buildHttpResponse(
         400,
-        "application/json",
         JSON.stringify(buildMcpJsonRpcError(null, -32700, "Invalid JSON-RPC request body.")),
-      ];
+        {
+          contentType: "application/json; charset=utf-8",
+          loopbackOrigin: verifiedLoopbackOrigin,
+        },
+      );
     }
 
-    const id = rpc?.id ?? null;
-    if (!rpc || rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") {
-      return [
+    const isBatch = Array.isArray(parsedPayload);
+    if (isBatch && (parsedPayload as unknown[]).length === 0) {
+      return this.buildHttpResponse(
         400,
-        "application/json",
-        JSON.stringify(buildMcpJsonRpcError(id, -32600, "Invalid JSON-RPC 2.0 envelope.")),
-      ];
+        JSON.stringify(buildMcpJsonRpcError(null, -32600, "Empty JSON-RPC batch is not allowed.")),
+        {
+          contentType: "application/json; charset=utf-8",
+          loopbackOrigin: verifiedLoopbackOrigin,
+        },
+      );
     }
+
+    const items: unknown[] = isBatch ? (parsedPayload as unknown[]) : [parsedPayload];
+    const trackedSession = incomingSessionId ? this.sessions.get(incomingSessionId) : undefined;
+    let activeSessionId = incomingSessionId;
+    let activeProtocolVersion =
+      trackedSession?.protocolVersion ??
+      (incomingProtocolHeader
+        ? negotiateMcpProtocolVersion(incomingProtocolHeader)
+        : MCP_LATEST_PROTOCOL_VERSION);
+
+    const responses: JsonRpcResponse[] = [];
+    for (const item of items) {
+      if (isRpcNotificationOrClientResponse(item)) {
+        // Notifications (including `notifications/initialized`, `notifications/cancelled`)
+        // and client responses expect no JSON-RPC response object.
+        continue;
+      }
+
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        if (!isBatch) {
+          return this.buildHttpResponse(
+            400,
+            JSON.stringify(buildMcpJsonRpcError(null, -32600, "Invalid JSON-RPC 2.0 envelope.")),
+            {
+              contentType: "application/json; charset=utf-8",
+              loopbackOrigin: verifiedLoopbackOrigin,
+            },
+          );
+        }
+        responses.push(buildMcpJsonRpcError(null, -32600, "Invalid JSON-RPC 2.0 envelope."));
+        continue;
+      }
+
+      const rpc = item as JsonRpcRequest;
+      const id = rpc.id ?? null;
+      if (rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") {
+        if (!isBatch) {
+          return this.buildHttpResponse(
+            400,
+            JSON.stringify(buildMcpJsonRpcError(id, -32600, "Invalid JSON-RPC 2.0 envelope.")),
+            {
+              contentType: "application/json; charset=utf-8",
+              loopbackOrigin: verifiedLoopbackOrigin,
+            },
+          );
+        }
+        responses.push(buildMcpJsonRpcError(id, -32600, "Invalid JSON-RPC 2.0 envelope."));
+        continue;
+      }
+
+      const handled = await this.dispatchJsonRpcRequest(rpc, mode);
+      if (handled.sessionId) {
+        activeSessionId = handled.sessionId;
+      }
+      if (handled.protocolVersion) {
+        activeProtocolVersion = handled.protocolVersion;
+      }
+      responses.push(handled.response);
+    }
+
+    const extraHeaders: Record<string, string> = {
+      "MCP-Protocol-Version": activeProtocolVersion,
+    };
+    if (activeSessionId) {
+      extraHeaders["Mcp-Session-Id"] = activeSessionId;
+    }
+
+    // Per MCP Streamable HTTP spec, when POST contains only notifications or client responses,
+    // return HTTP 202 Accepted with an empty body.
+    if (responses.length === 0) {
+      return this.buildHttpResponse(202, "", {
+        loopbackOrigin: verifiedLoopbackOrigin,
+        extraHeaders,
+      });
+    }
+
+    const body = JSON.stringify(isBatch ? responses : responses[0]!);
+    return this.buildHttpResponse(200, body, {
+      contentType: "application/json; charset=utf-8",
+      loopbackOrigin: verifiedLoopbackOrigin,
+      extraHeaders,
+    });
+  }
+
+  private async dispatchJsonRpcRequest(
+    rpc: JsonRpcRequest,
+    mode: InboundMcpMode,
+  ): Promise<{
+    response: JsonRpcResponse;
+    sessionId?: string;
+    protocolVersion?: string;
+  }> {
+    const id = rpc.id ?? null;
 
     if (rpc.method === "initialize") {
-      return [
-        200,
-        "application/json",
-        JSON.stringify(
-          buildMcpJsonRpcSuccess(id, {
-            protocolVersion: MCP_PROTOCOL_VERSION,
-            capabilities: { tools: {} },
-            serverInfo: {
-              name: "zotero-prism",
-              version: Zotero.Prism?.data.info?.version ?? "1.0.0",
-            },
-          }),
-        ),
-      ];
+      const requestedVersion = rpc.params?.protocolVersion;
+      const negotiatedVersion = negotiateMcpProtocolVersion(requestedVersion);
+      const sessionId = this.createSession(negotiatedVersion);
+      return {
+        sessionId,
+        protocolVersion: negotiatedVersion,
+        response: buildMcpJsonRpcSuccess(id, {
+          protocolVersion: negotiatedVersion,
+          capabilities: {
+            tools: { listChanged: false },
+          },
+          serverInfo: {
+            name: "zotero-prism",
+            title: "Zotero Prism",
+            version: getPrismVersion(),
+          },
+          instructions:
+            "Local Zotero library and PDF research tools exposed by Prism. Use search_library_metadata, search_library_fulltext, or semantic_search_library to find papers, then read_paper_pages, get_paper_annotations, or get_paper_notes to read grounded details. Mutating tools may require confirmation in Zotero.",
+        }),
+      };
     }
 
-    // JSON-RPC 2.0 notifications have no `id` and expect HTTP 204/202 with empty body per Streamable HTTP MCP spec
-    if (rpc.method.startsWith("notifications/") && rpc.id === undefined) {
-      return [204, "text/plain", ""];
+    if (
+      rpc.method === "ping" ||
+      rpc.method === "notifications/initialized" ||
+      rpc.method === "logging/setLevel"
+    ) {
+      return { response: buildMcpJsonRpcSuccess(id, {}) };
     }
 
-    if (rpc.method === "notifications/initialized" || rpc.method === "ping") {
-      return [200, "application/json", JSON.stringify(buildMcpJsonRpcSuccess(id, {}))];
+    // Optional MCP probe methods queried automatically by several AI clients (Cursor,
+    // Gemini CLI, Codex, Cline, Cherry Studio) right after `initialize`.
+    if (rpc.method === "resources/list") {
+      return { response: buildMcpJsonRpcSuccess(id, { resources: [] }) };
+    }
+    if (rpc.method === "resources/templates/list") {
+      return { response: buildMcpJsonRpcSuccess(id, { resourceTemplates: [] }) };
+    }
+    if (rpc.method === "prompts/list") {
+      return { response: buildMcpJsonRpcSuccess(id, { prompts: [] }) };
+    }
+    if (rpc.method === "completion/complete") {
+      return {
+        response: buildMcpJsonRpcSuccess(id, { completion: { values: [], hasMore: false } }),
+      };
     }
 
     if (rpc.method === "tools/list") {
@@ -611,60 +992,256 @@ class InboundMcpServer {
         inputSchema: t.inputSchema,
         annotations: t.annotations,
       }));
-      return [200, "application/json", JSON.stringify(buildMcpJsonRpcSuccess(id, { tools }))];
+      return { response: buildMcpJsonRpcSuccess(id, { tools }) };
     }
 
     if (rpc.method === "tools/call") {
-      const params = rpc.params ?? {};
-      const toolName = String(params.name ?? "");
-      const args = (params.arguments as Record<string, unknown> | undefined) ?? {};
+      const params = rpc.params && typeof rpc.params === "object" ? rpc.params : {};
+      const toolName = typeof params.name === "string" ? params.name.trim() : "";
+      if (!toolName) {
+        return {
+          response: buildMcpJsonRpcError(id, -32602, "Missing required tool name in tools/call."),
+        };
+      }
+      const rawArgs = params.arguments;
+      const args =
+        rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+          ? (rawArgs as Record<string, unknown>)
+          : {};
       const toolDef = INBOUND_MCP_TOOLS.find((t) => t.name === toolName);
       if (!toolDef || !isToolPermitted(toolDef, mode)) {
-        return [
-          200,
-          "application/json",
-          JSON.stringify(
-            buildMcpJsonRpcError(
-              id,
-              -32601,
-              `Tool "${toolName}" is not permitted under current MCP mode ("${mode}").`,
-            ),
+        return {
+          response: buildMcpJsonRpcError(
+            id,
+            -32601,
+            `Tool "${toolName}" is not permitted under current MCP mode ("${mode}").`,
           ),
-        ];
+        };
       }
 
       try {
         const resultObj = await this.executeInboundTool(toolName, args, mode);
-        const rec = resultObj && typeof resultObj === "object" ? (resultObj as { error?: unknown; ok?: unknown }) : {};
-        return [
-          200,
-          "application/json",
-          JSON.stringify(
-            buildMcpJsonRpcSuccess(id, {
-              content: [{ type: "text", text: JSON.stringify(resultObj, null, 2) }],
-              isError: Boolean(rec.error || rec.ok === false),
-            }),
-          ),
-        ];
+        const rec =
+          resultObj && typeof resultObj === "object"
+            ? (resultObj as { error?: unknown; ok?: unknown })
+            : {};
+        return {
+          response: buildMcpJsonRpcSuccess(id, {
+            content: [{ type: "text", text: JSON.stringify(resultObj, null, 2) }],
+            isError: Boolean(rec.error || rec.ok === false),
+          }),
+        };
       } catch (err) {
-        return [
-          200,
-          "application/json",
-          JSON.stringify(
-            buildMcpJsonRpcSuccess(id, {
-              content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
-              isError: true,
-            }),
-          ),
-        ];
+        return {
+          response: buildMcpJsonRpcSuccess(id, {
+            content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+            isError: true,
+          }),
+        };
       }
     }
 
-    return [
-      200,
-      "application/json",
-      JSON.stringify(buildMcpJsonRpcError(id, -32601, `Unknown MCP method "${rpc.method}".`)),
-    ];
+    return {
+      response: buildMcpJsonRpcError(id, -32601, `Unknown MCP method "${rpc.method}".`),
+    };
+  }
+
+  /**
+   * Executes a real loopback HTTP Streamable HTTP handshake against the live endpoint
+   * (`POST initialize` → `POST notifications/initialized` (202) → `GET text/event-stream` (405)
+   * → `POST tools/list` (200) → `DELETE` (204)) so users can verify end-to-end connectivity
+   * from Settings.
+   */
+  public async runSelfTest(): Promise<InboundMcpTestResult> {
+    const endpointUrl = this.getEndpointUrl();
+    const mode = this.getMode();
+    if (mode === "disabled") {
+      return {
+        ok: false,
+        endpointUrl,
+        message: "Local MCP server is disabled. Select a permission mode first.",
+      };
+    }
+
+    const startedAt = Date.now();
+    const doFetch = async (
+      method: string,
+      headers: Record<string, string>,
+      body?: string,
+    ): Promise<{ status: number; getHeader: (name: string) => string; text: string }> => {
+      if (typeof fetch === "function") {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+        try {
+          const resp = await fetch(endpointUrl, {
+            method,
+            headers,
+            body,
+            signal: controller?.signal,
+          });
+          const text = await resp.text();
+          return {
+            status: resp.status,
+            getHeader: (name) => resp.headers.get(name) ?? "",
+            text,
+          };
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
+      const zoteroHttp =
+        typeof Zotero !== "undefined"
+          ? (
+              Zotero as unknown as {
+                HTTP?: {
+                  request?: (
+                    m: string,
+                    u: string,
+                    opts: Record<string, unknown>,
+                  ) => Promise<{
+                    status: number;
+                    responseText?: string;
+                    getResponseHeader?: (name: string) => string | null;
+                  }>;
+                };
+              }
+            ).HTTP
+          : undefined;
+      if (zoteroHttp && typeof zoteroHttp.request === "function") {
+        const xhr = await zoteroHttp.request(method, endpointUrl, {
+          headers,
+          body,
+          timeout: 5000,
+          noCache: true,
+          successCodes: false,
+          logBodyLength: 0,
+        });
+        return {
+          status: Number(xhr?.status ?? 0),
+          getHeader: (name) => xhr?.getResponseHeader?.(name) ?? "",
+          text: String(xhr?.responseText ?? ""),
+        };
+      }
+      throw new Error("No local HTTP client available in this environment.");
+    };
+
+    try {
+      // 1. Initialize handshake
+      const initResp = await doFetch(
+        "POST",
+        {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: MCP_LATEST_PROTOCOL_VERSION,
+            capabilities: {},
+            clientInfo: { name: "prism-self-test", version: getPrismVersion() },
+          },
+        }),
+      );
+      if (initResp.status !== 200) {
+        return {
+          ok: false,
+          endpointUrl,
+          message: `Initialize returned HTTP ${initResp.status}: ${initResp.text.slice(0, 160)}`,
+        };
+      }
+      const initJson = JSON.parse(initResp.text) as {
+        result?: { protocolVersion?: string };
+        error?: { message?: string };
+      };
+      if (initJson.error) {
+        return {
+          ok: false,
+          endpointUrl,
+          message: initJson.error.message ?? "Initialize returned a JSON-RPC error.",
+        };
+      }
+      const negotiatedVersion = initJson.result?.protocolVersion ?? MCP_LATEST_PROTOCOL_VERSION;
+      const sessionId = initResp.getHeader("mcp-session-id").trim();
+      const sessionHeaders: Record<string, string> = {
+        "MCP-Protocol-Version": negotiatedVersion,
+        ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
+      };
+
+      // 2. Notification ack (expects HTTP 202 Accepted)
+      const notifResp = await doFetch(
+        "POST",
+        {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          ...sessionHeaders,
+        },
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      );
+      if (notifResp.status !== 202 && notifResp.status !== 204 && notifResp.status !== 200) {
+        return {
+          ok: false,
+          endpointUrl,
+          message: `notifications/initialized returned unexpected HTTP ${notifResp.status}.`,
+        };
+      }
+
+      // 3. Streamable HTTP GET SSE probe (expects HTTP 405 Method Not Allowed)
+      const sseProbeResp = await doFetch("GET", {
+        Accept: "text/event-stream",
+        ...sessionHeaders,
+      });
+      if (sseProbeResp.status !== 405) {
+        return {
+          ok: false,
+          endpointUrl,
+          message: `GET text/event-stream probe returned HTTP ${sseProbeResp.status} (expected 405).`,
+        };
+      }
+
+      // 4. List exposed tools
+      const listResp = await doFetch(
+        "POST",
+        {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          ...sessionHeaders,
+        },
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      );
+      if (listResp.status !== 200) {
+        return {
+          ok: false,
+          endpointUrl,
+          message: `tools/list returned HTTP ${listResp.status}.`,
+        };
+      }
+      const listJson = JSON.parse(listResp.text) as {
+        result?: { tools?: unknown[] };
+      };
+      const toolCount = Array.isArray(listJson.result?.tools) ? listJson.result!.tools!.length : 0;
+
+      // 5. Terminate session cleanly (DELETE)
+      await doFetch("DELETE", sessionHeaders).catch(() => undefined);
+
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      return {
+        ok: true,
+        endpointUrl,
+        protocolVersion: negotiatedVersion,
+        toolCount,
+        latencyMs,
+        message: `Reachable (${toolCount} tools · MCP ${negotiatedVersion} · ${latencyMs} ms)`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        endpointUrl,
+        message: `Could not reach ${endpointUrl}: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   }
 
   private async executeInboundTool(
@@ -762,10 +1339,14 @@ class InboundMcpServer {
     }
 
     if (toolName === "search_library_fulltext") {
+      const fulltextQuery = String(args.fulltextQuery ?? args.query ?? "").trim();
+      if (!fulltextQuery) {
+        return { error: "Missing required fulltextQuery parameter." };
+      }
       const hits = await searchStructuredLibrary(
         win,
         {
-          fulltextQuery: String(args.fulltextQuery ?? ""),
+          fulltextQuery,
           collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
           tag: typeof args.tag === "string" ? args.tag : undefined,
           limit: Number(args.limit) || 10,
@@ -846,9 +1427,13 @@ class InboundMcpServer {
 
     if (toolName === "get_paper_notes") {
       const itemKey = String(args.itemKey ?? "").trim() || activeCtx?.itemKey || "";
-      const item = itemKey
+      const rawItem = itemKey
         ? await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey)
         : false;
+      const item =
+        rawItem && rawItem.isAttachment?.() && rawItem.parentItem && !rawItem.parentItem.deleted
+          ? rawItem.parentItem
+          : rawItem;
       if (!item || item.deleted || !item.isRegularItem?.()) {
         return { error: `Paper item "${itemKey}" not found.` };
       }
@@ -944,12 +1529,27 @@ class InboundMcpServer {
       const itemKeys = Array.isArray(args.itemKeys)
         ? args.itemKeys.map((k) => String(k ?? "").trim()).filter(Boolean)
         : undefined;
+      const lookupExternal = Boolean(args.lookupExternal);
+      let excludeItemPredicate: ((item: Zotero.Item) => boolean) | undefined;
+      if (lookupExternal) {
+        const privacyConfig = getPrivacyGuardConfig();
+        if (isPrivacyGuardActive(privacyConfig)) {
+          const hierarchy = listLibraryCollectionsWithHierarchyStrict(libraryID);
+          excludeItemPredicate = (it) =>
+            isZoteroItemBlockedForCloudProvider(it, EXTERNAL_METADATA_PRIVACY_PROBE_URL, {
+              config: privacyConfig,
+              allCollections: hierarchy.collections,
+              hierarchyFailed: hierarchy.failed,
+            });
+        }
+      }
       const report = await libraryMutationManager.inspectMetadataIssues({
         itemKeys,
         collectionKey: typeof args.collectionKey === "string" ? args.collectionKey : undefined,
-        lookupExternal: Boolean(args.lookupExternal),
+        lookupExternal,
         limit: Number(args.limit) || 10,
         libraryID,
+        excludeItemPredicate,
       });
       return { count: report.length, items: report };
     }
@@ -1060,7 +1660,7 @@ class InboundMcpServer {
     }
 
     if (toolName === "update_metadata") {
-      const updates = Array.isArray(args.updates)
+      const rawUpdates = Array.isArray(args.updates)
         ? (args.updates as Array<{
             itemKey: string;
             fields?: Record<string, unknown>;
@@ -1072,9 +1672,39 @@ class InboundMcpServer {
         : [];
       const ok = confirmInboundMutation(
         "Prism MCP Approval Request",
-        `An external MCP client wants to update bibliographic metadata on ${updates.length} Zotero item(s). Allow this change?`,
+        `An external MCP client wants to update bibliographic metadata on ${rawUpdates.length} Zotero item(s). Allow this change?`,
       );
       if (!ok) return { error: "Denied by Zotero user." };
+
+      // Fail-closed privacy guard before any external Crossref/arXiv lookup
+      let updates = rawUpdates;
+      if (rawUpdates.some((u) => u.autoLookupExternal)) {
+        const privacyConfig = getPrivacyGuardConfig();
+        if (isPrivacyGuardActive(privacyConfig)) {
+          const hierarchy = listLibraryCollectionsWithHierarchyStrict(libraryID);
+          updates = await Promise.all(
+            rawUpdates.map(async (u) => {
+              if (!u.autoLookupExternal) return u;
+              try {
+                const it = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, u.itemKey);
+                const blocked = isZoteroItemBlockedForCloudProvider(
+                  it || null,
+                  EXTERNAL_METADATA_PRIVACY_PROBE_URL,
+                  {
+                    config: privacyConfig,
+                    allCollections: hierarchy.collections,
+                    hierarchyFailed: hierarchy.failed,
+                  },
+                );
+                return blocked ? { ...u, autoLookupExternal: false } : u;
+              } catch {
+                return { ...u, autoLookupExternal: false };
+              }
+            }),
+          );
+        }
+      }
+
       const proposed = await libraryMutationManager.proposeUpdateMetadata({
         summary: typeof args.summary === "string" ? args.summary : undefined,
         updates,

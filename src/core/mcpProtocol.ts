@@ -9,6 +9,113 @@ import type { McpDiscoveredTool } from "./types";
 
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 
+/**
+ * MCP protocol revisions supported by Prism's built-in local Streamable HTTP server,
+ * ordered newest-first for standard MCP version negotiation.
+ */
+export const MCP_SUPPORTED_PROTOCOL_VERSIONS = [
+  "2025-11-25",
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+] as const;
+
+export const MCP_LATEST_PROTOCOL_VERSION = MCP_SUPPORTED_PROTOCOL_VERSIONS[0];
+
+/**
+ * Negotiates the MCP protocol version per the specification:
+ * echoes the client's requested version when supported; otherwise returns the latest supported version.
+ */
+export function negotiateMcpProtocolVersion(requested?: unknown): string {
+  if (typeof requested === "string") {
+    const trimmed = requested.trim();
+    if ((MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(trimmed)) {
+      return trimmed;
+    }
+  }
+  return MCP_LATEST_PROTOCOL_VERSION;
+}
+
+/**
+ * Case-insensitive lookup for HTTP headers that works across both plain JS objects
+ * and Zotero's `Zotero.Server.Headers` Proxy.
+ */
+export function getHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined | null,
+  name: string,
+): string {
+  if (!headers || typeof headers !== "object") return "";
+  const lower = name.toLowerCase();
+  const directLower = headers[lower];
+  if (typeof directLower === "string") return directLower;
+  const directExact = headers[name];
+  if (typeof directExact === "string") return directExact;
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower && typeof v === "string") {
+      return v;
+    }
+  }
+  return "";
+}
+
+/**
+ * Returns true when an HTTP `Accept` header explicitly asks for an SSE stream (`text/event-stream`),
+ * as sent by Streamable HTTP MCP clients (`GET /prism/mcp` with `Accept: text/event-stream`).
+ */
+export function acceptHeaderRequestsEventStream(acceptHeader?: string | null): boolean {
+  const raw = (acceptHeader ?? "").toLowerCase();
+  if (!raw) return false;
+  return raw
+    .split(",")
+    .map((part) => part.split(";")[0]?.trim() ?? "")
+    .includes("text/event-stream");
+}
+
+/**
+ * Strictly validates an HTTP `Origin` header for loopback-only access.
+ * Absent/empty `Origin` (CLI, native, Node, Python, Rust clients) is allowed;
+ * present `Origin` must parse as an `http:` or `https:` loopback URL (`127.0.0.1`, `localhost`, `::1`).
+ */
+export function isAllowedLoopbackOrigin(originHeader?: string | null): boolean {
+  const cleaned = (originHeader ?? "").trim();
+  if (!cleaned) return true;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    return isLoopbackAddress(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Computes UTF-8 byte length in pure TypeScript (no Node `Buffer` dependency)
+ * for accurate `Content-Length` headers on Zotero's `HTTP/1.0` server responses.
+ */
+export function utf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
   id?: string | number | null;
@@ -241,14 +348,13 @@ export function extractMcpToolCallText(result: unknown): { text: string; isError
 }
 
 /**
- * Builds a copy-ready MCP client config snippet for Claude Code, Cursor, Claude Desktop, and Cherry Studio (`FR-8.3`).
+ * Builds a copy-ready MCP client config snippet for Streamable HTTP MCP clients (`FR-8.3`).
  */
 export function buildInboundMcpConfigSnippet(endpointUrl: string): string {
   return JSON.stringify(
     {
       mcpServers: {
         "zotero-prism": {
-          type: "streamable-http",
           url: endpointUrl,
         },
       },

@@ -1,0 +1,100 @@
+/* Modular styles for Built-In Local Inbound MCP Server panel in Settings */
+
+.prism-mcp-status-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.prism-mcp-endpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prism-mcp-endpoint-url-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.prism-mcp-endpoint-url-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11.2px * var(--prism-ui-scale));
+  color: var(--prism-text);
+  background: var(--prism-toolbar-bg);
+  border: 1px solid var(--prism-border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prism-mcp-endpoint-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.prism-mcp-client-tab {
+  background: var(--prism-button-bg);
+}
+
+.prism-mcp-client-tab:hover {
+  background: var(--prism-hover);
+}
+
+.prism-mcp-client-tab.is-active {
+  background: var(--prism-accent-soft);
+}
+
+.prism-mcp-snippet-code {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--prism-toolbar-bg);
+  border: 1px solid var(--prism-border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11px * var(--prism-ui-scale));
+  line-height: 1.5;
+  color: var(--prism-text);
+  white-space: pre;
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 280px;
+}
+
+.prism-mcp-test-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  font-size: calc(11px * var(--prism-ui-scale));
+  line-height: 1.35;
+}
+
+.prism-mcp-test-banner.is-ok {
+  background: var(--prism-success-bg);
+  border: 1px solid var(--prism-success);
+  color: var(--prism-success);
+}
+
+.prism-mcp-test-banner.is-error {
+  background: var(--prism-danger-bg);
+  border: 1px solid var(--prism-danger);
+  color: var(--prism-danger);
+}
+
+.prism-mcp-keep-open-hint {
+  font-size: calc(10.5px * var(--prism-ui-scale));
+  color: var(--prism-muted);
+  margin-top: 2px;
+}

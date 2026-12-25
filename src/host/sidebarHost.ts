@@ -5948,6 +5948,17 @@ export class SidebarHost {
           void this.broadcastEcosystemState();
           break;
         }
+        case "ui:testInboundMcp": {
+          void (async () => {
+            const result = await inboundMcpServer.runSelfTest();
+            this.postToWindow(replyWin, {
+              channel: BRIDGE_CHANNEL,
+              type: "host:inboundMcpTestResult",
+              result,
+            });
+          })();
+          break;
+        }
         case "ui:saveMcpServer": {
           void (async () => {
             try {

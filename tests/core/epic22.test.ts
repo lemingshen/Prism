@@ -64,7 +64,7 @@ describe("Epic 22 — External MCP Presets, Inbound Client Snippets & Send to We
   });
 
   describe("FR-22.4: Subscription Desktop Client Setup Snippets for Inbound MCP", () => {
-    it("generates valid copy-ready snippets for Claude Desktop, Claude Code, Cursor, Codex, and Gemini CLI", () => {
+    it("generates valid copy-ready snippets for all major AI agent clients", () => {
       const endpoint = "http://127.0.0.1:23119/prism/mcp";
       const snippets = buildInboundMcpClientSnippets(endpoint);
       expect(snippets.map((s) => s.id)).toEqual([
@@ -73,6 +73,9 @@ describe("Epic 22 — External MCP Presets, Inbound Client Snippets & Send to We
         "cursor",
         "codex",
         "gemini-cli",
+        "vscode",
+        "windsurf",
+        "cherry-cline",
       ]);
 
       for (const s of snippets) {
@@ -85,7 +88,14 @@ describe("Epic 22 — External MCP Presets, Inbound Client Snippets & Send to We
         mcpServers: Record<string, { command: string; args: string[] }>;
       };
       expect(claudeDesktop.mcpServers["zotero-prism"]?.command).toBe("npx");
-      expect(claudeDesktop.mcpServers["zotero-prism"]?.args).toContain(endpoint);
+      expect(claudeDesktop.mcpServers["zotero-prism"]?.args).toEqual([
+        "-y",
+        "mcp-remote",
+        endpoint,
+        "--allow-http",
+        "--transport",
+        "http-only",
+      ]);
 
       const cursor = JSON.parse(snippets[2]!.snippet) as {
         mcpServers: Record<string, { url: string }>;
@@ -96,6 +106,24 @@ describe("Epic 22 — External MCP Presets, Inbound Client Snippets & Send to We
         mcpServers: Record<string, { httpUrl: string }>;
       };
       expect(geminiCli.mcpServers["zotero-prism"]?.httpUrl).toBe(endpoint);
+
+      const vscode = JSON.parse(snippets[5]!.snippet) as {
+        servers: Record<string, { type: string; url: string }>;
+      };
+      expect(vscode.servers["zotero-prism"]).toEqual({ type: "http", url: endpoint });
+
+      const windsurf = JSON.parse(snippets[6]!.snippet) as {
+        mcpServers: Record<string, { serverUrl: string }>;
+      };
+      expect(windsurf.mcpServers["zotero-prism"]?.serverUrl).toBe(endpoint);
+
+      const cherryCline = JSON.parse(snippets[7]!.snippet) as {
+        mcpServers: Record<string, { type: string; url: string }>;
+      };
+      expect(cherryCline.mcpServers["zotero-prism"]).toEqual({
+        type: "streamableHttp",
+        url: endpoint,
+      });
 
       // CLI snippets include exact CLI commands
       expect(snippets[1]!.snippet).toContain("claude mcp add --transport http zotero-prism");

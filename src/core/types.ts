@@ -1443,6 +1443,17 @@ export interface InboundMcpStatus {
   endpointUrl: string;
   listening: boolean;
   clientConfigSnippet: string;
+  toolCount?: number;
+  protocolVersion?: string;
+}
+
+export interface InboundMcpTestResult {
+  ok: boolean;
+  endpointUrl: string;
+  protocolVersion?: string;
+  toolCount?: number;
+  latencyMs?: number;
+  message: string;
 }
 
 export type McpTransportType = "http" | "stdio";
@@ -2880,6 +2891,11 @@ export type HostToUiMessage =
       channel: typeof BRIDGE_CHANNEL;
       type: "host:ecosystemState";
       state: EcosystemStateSnapshot;
+    }
+  | {
+      channel: typeof BRIDGE_CHANNEL;
+      type: "host:inboundMcpTestResult";
+      result: InboundMcpTestResult;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
@@ -6921,6 +6937,7 @@ export type UiToHostMessage = UiBridgeEnvelope &
     | { type: "ui:setAutoIndexTier2OnOpen"; enabled: boolean }
     | { type: "ui:getEcosystemState" }
     | { type: "ui:setInboundMcpMode"; mode: InboundMcpMode }
+    | { type: "ui:testInboundMcp" }
     | { type: "ui:saveMcpServer"; input: ExternalMcpSaveInput }
     | { type: "ui:deleteMcpServer"; serverId: string }
     | { type: "ui:toggleMcpServer"; serverId: string; enabled: boolean }
